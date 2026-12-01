@@ -1,0 +1,49 @@
+{
+  "id": "xiaomi_redmi_note_14_pro_5g",
+  "name": "Xiaomi Redmi Note 14 Pro 5G",
+  "match": {
+    "manufacturers": ["xiaomi", "redmi"],
+    "modelContains": ["redmi note 14 pro 5g"],
+    "modelPrefixes": ["24090ra29"],
+    "devices": ["malachite"]
+  },
+  "engine": {
+    "camera2PhysicalEngine60fps": false,
+    "zoomCalibration": true
+  },
+  "lenses": {
+    "ultraWideFactor": 0.6,
+    "telephotoFactor": 0.0,
+    "macroLens": "WIDE"
+  },
+  "tuning": {
+    "zoomStiffness": 195,
+    "zoomDamping": 1.0,
+    "pinchSensitivity": 1.0,
+    "glSharpen": 0.35,
+    "blurMax": 0,
+    "blurInMs": 140,
+    "settleFrames": 4,
+    "gapZoomMs": 450,
+    "revealMs": 380,
+    "colorMatch": 1.0,
+    "lookAhead": true,
+    "subFrameZoomInterp": true
+  },
+  "defaults": {
+    "jpegQuality": 100,
+    "photoPriority": "MAX_QUALITY",
+    "edgeMode": "HIGH_QUALITY",
+    "noiseReduction": "MINIMAL",
+    "distortionCorrection": true,
+    "shadingCorrection": true,
+    "videoCodec": "H264",
+    "videoBitrateMode": "AUTO",
+    "videoStabilization": "AUTO",
+    "macroDefaultZoom": 2.0,
+    "portraitAperture": 2.0
+  },
+  "ui": {
+    "disabledModes": []
+  }
+}
