@@ -252,7 +252,7 @@ object MultiCameraHelper {
         detectedLenses.forEach { lens ->
             if (lens.minFocusDiopters > bestDiopters) {
                 bestDiopters = lens.minFocusDiopters
-                bestMacroLens = type
+                bestMacroLens = lens.type
             }
         }
         if (bestDiopters <= 0f) {
