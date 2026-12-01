@@ -1,7 +1,6 @@
 package it.frafol.camera
 
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
@@ -55,12 +54,6 @@ object MultiCameraHelper {
         return 1f to max
     }
 
-    private fun hasValidPreviewStream(c: CameraCharacteristics): Boolean {
-        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
-        val sizes = map.getOutputSizes(SurfaceTexture::class.java)
-        return !sizes.isNullOrEmpty()
-    }
-
     private fun estimateMegaPixels(c: CameraCharacteristics): Float {
         val array = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: return 0f
         return (array.width.toLong() * array.height.toLong()) / 1_000_000f
@@ -87,26 +80,20 @@ object MultiCameraHelper {
                 try {
                     val c = manager.getCameraCharacteristics(id)
                     if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
-                    if (!hasValidPreviewStream(c)) {
-                        report.append("• ID $id: scartato (nessuno stream preview valido)\n")
-                        continue
-                    }
                     val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
                     val (zMin, zMax) = zoomRange(c)
                     val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
                     val phys = c.physicalCameraIds
                     val mp = estimateMegaPixels(c)
-                    // Sensore macro dedicato: bassa risoluzione (<= 5 MP, es. 2MP) e focale corta/media
                     val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
 
                     backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro)
                     val minDistCm = if (minFocus > 0.01f) String.format(Locale.ITALIAN, "%.1f cm", 100f / minFocus) else "fuoco fisso"
-                    val tagMacro = if (isMacro) " [MACRO]" else ""
                     report.append(
                         String.format(
                             Locale.ITALIAN,
-                            "• ID %s: %.1f MP, focale %.2f mm, zoom %.1f–%.1fx, minFocus %s, fisici [%s]%s\n",
-                            id, mp, focal, zMin, zMax, minDistCm, phys.joinToString(), tagMacro
+                            "• ID %s: %.1f MP, focale %.2f mm, zoom %.1f–%.1fx, minFocus %s, fisici [%s]\n",
+                            id, mp, focal, zMin, zMax, minDistCm, phys.joinToString()
                         )
                     )
                 } catch (e: Exception) {
@@ -117,20 +104,14 @@ object MultiCameraHelper {
             Log.e(TAG, "Errore scansione Camera2", e)
         }
 
-        val standaloneBacks = backs.filter { it.physical.isEmpty() }
-        val usableStandalones = standaloneBacks.filter { !it.isDedicatedMacro && it.focal > 0f }
-
-        // Usa una camera logica SOLO se i sensori fisici NON sono già esposti come ID standalone
-        // (evita le camere virtuali Motorola/Qualcomm come Camera 4 che falliscono con max_buffer=0)
-        val logicalCandidate = backs.filter { it.physical.size >= 2 }
+        val logical = backs.filter { it.physical.size >= 2 }
             .maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
-        val logical = if (usableStandalones.size >= 2) null else logicalCandidate
 
         val lensIds = mutableMapOf<LensType, String>()
         val lensZoomFactors = mutableMapOf<LensType, Float>()
         var physicalParentId: String? = null
+        var physicalRatiosInformative = false
 
-        // 1) Se esiste una camera logica effettivamente necessaria (sensori fisici nascosti da cameraIdList)
         if (logical != null && availableCameraInfos.isNotEmpty()) {
             val logicalInfo = availableCameraInfos.firstOrNull { info ->
                 try { Camera2CameraInfo.from(info).cameraId == logical.id } catch (_: Exception) { false }
@@ -144,7 +125,7 @@ object MultiCameraHelper {
                         ?.minOrNull() ?: 0f
                     val mp = camera2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
                         ?.let { (it.width.toLong() * it.height.toLong()) / 1_000_000f } ?: 0f
-                    if (mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f) return@mapNotNull null // escludi macro 2MP
+                    if (mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f) return@mapNotNull null
                     Triple(id, focal, physicalInfo.intrinsicZoomRatio)
                 } catch (e: Exception) {
                     null
@@ -153,6 +134,7 @@ object MultiCameraHelper {
 
             if (physicalSpecs.size >= 2) {
                 val ratiosAreInformative = physicalSpecs.any { it.third < 0.88f || it.third > 1.28f }
+                physicalRatiosInformative = ratiosAreInformative
                 if (ratiosAreInformative) {
                     physicalSpecs.forEach { (id, _, intrinsic) ->
                         val type = lensTypeFromIntrinsicRatio(intrinsic)
@@ -176,7 +158,7 @@ object MultiCameraHelper {
                         val spec = physicalSpecs.firstOrNull { it.first == physicalId }
                         val factor = when {
                             spec == null -> type.zoomFactor
-                            ratiosAreInformative && spec.third > 0f && spec.third.isFinite() -> spec.third
+                            physicalRatiosInformative && spec.third > 0f && spec.third.isFinite() -> spec.third
                             wideFocal > 0f && spec.second > 0f -> spec.second / wideFocal
                             else -> type.zoomFactor
                         }
@@ -186,56 +168,62 @@ object MultiCameraHelper {
             }
         }
 
-        // 2) Rilevamento diretto dai sensori standalone esposti (es. Moto G62 5G, Xiaomi, Nothing, ASUS)
-        if (physicalParentId == null && lensIds.isEmpty()) {
-            // La camera principale (WIDE 1x) è quella con risoluzione maggiore o focale standard (3.0 - 6.5 mm)
-            val mainWide = usableStandalones
-                .filter { it.focal in 3.0f..6.5f }
-                .maxByOrNull { it.megaPixels }
-                ?: usableStandalones.maxByOrNull { it.megaPixels }
+        if (physicalParentId == null && logical != null && logical.physical.size >= 2) {
+            try {
+                val specs = logical.physical.mapNotNull { pid ->
+                    try {
+                        val c = manager.getCameraCharacteristics(pid)
+                        val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
+                        val mp = estimateMegaPixels(c)
+                        if (f <= 0f || (mp > 0f && mp <= 5.2f && f in 1.7f..3.0f)) null else pid to f
+                    } catch (_: Exception) { null }
+                }
+                if (specs.size >= 2) {
+                    specs.forEach { (pid, focal) ->
+                        val type = when {
+                            focal < 2.8f -> LensType.ULTRAWIDE
+                            focal > 6.5f -> LensType.TELEPHOTO
+                            else -> LensType.WIDE
+                        }
+                        if (!lensIds.containsKey(type)) lensIds[type] = pid
+                    }
+                    if (lensIds.size >= 2) physicalParentId = logical.id
+                }
+            } catch (_: Exception) {}
+        }
 
-            if (mainWide != null) {
-                lensIds[LensType.WIDE] = mainWide.id
-                // Ultrawide: focale nettamente inferiore alla principale (< 75% della focale wide)
-                usableStandalones
-                    .filter { it.id != mainWide.id && it.focal < mainWide.focal * 0.75f }
-                    .minByOrNull { it.focal }
-                    ?.let { lensIds[LensType.ULTRAWIDE] = it.id }
-
-                // Telephoto: focale nettamente superiore alla principale (> 1.4x della focale wide)
-                usableStandalones
-                    .filter { it.id != mainWide.id && it.focal > mainWide.focal * 1.4f }
-                    .maxByOrNull { it.focal }
-                    ?.let { lensIds[LensType.TELEPHOTO] = it.id }
+        if (physicalParentId == null) {
+            for (camera in backs.filter { it.focal > 0f && !it.isDedicatedMacro && it.id != logical?.id }
+                .sortedBy { it.focal }) {
+                when {
+                    camera.focal < 2.8f -> if (!lensIds.containsKey(LensType.ULTRAWIDE)) lensIds[LensType.ULTRAWIDE] = camera.id
+                    camera.focal <= 6.5f -> if (!lensIds.containsKey(LensType.WIDE)) lensIds[LensType.WIDE] = camera.id
+                    else -> if (!lensIds.containsKey(LensType.TELEPHOTO)) lensIds[LensType.TELEPHOTO] = camera.id
+                }
             }
         }
 
-        // 3) Override opzionale da profilo JSON dispositivo
+        if (!lensIds.containsKey(LensType.WIDE)) {
+            backs.filter { it.focal > 0f && !it.isDedicatedMacro }.maxByOrNull { it.megaPixels }
+                ?.let { lensIds[LensType.WIDE] = it.id }
+        }
+
         if (profile != null && profile.physicalIds.isNotEmpty()) {
-            lensIds.clear()
             lensIds.putAll(profile.physicalIds)
-            if (physicalParentId == null && profile.physicalIds.size >= 2 && logical != null) {
-                physicalParentId = logical.id
-            }
+            if (physicalParentId == null && profile.physicalIds.size >= 2 && logical != null) physicalParentId = logical.id
         }
 
-        // Calcolo fattori zoom ottici reali (es. 1.66 / 4.27 = 0.39x -> arrotondato o esatto)
         if (lensZoomFactors.isEmpty() && lensIds.isNotEmpty()) {
             val wideFocal = backs.firstOrNull { it.id == lensIds[LensType.WIDE] }?.focal
                 ?: backs.maxOfOrNull { it.focal }
                 ?: 0f
             lensIds.forEach { (type, id) ->
                 val focal = backs.firstOrNull { it.id == id }?.focal ?: 0f
-                val factor = when {
-                    type == LensType.WIDE -> 1.0f
-                    wideFocal > 0f && focal > 0f -> (focal / wideFocal).coerceAtLeast(0.1f)
-                    else -> type.zoomFactor
-                }
-                lensZoomFactors[type] = factor
+                val factor = if (wideFocal > 0f && focal > 0f) focal / wideFocal else type.zoomFactor
+                lensZoomFactors[type] = factor.coerceAtLeast(0.1f)
             }
         }
 
-        // Rileva la lente migliore per Macro (preferendo l'ultrawide con autofocus se presente)
         var bestMacroLens = if (lensIds.containsKey(LensType.ULTRAWIDE)) LensType.ULTRAWIDE else LensType.WIDE
         var bestDiopters = 0f
         lensIds.forEach { (type, id) ->
@@ -246,14 +234,13 @@ object MultiCameraHelper {
             }
         }
         if (bestDiopters <= 0f) {
-            bestDiopters = backs.firstOrNull { it.id == lensIds[bestMacroLens] }?.minFocusDiopters ?: 10f
+            bestDiopters = backs.firstOrNull { it.id == logical?.id }?.minFocusDiopters ?: 10f
         }
 
-        val activeLogical = logical ?: backs.firstOrNull { it.id == lensIds[LensType.WIDE] }
-        val plan = BackCameraPlan(
-            logicalId = activeLogical?.id,
-            logicalMinZoom = activeLogical?.minZoom ?: 1f,
-            logicalMaxZoom = activeLogical?.maxZoom ?: 1f,
+        return BackCameraPlan(
+            logicalId = logical?.id,
+            logicalMinZoom = logical?.minZoom ?: 1f,
+            logicalMaxZoom = logical?.maxZoom ?: 1f,
             lensIds = lensIds,
             lensZoomFactors = lensZoomFactors,
             physicalParentId = physicalParentId,
@@ -261,11 +248,6 @@ object MultiCameraHelper {
             macroMinFocusDiopters = bestDiopters,
             report = report.toString().trimEnd()
         )
-        Log.d(
-            TAG,
-            "Piano sensori: continuousZoom=${plan.continuousZoom} logical=${plan.logicalId} lensIds=$lensIds factors=$lensZoomFactors"
-        )
-        return plan
     }
 
     @OptIn(ExperimentalCamera2Interop::class)

@@ -1249,7 +1249,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 observedZoom?.removeObserver(zoomObserver)
                 observedZoom = null
 
-                suspend fun releasePreviousSession(camera: Camera?) {
+				suspend fun releasePreviousSession(camera: Camera?) {
                     provider.unbindAll()
                     if (!awaitCameraClosed(camera, 1800L)) {
                         delay(140)
@@ -1258,6 +1258,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             throw IllegalStateException("Il sensore precedente non ha rilasciato la sessione CameraX")
                         }
                     }
+                    delay(120)
                 }
 
                 releasePreviousSession(previousCamera)
@@ -1428,7 +1429,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             val fallbackSession = makeSessionConfig(fallbackUseCases)
                             boundCamera = bindAndVerifyPreview(fallbackSelector, fallbackInfo, fallbackSession, fallbackUseCases)
                             boundFpsRange = null
-                            usedFallbackLens = !front && !currentLogicalMode
+                            if (!front && currentLogicalMode) {
+                                cameraPlan = cameraPlan.copy(logicalId = null, physicalParentId = null)
+                            }
+                            usedFallbackLens = !front
                         } catch (fallbackError: Exception) {
                             try { provider.unbindAll() } catch (_: Exception) {}
                             cameraError = fallbackError.localizedMessage ?: "Impossibile avviare la fotocamera"
