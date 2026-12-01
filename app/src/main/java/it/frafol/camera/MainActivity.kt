@@ -98,15 +98,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Exposure
-import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.FlipCameraAndroid
-import androidx.compose.material.icons.rounded.MacroOff
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Portrait
 import androidx.compose.material.icons.rounded.Settings
@@ -476,6 +474,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         profile.macroLens?.takeIf { cameraPlan.lensIds.containsKey(it) } ?: cameraPlan.macroLens
 
     var selectedLens by remember { mutableStateOf(LensType.WIDE) }
+    var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
     fun usesPhysicalSensors60(): Boolean =
@@ -521,9 +520,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var maxZoomRatio by remember { mutableFloatStateOf(1f) }
 
     // ---- MOTORE FISICO ZOOM 120 HZ (ZERO RICOMPOSIZIONI RADICE, ZERO MICROSCATTI) ----
-    // zoomDisplayState viene letto SOLO nei piccoli componenti foglia (badge, pulsanti, slider).
     val zoomDisplayState = remember { mutableFloatStateOf(1f) }
-    // Ponte visivo 120Hz per CameraX PreviewView (colma i 1-2 frame di latenza HAL)
     val visualBridgeScaleState = remember { mutableFloatStateOf(1f) }
     var isActivelyZooming by remember { mutableStateOf(false) }
 
@@ -532,7 +529,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val pendingZoomRef = remember { floatArrayOf(0f) }
     val lockLensRef = remember { arrayOfNulls<LensType>(1) }
 
-    // Variabili fisiche della molla criticamente smorzata in scala logaritmica
     val springCurrentLog = remember { floatArrayOf(0f) }
     val springTargetLog = remember { floatArrayOf(0f) }
     val springVelLog = remember { floatArrayOf(0f) }
@@ -553,16 +549,29 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var observedZoom by remember { mutableStateOf<LiveData<androidx.camera.core.ZoomState>?>(null) }
     var reapplyZoomOnNextZoomState by remember { mutableStateOf(false) }
 
-    fun lensLabel(lens: LensType): String {
-        val f = effectiveLensFactor(cameraPlan, lens)
-        val r = Math.round(f * 10f) / 10f
-        return if (r == r.toInt().toFloat()) "${r.toInt()}x" else "${r}x"
-    }
     fun sensorZoomFactor(lens: LensType): Float = effectiveLensFactor(cameraPlan, lens)
+
+    fun activePhysicalLens(): CameraLens? =
+        cameraPlan.lenses.firstOrNull { it.id == selectedLensId }
+            ?: cameraPlan.lenses.firstOrNull { it.type == selectedLens }
+
+    fun activePhysicalFactor(): Float =
+        activePhysicalLens()?.zoomFactor ?: sensorZoomFactor(selectedLens)
 
     fun logicalCalibrationActive(): Boolean =
         TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode()
+
     fun logicalAnchors(): List<Pair<Float, Float>> {
+        val dynamic = cameraPlan.lenses
+        if (dynamic.size >= 2) {
+            return dynamic.map { lens ->
+                val nominal = when {
+                    lens.type == LensType.ULTRAWIDE && minZoomRatio < 0.9f -> minZoomRatio
+                    else -> lens.zoomFactor
+                }
+                nominal to lens.zoomFactor
+            }.sortedBy { it.first }
+        }
         val a = ArrayList<Pair<Float, Float>>(3)
         if (hasUltraWide || minZoomRatio < 0.9f) {
             val nominal = if (minZoomRatio < 0.9f) minZoomRatio else LensType.ULTRAWIDE.zoomFactor
@@ -572,12 +581,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (hasTelephoto || maxZoomRatio >= 2.4f) a += LensType.TELEPHOTO.zoomFactor to sensorZoomFactor(LensType.TELEPHOTO)
         return a
     }
+
     fun halToDisplay(r: Float): Float {
         if (!logicalCalibrationActive()) return r
         val a = logicalAnchors()
         val seg = a.lastOrNull { r >= it.first * 0.999f } ?: a.first()
         return seg.second * r / seg.first
     }
+
     fun displayToHal(d: Float): Float {
         if (!logicalCalibrationActive()) return d
         val a = logicalAnchors()
@@ -592,7 +603,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             if (reapplyZoomOnNextZoomState) {
                 reapplyZoomOnNextZoomState = false
                 val logical = isFrontCamera || isLogicalCameraMode()
-                val factor = if (logical) 1f else sensorZoomFactor(selectedLens)
+                val factor = if (logical) 1f else activePhysicalFactor()
                 val ratio = (if (logical) displayToHal(zoomTargetRef[0]) else zoomTargetRef[0] / factor)
                     .coerceIn(state.minZoomRatio, state.maxZoomRatio)
                 currentCamera?.cameraControl?.setZoomRatio(ratio)
@@ -620,11 +631,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
-    fun lensFactor(): Float = if (isFrontCamera || isLogicalCameraMode()) 1f else sensorZoomFactor(selectedLens)
+    fun lensFactor(): Float = if (isFrontCamera || isLogicalCameraMode()) 1f else activePhysicalFactor()
 
     fun zoomBounds(): Pair<Float, Float> {
         if (isFrontCamera) return minZoomRatio to maxZoomRatio
         if (isLogicalCameraMode()) return halToDisplay(minZoomRatio) to halToDisplay(maxZoomRatio)
+        val allLenses = cameraPlan.lenses
+        if (allLenses.isNotEmpty()) {
+            val low = allLenses.minOf { it.zoomFactor }
+            val highLens = allLenses.maxBy { it.zoomFactor }
+            val high = highLens.zoomFactor * maxZoomRatio.coerceAtLeast(1f)
+            return low.coerceAtLeast(0.1f) to high.coerceAtLeast(low.coerceAtLeast(0.1f))
+        }
         val factor = lensFactor()
         val low = if (hasUltraWide) sensorZoomFactor(LensType.ULTRAWIDE) else sensorZoomFactor(LensType.WIDE)
         val high = if (hasTelephoto) sensorZoomFactor(LensType.TELEPHOTO) * maxZoomRatio else maxZoomRatio * factor
@@ -645,7 +663,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Engine.setZoom(ratio)
             } else {
                 currentCamera?.cameraControl?.setZoomRatio(ratio)
-                // Ponte visivo 120Hz su CameraX: compensa il micro-ritardo dell'HAL durante zoom rapido
                 if (TransitionTuning.subFrameZoomInterp && springLoopActive) {
                     val targetMag = exp(springTargetLog[0])
                     val bridge = (targetMag / shown.coerceAtLeast(0.05f)).coerceIn(0.92f, 1.10f)
@@ -657,27 +674,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
-    fun desiredLens(displayZoom: Float): LensType = when (selectedLens) {
-        LensType.ULTRAWIDE -> if (displayZoom >= sensorZoomFactor(LensType.WIDE)) LensType.WIDE else LensType.ULTRAWIDE
-        LensType.WIDE -> when {
-            displayZoom <= sensorZoomFactor(LensType.WIDE) * 0.95f && hasUltraWide -> LensType.ULTRAWIDE
-            displayZoom >= sensorZoomFactor(LensType.TELEPHOTO) * 0.953f && hasTelephoto -> LensType.TELEPHOTO
-            else -> LensType.WIDE
-        }
-        LensType.TELEPHOTO -> if (displayZoom < sensorZoomFactor(LensType.TELEPHOTO) * 0.913f) LensType.WIDE else LensType.TELEPHOTO
+    fun desiredCameraLens(displayZoom: Float): CameraLens? {
+        val list = cameraPlan.lenses
+        if (list.isEmpty()) return null
+        return list.lastOrNull { displayZoom >= it.zoomFactor * 0.95f } ?: list.first()
     }
 
-    fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor) {
+    fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
         if (isSwitchingLens) return
         if (camera2Active) {
-            val id = cameraPlan.lensIds[targetLens] ?: return
+            val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val current = camera2Engine.currentConfig
             val cfg = camera2Engine.negotiateAny(id, current?.res ?: selectedRes)
             if (cfg == null) {
                 Toast.makeText(context, "Il sensore ${targetLens.label} non dichiara 60 FPS", Toast.LENGTH_SHORT).show()
                 return
             }
-            val factor = sensorZoomFactor(targetLens)
+            val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
             val ratio = (startDisplayZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
             val magOld = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
             val magNew = factor * ratio
@@ -691,6 +704,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (camera2Engine.switchCamera(id, cfg, ratio, magOld, magNew)) {
                         switched = true
                         selectedLens = targetLens
+                        selectedLensId = id
                         minZoomRatio = cfg.zoomMin
                         maxZoomRatio = cfg.zoomMax
                         activeCameraId = id
@@ -711,10 +725,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (activeRecording != null) return
         zoomTargetRef[0] = startDisplayZoom
         zoomDisplayState.floatValue = startDisplayZoom
-        // Dichiarazione forward tramite launch dopo la definizione di bindCameraForLens
     }
 
-    // Riferimento mutabile a bindCameraForLens per evitare ricorsioni sintattiche
     val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
@@ -728,25 +740,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (!isFrontCamera && !isLogicalCameraMode() && (camera2Active || activeRecording == null)) {
-            var desired = desiredLens(displayZoom)
-            val lock = lockLensRef[0]
-            if (lock != null) {
-                desired = when {
-                    selectedLens == lock -> lock
-                    lock == LensType.TELEPHOTO &&
-                        displayZoom >= sensorZoomFactor(LensType.TELEPHOTO) * 0.953f -> LensType.TELEPHOTO
-                    lock == LensType.ULTRAWIDE &&
-                        displayZoom <= sensorZoomFactor(LensType.WIDE) * 0.95f -> LensType.ULTRAWIDE
-                    else -> selectedLens
-                }
-            }
-            if (desired != selectedLens) {
+            val targetObj = desiredCameraLens(displayZoom)
+            val currentId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            if (targetObj != null && targetObj.id != currentId) {
+                selectedLensId = targetObj.id
                 zoomTargetRef[0] = displayZoom
                 if (publishToUi) zoomDisplayState.floatValue = displayZoom
                 if (camera2Active) {
-                    switchLens(desired, displayZoom)
+                    switchLens(targetObj.type, displayZoom, targetObj.id)
                 } else if (activeRecording == null) {
-                    scope.launch { bindRef[0]?.invoke(desired, isFrontCamera, displayZoom) }
+                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom) }
                 }
                 return
             }
@@ -785,15 +788,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         springTargetLog[0] = ln(targetValue.coerceAtLeast(0.05f))
 
-        // Look-ahead nel dezoom a 60 FPS: apre prima il sensore largo
         if (TransitionTuning.lookAhead && camera2Active && !isFrontCamera && !isLogicalCameraMode() && !isSwitchingLens) {
-            val dest = lensForTarget(targetValue)
-            if (dest != selectedLens && targetValue < startValue && startValue >= sensorZoomFactor(dest)) {
-                switchLens(dest, startValue)
+            val destObj = desiredCameraLens(targetValue)
+            if (destObj != null && destObj.id != selectedLensId && targetValue < startValue && startValue >= destObj.zoomFactor) {
+                switchLens(destObj.type, startValue, destObj.id)
             }
         }
 
-        // Salto del sensore intermedio in animazioni ultra-wide <-> tele
         if (camera2Active && !isFrontCamera && !isLogicalCameraMode()) {
             fun lensIdx(l: LensType) = when (l) { LensType.ULTRAWIDE -> 0; LensType.WIDE -> 1; LensType.TELEPHOTO -> 2 }
             val dest = lensForTarget(targetValue)
@@ -828,7 +829,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 var x = springCurrentLog[0]
                 var v = springVelLog[0]
 
-                // 2 sub-step semi-implicit Euler per stabilita numerica assoluta a 120/144Hz
                 val halfDt = dt * 0.5f
                 repeat(2) {
                     val disp = x - target
@@ -857,14 +857,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- APPLICAZIONE PARAMETRI PRO & MACRO (EV, AWB, COLORE, FUOCO MANUALE) ----
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyProParametersToActiveCamera() {
-        // 1. Camera2 60 FPS engine
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
         camera2Engine.refreshProParameters()
 
-        // 2. CameraX engine
         val cam = currentCamera ?: return
         try {
             val expState = cam.cameraInfo.exposureState
@@ -886,7 +884,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_EFFECT_MODE, settings.colorProfile.effectMode)
             }
             if (captureMode == CaptureMode.VIDEO) {
-                // Stabilizzazione e blocco AE: valgono anche per il video CameraX (30 FPS / Auto)
                 when (settings.videoStabilization) {
                     StabilizationSetting.AUTO -> Unit
                     StabilizationSetting.OFF -> {
@@ -925,7 +922,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun evBounds(): Pair<Float, Float> =
         if (caps.evMax > caps.evMin) caps.evMin to caps.evMax else 0f to 0f
 
-    /** Applica solo l'EV (leggero: usato a ogni movimento del dito). */
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyEvOnly() {
         camera2Engine.evCompensation = settings.evCompensation
@@ -1034,7 +1030,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     )
                 )
             }
-            // Bitrate scelto dall'utente: applicato anche al video CameraX (0 = automatico)
             settings.videoBitrateMode.bps.takeIf { it > 0 }?.let { recorderBuilder.setTargetVideoEncodingBitRate(it) }
             val recorder = recorderBuilder.build()
             val newVideoCapture = VideoCapture.Builder(recorder).build()
@@ -1060,7 +1055,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = newImageCapture
             useCases += newImageCapture
 
-            // Focus Peaking in tempo reale per la modalita Macro
             if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -1120,10 +1114,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensors60() -> MultiCameraHelper.buildSelectorForLens(
-            cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
+            selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
         )
         cameraPlan.logicalId != null -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
-        else -> MultiCameraHelper.buildSelectorForLens(cameraPlan.lensIds[lens])
+        else -> MultiCameraHelper.buildSelectorForLens(selectedLensId ?: cameraPlan.lensIds[lens])
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
@@ -1179,7 +1173,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
-        val id = cameraPlan.lensIds[lens] ?: return false
+        val id = selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
         val cfg = camera2Engine.negotiateAny(id, selectedRes) ?: return false
         if (!camera2Active) {
             camera2Texture = null
@@ -1196,7 +1190,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         tex.setDefaultBufferSize(1080, 1920)
         val surface = camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
-        val factor = sensorZoomFactor(lens)
+        val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
@@ -1249,7 +1243,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 observedZoom?.removeObserver(zoomObserver)
                 observedZoom = null
 
-				suspend fun releasePreviousSession(camera: Camera?) {
+                suspend fun releasePreviousSession(camera: Camera?) {
                     provider.unbindAll()
                     if (!awaitCameraClosed(camera, 1800L)) {
                         delay(140)
@@ -1454,6 +1448,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         currentLogicalMode || usedFallbackLens -> LensType.WIDE
                         else -> effectiveLens
                     }
+                    if (usedFallbackLens) {
+                        selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                    }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
                 } else if (cameraError == null) {
                     cameraError = "La fotocamera selezionata non e disponibile"
@@ -1500,6 +1497,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     LaunchedEffect(cameraProvider, previewView) {
         val provider = cameraProvider ?: return@LaunchedEffect
         cameraPlan = MultiCameraHelper.analyze(context, provider.availableCameraInfos, profile)
+        selectedLensId = cameraPlan.lensIds[selectedLens]
         bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
     }
 
@@ -1741,21 +1739,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             CaptureMode.MACRO -> {
                 isFrontCamera = false
                 targetLens = macroLensNow()
-                // In Macro usa la lente ultra-wide (0.5x reale) con ingrandimento ravvicinato
+                selectedLensId = cameraPlan.lensIds[targetLens]
                 targetZoom = (sensorZoomFactor(targetLens) * settings.macroDefaultZoom).coerceAtLeast(0.5f)
             }
             CaptureMode.PORTRAIT -> {
                 targetLens = LensType.WIDE
-                targetZoom = if (isFrontCamera) 1f else 1.0f
+                selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[LensType.WIDE]
+                targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
             }
-            CaptureMode.PHOTO -> {
-                targetLens = if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
-                targetZoom = if (isFrontCamera) 1f else zoomTargetRef[0]
-            }
-            CaptureMode.VIDEO -> {
-                targetLens = if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
-                targetZoom = if (isFrontCamera) 1f else zoomTargetRef[0]
+            CaptureMode.PHOTO, CaptureMode.VIDEO -> {
+                if (isFrontCamera) {
+                    targetLens = LensType.WIDE
+                    selectedLensId = null
+                    targetZoom = 1f
+                } else {
+                    val desiredObj = desiredCameraLens(zoomTargetRef[0])
+                    targetLens = desiredObj?.type ?: initialLensFor(zoomTargetRef[0])
+                    selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
+                    targetZoom = zoomTargetRef[0]
+                }
             }
         }
         selectedLens = targetLens
@@ -1771,8 +1774,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         selectedFps = fps
         vibrate(14)
         if (captureMode != CaptureMode.VIDEO) return
-        val targetLens = if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
+        val desiredObj = if (isFrontCamera) null else desiredCameraLens(zoomTargetRef[0])
+        val targetLens = desiredObj?.type ?: if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
         selectedLens = targetLens
+        selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
         scope.launch { bindCameraForLens(targetLens, isFrontCamera, zoomTargetRef[0]) }
     }
 
@@ -1839,7 +1844,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    // Il mirino di fuoco resta visibile ~3 s (si rinnova a ogni regolazione EV col dito)
     LaunchedEffect(focusMarkerKey, evActivityKey) {
         if (focusMarkerKey > 0L) {
             focusMarkerVisible = true
@@ -1891,7 +1895,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     minZoomRatio = zoomState.minZoomRatio
                     maxZoomRatio = zoomState.maxZoomRatio
                     val logical = isFrontCamera || isLogicalCameraMode()
-                    val factor = if (logical) 1f else sensorZoomFactor(selectedLens)
+                    val factor = if (logical) 1f else activePhysicalFactor()
                     val ratio = (if (logical) displayToHal(zoomTargetRef[0]) else zoomTargetRef[0] / factor)
                         .coerceIn(zoomState.minZoomRatio, zoomState.maxZoomRatio)
                     camera.cameraControl.setZoomRatio(ratio)
@@ -1906,7 +1910,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // PreviewView con ponte visivo 120Hz (zero microscatti durante zoom/dezoom rapido)
+        // PreviewView con ponte visivo 120Hz
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1967,7 +1971,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Anteprima visiva Ritratto (Cornice soggetto Bokeh + profondita di campo)
+        // Anteprima visiva Ritratto
         if (captureMode == CaptureMode.PORTRAIT) {
             PortraitLiveOverlay(
                 subjectNorm = portraitSubjectNorm,
@@ -1976,7 +1980,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
-        // Griglia di composizione selezionata nelle impostazioni
+        // Griglia di composizione
         CompositionGridOverlay(gridStyle = settings.gridStyle)
 
         // Livella Orizzonte Giroscopio
@@ -1984,7 +1988,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             HorizonLevelOverlay(rollDegrees = rollDegrees)
         }
 
-        // Gradiente superiore/inferiore per leggibilita controlli
+        // Gradiente superiore/inferiore
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
@@ -1996,7 +2000,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         )
 
-        // Gesti touch: tap-to-focus, pinch-to-zoom e, dopo la messa a fuoco, trascinamento verticale = esposizione
+        // Gesti touch: tap-to-focus, pinch-to-zoom ed esposizione
         Box(
             modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera) {
                 val touchSlop = viewConfiguration.touchSlop
@@ -2008,7 +2012,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     var lastY = down.position.y
                     val yDown = down.position.y
                     val inArea = yDown > 116.dp.toPx() && yDown < size.height - 260.dp.toPx()
-                    // L'esposizione col dito e attiva solo mentre il mirino di fuoco e visibile
                     val evGestureAllowed = focusMarkerVisible && focusPosition != null && inArea
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -2039,7 +2042,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 if (evDragging) {
                                     val (lo, hi) = evBounds()
                                     if (hi > lo) {
-                                        // Metà altezza schermo = tutta la corsa EV: movimento morbido e preciso
                                         val evPerPixel = (hi - lo) / (size.height * 0.5f)
                                         nudgeExposure((lastY - change.position.y) * evPerPixel)
                                     }
@@ -2058,7 +2060,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         )
 
-        // Cursore rapido EV lateralmente (se attivo in Pro & Colore)
+        // Cursore rapido EV lateralmente
         if (settings.showEvHud && caps.evMax > caps.evMin) {
             QuickEvSideHud(
                 evValue = settings.evCompensation,
@@ -2097,7 +2099,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
                 drawCircle(color = Color.White.copy(alpha = 0.9f), radius = 2.5.dp.toPx(), center = center)
 
-                // Indicatore esposizione accanto al mirino: trascina su/giu per schiarire/scurire
                 val (evLo, evHi) = evBounds()
                 if (evHi > evLo) {
                     val sun = Color(0xFFFFD54F)
@@ -2194,7 +2195,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         } else {
                             isFrontCamera = !isFrontCamera
                             isFlashOn = false
-                            val returnZoom = if (isFrontCamera) 1f else sensorZoomFactor(selectedLens)
+                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
+                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
                             zoomTargetRef[0] = returnZoom
                             zoomDisplayState.floatValue = returnZoom
                             springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
@@ -2256,7 +2258,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         } else {
-            // Badge zoom centrale isolato (non causa ricomposizioni della radice)
             val showBadge = when (settings.zoomBadgeMode) {
                 ZoomBadgeMode.ALWAYS -> true
                 ZoomBadgeMode.WHILE_ZOOMING -> isActivelyZooming
@@ -2270,7 +2271,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Pannello inferiore: controlli specifici modalita (Ritratto/Macro), sensori, slider zoom, selettore 4 modalita, otturatore
+        // Pannello inferiore
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
@@ -2279,7 +2280,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Controlli dedicati Modalita RITRATTO (Apertura f/1.4 - f/8.0 + Focali 1x/2x/3x)
+            // Controlli dedicati Modalita RITRATTO
             if (captureMode == CaptureMode.PORTRAIT) {
                 PortraitHudControls(
                     aperture = activePortraitAperture,
@@ -2299,7 +2300,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-            // Controlli dedicati Modalita MACRO (Ingrandimenti 1x/1.5x/2x/3x + Fuoco Manuale diottrie + Luce Macro)
+            // Controlli dedicati Modalita MACRO
             if (captureMode == CaptureMode.MACRO) {
                 MacroHudControls(
                     baseFactor = sensorZoomFactor(macroLensNow()),
@@ -2329,21 +2330,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-            // Selettore lenti 0.5x / 1x / 3x (in Foto e Video posteriore)
+            // Selettore lenti dinamico: mostra tante lenti quante ne espone realmente il dispositivo
             if (!isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO)) {
+                val dynamicLenses = cameraPlan.lenses.ifEmpty {
+                    listOf(CameraLens("0", 1.0f, "1x", LensType.WIDE, 4.0f, 0f))
+                }
                 LensButtonsRow(
                     zoomState = zoomDisplayState,
-                    hasUltraWide = hasUltraWide || (logicalMode && minZoomRatio < 0.9f),
-                    hasTelephoto = hasTelephoto || (logicalMode && maxZoomRatio >= 2.4f),
-                    fUw = sensorZoomFactor(LensType.ULTRAWIDE),
-                    fW = sensorZoomFactor(LensType.WIDE),
-                    fT = sensorZoomFactor(LensType.TELEPHOTO),
-                    uwLabel = lensLabel(LensType.ULTRAWIDE),
-                    wLabel = lensLabel(LensType.WIDE),
-                    tLabel = lensLabel(LensType.TELEPHOTO),
+                    lenses = dynamicLenses,
                     onLensClick = { lens ->
                         vibrate(18)
-                        animateZoomTo(sensorZoomFactor(lens))
+                        selectedLensId = lens.id
+                        animateZoomTo(lens.zoomFactor)
                     }
                 )
             }
@@ -2453,7 +2451,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Schermata Impostazioni Pro Enorme a 5 Sezioni
+        // Schermata Impostazioni Pro
         if (showSettings) {
             FullProSettingsScreen(
                 settings = settings,
@@ -2478,7 +2476,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
                 onResetCalibratedFactors = {
-                    // torna ai valori del profilo del telefono (0 = rilevamento automatico dall'hardware)
                     TransitionTuning.ultraFactor = TransitionTuning.DEF_ULTRA_FACTOR
                     TransitionTuning.teleFactor = TransitionTuning.DEF_TELE_FACTOR
                     TransitionTuning.save(context)
@@ -2486,7 +2483,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 },
                 onDismiss = {
                     showSettings = false
-                    // Se siamo in foto/macro/ritratto e sono cambiate impostazioni ISP/aspect ratio, riallinea
                     if (!recordingActive() && captureMode != CaptureMode.VIDEO) {
                         scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) }
                     }
@@ -2520,27 +2516,12 @@ private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier 
 @Composable
 private fun LensButtonsRow(
     zoomState: MutableFloatState,
-    hasUltraWide: Boolean,
-    hasTelephoto: Boolean,
-    fUw: Float,
-    fW: Float,
-    fT: Float,
-    uwLabel: String,
-    wLabel: String,
-    tLabel: String,
-    onLensClick: (LensType) -> Unit
+    lenses: List<CameraLens>,
+    onLensClick: (CameraLens) -> Unit
 ) {
-    val z = zoomState.floatValue
-    val activeLens = when {
-        hasUltraWide && z < sqrt(fUw * fW) -> LensType.ULTRAWIDE
-        hasTelephoto && z >= sqrt(fW * fT) -> LensType.TELEPHOTO
-        else -> LensType.WIDE
-    }
-    val visibleLenses = buildList {
-        if (hasUltraWide) add(LensType.ULTRAWIDE to uwLabel)
-        add(LensType.WIDE to wLabel)
-        if (hasTelephoto) add(LensType.TELEPHOTO to tLabel)
-    }
+    val z = zoomState.floatValue.coerceAtLeast(0.1f)
+    val activeLens = lenses.minByOrNull { abs(ln(z) - ln(it.zoomFactor.coerceAtLeast(0.1f))) }
+
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -2550,8 +2531,8 @@ private fun LensButtonsRow(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        visibleLenses.forEach { (lens, label) ->
-            val selected = activeLens == lens
+        lenses.forEach { lens ->
+            val selected = activeLens?.id == lens.id
             val scale by animateFloatAsState(
                 targetValue = if (selected) 1.05f else 1f,
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = 400f),
@@ -2559,7 +2540,7 @@ private fun LensButtonsRow(
             )
             Surface(
                 modifier = Modifier
-                    .size(width = 56.dp, height = 36.dp)
+                    .size(width = 54.dp, height = 36.dp)
                     .scale(scale)
                     .clip(RoundedCornerShape(50))
                     .clickable { onLensClick(lens) },
@@ -2568,7 +2549,7 @@ private fun LensButtonsRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        label,
+                        lens.label,
                         color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -2814,7 +2795,6 @@ private fun PortraitLiveOverlay(
         val cy = subjectNorm.y * size.height
         val radius = maxOf(size.width, size.height) * 0.78f
 
-        // Sfocatura/vignettatura ottica progressiva intorno al soggetto
         drawCircle(
             brush = Brush.radialGradient(
                 0.0f to Color.Transparent,
@@ -2828,7 +2808,6 @@ private fun PortraitLiveOverlay(
             center = Offset(cx, cy)
         )
 
-        // Mirino soggetto ritratto
         val boxW = 148.dp.toPx()
         val boxH = 182.dp.toPx()
         drawRoundRect(
