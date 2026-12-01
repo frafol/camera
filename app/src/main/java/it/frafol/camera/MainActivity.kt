@@ -454,6 +454,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { sm?.unregisterListener(listener) }
     }
 
+    var failedLogicalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cameraPlan by remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
     val hasUltraWide = cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE)
     val hasTelephoto = cameraPlan.lensIds.containsKey(LensType.TELEPHOTO)
@@ -1415,18 +1416,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (boundCamera == null) {
                         releasePreviousSession(lastAttemptCamera)
                         lastAttemptCamera = null
-                        delay(100)
+                        // Sblocca il BufferQueueProducer se la camera logica fallita ha lasciato il SurfaceView connesso
+                        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        delay(120)
                         try {
-                            val fallbackSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                            val failedLogical = cameraPlan.logicalId
+                            if (!front && currentLogicalMode && failedLogical != null) {
+                                failedLogicalIds = failedLogicalIds + failedLogical
+                                cameraPlan = MultiCameraHelper.analyze(
+                                    context,
+                                    provider.availableCameraInfos,
+                                    profile,
+                                    excludedIds = failedLogicalIds
+                                )
+                            }
+                            val fallbackSelector = if (front) {
+                                CameraSelector.DEFAULT_FRONT_CAMERA
+                            } else {
+                                val targetId = selectedLensId ?: cameraPlan.lensIds[effectiveLens] ?: cameraPlan.lensIds[LensType.WIDE]
+                                MultiCameraHelper.buildSelectorForLens(targetId)
+                            }
                             val fallbackInfo = try { provider.getCameraInfo(fallbackSelector) } catch (_: Exception) { null }
                             val fallbackUseCases = makeUseCases(fallbackInfo)
                             val fallbackSession = makeSessionConfig(fallbackUseCases)
                             boundCamera = bindAndVerifyPreview(fallbackSelector, fallbackInfo, fallbackSession, fallbackUseCases)
                             boundFpsRange = null
-                            if (!front && currentLogicalMode) {
-                                cameraPlan = cameraPlan.copy(logicalId = null, physicalParentId = null)
-                            }
-                            usedFallbackLens = !front
+                            usedFallbackLens = !front && currentLogicalMode
                         } catch (fallbackError: Exception) {
                             try { provider.unbindAll() } catch (_: Exception) {}
                             cameraError = fallbackError.localizedMessage ?: "Impossibile avviare la fotocamera"

@@ -20,7 +20,6 @@ enum class LensType(val label: String, val zoomFactor: Float) {
     TELEPHOTO("3x", 3.0f)
 }
 
-/** Rappresenta una singola lente fisica reale esposta dal dispositivo (es. 0.6x, 1x, 3x, 5x). */
 data class CameraLens(
     val id: String,
     val zoomFactor: Float,
@@ -86,7 +85,8 @@ object MultiCameraHelper {
     fun analyze(
         context: Context,
         availableCameraInfos: List<CameraInfo> = emptyList(),
-        profile: DeviceProfile? = null
+        profile: DeviceProfile? = null,
+        excludedIds: Set<String> = emptySet()
     ): BackCameraPlan {
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val report = StringBuilder()
@@ -132,17 +132,16 @@ object MultiCameraHelper {
         }
 
         val logical = backs.filter { info ->
-            info.physical.size >= 2 &&
+            info.id !in excludedIds &&
+                info.physical.size >= 2 &&
                 info.minZoom < 0.95f &&
                 (cameraXBackIds.isEmpty() || info.id in cameraXBackIds)
         }.maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
 
-        // Raccoglie tutti i sensori fisici grezzi: (id, focalMm, intrinsicRatio, megaPixels, minFocusDiopters)
         data class RawSensor(val id: String, val focal: Float, val intrinsic: Float, val mp: Float, val diopters: Float)
         val rawSensors = mutableListOf<RawSensor>()
         var physicalParentId: String? = null
 
-        // 1) Sensori fisici esposti dalla camera logica tramite CameraX
         if (logical != null && availableCameraInfos.isNotEmpty()) {
             val logicalInfo = availableCameraInfos.firstOrNull { info ->
                 try { Camera2CameraInfo.from(info).cameraId == logical.id } catch (_: Exception) { false }
@@ -163,7 +162,6 @@ object MultiCameraHelper {
             if (rawSensors.size >= 2) physicalParentId = logical.id
         }
 
-        // 2) Fallback Camera2 sui physicalCameraIds della camera logica
         if (rawSensors.size < 2 && logical != null && logical.physical.size >= 2) {
             rawSensors.clear()
             logical.physical.forEach { pid ->
@@ -180,12 +178,12 @@ object MultiCameraHelper {
             if (rawSensors.size >= 2) physicalParentId = logical.id
         }
 
-        // 3) Sensori standalone esposti direttamente in cameraIdList (es. Moto G62 5G, Xiaomi, ecc.)
         if (rawSensors.size < 2) {
             rawSensors.clear()
             physicalParentId = null
             backs.filter {
-                it.focal > 0f && !it.isDedicatedMacro && it.physical.isEmpty() &&
+                it.id !in excludedIds &&
+                    it.focal > 0f && !it.isDedicatedMacro && it.physical.isEmpty() &&
                     (cameraXBackIds.isEmpty() || it.id in cameraXBackIds)
             }.forEach { b ->
                 rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters)
@@ -193,12 +191,12 @@ object MultiCameraHelper {
         }
 
         if (rawSensors.isEmpty()) {
-            backs.filter { it.focal > 0f && !it.isDedicatedMacro }.maxByOrNull { it.megaPixels }?.let { b ->
-                rawSensors += RawSensor(b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters)
-            }
+            backs.filter { it.id !in excludedIds && it.focal > 0f && !it.isDedicatedMacro }
+                .maxByOrNull { it.megaPixels }?.let { b ->
+                    rawSensors += RawSensor(b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters)
+                }
         }
 
-        // Identifica il sensore principale 1x (focale standard 2.8-6.5mm con risoluzione maggiore)
         val wideSensor = rawSensors
             .filter { it.focal in 2.8f..6.5f }
             .maxByOrNull { it.mp }
@@ -206,7 +204,6 @@ object MultiCameraHelper {
         val wideFocal = wideSensor?.focal ?: 0f
         val ratiosInformative = rawSensors.any { it.intrinsic > 0f && it.intrinsic.isFinite() && (it.intrinsic < 0.88f || it.intrinsic > 1.28f) }
 
-        // Costruisce la lista completa di tutte le lenti reali senza limiti di numero
         val detectedLenses = rawSensors.map { s ->
             val rawFactor = when {
                 s.id == wideSensor?.id -> 1.0f
@@ -216,7 +213,6 @@ object MultiCameraHelper {
             }.coerceAtLeast(0.1f)
 
             val type = lensTypeFromFactor(rawFactor)
-            // Applica eventuale fattore esatto del profilo dispositivo per ultrawide/tele principali
             val finalFactor = when {
                 type == LensType.ULTRAWIDE && TransitionTuning.ultraFactor > 0f -> TransitionTuning.ultraFactor
                 type == LensType.TELEPHOTO && TransitionTuning.teleFactor > 0f && rawFactor < 4.0f -> TransitionTuning.teleFactor
@@ -232,13 +228,11 @@ object MultiCameraHelper {
             )
         }
             .sortedBy { it.zoomFactor }
-            // Evita duplicati con lo stesso identico fattore di zoom (es. due sensori 1x)
             .fold(mutableListOf<CameraLens>()) { acc, lens ->
                 if (acc.none { abs(it.zoomFactor - lens.zoomFactor) < 0.08f }) acc.add(lens)
                 acc
             }
 
-        // Mappa di compatibilita per LensType (per profilo, macro e impostazioni)
         val lensIds = mutableMapOf<LensType, String>()
         val lensZoomFactors = mutableMapOf<LensType, Float>()
         detectedLenses.forEach { lens ->
@@ -258,7 +252,7 @@ object MultiCameraHelper {
         detectedLenses.forEach { lens ->
             if (lens.minFocusDiopters > bestDiopters) {
                 bestDiopters = lens.minFocusDiopters
-                bestMacroLens = lens.type
+                bestMacroLens = type
             }
         }
         if (bestDiopters <= 0f) {
