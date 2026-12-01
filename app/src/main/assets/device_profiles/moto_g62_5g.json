@@ -1,0 +1,49 @@
+{
+  "id": "moto_g62_5g",
+  "name": "Motorola Moto G62 5G",
+  "match": {
+    "manufacturers": ["motorola"],
+    "modelContains": ["moto g62 5g", "g62 5g"],
+    "modelPrefixes": ["xt2223"],
+    "devices": ["rhodep"]
+  },
+  "engine": {
+    "camera2PhysicalEngine60fps": false,
+    "zoomCalibration": true
+  },
+  "lenses": {
+    "ultraWideFactor": 0.6,
+    "telephotoFactor": 0,
+    "macroLens": "ULTRAWIDE"
+  },
+  "tuning": {
+    "zoomStiffness": 195,
+    "zoomDamping": 1.0,
+    "pinchSensitivity": 1.0,
+    "glSharpen": 0.25,
+    "blurMax": 0,
+    "blurInMs": 140,
+    "settleFrames": 4,
+    "gapZoomMs": 350,
+    "revealMs": 300,
+    "colorMatch": 1.0,
+    "lookAhead": false,
+    "subFrameZoomInterp": false
+  },
+  "defaults": {
+    "jpegQuality": 95,
+    "photoPriority": "MAX_QUALITY",
+    "edgeMode": "NATURAL",
+    "noiseReduction": "FAST",
+    "distortionCorrection": true,
+    "shadingCorrection": true,
+    "videoCodec": "H264",
+    "videoBitrateMode": "AUTO",
+    "videoStabilization": "AUTO",
+    "macroDefaultZoom": 1.0,
+    "portraitAperture": 2.0
+  },
+  "ui": {
+    "disabledModes": []
+  }
+}
