@@ -1,0 +1,168 @@
+package it.frafol.camera
+
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.AudioManager
+import android.media.MediaCodecList
+import android.media.MediaRecorder
+import android.util.Log
+
+/**
+ * Cio che l'hardware ESPONE realmente (Camera2): l'interfaccia mostra solo i pulsanti e le
+ * impostazioni che hanno senso su questo telefono. Calcolato una sola volta all'avvio.
+ */
+data class DeviceCapabilities(
+    val hasFrontCamera: Boolean,
+    val hasFlash: Boolean,
+    val hasUltraWide: Boolean,
+    val hasTelephoto: Boolean,
+    val macroCapable: Boolean,
+    val supports60fps: Boolean,
+    val supports30fps: Boolean,
+    val supportedResolutions: Set<VideoRes>,
+    val edgeModes: Set<Int>,
+    val noiseModes: Set<Int>,
+    val shadingModes: Set<Int>,
+    val distortionModes: Set<Int>,
+    val awbModes: Set<Int>,
+    val effectModes: Set<Int>,
+    val opticalStabilization: Boolean,
+    val electronicStabilization: Boolean,
+    val aeLockAvailable: Boolean,
+    val evMin: Float,
+    val evMax: Float,
+    val hevcEncoder: Boolean,
+    val unprocessedAudio: Boolean
+) {
+    fun isModeAvailable(mode: CaptureMode, profile: DeviceProfile): Boolean {
+        if (!profile.isModeEnabled(mode)) return false
+        return when (mode) {
+            CaptureMode.MACRO -> macroCapable
+            else -> true
+        }
+    }
+
+    fun supportsEdge(mode: EdgeEnhanceMode) = mode.camera2Mode in edgeModes
+    fun supportsNoise(mode: NoiseReductionSetting) = mode.camera2Mode in noiseModes
+    fun supportsAwb(preset: AwbPreset) = preset.mode in awbModes
+
+    fun supportsColorProfile(profile: ColorProfileSetting): Boolean = when (profile) {
+        ColorProfileSetting.NATURAL -> true
+        ColorProfileSetting.MONO -> CaptureRequest.CONTROL_EFFECT_MODE_MONO in effectModes
+    }
+
+    fun supportsStabilization(setting: StabilizationSetting): Boolean = when (setting) {
+        StabilizationSetting.AUTO -> true
+        StabilizationSetting.OFF -> opticalStabilization || electronicStabilization
+        StabilizationSetting.OPTICAL -> opticalStabilization
+        StabilizationSetting.ELECTRONIC -> electronicStabilization
+    }
+
+    companion object {
+        private const val TAG = "DeviceCapabilities"
+
+        private fun IntArray?.asIntSet(): Set<Int> = this?.toSet() ?: emptySet()
+
+        fun probe(context: Context, plan: BackCameraPlan, profile: DeviceProfile): DeviceCapabilities {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            var hasFront = false
+            var mainBackId: String? = plan.logicalId ?: plan.lensIds[LensType.WIDE]
+            try {
+                for (id in manager.cameraIdList) {
+                    val facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                    if (facing == CameraCharacteristics.LENS_FACING_FRONT) hasFront = true
+                    if (mainBackId == null && facing == CameraCharacteristics.LENS_FACING_BACK) mainBackId = id
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Scansione camere fallita", e)
+            }
+
+            val main: CameraCharacteristics? = try {
+                mainBackId?.let { manager.getCameraCharacteristics(it) }
+            } catch (_: Exception) { null }
+
+            // Fuoco ravvicinato: qualunque sensore posteriore (logico o fisico) che mette a fuoco entro ~12 cm
+            val idsToCheck = buildSet {
+                mainBackId?.let { add(it) }
+                addAll(plan.lensIds.values)
+            }
+            val macroByHardware = plan.macroMinFocusDiopters >= 8f || idsToCheck.any { id ->
+                try {
+                    val c = manager.getCameraCharacteristics(id)
+                    (c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) >= 8f
+                } catch (_: Exception) { false }
+            }
+
+            val fpsRanges = main?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val fps60 = fpsRanges?.any { it.upper >= 60 } == true ||
+                idsToCheck.any { id ->
+                    try {
+                        manager.getCameraCharacteristics(id)
+                            .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                            ?.any { it.upper >= 60 } == true
+                    } catch (_: Exception) { false }
+                }
+            val fps30 = fpsRanges?.any { it.upper >= 30 } != false
+
+            val sizes = try {
+                main?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    ?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+            } catch (_: Exception) { emptyList() }
+            val resolutions = buildSet {
+                if (sizes.any { maxOf(it.width, it.height) >= 3840 && minOf(it.width, it.height) >= 2160 }) add(VideoRes.UHD_4K)
+                if (sizes.any { maxOf(it.width, it.height) >= 1920 && minOf(it.width, it.height) >= 1080 }) add(VideoRes.FHD_1080)
+                if (sizes.any { maxOf(it.width, it.height) >= 1280 && minOf(it.width, it.height) >= 720 }) add(VideoRes.HD_720)
+                if (isEmpty()) { add(VideoRes.FHD_1080); add(VideoRes.HD_720) }
+            }
+
+            val evStep = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+            val evRange = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            // Corsa EV limitata a +-3 per un controllo comodo col dito
+            val evMin = if (evRange != null && evStep > 0f) (evRange.lower * evStep).coerceAtLeast(-3f) else 0f
+            val evMax = if (evRange != null && evStep > 0f) (evRange.upper * evStep).coerceAtMost(3f) else 0f
+
+            val ois = main?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+            val eis = main?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
+
+            val hevc = try {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) }
+                }
+            } catch (_: Exception) { false }
+
+            val unprocessed = try {
+                (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+            } catch (_: Exception) { false }
+
+            return DeviceCapabilities(
+                hasFrontCamera = hasFront,
+                hasFlash = main?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+                hasUltraWide = plan.lensIds.containsKey(LensType.ULTRAWIDE) ||
+                    (plan.continuousZoom && plan.logicalMinZoom < 0.9f),
+                hasTelephoto = plan.lensIds.containsKey(LensType.TELEPHOTO),
+                macroCapable = profile.macroLens != null || macroByHardware,
+                supports60fps = fps60,
+                supports30fps = fps30,
+                supportedResolutions = resolutions,
+                edgeModes = main?.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES).asIntSet(),
+                noiseModes = main?.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES).asIntSet(),
+                shadingModes = main?.get(CameraCharacteristics.SHADING_AVAILABLE_MODES).asIntSet(),
+                distortionModes = main?.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES).asIntSet(),
+                awbModes = main?.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES).asIntSet(),
+                effectModes = main?.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS).asIntSet(),
+                opticalStabilization = ois,
+                electronicStabilization = eis,
+                aeLockAvailable = main?.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
+                evMin = evMin,
+                evMax = evMax,
+                hevcEncoder = hevc,
+                unprocessedAudio = unprocessed
+            ).also { Log.i(TAG, "Capacita rilevate: $it") }
+        }
+    }
+}

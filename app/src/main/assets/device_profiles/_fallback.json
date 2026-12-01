@@ -1,0 +1,34 @@
+{
+  "id": "fallback",
+  "name": "Profilo universale (dispositivo non supportato nativamente)",
+  "match": {},
+  "engine": {
+    "camera2PhysicalEngine60fps": false,
+    "zoomCalibration": false
+  },
+  "lenses": {
+    "ultraWideFactor": 0,
+    "telephotoFactor": 0
+  },
+  "tuning": {
+    "zoomStiffness": 195,
+    "zoomDamping": 1.0,
+    "pinchSensitivity": 1.0,
+    "glSharpen": 0.35
+  },
+  "defaults": {
+    "jpegQuality": 95,
+    "photoPriority": "MAX_QUALITY",
+    "edgeMode": "NATURAL",
+    "noiseReduction": "FAST",
+    "distortionCorrection": true,
+    "shadingCorrection": true,
+    "videoCodec": "H264",
+    "videoBitrateMode": "AUTO",
+    "videoStabilization": "AUTO",
+    "macroDefaultZoom": 1.0
+  },
+  "ui": {
+    "disabledModes": []
+  }
+}
