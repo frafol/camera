@@ -1181,15 +1181,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraError = null
     }
 
-    suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
+	suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
         val id = selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
-		val reqFps = selectedFps.value ?: 30
-		val cfg = camera2Engine.negotiateAny(
-			id = id,
-			preferred = selectedRes,
-			targetFps = reqFps,
-			allowFpsFallback = cameraPlan.logicalId == null
-		) ?: return false
+        val reqFps = selectedFps.value ?: 30
+        val cfg = camera2Engine.negotiateAny(
+            id = id,
+            preferred = selectedRes,
+            targetFps = reqFps,
+            allowFpsFallback = cameraPlan.logicalId == null
+        ) ?: return false
         if (!camera2Active) {
             camera2Texture = null
             camera2Surface = null
@@ -1226,11 +1226,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         activeCameraId = id
         activeVideoRes = cfg.res
         negotiatedVideoRes = cfg.res
-        val is60 = selectedFps == TargetFps.FPS_60
+        val actualFps = cfg.fpsRange.upper
+        val is60 = actualFps >= 60
         fps60SelectionResolved = is60
         fps60FeatureActive = is60
-        activeSessionFpsRange = if (is60) Range(60, 60) else Range(30, 30)
-        activeFpsLabel = cfg.fpsRange.upper
+        activeSessionFpsRange = cfg.fpsRange
+        activeFpsLabel = "$actualFps FPS"
         cameraError = null
         return true
     }
