@@ -18,9 +18,11 @@ jobs:
         # Una riga per ogni build. "appId" e' il package con cui l'APK viene compilato.
         # Aggiungi qui nuovi telefoni che richiedono un package dedicato per vedere tutti i sensori.
         variant:
-          - { name: generale,  appId: it.frafol.camera }
-          - { name: motorola,  appId: com.motorola.camera3 }
-          # - { name: nuovo-telefono, appId: com.esempio.camera }
+          - { name: generale, appId: it.frafol.camera }
+          - { name: motorola, appId: com.motorola.camera3 }
+          - { name: snapcam,  appId: org.codeaurora.snapcam }
+          - { name: samsung,  appId: com.samsung.android.scan3d }
+          - { name: aweme,    appId: com.ss.android.ugc.aweme }
     steps:
       - uses: actions/checkout@v4
 
@@ -86,5 +88,8 @@ jobs:
           files: dist/*.apk
           body: |
             APK disponibili:
-            - **Fotocamera-motorola.apk**: per Motorola (Edge 60 Pro e simili), package `com.motorola.camera3`, mostra tutti i sensori.
-            - **Fotocamera-generale.apk**: per tutti gli altri telefoni, usa cio' che Camera2/CameraX espongono.
+            - **Fotocamera-snapcam.apk**: package `org.codeaurora.snapcam`, per Motorola con camera3 di sistema, Xiaomi/Redmi datati, OnePlus e dispositivi Snapdragon.
+            - **Fotocamera-motorola.apk**: package `com.motorola.camera3`, per Motorola senza camera3 preinstallata.
+            - **Fotocamera-samsung.apk**: package `com.samsung.android.scan3d`, per Samsung Galaxy (Snapdragon).
+            - **Fotocamera-aweme.apk**: package `com.ss.android.ugc.aweme`, per OPPO, Realme, Vivo e OnePlus recenti.
+            - **Fotocamera-generale.apk**: package `it.frafol.camera`, per Pixel, ASUS, Nothing, Sony e Xiaomi/Redmi recenti.
