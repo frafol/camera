@@ -126,10 +126,15 @@ class Camera2VideoEngine(private val context: Context) {
         VideoRes.HD_720 -> if (fps >= 60) 14_000_000 else 9_000_000
     }
 
-    fun negotiateAny(id: String, preferred: VideoRes): VideoConfig? =
-        negotiate(id, preferred, 60, true) ?: negotiate(id, preferred, 60, false).also {
-            if (it != null) Log.w(tag, "negotiate($id): uso la modalita permissiva ${it.res}")
-        }
+    fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
+        val primary = negotiate(id, preferred, targetFps, true)
+            ?: negotiate(id, preferred, targetFps, false).also {
+                if (it != null) Log.w(tag, "negotiate($id): uso la modalita permissiva ${it.res} @ ${targetFps}fps")
+            }
+        if (primary != null || !allowFpsFallback || targetFps <= 30) return primary
+        return negotiate(id, preferred, 30, true)
+            ?: negotiate(id, preferred, 30, false)
+    }
 
     fun negotiate(id: String, preferred: VideoRes, targetFps: Int = 60, strict: Boolean = true): VideoConfig? {
         return try {
@@ -139,6 +144,7 @@ class Camera2VideoEngine(private val context: Context) {
             val fpsRange = ranges.filter { it.upper == targetFps }.let { list ->
                 list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
             } ?: return null
+            val maxFrameDurationNs = (1_000_000_000L / targetFps) + 500_000L
             val recSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
@@ -152,7 +158,7 @@ class Camera2VideoEngine(private val context: Context) {
                     map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, size)
                 } catch (_: Exception) { 0L }
                 if (strict) {
-                    if (minDur > 17_000_000L || minDurSt > 17_000_000L) continue
+                    if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
                     if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
                 }
                 val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()

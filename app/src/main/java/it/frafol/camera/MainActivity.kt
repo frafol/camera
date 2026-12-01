@@ -478,17 +478,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
-    fun usesPhysicalSensors60(): Boolean =
-        profile.camera2PhysicalEngine60 &&
-            !isFrontCamera && captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60 &&
-            cameraPlan.logicalId != null && cameraPlan.physicalParentId != null &&
-            cameraPlan.lensIds.isNotEmpty()
+	fun usesPhysicalSensorsVideo(): Boolean =
+        !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
+            (profile.camera2PhysicalEngine60 && selectedFps == TargetFps.FPS_60 &&
+                cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
+            cameraPlan.logicalId == null
+        )
+
     fun isLogicalCameraMode(): Boolean =
-        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensors60())
+        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensorsVideo())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
         captureMode == CaptureMode.MACRO -> macroLensNow()
-        !usesPhysicalSensors60() -> LensType.WIDE
+        !usesPhysicalSensorsVideo() -> LensType.WIDE
         cameraPlan.lensIds.containsKey(LensType.TELEPHOTO) &&
             zoom >= effectiveLensFactor(cameraPlan, LensType.TELEPHOTO) * 0.953f -> LensType.TELEPHOTO
         cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE) &&
@@ -686,9 +688,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val current = camera2Engine.currentConfig
-            val cfg = camera2Engine.negotiateAny(id, current?.res ?: selectedRes)
-            if (cfg == null) {
-                Toast.makeText(context, "Il sensore ${targetLens.label} non dichiara 60 FPS", Toast.LENGTH_SHORT).show()
+			val reqFps = selectedFps.value ?: 30
+			val cfg = camera2Engine.negotiateAny(
+				id = id,
+				preferred = current?.res ?: selectedRes,
+				targetFps = reqFps,
+				allowFpsFallback = cameraPlan.logicalId == null
+			)
+			if (cfg == null) {
+                Toast.makeText(context, "Il sensore ${targetLens.label} non supporta questa risoluzione/FPS", Toast.LENGTH_SHORT).show()
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
@@ -1114,7 +1122,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
-        usesPhysicalSensors60() -> MultiCameraHelper.buildSelectorForLens(
+        usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
             selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
         )
         cameraPlan.logicalId != null -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
@@ -1175,7 +1183,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
         val id = selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
-        val cfg = camera2Engine.negotiateAny(id, selectedRes) ?: return false
+		val reqFps = selectedFps.value ?: 30
+		val cfg = camera2Engine.negotiateAny(
+			id = id,
+			preferred = selectedRes,
+			targetFps = reqFps,
+			allowFpsFallback = cameraPlan.logicalId == null
+		) ?: return false
         if (!camera2Active) {
             camera2Texture = null
             camera2Surface = null
@@ -1212,10 +1226,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         activeCameraId = id
         activeVideoRes = cfg.res
         negotiatedVideoRes = cfg.res
-        fps60SelectionResolved = true
-        fps60FeatureActive = true
-        activeSessionFpsRange = Range(60, 60)
-        activeFpsLabel = "60 FPS"
+        val is60 = selectedFps == TargetFps.FPS_60
+        fps60SelectionResolved = is60
+        fps60FeatureActive = is60
+        activeSessionFpsRange = if (is60) Range(60, 60) else Range(30, 30)
+        activeFpsLabel = cfg.fpsRange.upper
         cameraError = null
         return true
     }
@@ -1259,7 +1274,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 releasePreviousSession(previousCamera)
                 delay(80)
 
-                if (!front && usesPhysicalSensors60()) {
+                if (!front && usesPhysicalSensorsVideo()) {
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
                     if (startCamera2(c2Lens, startZoom)) {
                         selectedLens = c2Lens
@@ -2483,7 +2498,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 activeSessionFpsRange = activeSessionFpsRange,
                 camera2Active = camera2Active,
                 logicalMode = logicalMode,
-                usesPhysical60 = usesPhysicalSensors60(),
+                usesPhysical60 = usesPhysicalSensorsVideo(),
                 selectedLens = selectedLens,
                 onSelectResolution = { selectResolution(it) },
                 onSelectFps = { selectFps(it) },
