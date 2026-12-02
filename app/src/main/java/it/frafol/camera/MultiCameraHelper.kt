@@ -235,7 +235,7 @@ object MultiCameraHelper {
                     if (capabilities != null &&
                         CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT in capabilities &&
                         CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE !in capabilities
-                    ) continue
+                    ) return@forEach
                     val focal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
                     val mp = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
                         ?.let { (it.width.toLong() * it.height.toLong()) / 1_000_000f } ?: 0f
@@ -261,7 +261,7 @@ object MultiCameraHelper {
             logical.physical.forEach { pid ->
                 try {
                     val c = manager.getCameraCharacteristics(pid)
-                    if (isDepthOnlyCamera(c)) continue
+                    if (isDepthOnlyCamera(c)) return@forEach
                     val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
                     val mp = estimateMegaPixels(c)
                     val diopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
