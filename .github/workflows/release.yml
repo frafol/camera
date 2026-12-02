@@ -37,7 +37,6 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      # Release builds must always use the private release key, never the debug key.
       - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -51,8 +50,7 @@ jobs:
           python3 - <<'PY'
           import base64, os, re, pathlib
           raw = os.environ["KEYSTORE_B64"]
-          # Accept raw Base64 and certutil -encode output (PEM-like header/footer).
-          payload = re.sub(r"-----BEGIN [^-]+-----|-----END [^-]+-----|\s+", "", raw)
+          payload = re.sub(r"-----BEGIN [^-]+-----|-----END [^-]+-----|\\s+", "", raw)
           data = base64.b64decode(payload, validate=True)
           if not data:
               raise SystemExit("Decoded keystore is empty")
@@ -60,7 +58,7 @@ jobs:
           path.write_bytes(data)
           path.chmod(0o600)
           with open(os.environ["GITHUB_ENV"], "a") as envfile:
-              envfile.write(f"KEYSTORE_FILE={path}\n")
+              envfile.write(f"KEYSTORE_FILE={path}\\n")
           PY
 
       - name: Verify signing secrets
@@ -110,10 +108,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
+          VERSION="$(grep -oP 'versionName "\\K[^"]+' app/build.gradle)"
           STABLE_TAG="v${VERSION}"
-          if git ls-remote --exit-code --tags origin "refs/tags/${STABLE_TAG}" >/dev/null 2>&1 \\
-            || git ls-remote --exit-code --tags origin "refs/tags/${STABLE_TAG}-build*" >/dev/null 2>&1; then
+
+          STABLE_TAGS="$(git ls-remote --tags origin "refs/tags/${STABLE_TAG}")"
+          BUILD_TAGS="$(git ls-remote --tags origin "refs/tags/${STABLE_TAG}-build*")"
+
+          if [[ -n "${STABLE_TAGS}" || -n "${BUILD_TAGS}" ]]; then
             TAG="${STABLE_TAG}-build${GITHUB_RUN_NUMBER}"
             PRERELEASE=true
             NAME="Camera ${VERSION} (pre-release build ${GITHUB_RUN_NUMBER})"
@@ -124,6 +125,7 @@ jobs:
             NAME="Camera ${VERSION}"
             MAKE_LATEST=true
           fi
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
@@ -142,11 +144,5 @@ jobs:
             ## Camera release ${{ steps.ver.outputs.version }}
 
             APKs are signed with the configured GitHub Actions release keystore.
-            Choose the package variant appropriate for your device:
-            - Camera-motorola.apk — com.motorola.camera3
-            - Camera-generic.apk — it.frafol.camera
-            - Camera-snapcam.apk — org.codeaurora.snapcam
-            - Camera-samsung.apk — com.samsung.android.scan3d
-            - Camera-aweme.apk — com.ss.android.ugc.aweme
-
+            Choose the package variant appropriate for your device.
             Keep using the same release keystore for every update. Android permits an in-place update only when the package name and signing certificate match the installed app, and the new versionCode is higher.
