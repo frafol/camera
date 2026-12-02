@@ -26,7 +26,8 @@ data class CameraLens(
     val label: String,
     val type: LensType,
     val focalLength: Float,
-    val minFocusDiopters: Float
+    val minFocusDiopters: Float,
+    val cameraXAvailable: Boolean = true
 )
 
 data class BackCameraPlan(
@@ -36,6 +37,7 @@ data class BackCameraPlan(
     val lenses: List<CameraLens> = emptyList(),
     val lensIds: Map<LensType, String>,
     val lensZoomFactors: Map<LensType, Float> = emptyMap(),
+    val logicalCoveredLensIds: Set<String> = emptySet(),
     val physicalParentId: String? = null,
     val macroLens: LensType = LensType.ULTRAWIDE,
     val macroMinFocusDiopters: Float = 0f,
@@ -52,7 +54,7 @@ private data class BackInfo(
     val minFocusDiopters: Float,
     val physical: Set<String>,
     val megaPixels: Float,
-    val isDedicatedMacro: Boolean
+    val isAuxiliaryOrDepth: Boolean
 )
 
 object MultiCameraHelper {
@@ -74,6 +76,15 @@ object MultiCameraHelper {
     private fun estimateMegaPixels(c: CameraCharacteristics): Float {
         val array = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: return 0f
         return (array.width.toLong() * array.height.toLong()) / 1_000_000f
+    }
+
+    private fun isDepthOrLowResAux(c: CameraCharacteristics, mp: Float, physicalCount: Int): Boolean {
+        if (physicalCount > 0) return false
+        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val hasBackward = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+        val hasDepth = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT)
+        if (hasDepth && !hasBackward) return true
+        return mp > 0f && mp < 6.0f
     }
 
     private fun lensTypeFromFactor(factor: Float): LensType = when {
@@ -112,9 +123,9 @@ object MultiCameraHelper {
                     val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
                     val phys = c.physicalCameraIds
                     val mp = estimateMegaPixels(c)
-                    val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
+                    val isAux = isDepthOrLowResAux(c, mp, phys.size)
 
-                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro)
+                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isAux)
                     val minDistCm = if (minFocus > 0.01f) String.format(Locale.US, "%.1f cm", 100f / minFocus) else tr("fixed focus")
                     report.append(
                         String.format(
@@ -131,16 +142,35 @@ object MultiCameraHelper {
             Log.e(TAG, "Camera2 scan error", e)
         }
 
-        val logical = backs.filter { info ->
+        val hasStandardSensors = backs.any { !it.isAuxiliaryOrDepth && it.megaPixels >= 6.0f }
+
+        val logicalCandidates = backs.filter { info ->
             info.id !in excludedIds &&
                 info.physical.size >= 2 &&
-                info.minZoom < 0.95f &&
                 (cameraXBackIds.isEmpty() || info.id in cameraXBackIds)
-        }.maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
+        }
+        val logical = logicalCandidates
+            .filter { it.minZoom < 0.95f }
+            .maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
+            ?: logicalCandidates.maxByOrNull { it.physical.size * 100f + (it.maxZoom / it.minZoom.coerceAtLeast(0.1f)) }
 
-        data class RawSensor(val id: String, val focal: Float, val intrinsic: Float, val mp: Float, val diopters: Float)
+        data class RawSensor(
+            val id: String,
+            val focal: Float,
+            val intrinsic: Float,
+            val mp: Float,
+            val diopters: Float,
+            val inPrimaryLogical: Boolean
+        )
         val rawSensors = mutableListOf<RawSensor>()
         var physicalParentId: String? = null
+
+        fun addSensorIfDistinct(candidate: RawSensor) {
+            if (candidate.focal <= 0f) return
+            if (rawSensors.any { it.id == candidate.id }) return
+            if (rawSensors.any { abs(it.focal - candidate.focal) < 0.15f && abs(it.mp - candidate.mp) < 1.5f }) return
+            rawSensors += candidate
+        }
 
         if (logical != null && availableCameraInfos.isNotEmpty()) {
             val logicalInfo = availableCameraInfos.firstOrNull { info ->
@@ -150,55 +180,66 @@ object MultiCameraHelper {
                 try {
                     val c2 = Camera2CameraInfo.from(physicalInfo)
                     val id = c2.cameraId
-                    val focal = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
-                    val mp = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-                        ?.let { (it.width.toLong() * it.height.toLong()) / 1_000_000f } ?: 0f
-                    val diopters = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                    if (focal > 0f && !(mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f)) {
-                        rawSensors += RawSensor(id, focal, physicalInfo.intrinsicZoomRatio, mp, diopters)
+                    val c = manager.getCameraCharacteristics(id)
+                    val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
+                    val mp = estimateMegaPixels(c)
+                    val diopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                    if (!hasStandardSensors || !isDepthOrLowResAux(c, mp, 0)) {
+                        addSensorIfDistinct(RawSensor(id, focal, physicalInfo.intrinsicZoomRatio, mp, diopters, inPrimaryLogical = true))
                     }
                 } catch (_: Exception) {}
             }
             if (rawSensors.size >= 2) physicalParentId = logical.id
         }
 
-        if (rawSensors.size < 2 && logical != null && logical.physical.size >= 2) {
-            rawSensors.clear()
+        if (logical != null && logical.physical.size >= 2) {
             logical.physical.forEach { pid ->
                 try {
                     val c = manager.getCameraCharacteristics(pid)
                     val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
                     val mp = estimateMegaPixels(c)
                     val diopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                    if (focal > 0f && !(mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f)) {
-                        rawSensors += RawSensor(pid, focal, 0f, mp, diopters)
+                    if (!hasStandardSensors || !isDepthOrLowResAux(c, mp, 0)) {
+                        addSensorIfDistinct(RawSensor(pid, focal, 0f, mp, diopters, inPrimaryLogical = true))
                     }
                 } catch (_: Exception) {}
             }
-            if (rawSensors.size >= 2) physicalParentId = logical.id
+            if (rawSensors.size >= 2 && physicalParentId == null) physicalParentId = logical.id
         }
 
-        if (rawSensors.size < 2) {
-            rawSensors.clear()
-            physicalParentId = null
-            backs.filter {
-                it.id !in excludedIds &&
-                    it.focal > 0f && !it.isDedicatedMacro && it.physical.isEmpty() &&
-                    (cameraXBackIds.isEmpty() || it.id in cameraXBackIds)
-            }.forEach { b ->
-                rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters)
+        for (otherLogical in logicalCandidates) {
+            if (otherLogical.id == logical?.id) continue
+            otherLogical.physical.forEach { pid ->
+                try {
+                    val c = manager.getCameraCharacteristics(pid)
+                    val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
+                    val mp = estimateMegaPixels(c)
+                    val diopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                    if (!hasStandardSensors || !isDepthOrLowResAux(c, mp, 0)) {
+                        addSensorIfDistinct(RawSensor(pid, focal, 0f, mp, diopters, inPrimaryLogical = false))
+                    }
+                } catch (_: Exception) {}
             }
         }
 
+        backs.filter {
+            it.id !in excludedIds &&
+                it.focal > 0f &&
+                it.physical.isEmpty() &&
+                (!hasStandardSensors || !it.isAuxiliaryOrDepth)
+        }.forEach { b ->
+            addSensorIfDistinct(RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters, inPrimaryLogical = logical == null))
+        }
+
         if (rawSensors.isEmpty()) {
-            backs.filter { it.id !in excludedIds && it.focal > 0f && !it.isDedicatedMacro }
+            backs.filter { it.id !in excludedIds && it.focal > 0f }
                 .maxByOrNull { it.megaPixels }?.let { b ->
-                    rawSensors += RawSensor(b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters)
+                    rawSensors += RawSensor(b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters, inPrimaryLogical = true)
                 }
         }
 
         val wideSensor = rawSensors
-            .filter { it.focal in 2.8f..6.5f }
+            .filter { it.focal in 2.8f..9.5f }
             .maxByOrNull { it.mp }
             ?: rawSensors.maxByOrNull { it.mp }
         val wideFocal = wideSensor?.focal ?: 0f
@@ -215,7 +256,15 @@ object MultiCameraHelper {
             val type = lensTypeFromFactor(rawFactor)
             val finalFactor = when {
                 type == LensType.ULTRAWIDE && TransitionTuning.ultraFactor > 0f -> TransitionTuning.ultraFactor
-                type == LensType.TELEPHOTO && TransitionTuning.teleFactor > 0f && rawFactor < 4.0f -> TransitionTuning.teleFactor
+                type == LensType.ULTRAWIDE -> {
+                    val logicalMin = logical?.minZoom ?: 0f
+                    when {
+                        logicalMin in 0.45f..0.75f -> (logicalMin * 10f).roundToInt() / 10f
+                        rawFactor < 0.45f -> 0.5f
+                        else -> (rawFactor * 10f).roundToInt() / 10f
+                    }
+                }
+                type == LensType.TELEPHOTO && TransitionTuning.teleFactor > 0f && rawFactor < 5.5f -> TransitionTuning.teleFactor
                 else -> (rawFactor * 10f).roundToInt() / 10f
             }
             CameraLens(
@@ -224,7 +273,8 @@ object MultiCameraHelper {
                 label = formatZoomLabel(finalFactor),
                 type = type,
                 focalLength = s.focal,
-                minFocusDiopters = s.diopters
+                minFocusDiopters = s.diopters,
+                cameraXAvailable = cameraXBackIds.isEmpty() || s.id in cameraXBackIds
             )
         }
             .sortedBy { it.zoomFactor }
@@ -247,6 +297,12 @@ object MultiCameraHelper {
             if (physicalParentId == null && profile.physicalIds.size >= 2 && logical != null) physicalParentId = logical.id
         }
 
+        val logicalCoveredIds = if (logical != null) {
+            rawSensors.filter { it.inPrimaryLogical }.map { it.id }.toSet() + logical.physical
+        } else {
+            emptySet()
+        }
+
         var bestMacroLens = if (lensIds.containsKey(LensType.ULTRAWIDE)) LensType.ULTRAWIDE else LensType.WIDE
         var bestDiopters = 0f
         detectedLenses.forEach { lens ->
@@ -266,6 +322,7 @@ object MultiCameraHelper {
             lenses = detectedLenses,
             lensIds = lensIds,
             lensZoomFactors = lensZoomFactors,
+            logicalCoveredLensIds = logicalCoveredIds,
             physicalParentId = physicalParentId,
             macroLens = bestMacroLens,
             macroMinFocusDiopters = bestDiopters,

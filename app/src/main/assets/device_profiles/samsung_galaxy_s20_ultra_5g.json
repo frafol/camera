@@ -1,0 +1,49 @@
+{
+  "id": "samsung_galaxy_s20_ultra_5g",
+  "name": "Samsung Galaxy S20 Ultra 5G",
+  "match": {
+    "manufacturers": ["samsung"],
+    "modelContains": ["sm-g988", "galaxy s20 ultra"],
+    "modelPrefixes": ["sm-g988"],
+    "devices": ["z3s", "z3q"]
+  },
+  "engine": {
+    "camera2PhysicalEngine60fps": true,
+    "zoomCalibration": true
+  },
+  "lenses": {
+    "ultraWideFactor": 0.5,
+    "telephotoFactor": 4.0,
+    "macroLens": "WIDE"
+  },
+  "tuning": {
+    "zoomStiffness": 195,
+    "zoomDamping": 1.0,
+    "pinchSensitivity": 1.0,
+    "glSharpen": 0.35,
+    "blurMax": 0,
+    "blurInMs": 140,
+    "settleFrames": 4,
+    "gapZoomMs": 450,
+    "revealMs": 380,
+    "colorMatch": 1.0,
+    "lookAhead": true,
+    "subFrameZoomInterp": true
+  },
+  "defaults": {
+    "jpegQuality": 100,
+    "photoPriority": "MAX_QUALITY",
+    "edgeMode": "HIGH_QUALITY",
+    "noiseReduction": "HIGH_QUALITY",
+    "distortionCorrection": true,
+    "shadingCorrection": true,
+    "videoCodec": "H264",
+    "videoBitrateMode": "AUTO",
+    "videoStabilization": "AUTO",
+    "macroDefaultZoom": 1.5,
+    "portraitAperture": 2.0
+  },
+  "ui": {
+    "disabledModes": []
+  }
+}

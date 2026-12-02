@@ -548,14 +548,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var isFrontCamera by remember { mutableStateOf(false) }
 
 	fun usesPhysicalSensorsVideo(): Boolean =
-        !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
-            (profile.camera2PhysicalEngine60 && selectedFps == TargetFps.FPS_60 &&
-                cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
-            cameraPlan.logicalId == null
-        )
+		!isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 &&
+			(profile.camera2PhysicalEngine60 || cameraPlan.logicalId == null ||
+				cameraPlan.lenses.any { !it.cameraXAvailable || it.id !in cameraPlan.logicalCoveredLensIds })
 
-    fun isLogicalCameraMode(): Boolean =
-        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensorsVideo())
+    fun isLogicalCameraMode(): Boolean {
+		if (isFrontCamera) return true
+		if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
+		val target = desiredCameraLens(zoomTargetRef[0])
+		if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
+			return false
+		}
+		return true
+	}
+	
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
         captureMode == CaptureMode.MACRO -> macroLensNow()
@@ -1394,7 +1400,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             id = id,
             preferred = selectedRes,
             targetFps = reqFps,
-            allowFpsFallback = cameraPlan.logicalId == null
+            allowFpsFallback = true
         ) ?: return false
         if (!camera2Active) {
             camera2Texture = null
@@ -2699,7 +2705,7 @@ AnimatedVisibility(
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
-                val dynamicLenses = cameraPlan.lenses.ifEmpty {
+                val dynamicLenses = (if (captureMode == CaptureMode.VIDEO) cameraPlan.lenses else cameraPlan.lenses.filter { it.cameraXAvailable }).ifEmpty {
                     listOf(CameraLens("0", 1.0f, "1x", LensType.WIDE, 4.0f, 0f))
                 }
                 LensButtonsRow(

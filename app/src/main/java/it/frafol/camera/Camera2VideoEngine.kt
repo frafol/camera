@@ -37,6 +37,7 @@ data class VideoConfig(
     val recordSize: Size,
     val previewSize: Size,
     val fpsRange: Range<Int>,
+    val fallbackFpsRange: Range<Int>? = null,
     val bitrate: Int,
     val zoomMin: Float,
     val zoomMax: Float
@@ -148,32 +149,50 @@ class Camera2VideoEngine(private val context: Context) {
             val c = manager.getCameraCharacteristics(id)
             val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            val fpsRange = ranges.filter { it.upper == targetFps }.let { list ->
+            val hsRanges = try { map.highSpeedVideoFpsRanges ?: emptyArray() } catch (_: Exception) { emptyArray() }
+            val directFpsRange = ranges.filter { it.upper == targetFps }.let { list ->
                 list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
-            } ?: return null
+            }
+            val hsFpsRange = if (directFpsRange == null && targetFps >= 60) {
+                hsRanges.filter { it.upper >= targetFps }.let { list ->
+                    list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
+                }
+            } else null
+            val bestStandardRange = ranges.filter { it.upper <= 30 }.maxByOrNull { it.upper * 100 + it.lower }
+                ?: ranges.maxByOrNull { it.upper }
+
             val maxFrameDurationNs = (1_000_000_000L / targetFps) + 500_000L
             val recSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+            val stSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+
             for (res in targetHeights(preferred)) {
                 val h = heightOf(res)
-                val size = recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 } ?: continue
-                val minDur = try {
-                    map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
-                } catch (_: Exception) { 0L }
+                val size = (recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }
+                    ?: stSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }) ?: continue
                 val minDurSt = try {
                     map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, size)
                 } catch (_: Exception) { 0L }
+                val supports60ByDuration = targetFps >= 60 && minDurSt in 1L..maxFrameDurationNs
+                val resolvedFpsRange = directFpsRange
+                    ?: hsFpsRange
+                    ?: if (supports60ByDuration) Range(targetFps, targetFps) else null
+                    ?: continue
+
                 if (strict) {
-                    if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
-                    if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
+                    if (minDurSt > maxFrameDurationNs) continue
+                    if (!stSizes.contains(size)) continue
                 }
-                val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()
-                val preview = previewSizes
+                val preview = stSizes
                     .filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
                     .maxByOrNull { it.height } ?: size
+                val fallbackRange = if (directFpsRange == null && bestStandardRange != null && bestStandardRange != resolvedFpsRange) {
+                    bestStandardRange
+                } else null
                 return VideoConfig(
-                    res = res, recordSize = size, previewSize = preview, fpsRange = fpsRange,
+                    res = res, recordSize = size, previewSize = preview, fpsRange = resolvedFpsRange,
+                    fallbackFpsRange = fallbackRange,
                     bitrate = bitrateFor(res, targetFps),
                     zoomMin = zr?.lower ?: 1f, zoomMax = zr?.upper ?: 1f
                 )
@@ -335,6 +354,23 @@ class Camera2VideoEngine(private val context: Context) {
             requestBuilder = b
             s.setRepeatingRequest(b.build(), captureCallback, handler)
             true
+        } catch (e: IllegalArgumentException) {
+            val fb = config?.fallbackFpsRange
+            if (fb != null) {
+                try {
+                    val b = buildRequest(dev, surfaces)
+                    b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fb)
+                    requestBuilder = b
+                    s.setRepeatingRequest(b.build(), captureCallback, handler)
+                    true
+                } catch (e2: Exception) {
+                    Log.w(tag, "setRepeatingRequest fallback failed", e2)
+                    false
+                }
+            } else {
+                Log.w(tag, "setRepeatingRequest failed", e)
+                false
+            }
         } catch (e: Exception) {
             Log.w(tag, "setRepeatingRequest failed", e)
             false

@@ -65,6 +65,22 @@ data class DeviceCapabilities(
 
         private fun IntArray?.asIntSet(): Set<Int> = this?.toSet() ?: emptySet()
 
+		private fun sensorSupports60fps(c: CameraCharacteristics): Boolean {
+            val aeRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            if (aeRanges?.any { it.upper >= 60 } == true) return true
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
+            val hsRanges = try { map.highSpeedVideoFpsRanges } catch (_: Exception) { null }
+            if (hsRanges?.any { it.upper >= 60 } == true) return true
+            val sizes = try { map.getOutputSizes(android.graphics.SurfaceTexture::class.java) } catch (_: Exception) { null }
+            return sizes?.any { sz ->
+                sz.width >= 1280 && sz.height >= 720 && sz.width <= 3840 &&
+                    try {
+                        val dur = map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, sz)
+                        dur in 1L..17_000_000L
+                    } catch (_: Exception) { false }
+            } == true
+        }
+
         fun probe(context: Context, plan: BackCameraPlan, profile: DeviceProfile): DeviceCapabilities {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             var hasFront = false
@@ -96,12 +112,10 @@ data class DeviceCapabilities(
             }
 
             val fpsRanges = main?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            val fps60 = fpsRanges?.any { it.upper >= 60 } == true ||
+            val fps60 = (main != null && sensorSupports60fps(main)) ||
                 idsToCheck.any { id ->
                     try {
-                        manager.getCameraCharacteristics(id)
-                            .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                            ?.any { it.upper >= 60 } == true
+                        sensorSupports60fps(manager.getCameraCharacteristics(id))
                     } catch (_: Exception) { false }
                 }
             val fps30 = fpsRanges?.any { it.upper >= 30 } != false

@@ -3,8 +3,8 @@
   "name": "Universal profile (device not natively supported)",
   "match": {},
   "engine": {
-    "camera2PhysicalEngine60fps": false,
-    "zoomCalibration": false
+    "camera2PhysicalEngine60fps": true,
+    "zoomCalibration": true
   },
   "lenses": {
     "ultraWideFactor": 0,

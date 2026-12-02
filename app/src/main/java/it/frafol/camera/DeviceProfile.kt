@@ -139,9 +139,9 @@ object DeviceProfiles {
         )
     }
 
-    private fun hardcodedFallback() = DeviceProfile(
+	private fun hardcodedFallback() = DeviceProfile(
         id = "fallback", name = tr("Generic profile"), isFallback = true,
-        camera2PhysicalEngine60 = false, zoomCalibration = false,
+        camera2PhysicalEngine60 = true, zoomCalibration = true,
         ultraWideFactor = 0f, telephotoFactor = 0f, macroLens = null,
         declaredLenses = emptySet(), physicalIds = emptyMap(),
         tuning = JSONObject(), defaults = JSONObject(), disabledModes = emptySet()

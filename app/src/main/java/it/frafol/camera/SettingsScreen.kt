@@ -822,8 +822,8 @@ fun FullProSettingsScreen(
                                 title = tr("Telephoto optical factor"),
                                 subtitle = tr("Value of the telephoto button (default 3.00x)."),
                                 value = tuneTele,
-                                range = 2.0f..4.0f,
-                                steps = 19,
+                                range = 2.0f..6.0f,
+                                steps = 39,
                                 display = String.format(Locale.US, "%.2fx", tuneTele),
                                 onChange = { tuneTele = it; TransitionTuning.teleFactor = it },
                                 onFinished = { TransitionTuning.save(context); onCalibrationChanged() }
