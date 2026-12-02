@@ -547,20 +547,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
-	fun usesPhysicalSensorsVideo(): Boolean =
-		!isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 &&
-			(profile.camera2PhysicalEngine60 || cameraPlan.logicalId == null ||
-				cameraPlan.lenses.any { !it.cameraXAvailable || it.id !in cameraPlan.logicalCoveredLensIds })
+
+    fun usesPhysicalSensorsVideo(): Boolean =
+        !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 &&
+            (profile.camera2PhysicalEngine60 || cameraPlan.logicalId == null ||
+                cameraPlan.lenses.any { !it.cameraXAvailable || it.id !in cameraPlan.logicalCoveredLensIds })
 
     fun isLogicalCameraMode(): Boolean {
-		if (isFrontCamera) return true
-		if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
-		val target = desiredCameraLens(zoomTargetRef[0])
-		if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
-			return false
-		}
-		return true
-	}
+        if (isFrontCamera) return true
+        if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
+        val target = desiredCameraLens(zoomTargetRef[0])
+        if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
+            return false
+        }
+        return true
+    }
 	
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
