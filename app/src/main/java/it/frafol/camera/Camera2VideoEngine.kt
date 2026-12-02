@@ -314,7 +314,9 @@ class Camera2VideoEngine(private val context: Context) {
         override fun onCaptureStarted(
             session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
         ) {
-            gl.markNewStream()
+            // Only captures of the CURRENT session count as "new stream". The old session's last in-flight
+            // captures used to clear the wait too early, so the reveal started with the old sensor's frames.
+            if (session === this@Camera2VideoEngine.session) gl.markNewStream()
         }
 
         override fun onCaptureCompleted(
@@ -383,8 +385,9 @@ class Camera2VideoEngine(private val context: Context) {
 
     suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float): Boolean {
         previewSurface ?: return false
-        gl.setCameraMag(magNew)
+        // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)
+        gl.setCameraMag(magNew)
         closeCamera()
         cameraId = id
         config = cfg

@@ -96,6 +96,13 @@ class GlVideoPipeline {
     @Volatile private var zoomSubFrameRunning = false
 
     private var holdMag = 1f
+    /**
+     * Preview-only lead that the live frame had (smoothRenderMag / camMag) when the lens switch started.
+     * The frozen frame is captured at scale 1, so without this the preview would jump back to a less
+     * zoomed picture for the whole gap. It is applied to both hold and new sensor, then eases to 1.
+     */
+    private var holdResidual = 1f
+    private var curResidual = 1f
     private val gain = floatArrayOf(1f, 1f, 1f)
     private val ones = floatArrayOf(1f, 1f, 1f)
     private var gainOn = false
@@ -281,6 +288,12 @@ class GlVideoPipeline {
             zoomSubFrameRunning = false
             handler.removeCallbacks(zoomSubFrameTicker)
             dnHavePrev = false
+            holdResidual = if (mode == Mode.NORMAL) {
+                if (TransitionTuning.subFrameZoomInterp)
+                    (smoothRenderMag / camMag.coerceAtLeast(0.05f)).coerceIn(0.82f, 1.28f)
+                else 1f
+            } else curResidual
+            curResidual = holdResidual
             if (mode == Mode.NORMAL) captureHold()
             holdOrientation = if (mode == Mode.NORMAL) sensorOrientation else holdOrientation
             val old = magOld.coerceAtLeast(0.05f)
@@ -575,6 +588,7 @@ class GlVideoPipeline {
     private fun updateAnimation(nowNs: Long) {
         if (mode == Mode.NORMAL) {
             curBlur = 0f
+            curResidual = 1f
             if (TransitionTuning.subFrameZoomInterp) {
                 val dtSec = if (lastSubFrameTickNs == 0L) 0.008f
                 else ((nowNs - lastSubFrameTickNs) / 1e9f).coerceIn(0.001f, 0.032f)
@@ -591,6 +605,7 @@ class GlVideoPipeline {
         curHold = holdScaleAt(nowNs)
         when (mode) {
             Mode.GAP -> {
+                curResidual = holdResidual
                 curBlur = TransitionTuning.blurMax * smooth((nowNs - gapStartNs) / 1e6 / TransitionTuning.blurInMs.coerceAtLeast(1f))
             }
             Mode.REVEAL -> {
@@ -598,6 +613,7 @@ class GlVideoPipeline {
                 val match = matchScale()
                 curSNew = 1f + (match - 1f) * (1f - ease(p))
                 val e = ease(p)
+                curResidual = 1f + (holdResidual - 1f) * (1f - e)
                 for (c in 0..2) gain[c] = gain0[c] + (1f - gain0[c]) * e
                 val a = (p / 0.45).coerceIn(0.0, 1.0)
                 curAlpha = (a * a * (3.0 - 2.0 * a)).toFloat()
@@ -655,13 +671,14 @@ class GlVideoPipeline {
                 } else 1f
                 drawLive(rot, residualScale, 1f)
             }
-            Mode.GAP -> drawHold(0, curHold, 1f)
+            Mode.GAP -> drawHold(0, curHold * (if (isPreview) curResidual else 1f), 1f)
             Mode.REVEAL -> {
-                drawHold(0, curHold, 1f)
+                val pr = if (isPreview) curResidual else 1f
+                drawHold(0, curHold * pr, 1f)
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 gainOn = true
-                drawLive(rot, curSNew, curAlpha)
+                drawLive(rot, curSNew * pr, curAlpha)
                 gainOn = false
                 GLES20.glDisable(GLES20.GL_BLEND)
             }
