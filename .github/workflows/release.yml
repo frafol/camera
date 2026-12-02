@@ -50,7 +50,8 @@ jobs:
           python3 - <<'PY'
           import base64, os, re, pathlib
           raw = os.environ["KEYSTORE_B64"]
-          payload = re.sub(r"-----BEGIN [^-]+-----|-----END [^-]+-----|\\s+", "", raw)
+          payload = re.sub(r"-----[^\r\n]*-----", "", raw)
+          payload = re.sub(r"\s+", "", payload)
           data = base64.b64decode(payload, validate=True)
           if not data:
               raise SystemExit("Decoded keystore is empty")
@@ -58,7 +59,7 @@ jobs:
           path.write_bytes(data)
           path.chmod(0o600)
           with open(os.environ["GITHUB_ENV"], "a") as envfile:
-              envfile.write(f"KEYSTORE_FILE={path}\\n")
+              envfile.write(f"KEYSTORE_FILE={path}\n")
           PY
 
       - name: Verify signing secrets
