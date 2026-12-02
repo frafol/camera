@@ -1487,6 +1487,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         requestedCameraId: String? = null
     ) {
         val provider = cameraProvider ?: return
+        // CameraX photo-mode switches can take a few hundred milliseconds. Zoom gestures are
+        // still accepted during that time and stored in pendingZoomRef by pushZoom(). Keep a
+        // success flag so the latest request can be replayed only after the new session is live.
+        var bindSucceeded = false
         bindMutex.withLock {
             cameraBindGeneration += 1L
             val thisBindGeneration = cameraBindGeneration
@@ -1529,6 +1533,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
                     if (startCamera2(c2Lens, startZoom, targetCameraId)) {
                         selectedLens = c2Lens
+                        bindSucceeded = true
                         return@withLock
                     }
                     if (cameraPlan.logicalId != null) {
@@ -1762,6 +1767,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
+                    bindSucceeded = true
                 } else if (cameraError == null) {
                     cameraError = tr("The selected camera is not available")
                 }
@@ -1773,6 +1779,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try { cameraProvider?.unbindAll() } catch (_: Exception) {}
             } finally {
                 isSwitchingLens = false
+            }
+        }
+
+        // A Camera2 switch already drains pendingZoomRef inside switchLens(). CameraX did not:
+        // requests arriving while its session was being rebound could be left unapplied, leaving
+        // the preview on the wrong physical lens (most visible when toggling 0.5x <-> 1x in Photo).
+        // Re-evaluate the *latest* target against the camera that actually became active. If the
+        // request crossed another lens boundary, chain one more bind; otherwise apply its zoom.
+        val pendingZoom = pendingZoomRef[0]
+        if (pendingZoom > 0f) {
+            pendingZoomRef[0] = 0f
+            if (bindSucceeded) {
+                val latestTarget = pendingZoom.coerceIn(zoomBounds().first, zoomBounds().second)
+                val nextLens = if (!isFrontCamera && !isLogicalCameraMode()) {
+                    desiredCameraLens(latestTarget)
+                } else null
+                val activeId = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
+                if (nextLens != null && nextLens.id != activeId) {
+                    bindCameraForLens(nextLens.type, isFrontCamera, latestTarget, nextLens.id)
+                } else {
+                    applyDisplayZoom(latestTarget, true)
+                }
             }
         }
     }
