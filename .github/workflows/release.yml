@@ -8,7 +8,6 @@ on:
 permissions:
   contents: write
 
-# Serialize release creation so two runs cannot both claim to be the first build of a version.
 concurrency:
   group: camera-release-${{ github.ref }}
   cancel-in-progress: false
@@ -20,8 +19,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each APK has a different applicationId. Add a row here when a camera HAL
-        # requires another package name to expose additional physical camera sensors.
         variant:
           - { name: generic, appId: it.frafol.camera }
           - { name: motorola, appId: com.motorola.camera3 }
@@ -40,16 +37,45 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Keystore (optional)
+      # Release builds must always use the private release key, never the debug key.
+      - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_B64:-}" ]]; then
+            echo "::error::Missing GitHub Actions secret KEYSTORE_BASE64"
+            exit 1
           fi
+          python3 - <<'PY'
+          import base64, os, re, pathlib
+          raw = os.environ["KEYSTORE_B64"]
+          # Accept raw Base64 and certutil -encode output (PEM-like header/footer).
+          payload = re.sub(r"-----BEGIN [^-]+-----|-----END [^-]+-----|\s+", "", raw)
+          data = base64.b64decode(payload, validate=True)
+          if not data:
+              raise SystemExit("Decoded keystore is empty")
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "camera-release.jks"
+          path.write_bytes(data)
+          path.chmod(0o600)
+          with open(os.environ["GITHUB_ENV"], "a") as envfile:
+              envfile.write(f"KEYSTORE_FILE={path}\n")
+          PY
 
-      - name: Build release APK
+      - name: Verify signing secrets
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "${KEYSTORE_PASSWORD:-}" ]] || { echo "::error::Missing KEYSTORE_PASSWORD"; exit 1; }
+          [[ -n "${KEY_ALIAS:-}" ]] || { echo "::error::Missing KEY_ALIAS"; exit 1; }
+          [[ -n "${KEY_PASSWORD:-}" ]] || { echo "::error::Missing KEY_PASSWORD"; exit 1; }
+
+      - name: Build signed release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -58,6 +84,7 @@ jobs:
 
       - name: Rename APK
         run: |
+          set -euo pipefail
           mkdir -p dist
           cp app/build/outputs/apk/release/*.apk "dist/Camera-${{ matrix.variant.name }}.apk"
 
@@ -80,12 +107,12 @@ jobs:
 
       - name: Version and release channel
         id: ver
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
           STABLE_TAG="v${VERSION}"
-          # A stable tag OR any previous build tag means this version has already shipped.
-          # The second check also recognizes legacy vX-buildN tags created before pre-releases were enabled.
-          if git ls-remote --exit-code --tags origin "refs/tags/${STABLE_TAG}" >/dev/null 2>&1 \
+          if git ls-remote --exit-code --tags origin "refs/tags/${STABLE_TAG}" >/dev/null 2>&1 \\
             || git ls-remote --exit-code --tags origin "refs/tags/${STABLE_TAG}-build*" >/dev/null 2>&1; then
             TAG="${STABLE_TAG}-build${GITHUB_RUN_NUMBER}"
             PRERELEASE=true
@@ -112,18 +139,14 @@ jobs:
           generate_release_notes: true
           files: dist/*.apk
           body: |
-            ## Choose the APK for your device
+            ## Camera release ${{ steps.ver.outputs.version }}
 
-            All APKs contain the same app. Their only intentional difference is the Android package name, which can affect which physical camera sensors a vendor's camera HAL exposes.
+            APKs are signed with the configured GitHub Actions release keystore.
+            Choose the package variant appropriate for your device:
+            - Camera-motorola.apk — com.motorola.camera3
+            - Camera-generic.apk — it.frafol.camera
+            - Camera-snapcam.apk — org.codeaurora.snapcam
+            - Camera-samsung.apk — com.samsung.android.scan3d
+            - Camera-aweme.apk — com.ss.android.ugc.aweme
 
-            | APK | Package name | Intended device / use |
-            |---|---|---|
-            | **Camera-motorola.apk** | `com.motorola.camera3` | Motorola phones without the system Camera3 package preinstalled, where the HAL exposes physical lenses to this package. Device profiles included: **Motorola Edge 60 Pro** and **Moto G62 5G**. |
-            | **Camera-generic.apk** | `it.frafol.camera` | Default for **Google Pixel, ASUS, Nothing, Sony and recent Xiaomi/Redmi** phones, and for devices that do not need a vendor package. Includes a profile for **Xiaomi Redmi Note 14 Pro 5G**. |
-            | **Camera-snapcam.apk** | `org.codeaurora.snapcam` | Try on Motorola phones that already have the system Camera3 app, **older Xiaomi/Redmi**, **OnePlus** and other **Qualcomm/Snapdragon** devices whose HAL exposes sensors to Snap Camera. Experimental. |
-            | **Camera-samsung.apk** | `com.samsung.android.scan3d` | Try on **Samsung Galaxy (especially Snapdragon variants)** when the HAL exposes extra camera sensors to Samsung 3D Scanner. Experimental; not guaranteed for every model or region. |
-            | **Camera-aweme.apk** | `com.ss.android.ugc.aweme` | Try on **OPPO, realme, vivo and newer OnePlus** devices whose HAL allowlists the TikTok/Aweme package. Experimental. |
-
-            These are the intended device groups, not universal compatibility guarantees: camera HAL behavior can vary by model, chipset, firmware and region. Start with the generic APK unless your device matches one of the package-specific cases. If extra lenses do not appear, use Settings → Advanced → Sensor hardware diagnostics to inspect camera IDs and test another variant.
-
-            **Release channel:** the first successful build of a new `versionName` is published as the stable release `v${{ steps.ver.outputs.version }}`. Further builds with the same version are published as pre-releases and are not offered by the in-app updater. Increase `versionCode` and `versionName` for the next stable app version.
+            Keep using the same release keystore for every update. Android permits an in-place update only when the package name and signing certificate match the installed app, and the new versionCode is higher.
