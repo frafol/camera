@@ -598,6 +598,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val pendingZoomRef = remember { floatArrayOf(0f) }
     val lockLensRef = remember { arrayOfNulls<LensType>(1) }
 
+    fun desiredCameraLens(displayZoom: Float): CameraLens? {
+        val list = cameraPlan.lenses
+        if (list.isEmpty()) return null
+        return list.lastOrNull { displayZoom >= it.zoomFactor * 0.95f } ?: list.first()
+    }
+
+    fun isLogicalCameraMode(): Boolean {
+        if (isFrontCamera) return true
+        if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
+        val target = desiredCameraLens(zoomTargetRef[0])
+        if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
+            return false
+        }
+        return true
+    }
+
     val springCurrentLog = remember { floatArrayOf(0f) }
     val springTargetLog = remember { floatArrayOf(0f) }
     val springVelLog = remember { floatArrayOf(0f) }
@@ -754,21 +770,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
-    fun desiredCameraLens(displayZoom: Float): CameraLens? {
-        val list = cameraPlan.lenses
-        if (list.isEmpty()) return null
-        return list.lastOrNull { displayZoom >= it.zoomFactor * 0.95f } ?: list.first()
-    }
-
-    fun isLogicalCameraMode(): Boolean {
-        if (isFrontCamera) return true
-        if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
-        val target = desiredCameraLens(zoomTargetRef[0])
-        if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
-            return false
-        }
-        return true
-    }
     val logicalMode = isLogicalCameraMode()
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
