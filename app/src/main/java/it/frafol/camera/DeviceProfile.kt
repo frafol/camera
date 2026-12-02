@@ -17,8 +17,11 @@ data class DeviceProfile(
     val id: String,
     val name: String,
     val isFallback: Boolean,
-    /** true = use the Camera2 + OpenGL engine with physical sensors for 60 FPS video. */
-    val camera2PhysicalEngine60: Boolean,
+    /**
+     * true/false = force the Camera2 + OpenGL engine with physical sensors on/off.
+     * null ("auto", the default) = decided from what the hardware exposes (see [useCamera2Engine60]).
+     */
+    val camera2PhysicalEngine60: Boolean?,
     /** true = converts the HAL's real zoom to the sensors' nominal scale (0.5x/1x/3x). */
     val zoomCalibration: Boolean,
     /** Optical factor of the ultra-wide. 0 = auto-detected from the hardware. */
@@ -52,6 +55,13 @@ data class DeviceProfile(
     fun tuneInt(key: String, fallback: Int): Int = if (tuning.has(key)) tuning.optInt(key, fallback) else fallback
     fun tuneBool(key: String, fallback: Boolean): Boolean =
         if (tuning.has(key)) tuning.optBoolean(key, fallback) else fallback
+
+    /**
+     * Whether the Camera2 + OpenGL physical-sensor engine (60 FPS, seamless lens switching) is used.
+     * An explicit profile value wins; otherwise it is auto-detected from the camera hardware.
+     */
+    fun useCamera2Engine60(plan: BackCameraPlan): Boolean =
+        camera2PhysicalEngine60 ?: (plan.physicalEngineReady || (plan.logicalId == null && plan.lenses.size >= 2))
 
     fun isModeEnabled(mode: CaptureMode): Boolean = mode.name !in disabledModes
 }
@@ -123,7 +133,9 @@ object DeviceProfiles {
             id = json.optString("id", "sconosciuto"),
             name = json.optString("name", tr("Device")),
             isFallback = isFallback,
-            camera2PhysicalEngine60 = engine.optBoolean("camera2PhysicalEngine60fps", false),
+            camera2PhysicalEngine60 = engine.opt("camera2PhysicalEngine60fps").let { v ->
+                if (v is Boolean) v else null  // missing or "auto" -> detect from hardware
+            },
             zoomCalibration = engine.optBoolean("zoomCalibration", false),
             ultraWideFactor = lenses.optDouble("ultraWideFactor", 0.0).toFloat(),
             telephotoFactor = lenses.optDouble("telephotoFactor", 0.0).toFloat(),
@@ -141,7 +153,7 @@ object DeviceProfiles {
 
     private fun hardcodedFallback() = DeviceProfile(
         id = "fallback", name = tr("Generic profile"), isFallback = true,
-        camera2PhysicalEngine60 = false, zoomCalibration = false,
+        camera2PhysicalEngine60 = null, zoomCalibration = false,
         ultraWideFactor = 0f, telephotoFactor = 0f, macroLens = null,
         declaredLenses = emptySet(), physicalIds = emptyMap(),
         tuning = JSONObject(), defaults = JSONObject(), disabledModes = emptySet()

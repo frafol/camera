@@ -517,7 +517,7 @@ fun FullProSettingsScreen(
                             }
 
                             Text(
-                                text = tr("Active: {0}. Sensor ranges: {1}. {2}", activeVideoRes.label, supportedFpsRanges.sortedBy { it.lower }.joinToString { "${it.lower}-${it.upper}" }.ifBlank { "auto" }, if (profile.camera2PhysicalEngine60) tr("At 60 FPS the dedicated Camera2 + OpenGL pipeline is used, with continuous lens switching in a single file.") else tr("At 60 FPS the standard CameraX engine is used.")),
+                                text = tr("Active: {0}. Sensor ranges: {1}. {2}", activeVideoRes.label, supportedFpsRanges.sortedBy { it.lower }.joinToString { "${it.lower}-${it.upper}" }.ifBlank { "auto" }, if (profile.useCamera2Engine60(cameraPlan)) tr("At 60 FPS the dedicated Camera2 + OpenGL pipeline is used, with continuous lens switching in a single file.") else tr("At 60 FPS the standard CameraX engine is used.")),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp
@@ -526,7 +526,7 @@ fun FullProSettingsScreen(
 
                         SettingsGroupCard(tr("ENCODING, BITRATE & STABILIZATION")) {
                             val codecOptions = VideoCodecSetting.entries.filter { it != VideoCodecSetting.HEVC || caps.hevcEncoder }
-                            if (profile.camera2PhysicalEngine60 && codecOptions.size > 1) {
+                            if (profile.useCamera2Engine60(cameraPlan) && codecOptions.size > 1) {
                                 SettingsGroupLabel(tr("Video Codec (applies to 60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = codecOptions.map { it.label },
@@ -611,7 +611,7 @@ fun FullProSettingsScreen(
                                 onCheckedChange = { settings.audioEnabled = it; settings.save() }
                             )
 
-                            if (profile.camera2PhysicalEngine60) {
+                            if (profile.useCamera2Engine60(cameraPlan)) {
                                 val audioSources = AudioSourceSetting.entries.filter {
                                     it != AudioSourceSetting.UNPROCESSED || caps.unprocessedAudio
                                 }
@@ -782,7 +782,7 @@ fun FullProSettingsScreen(
                                 onFinished = { TransitionTuning.save(context) }
                             )
 
-                            if (profile.camera2PhysicalEngine60) ProSliderRow(
+                            if (profile.useCamera2Engine60(cameraPlan)) ProSliderRow(
                                 title = tr("Adaptive OpenGL sharpening (GL Sharpen)"),
                                 subtitle = tr("Recovers micro-details during digital zoom."),
                                 value = tuneSharpen,
@@ -844,7 +844,7 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        if (profile.camera2PhysicalEngine60) SettingsGroupCard(tr("60 FPS SENSOR TRANSITION (OPENGL)")) {
+                        if (profile.useCamera2Engine60(cameraPlan)) SettingsGroupCard(tr("60 FPS SENSOR TRANSITION (OPENGL)")) {
                             ProSwitchRow(
                                 title = tr("Switch early when zooming out (Look-Ahead)"),
                                 subtitle = tr("Switches lens before starting the zoom-out curve for a single smooth motion."),
