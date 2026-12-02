@@ -64,26 +64,17 @@ You can see the device check and change the language again at any time in **Sett
 
 ## Languages
 
-English is the source language and the default. The translation system is deliberately simple:
+English is the source language and the default. All **19 languages** shown in the picker are shipped as JSON catalogues in [`app/src/main/assets/lang/`](app/src/main/assets/lang/): English, Italian, Spanish, French, German, Portuguese, Dutch, Polish, Romanian, Russian, Ukrainian, Turkish, Arabic, Hindi, Indonesian, Vietnamese, Simplified Chinese, Japanese and Korean.
 
-- **The English text is the key.** The code calls `tr("Photo saved to Gallery")`; with no language file at all you simply get English.
-- **Bundled languages** are flat JSON files in [`app/src/main/assets/lang/`](app/src/main/assets/lang):
-  `en.json` (the full list of strings, identity map) and `it.json` (Italian). They switch instantly.
-- **Any other language is downloaded on demand.** When you pick a language that is not bundled, the app machine-translates every string with a
-  free online service, shows a progress dialog and saves the result to the app's private storage
-  (`files/lang/<code>.json`). From then on that language works offline and is remembered.
-- **Placeholders** such as `{0}` and `{1}` are kept intact. If a machine translation loses or changes a placeholder, the app keeps the English text for that string.
-- **Translation service.** The downloader (`Translator` in [`I18n.kt`](app/src/main/java/it/frafol/camera/I18n.kt)) first uses the public Google Translate web
-  endpoint (no API key, *unofficial*, may be rate-limited or change) and falls back to MyMemory. Swap the implementation of `Translator.translate()` if you prefer another service.
-  Internet access is only used for this download.
+- **The English text is the key.** The code calls `tr("Photo saved to Gallery")`; English therefore works even without a translation lookup.
+- **Every catalogue is bundled.** Choosing a language loads its local JSON file immediately. No external translation service or language download is used: changing language does not require an internet connection, and every selected language is available offline from the first launch.
+- **Placeholders** such as `{0}` and `{1}` are retained in the translated values so runtime messages can safely insert device names, errors and other details.
 
-### Adding a language permanently (recommended for quality)
+### Adding a language
 
-Machine translation is good but not perfect. To ship a reviewed translation:
-
-1. Copy `app/src/main/assets/lang/en.json` to `app/src/main/assets/lang/<code>.json` (for example `de.json`).
-2. Translate the **values** only; never change the keys and keep `{0}`, `{1}`… placeholders.
-3. Make sure the language is listed in `I18n.LANGUAGES` in `I18n.kt` (the picker list). Bundled files are picked up automatically.
+1. Add a complete `app/src/main/assets/lang/<code>.json` file using `en.json` as the source catalogue.
+2. Translate the **values** only; never change the English keys and keep `{0}`, `{1}`… placeholders intact.
+3. Add the language and its native display name to `I18n.LANGUAGES` in `I18n.kt`.
 4. Optionally add `app/src/main/res/values-<code>/strings.xml` with the translated `app_name` for the launcher label.
 
 ### Adding new text to the app
@@ -98,21 +89,19 @@ For enum labels, the enum entry holds the English text and exposes `label` throu
 - **Animations everywhere:** the shutter blinks and a ring radiates from the shutter button on every shot; the saved photo or video pops in as a thumbnail card (tap to open it in the Gallery) instead of a plain message; the mode selector morphs between modes, controls slide in and out per mode, buttons react to touch, the camera-flip button spins, the timer counts down with animated digits, lens changes fade through a short veil, and the Setup and Settings screens animate in (Settings tabs slide).
 - The Setup and Settings screens follow the phone's **light / dark** theme. The camera overlay is always dark (but still tinted with your colors) so controls stay readable over the live preview.
 
-## Installing a release
+## Installing and updating
 
-1. Open the **Releases** page of this repository and download the APK for your phone:
-   - `Camera-motorola.apk` for Motorola phones (package `com.motorola.camera3`, exposes all sensors),
-   - `Camera-generic.apk` for every other phone.
-2. Allow installation from unknown sources, open the APK and install it.
-3. The two APKs have different package names, so they install side by side. Install only the one that fits your phone.
+The app checks the repository's **latest stable release** at startup. When a newer version is available, it automatically downloads the APK matching the installed package name and opens Android's package installer. Android still requires the user to confirm the installation; this is an operating-system security requirement. The installer may first ask you to allow this app to install unknown apps.
+
+Automatic update checks can be disabled at any time in **Settings > Other > App updates**. Pre-releases are never downloaded by the in-app updater.
+
+You can also install an APK manually from the **Releases** page. Choose the file for your device from the table in [Build variants](#build-variants-why-there-are-several-apks). APKs with different package names install side by side; to update an existing installation, use the same variant and the same signing key.
 
 ## Building from source
 
-Requirements: JDK 17+, Android SDK with *Platform 36*, Gradle 8.11.1 (the Windows helper downloads it for you).
+Requirements: JDK 17+, Android SDK with *Platform 36*, and Gradle 8.11.1.
 
-**Windows:** double-click `BUILD_CAMERA.bat`. It checks Java and the Android SDK, installs missing SDK parts, downloads Gradle and builds the debug APK.
-
-**Any OS:**
+Builds and public APK releases are produced by [GitHub Actions](.github/workflows/release.yml). The Windows `.bat` build helpers have been removed; no local batch file is required. For a local debug build, use Gradle directly:
 
 ```bash
 # Motorola build (default application id: com.motorola.camera3)
@@ -127,24 +116,30 @@ The APK ends up in `app/build/outputs/apk/`.
 ## Build variants (why there are several APKs)
 
 Android lets the vendor's camera HAL decide which apps may see which sensors. On Motorola phones the physical sensors
-(ultra-wide, wide, telephoto) are only exposed to the package `com.motorola.camera3`; with any other package the phone shows just the main camera.
-Therefore the **application id** is chosen at build time with `-PappId=...` (`app/build.gradle`):
+(ultra-wide, wide, telephoto) are only exposed to the package `com.motorola.camera3`; with any other package the phone may show just the main camera.
+Therefore the **application id** is chosen at build time with `-PappId=...` (`app/build.gradle`). GitHub Actions builds these five APKs on every run:
 
-- default: `com.motorola.camera3` (Motorola variant),
-- `-PappId=it.frafol.camera`: generic variant.
+| APK | Package name | Intended device / use |
+|---|---|---|
+| `Camera-motorola.apk` | `com.motorola.camera3` | Motorola phones without the system Camera3 package preinstalled, where the HAL exposes physical lenses to this package. Included profiles: **Motorola Edge 60 Pro** and **Moto G62 5G**. |
+| `Camera-generic.apk` | `it.frafol.camera` | Default for **Google Pixel, ASUS, Nothing, Sony and recent Xiaomi/Redmi** phones, and for devices that do not need a vendor package. Includes a profile for **Xiaomi Redmi Note 14 Pro 5G**. |
+| `Camera-snapcam.apk` | `org.codeaurora.snapcam` | Try on Motorola phones that already have the system Camera3 app, **older Xiaomi/Redmi**, **OnePlus** and other **Qualcomm/Snapdragon** devices whose HAL exposes sensors to Snap Camera. Experimental. |
+| `Camera-samsung.apk` | `com.samsung.android.scan3d` | Try on **Samsung Galaxy (especially Snapdragon variants)** when the HAL exposes extra camera sensors to Samsung 3D Scanner. Experimental; not guaranteed for every model or region. |
+| `Camera-aweme.apk` | `com.ss.android.ugc.aweme` | Try on **OPPO, realme, vivo and newer OnePlus** devices whose HAL allowlists the TikTok/Aweme package. Experimental. |
 
-The code itself is identical; only the package name changes. Other vendors may have similar restrictions or none at all. If a phone only shows
-its main camera, build a variant with another package and check whether more sensors appear.
-Using another app's package name is a workaround intended for personal use.
+All APKs contain the same app code; only the package name changes. These are intended device groups, not universal compatibility guarantees: camera HAL behavior can vary by model, chipset, firmware and region. Start with `Camera-generic.apk` unless your phone matches one of the package-specific cases. If extra lenses are missing, use **Settings > Advanced > Sensor hardware diagnostics** to inspect the camera IDs and test another variant.
 
-## GitHub Actions: automatic releases
+## GitHub Actions: build and release channels
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on every push to `main` (and manually from the Actions tab):
 
-1. A matrix job builds one APK per variant (`generic`, `motorola`, …).
-2. A release job creates a **new GitHub release** (tag `v<versionName>-build<run number>`) and attaches all APKs.
+1. A matrix job builds all five APK variants in parallel and uploads them as workflow artifacts.
+2. The release job checks whether a stable tag already exists for the current `versionName`.
+3. The **first successful build of a new version** is published as the stable release `v<versionName>` and becomes the latest release.
+4. Further builds with the **same `versionName`** are published as pre-releases named `v<versionName>-build<run number>`. They do not replace the stable release and are ignored by the in-app updater. The workflow also recognizes older `v<versionName>-buildN` tags, so versions that already had builds before this change are treated as existing versions.
+5. When starting a new app version, increment both `versionCode` and `versionName` in `app/build.gradle`. Its first successful build becomes the next stable release.
 
-**Add a variant:** add a row to the matrix, for example `- { name: new-phone, appId: com.example.camera }`, and mention it in the release body.
+The release description lists every APK, package id and intended device class. Keep that table in sync with the workflow matrix whenever a variant is added or removed.
 
 **Repository setup**
 
@@ -167,7 +162,8 @@ app/src/main/
 │   ├── Setup.kt                  First-run Setup: device check + language picker
 │   ├── Animations.kt             Shutter blink / ripple, captured-media card, staggered entrance
 │   ├── Theme.kt                  Material 3 theme (dynamic colors, shapes, typography)
-│   ├── I18n.kt                   Translation system (tr(), language download, machine translation)
+│   ├── I18n.kt                   Offline bundled translations (tr())
+│   ├── UpdateChecker.kt          Stable GitHub release checks and APK installation hand-off
 │   ├── SettingsScreen.kt         Settings (Photo, Video, Pro & Color, Advanced, Other)
 │   ├── CameraSettings.kt         Persistent settings state and option enums
 │   ├── DeviceProfile.kt          Loads and matches device profile JSON files
@@ -179,8 +175,8 @@ app/src/main/
 │   └── TransitionTuning.kt       Zoom / transition tuning values
 ├── assets/
 │   ├── device_profiles/*.json    One file per phone
-│   └── lang/*.json               Bundled translations (en, it)
-└── res/                          app_name (values/ and values-it/)
+│   └── lang/*.json               Bundled translations (19 languages)
+└── res/                          app_name and FileProvider cache paths
 ```
 
 ## Adding support for a new phone
@@ -193,7 +189,7 @@ app/src/main/
 ## Troubleshooting
 
 - **Only the main camera shows up (no 0.5x / 3x).** The phone probably hides the physical sensors from your package name. On Motorola use the Motorola APK (`com.motorola.camera3`). On other phones see [Build variants](#build-variants-why-there-are-several-apks).
-- **Language download fails.** Check the internet connection and try again; the free translation services can be rate-limited. Nothing is saved when most strings fail.
+- **Automatic update does not install.** Android requires confirmation in its package installer and may require enabling **Allow from this source** for Camera. The downloaded APK must use the same package variant and signing key as the installed app.
 - **The app does not update over an older install.** Releases signed with a different key cannot update each other. Uninstall first, or configure the signing secrets once and keep using the same key.
 - **A setting is missing.** Settings only appear when the phone exposes the matching Camera2 capability.
 
@@ -201,6 +197,5 @@ app/src/main/
 
 - **Stock camera look.** Phone makers' own camera apps use private multi-frame HDR / night pipelines that no third-party API exposes. This app gets the best that Camera2 / CameraX allow (see *Image quality* above); results can still differ from the stock app. CameraX Extensions (vendor HDR / Night) are the next step where a phone provides them.
 
-- Machine-translated languages can contain mistakes; bundle a reviewed JSON for a better result.
 - The 60 FPS multi-lens pipeline needs a logical camera that exposes its physical sensors.
 - The app is developed and tested mainly on the Motorola Edge 60 Pro; other profiles may need tuning.

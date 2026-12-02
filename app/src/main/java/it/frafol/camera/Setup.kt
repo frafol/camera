@@ -25,28 +25,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.launch
 
 enum class Compatibility { SUPPORTED, COMPATIBLE, LIMITED }
 
@@ -260,14 +253,10 @@ fun DeviceCheckCard(check: DeviceCheck) {
 
 private data class Quad(val a: ImageVector, val b: Color, val c: String, val d: String)
 
-/** Language picker. Bundled/downloaded languages switch instantly; the others are downloaded (machine translated). */
+/** Language picker. Every offered translation is included in the APK and works offline. */
 @Composable
 fun LanguageCard() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var downloading by remember { mutableStateOf<AppLanguage?>(null) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var failed by remember { mutableStateOf<AppLanguage?>(null) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -284,66 +273,25 @@ fun LanguageCard() {
                 Column {
                     Text(tr("Language"), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        tr("Languages that are not installed are downloaded and translated automatically."),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        tr("All languages are included in the app and work offline."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
             I18n.LANGUAGES.forEach { lang ->
                 val selected = I18n.current == lang.code
-                val offline = I18n.isAvailableOffline(context, lang.code)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = downloading == null) {
-                            if (selected) return@clickable
-                            if (!I18n.select(context, lang.code)) {
-                                downloading = lang
-                                progress = 0f
-                                scope.launch {
-                                    val ok = try {
-                                        I18n.downloadAndSelect(context.applicationContext, lang.code) { progress = it }
-                                    } catch (e: Throwable) { false }
-                                    downloading = null
-                                    if (!ok) failed = lang
-                                }
-                            }
-                        }
+                        .clickable(enabled = !selected) { I18n.select(context, lang.code) }
                         .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(12.dp))
                     Text(lang.nativeName, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    if (!offline) {
-                        Icon(
-                            Icons.Rounded.CloudDownload, contentDescription = tr("Download"),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 12.dp)
-                        )
-                    }
                 }
             }
         }
-    }
-
-    downloading?.let { lang ->
-        AlertDialog(
-            onDismissRequest = {},
-            confirmButton = {},
-            title = { Text(tr("Downloading {0}", lang.nativeName)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(tr("Translating the app. This is done only once and the language is then saved on your phone."))
-                    LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
-                }
-            }
-        )
-    }
-    failed?.let { lang ->
-        AlertDialog(
-            onDismissRequest = { failed = null },
-            confirmButton = { TextButton(onClick = { failed = null }) { Text(tr("OK")) } },
-            title = { Text(tr("Download failed")) },
-            text = { Text(tr("Could not download {0}. Check your internet connection and try again.", lang.nativeName)) }
-        )
     }
 }

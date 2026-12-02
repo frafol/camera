@@ -1018,6 +1018,7 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        UpdateCheckerCard()
                         LanguageCard()
                         DeviceCheckCard(remember { DeviceChecker.run(context) })
 
@@ -1259,5 +1260,23 @@ private fun ProSwitchRow(
             Text(subtitle, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f), fontSize = 10.sp, lineHeight = 14.sp)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+
+@Composable
+private fun UpdateCheckerCard() {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(UpdateChecker.isEnabled(context)) }
+    SettingsGroupCard(tr("APP UPDATES")) {
+        ProSwitchRow(
+            title = tr("Automatic updates"),
+            subtitle = tr("Check for updates at startup. Stable releases only; Android asks before installing."),
+            checked = enabled,
+            onCheckedChange = {
+                enabled = it
+                UpdateChecker.setEnabled(context, it)
+            }
+        )
     }
 }

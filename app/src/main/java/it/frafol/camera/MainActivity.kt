@@ -28,6 +28,7 @@ import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
@@ -345,6 +346,20 @@ class MainActivity : ComponentActivity() {
                 AppRoot(registerVolumeHandler = { handler -> onVolumeKeyAction = handler })
             }
         }
+
+        if (UpdateChecker.isEnabled(this)) {
+            lifecycleScope.launch {
+                val apk = UpdateChecker.checkAndDownload(this@MainActivity)
+                if (apk != null && !isFinishing && UpdateChecker.isEnabled(this@MainActivity)) {
+                    UpdateChecker.install(this@MainActivity, apk)
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateChecker.installPendingIfAllowed(this)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

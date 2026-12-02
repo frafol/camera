@@ -14,8 +14,8 @@ android {
         applicationId (project.findProperty("appId") ?: "com.motorola.camera3")
         minSdk 28
         targetSdk 34
-        versionCode 29
-        versionName "1.7.0"
+        versionCode 30
+        versionName "1.0.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -54,6 +54,7 @@ android {
     buildFeatures {
         compose true
         viewBinding true
+        buildConfig true
     }
     packaging {
         resources {

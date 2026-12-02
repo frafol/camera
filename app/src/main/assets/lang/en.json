@@ -247,11 +247,9 @@
  "Limited compatibility": "Limited compatibility",
  "This phone has a limited camera API. Some features may be unavailable.": "This phone has a limited camera API. Some features may be unavailable.",
  "Language": "Language",
- "Languages that are not installed are downloaded and translated automatically.": "Languages that are not installed are downloaded and translated automatically.",
- "Download": "Download",
- "Downloading {0}": "Downloading {0}",
- "Translating the app. This is done only once and the language is then saved on your phone.": "Translating the app. This is done only once and the language is then saved on your phone.",
  "OK": "OK",
- "Download failed": "Download failed",
- "Could not download {0}. Check your internet connection and try again.": "Could not download {0}. Check your internet connection and try again."
+ "All languages are included in the app and work offline.": "All languages are included in the app and work offline.",
+ "APP UPDATES": "APP UPDATES",
+ "Automatic updates": "Automatic updates",
+ "Check for updates at startup. Stable releases only; Android asks before installing.": "Check for updates at startup. Stable releases only; Android asks before installing."
 }
