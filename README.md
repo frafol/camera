@@ -25,7 +25,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (software bokeh with adjustable aperture, blur strength and lighting), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video.
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video.
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -199,3 +199,19 @@ app/src/main/
 
 - The 60 FPS multi-lens pipeline needs a logical camera that exposes its physical sensors.
 - The app is developed and tested mainly on the Motorola Edge 60 Pro; other profiles may need tuning.
+
+
+## Portrait bokeh (neural)
+
+Portrait mode uses three small ONNX networks through ONNX Runtime, all running on the phone:
+
+| Model | Size | Where | Used for |
+|-------|------|-------|----------|
+| u2netp | 4.5 MB | bundled in `assets/bokeh/` | live preview + fallback segmentation |
+| silueta | 44 MB | downloaded once on first Portrait use | final-photo segmentation (more accurate edges) |
+| MiDaS small | 67 MB | downloaded once on first Portrait use | depth: the further the background, the stronger the blur |
+
+The big models are fetched from GitHub releases into the app's private storage the first time you open Portrait
+(a small chip shows the progress). Until they are present the app still works with u2netp and a uniform blur.
+The renderer (`BokehRenderer.kt`) refines the mask with a guided filter and gathers a disc-shaped bokeh in linear light
+with occlusion-aware weights (no halo around the subject, bright highlights become round bokeh balls).

@@ -15,7 +15,7 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 31
+        versionCode 32
         versionName "1.0.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -87,6 +87,9 @@ dependencies {
     // Accompanist for permissions
     implementation "com.google.accompanist:accompanist-permissions:0.34.0"
     implementation "androidx.exifinterface:exifinterface:1.3.7"
+
+    // On-device neural networks for portrait bokeh (subject segmentation + depth)
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.2'
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'

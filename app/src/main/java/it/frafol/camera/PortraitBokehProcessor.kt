@@ -21,18 +21,16 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
- * High-resolution optical Bokeh blur and Portrait lighting engine.
- * Generates a soft circular bokeh proportional to the aperture (f/1.4 - f/16),
- * preserving the sharpness of the detected subject (face / focus point) and of high-contrast edges.
+ * Portrait engine: neural subject segmentation + neural depth + physically-inspired disc bokeh
+ * (see [BokehModels] and [BokehRenderer]), then optional portrait lighting.
+ * The heavy work happens at ~1280 px and is composited back onto the full-resolution photo,
+ * so the subject keeps every original pixel.
  */
 object PortraitBokehProcessor {
 
@@ -69,6 +67,7 @@ object PortraitBokehProcessor {
             if (upright !== raw) raw.recycle()
 
             val finalBitmap = applyOpticalBokeh(
+                context = context,
                 source = upright,
                 subjectNorm = subjectNorm,
                 aperture = aperture,
@@ -102,7 +101,7 @@ object PortraitBokehProcessor {
             }
             finalBitmap.recycle()
             uri
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             e.printStackTrace()
             null
         } finally {
@@ -119,6 +118,7 @@ object PortraitBokehProcessor {
     }
 
     private fun applyOpticalBokeh(
+        context: Context,
         source: Bitmap,
         subjectNorm: PointF,
         aperture: Float,
@@ -127,80 +127,36 @@ object PortraitBokehProcessor {
     ): Bitmap {
         val w = source.width
         val h = source.height
-        val out = source.copy(Bitmap.Config.ARGB_8888, true)
 
-        // Aperture factor: f/1.4 -> 1.0, f/16 -> ~0.05
-        val apertureFactor = ((16f - aperture.coerceIn(1.4f, 16f)) / (16f - 1.4f)).coerceIn(0f, 1f)
-        val effectiveStrength = (apertureFactor * blurStrength.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        // Aperture -> blur radius (fraction of the long side). f/1.4 = widest, f/8 = subtle.
+        val apertureFactor = (1.4f / aperture.coerceIn(1.4f, 16f)).toDouble().pow(0.75).toFloat()
+        val longWork = 1280f
+        val maxRadius = longWork * 0.04f * apertureFactor * blurStrength.coerceIn(0f, 1f)
 
-        if (effectiveStrength > 0.03f) {
-            // Downscale to compute the circular bokeh disc very fast and creamy
-            val scale = 0.22f
-            val bw = max(64, (w * scale).roundToInt())
-            val bh = max(64, (h * scale).roundToInt())
-            val small = Bitmap.createScaledBitmap(source, bw, bh, true)
-            val bokehSmall = diskBokehBlur(small, radiusPx = (3f + effectiveStrength * 14f).roundToInt())
-            small.recycle()
-            val bokehFull = Bitmap.createScaledBitmap(bokehSmall, w, h, true)
-            bokehSmall.recycle()
+        val out: Bitmap = if (maxRadius >= 1.5f) {
+            val scale = min(1f, longWork / max(w, h))
+            val ww = max(64, (w * scale).roundToInt())
+            val wh = max(64, (h * scale).roundToInt())
+            val work = if (scale < 1f) Bitmap.createScaledBitmap(source, ww, wh, true) else source
+            val workPx = IntArray(ww * wh)
+            work.getPixels(workPx, 0, ww, 0, 0, ww, wh)
+            if (work !== source) work.recycle()
 
-            val srcPixels = IntArray(w * h)
-            val blurPixels = IntArray(w * h)
-            out.getPixels(srcPixels, 0, w, 0, 0, w, h)
-            bokehFull.getPixels(blurPixels, 0, w, 0, 0, w, h)
-            bokehFull.recycle()
+            // The same low-res bitmap feeds both networks.
+            val netInput = Bitmap.createBitmap(workPx, ww, wh, Bitmap.Config.ARGB_8888)
+            var mask = BokehModels.segment(context, netInput, ww, wh, subjectNorm, highQuality = true)
+            val depth = BokehModels.depth(context, netInput, ww, wh)
+            netInput.recycle()
 
-            // Portrait silhouette: head (upper ellipse) + torso/shoulders (lower ellipse) centered on the subject
-            val cx = subjectNorm.x.coerceIn(0.15f, 0.85f) * w
-            val cy = subjectNorm.y.coerceIn(0.15f, 0.80f) * h
-            val headRx = w * 0.23f
-            val headRy = h * 0.22f
-            val torsoCy = min(h * 0.92f, cy + h * 0.34f)
-            val torsoRx = w * 0.42f
-            val torsoRy = h * 0.34f
-
-            for (y in 0 until h) {
-                val dyHead = (y - cy) / headRy
-                val dyTorso = (y - torsoCy) / torsoRy
-                val dyHeadSq = dyHead * dyHead
-                val dyTorsoSq = dyTorso * dyTorso
-                val rowOffset = y * w
-                for (x in 0 until w) {
-                    val dxHead = (x - cx) / headRx
-                    val dxTorso = (x - cx) / torsoRx
-                    val dHead = hypot(dxHead, dyHead)
-                    val dTorso = hypot(dxTorso, dyTorso)
-                    val subjectDist = min(dHead, dTorso)
-
-                    // Gradual depth-of-field (DOF) transition
-                    val rawMask = ((subjectDist - 0.82f) / 0.65f).coerceIn(0f, 1f)
-                    val smoothMask = rawMask * rawMask * (3f - 2f * rawMask) * effectiveStrength
-
-                    if (smoothMask > 0.005f) {
-                        val idx = rowOffset + x
-                        val sp = srcPixels[idx]
-                        val bp = blurPixels[idx]
-                        val sr = (sp shr 16) and 0xFF
-                        val sg = (sp shr 8) and 0xFF
-                        val sb = sp and 0xFF
-                        val br = (bp shr 16) and 0xFF
-                        val bg = (bp shr 8) and 0xFF
-                        val bb = bp and 0xFF
-
-                        // Fine edge protection (hair/shoulders) in the transition band
-                        val lumaDiff = abs((sr + sg + sb) - (br + bg + bb)) / 765f
-                        val edgeGuard = if (subjectDist < 1.25f) (1f - lumaDiff * 1.4f).coerceIn(0.35f, 1f) else 1f
-                        val wBlur = (smoothMask * edgeGuard).coerceIn(0f, 1f)
-                        val wSrc = 1f - wBlur
-
-                        val r = (sr * wSrc + br * wBlur).roundToInt().coerceIn(0, 255)
-                        val g = (sg * wSrc + bg * wBlur).roundToInt().coerceIn(0, 255)
-                        val b = (sb * wSrc + bb * wBlur).roundToInt().coerceIn(0, 255)
-                        srcPixels[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    }
-                }
+            // If the network found nothing salient, fall back to a soft centred region instead of blurring everything.
+            if (mask == null || maskCoverage(mask) < 0.01f) {
+                mask = BokehModels.fallbackMask(ww, wh, subjectNorm)
             }
-            out.setPixels(srcPixels, 0, w, 0, 0, w, h)
+
+            val r = BokehRenderer.render(workPx, ww, wh, mask, depth, maxRadius)
+            compositeFullRes(source, r.blurred, r.alpha, ww, wh)
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, true)
         }
 
         // Portrait lighting (Studio / Contour)
@@ -244,55 +200,93 @@ object PortraitBokehProcessor {
         return out
     }
 
-    /** Multi-ring circular bokeh with slight emphasis on highlights (specular bokeh). */
-    private fun diskBokehBlur(src: Bitmap, radiusPx: Int): Bitmap {
+    private fun maskCoverage(mask: FloatArray): Float {
+        var c = 0
+        for (v in mask) if (v > 0.5f) c++
+        return c.toFloat() / mask.size
+    }
+
+    /**
+     * Mixes the full-resolution sharp photo with the upsampled blurred layer using the upsampled subject alpha.
+     * Works in horizontal bands on several threads; the subject (alpha ~ 1) is left untouched.
+     */
+    private fun compositeFullRes(src: Bitmap, blurred: IntArray, alpha: FloatArray, ww: Int, wh: Int): Bitmap {
         val w = src.width
         val h = src.height
-        val r = radiusPx.coerceIn(2, 18)
-        val pixels = IntArray(w * h)
-        val dst = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
 
-        // Precompute sampling disc offsets (center + 2 concentric rings)
-        val offsets = ArrayList<Pair<Int, Int>>(25)
-        offsets.add(0 to 0)
-        for (ring in 1..2) {
-            val rad = r * (ring / 2f)
-            val samples = ring * 8
-            for (i in 0 until samples) {
-                val angle = (2.0 * Math.PI * i) / samples
-                offsets.add((cos(angle) * rad).roundToInt() to (sin(angle) * rad).roundToInt())
-            }
+        val fx = if (w > 1) (ww - 1).toFloat() / (w - 1) else 0f
+        val fy = if (h > 1) (wh - 1).toFloat() / (h - 1) else 0f
+        val xi0 = IntArray(w)
+        val xi1 = IntArray(w)
+        val xw = FloatArray(w)
+        for (x in 0 until w) {
+            val sx = x * fx
+            val i0 = sx.toInt().coerceIn(0, ww - 1)
+            xi0[x] = i0
+            xi1[x] = min(i0 + 1, ww - 1)
+            xw[x] = sx - i0
         }
 
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                var accR = 0f
-                var accG = 0f
-                var accB = 0f
-                var accW = 0f
-                for ((ox, oy) in offsets) {
-                    val sx = (x + ox).coerceIn(0, w - 1)
-                    val sy = (y + oy).coerceIn(0, h - 1)
-                    val c = pixels[sy * w + sx]
-                    val cr = (c shr 16) and 0xFF
-                    val cg = (c shr 8) and 0xFF
-                    val cb = c and 0xFF
-                    // Highlight emphasis for natural bokeh discs
-                    val luma = (cr + cg + cb) / 765f
-                    val weight = 1f + luma * luma * 0.85f
-                    accR += cr * weight
-                    accG += cg * weight
-                    accB += cb * weight
-                    accW += weight
+        val lock = Any()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        val band = 48
+        val nextBand = java.util.concurrent.atomic.AtomicInteger(0)
+        val bands = (h + band - 1) / band
+        val workers = ArrayList<Thread>()
+        repeat(threads) {
+            val th = Thread {
+                val buf = IntArray(w * band)
+                while (true) {
+                    val b = nextBand.getAndIncrement()
+                    if (b >= bands) break
+                    val y0 = b * band
+                    val rows = min(band, h - y0)
+                    synchronized(lock) { src.getPixels(buf, 0, w, 0, y0, w, rows) }
+                    for (r in 0 until rows) {
+                        val y = y0 + r
+                        val sy = y * fy
+                        val j0 = sy.toInt().coerceIn(0, wh - 1)
+                        val j1 = min(j0 + 1, wh - 1)
+                        val wy = sy - j0
+                        val row0 = j0 * ww
+                        val row1 = j1 * ww
+                        for (x in 0 until w) {
+                            val a00 = alpha[row0 + xi0[x]]
+                            val a01 = alpha[row0 + xi1[x]]
+                            val a10 = alpha[row1 + xi0[x]]
+                            val a11 = alpha[row1 + xi1[x]]
+                            val wx = xw[x]
+                            val a = (a00 * (1 - wx) + a01 * wx) * (1 - wy) + (a10 * (1 - wx) + a11 * wx) * wy
+                            if (a >= 0.999f) continue
+                            val p00 = blurred[row0 + xi0[x]]
+                            val p01 = blurred[row0 + xi1[x]]
+                            val p10 = blurred[row1 + xi0[x]]
+                            val p11 = blurred[row1 + xi1[x]]
+                            val sp = buf[r * w + x]
+                            var res = 0xFF shl 24
+                            var shift = 16
+                            while (shift >= 0) {
+                                val c00 = (p00 shr shift) and 0xFF
+                                val c01 = (p01 shr shift) and 0xFF
+                                val c10 = (p10 shr shift) and 0xFF
+                                val c11 = (p11 shr shift) and 0xFF
+                                val bl = (c00 * (1 - wx) + c01 * wx) * (1 - wy) + (c10 * (1 - wx) + c11 * wx) * wy
+                                val sc = (sp shr shift) and 0xFF
+                                val v = (sc * a + bl * (1f - a) + 0.5f).toInt().coerceIn(0, 255)
+                                res = res or (v shl shift)
+                                shift -= 8
+                            }
+                            buf[r * w + x] = res
+                        }
+                    }
+                    synchronized(lock) { out.setPixels(buf, 0, w, 0, y0, w, rows) }
                 }
-                val fr = (accR / accW).roundToInt().coerceIn(0, 255)
-                val fg = (accG / accW).roundToInt().coerceIn(0, 255)
-                val fb = (accB / accW).roundToInt().coerceIn(0, 255)
-                dst[row + x] = (0xFF shl 24) or (fr shl 16) or (fg shl 8) or fb
             }
+            workers.add(th)
+            th.start()
         }
-        return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+        for (t in workers) t.join()
+        return out
     }
 }

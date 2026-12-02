@@ -1,0 +1,2488 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-palette="ocean">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Camera — Download Center</title>
+
+  <!-- Google Fonts: Plus Jakarta Sans & JetBrains Mono + Material Symbols Rounded -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- QRCode.js for instant mobile APK scanning -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: ['class', '[data-theme="dark"]'],
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          borderRadius: {
+            'm3-sm': '12px',
+            'm3-md': '16px',
+            'm3-lg': '24px',
+            'm3-xl': '32px',
+            'm3-full': '9999px',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* ==========================================================================
+       MATERIAL DESIGN 3 (MATERIAL YOU) DYNAMIC COLOR TOKENS
+       ========================================================================== */
+    :root {
+      --transition-theme: background-color 0.45s cubic-bezier(0.2, 0, 0, 1),
+                          color 0.35s cubic-bezier(0.2, 0, 0, 1),
+                          border-color 0.35s cubic-bezier(0.2, 0, 0, 1),
+                          box-shadow 0.35s cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    /* PALETTE 1: OCEAN BLUE (Default) */
+    [data-palette="ocean"][data-theme="light"] {
+      --md-sys-color-primary: #0061a4;
+      --md-sys-color-on-primary: #ffffff;
+      --md-sys-color-primary-container: #d1e4ff;
+      --md-sys-color-on-primary-container: #001d36;
+      --md-sys-color-secondary: #535f70;
+      --md-sys-color-on-secondary: #ffffff;
+      --md-sys-color-secondary-container: #d7e3f7;
+      --md-sys-color-on-secondary-container: #101c2b;
+      --md-sys-color-tertiary: #6b5778;
+      --md-sys-color-on-tertiary: #ffffff;
+      --md-sys-color-tertiary-container: #f2daff;
+      --md-sys-color-on-tertiary-container: #251431;
+      --md-sys-color-background: #f8f9ff;
+      --md-sys-color-on-background: #191c20;
+      --md-sys-color-surface: #f8f9ff;
+      --md-sys-color-surface-container-low: #f2f3fa;
+      --md-sys-color-surface-container: #eceef4;
+      --md-sys-color-surface-container-high: #e6e8ee;
+      --md-sys-color-surface-container-highest: #e0e2e8;
+      --md-sys-color-on-surface: #191c20;
+      --md-sys-color-on-surface-variant: #43474e;
+      --md-sys-color-outline: #73777f;
+      --md-sys-color-outline-variant: #c3c7cf;
+      --blob-1: rgba(0, 97, 164, 0.16);
+      --blob-2: rgba(107, 87, 120, 0.14);
+      --blob-3: rgba(83, 95, 112, 0.12);
+    }
+    [data-palette="ocean"][data-theme="dark"] {
+      --md-sys-color-primary: #9ecaff;
+      --md-sys-color-on-primary: #003258;
+      --md-sys-color-primary-container: #00497d;
+      --md-sys-color-on-primary-container: #d1e4ff;
+      --md-sys-color-secondary: #bbc7db;
+      --md-sys-color-on-secondary: #253140;
+      --md-sys-color-secondary-container: #3b4858;
+      --md-sys-color-on-secondary-container: #d7e3f7;
+      --md-sys-color-tertiary: #d6bee4;
+      --md-sys-color-on-tertiary: #3b2948;
+      --md-sys-color-tertiary-container: #523f5f;
+      --md-sys-color-on-tertiary-container: #f2daff;
+      --md-sys-color-background: #111318;
+      --md-sys-color-on-background: #e2e2e9;
+      --md-sys-color-surface: #111318;
+      --md-sys-color-surface-container-low: #191c20;
+      --md-sys-color-surface-container: #1d2024;
+      --md-sys-color-surface-container-high: #282a2f;
+      --md-sys-color-surface-container-highest: #33353a;
+      --md-sys-color-on-surface: #e2e2e9;
+      --md-sys-color-on-surface-variant: #c3c7cf;
+      --md-sys-color-outline: #8d9199;
+      --md-sys-color-outline-variant: #43474e;
+      --blob-1: rgba(158, 202, 255, 0.13);
+      --blob-2: rgba(214, 190, 228, 0.11);
+      --blob-3: rgba(187, 199, 219, 0.09);
+    }
+
+    /* PALETTE 2: SAGE TEAL */
+    [data-palette="sage"][data-theme="light"] {
+      --md-sys-color-primary: #006a60;
+      --md-sys-color-on-primary: #ffffff;
+      --md-sys-color-primary-container: #9ef2e4;
+      --md-sys-color-on-primary-container: #00201c;
+      --md-sys-color-secondary: #4a635f;
+      --md-sys-color-on-secondary: #ffffff;
+      --md-sys-color-secondary-container: #cce8e2;
+      --md-sys-color-on-secondary-container: #05201c;
+      --md-sys-color-tertiary: #456179;
+      --md-sys-color-on-tertiary: #ffffff;
+      --md-sys-color-tertiary-container: #cce5ff;
+      --md-sys-color-on-tertiary-container: #001e31;
+      --md-sys-color-background: #f4fbf8;
+      --md-sys-color-on-background: #161d1c;
+      --md-sys-color-surface: #f4fbf8;
+      --md-sys-color-surface-container-low: #eef5f2;
+      --md-sys-color-surface-container: #e9efec;
+      --md-sys-color-surface-container-high: #e3eae7;
+      --md-sys-color-surface-container-highest: #dde4e1;
+      --md-sys-color-on-surface: #161d1c;
+      --md-sys-color-on-surface-variant: #3f4947;
+      --md-sys-color-outline: #6f7977;
+      --md-sys-color-outline-variant: #bec9c6;
+      --blob-1: rgba(0, 106, 96, 0.16);
+      --blob-2: rgba(69, 97, 121, 0.14);
+      --blob-3: rgba(74, 99, 95, 0.12);
+    }
+    [data-palette="sage"][data-theme="dark"] {
+      --md-sys-color-primary: #82d5c8;
+      --md-sys-color-on-primary: #003731;
+      --md-sys-color-primary-container: #005048;
+      --md-sys-color-on-primary-container: #9ef2e4;
+      --md-sys-color-secondary: #b1ccc6;
+      --md-sys-color-on-secondary: #1c3531;
+      --md-sys-color-secondary-container: #334b47;
+      --md-sys-color-on-secondary-container: #cce8e2;
+      --md-sys-color-tertiary: #adcae6;
+      --md-sys-color-on-tertiary: #153349;
+      --md-sys-color-tertiary-container: #2d4960;
+      --md-sys-color-on-tertiary-container: #cce5ff;
+      --md-sys-color-background: #0e1513;
+      --md-sys-color-on-background: #dde4e1;
+      --md-sys-color-surface: #0e1513;
+      --md-sys-color-surface-container-low: #161d1c;
+      --md-sys-color-surface-container: #1a2120;
+      --md-sys-color-surface-container-high: #252b2a;
+      --md-sys-color-surface-container-highest: #303635;
+      --md-sys-color-on-surface: #dde4e1;
+      --md-sys-color-on-surface-variant: #bec9c6;
+      --md-sys-color-outline: #899390;
+      --md-sys-color-outline-variant: #3f4947;
+      --blob-1: rgba(130, 213, 200, 0.13);
+      --blob-2: rgba(173, 202, 230, 0.11);
+      --blob-3: rgba(177, 204, 198, 0.09);
+    }
+
+    /* PALETTE 3: ROYAL LAVENDER */
+    [data-palette="lavender"][data-theme="light"] {
+      --md-sys-color-primary: #6750a4;
+      --md-sys-color-on-primary: #ffffff;
+      --md-sys-color-primary-container: #eaddff;
+      --md-sys-color-on-primary-container: #21005d;
+      --md-sys-color-secondary: #625b71;
+      --md-sys-color-on-secondary: #ffffff;
+      --md-sys-color-secondary-container: #e8def8;
+      --md-sys-color-on-secondary-container: #1d192b;
+      --md-sys-color-tertiary: #7d5260;
+      --md-sys-color-on-tertiary: #ffffff;
+      --md-sys-color-tertiary-container: #ffd8e4;
+      --md-sys-color-on-tertiary-container: #31111d;
+      --md-sys-color-background: #fef7ff;
+      --md-sys-color-on-background: #1d1b20;
+      --md-sys-color-surface: #fef7ff;
+      --md-sys-color-surface-container-low: #f7f2fa;
+      --md-sys-color-surface-container: #f3edf7;
+      --md-sys-color-surface-container-high: #ece6f0;
+      --md-sys-color-surface-container-highest: #e6e0e9;
+      --md-sys-color-on-surface: #1d1b20;
+      --md-sys-color-on-surface-variant: #49454f;
+      --md-sys-color-outline: #79747e;
+      --md-sys-color-outline-variant: #cac4d0;
+      --blob-1: rgba(103, 80, 164, 0.16);
+      --blob-2: rgba(125, 82, 96, 0.14);
+      --blob-3: rgba(98, 91, 113, 0.12);
+    }
+    [data-palette="lavender"][data-theme="dark"] {
+      --md-sys-color-primary: #d0bcff;
+      --md-sys-color-on-primary: #381e72;
+      --md-sys-color-primary-container: #4f378b;
+      --md-sys-color-on-primary-container: #eaddff;
+      --md-sys-color-secondary: #ccc2dc;
+      --md-sys-color-on-secondary: #332d41;
+      --md-sys-color-secondary-container: #4a4458;
+      --md-sys-color-on-secondary-container: #e8def8;
+      --md-sys-color-tertiary: #efb8c8;
+      --md-sys-color-on-tertiary: #492532;
+      --md-sys-color-tertiary-container: #633b48;
+      --md-sys-color-on-tertiary-container: #ffd8e4;
+      --md-sys-color-background: #141218;
+      --md-sys-color-on-background: #e6e0e9;
+      --md-sys-color-surface: #141218;
+      --md-sys-color-surface-container-low: #1d1b20;
+      --md-sys-color-surface-container: #211f26;
+      --md-sys-color-surface-container-high: #2b2930;
+      --md-sys-color-surface-container-highest: #36343b;
+      --md-sys-color-on-surface: #e6e0e9;
+      --md-sys-color-on-surface-variant: #cac4d0;
+      --md-sys-color-outline: #938f99;
+      --md-sys-color-outline-variant: #49454f;
+      --blob-1: rgba(208, 188, 255, 0.13);
+      --blob-2: rgba(239, 184, 200, 0.11);
+      --blob-3: rgba(204, 194, 220, 0.09);
+    }
+
+    /* PALETTE 4: TERRACOTTA CORAL */
+    [data-palette="terracotta"][data-theme="light"] {
+      --md-sys-color-primary: #9c4138;
+      --md-sys-color-on-primary: #ffffff;
+      --md-sys-color-primary-container: #ffdad5;
+      --md-sys-color-on-primary-container: #410002;
+      --md-sys-color-secondary: #775652;
+      --md-sys-color-on-secondary: #ffffff;
+      --md-sys-color-secondary-container: #ffdad5;
+      --md-sys-color-on-secondary-container: #2c1512;
+      --md-sys-color-tertiary: #705c2e;
+      --md-sys-color-on-tertiary: #ffffff;
+      --md-sys-color-tertiary-container: #fcdfa6;
+      --md-sys-color-on-tertiary-container: #251a00;
+      --md-sys-color-background: #fff8f7;
+      --md-sys-color-on-background: #231918;
+      --md-sys-color-surface: #fff8f7;
+      --md-sys-color-surface-container-low: #fff0ee;
+      --md-sys-color-surface-container: #fceae7;
+      --md-sys-color-surface-container-high: #f6e4e2;
+      --md-sys-color-surface-container-highest: #f1dedc;
+      --md-sys-color-on-surface: #231918;
+      --md-sys-color-on-surface-variant: #534341;
+      --md-sys-color-outline: #857370;
+      --md-sys-color-outline-variant: #d8c2be;
+      --blob-1: rgba(156, 65, 56, 0.16);
+      --blob-2: rgba(112, 92, 46, 0.14);
+      --blob-3: rgba(119, 86, 82, 0.12);
+    }
+    [data-palette="terracotta"][data-theme="dark"] {
+      --md-sys-color-primary: #ffb4aa;
+      --md-sys-color-on-primary: #5f1410;
+      --md-sys-color-primary-container: #7d2a23;
+      --md-sys-color-on-primary-container: #ffdad5;
+      --md-sys-color-secondary: #e7bdb7;
+      --md-sys-color-on-secondary: #442926;
+      --md-sys-color-secondary-container: #5d3f3b;
+      --md-sys-color-on-secondary-container: #ffdad5;
+      --md-sys-color-tertiary: #dfc38c;
+      --md-sys-color-on-tertiary: #3e2e04;
+      --md-sys-color-tertiary-container: #574419;
+      --md-sys-color-on-tertiary-container: #fcdfa6;
+      --md-sys-color-background: #1a1110;
+      --md-sys-color-on-background: #f1dedc;
+      --md-sys-color-surface: #1a1110;
+      --md-sys-color-surface-container-low: #231918;
+      --md-sys-color-surface-container: #271d1c;
+      --md-sys-color-surface-container-high: #322826;
+      --md-sys-color-surface-container-highest: #3d3231;
+      --md-sys-color-on-surface: #f1dedc;
+      --md-sys-color-on-surface-variant: #d8c2be;
+      --md-sys-color-outline: #a08c89;
+      --md-sys-color-outline-variant: #534341;
+      --blob-1: rgba(255, 180, 170, 0.13);
+      --blob-2: rgba(223, 195, 140, 0.11);
+      --blob-3: rgba(231, 189, 183, 0.09);
+    }
+
+    /* ==========================================================================
+       BASE & COMPONENT STYLES
+       ========================================================================== */
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      background-color: var(--md-sys-color-background);
+      color: var(--md-sys-color-on-background);
+      transition: var(--transition-theme);
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    /* Material Symbols helper */
+    .material-symbols-rounded {
+      font-variation-settings: 'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+      vertical-align: middle;
+      display: inline-block;
+      line-height: 1;
+      overflow: hidden;
+      max-width: 1.5em;
+    }
+    .material-symbols-rounded.filled {
+      font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+    }
+
+    /* Interactive Canvas Background */
+    #m3-bg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    /* Material 3 Surfaces */
+    .m3-surface-low {
+      background-color: var(--md-sys-color-surface-container-low);
+      transition: var(--transition-theme);
+    }
+    .m3-surface {
+      background-color: var(--md-sys-color-surface-container);
+      transition: var(--transition-theme);
+    }
+    .m3-surface-high {
+      background-color: var(--md-sys-color-surface-container-high);
+      transition: var(--transition-theme);
+    }
+    .m3-surface-highest {
+      background-color: var(--md-sys-color-surface-container-highest);
+      transition: var(--transition-theme);
+    }
+    .m3-glass {
+      background-color: color-mix(in srgb, var(--md-sys-color-surface-container) 78%, transparent);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+      transition: var(--transition-theme), transform 0.35s cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    /* Tactile Ripple Effect */
+    .m3-ripple {
+      position: relative;
+      overflow: hidden;
+      transform: translate3d(0, 0, 0);
+    }
+    .m3-ripple-wave {
+      position: absolute;
+      border-radius: 50%;
+      background-color: currentColor;
+      opacity: 0.16;
+      transform: scale(0);
+      animation: m3-ripple-anim 0.6s cubic-bezier(0.2, 0, 0, 1);
+      pointer-events: none;
+    }
+    @keyframes m3-ripple-anim {
+      to {
+        transform: scale(4);
+        opacity: 0;
+      }
+    }
+
+    /* Material 3 Split Button */
+    .m3-split-btn-group {
+      display: inline-flex;
+      align-items: stretch;
+      gap: 3px;
+      border-radius: 9999px;
+      filter: drop-shadow(0 8px 20px color-mix(in srgb, var(--md-sys-color-primary) 28%, transparent));
+      transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.3s ease;
+    }
+    .m3-split-btn-group:hover {
+      transform: translateY(-2px);
+      filter: drop-shadow(0 12px 26px color-mix(in srgb, var(--md-sys-color-primary) 36%, transparent));
+    }
+    .m3-split-main {
+      background-color: var(--md-sys-color-primary);
+      color: var(--md-sys-color-on-primary);
+      border-radius: 9999px 8px 8px 9999px;
+      transition: border-radius 0.25s ease, background-color 0.25s ease;
+    }
+    [dir="rtl"] .m3-split-main {
+      border-radius: 8px 9999px 9999px 8px;
+    }
+    .m3-split-main:hover {
+      border-radius: 9999px 14px 14px 9999px;
+    }
+    .m3-split-arrow {
+      background-color: var(--md-sys-color-primary);
+      color: var(--md-sys-color-on-primary);
+      border-radius: 8px 9999px 9999px 8px;
+      transition: border-radius 0.25s ease, background-color 0.25s ease;
+    }
+    [dir="rtl"] .m3-split-arrow {
+      border-radius: 9999px 8px 8px 9999px;
+    }
+    .m3-split-arrow:hover, .m3-split-arrow[aria-expanded="true"] {
+      border-radius: 14px 9999px 9999px 14px;
+    }
+    .m3-split-arrow .arrow-icon {
+      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .m3-split-arrow[aria-expanded="true"] .arrow-icon {
+      transform: rotate(180deg);
+    }
+
+    /* Dropdown Popover Animation */
+    .m3-popover {
+      opacity: 0;
+      transform: translateY(-10px) scale(0.96);
+      transform-origin: top center;
+      pointer-events: none;
+      transition: opacity 0.28s cubic-bezier(0.2, 0, 0, 1),
+                  transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .m3-popover.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    /* Card hover lift */
+    .m3-card-interactive {
+      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1),
+                  background-color 0.35s ease,
+                  box-shadow 0.35s ease;
+    }
+    .m3-card-interactive:hover {
+      transform: translateY(-4px);
+      box-shadow: 0 14px 32px -8px rgba(0, 0, 0, 0.12);
+    }
+
+    /* Scroll Reveal */
+    .reveal-item {
+      opacity: 0;
+      transform: translateY(24px);
+      transition: opacity 0.65s cubic-bezier(0.2, 0, 0, 1),
+                  transform 0.65s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .reveal-item.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--md-sys-color-outline) 45%, transparent);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--md-sys-color-outline) 75%, transparent);
+    }
+
+    /* Markdown Release Notes Formatting */
+    .release-notes h1, .release-notes h2, .release-notes h3 {
+      font-weight: 700;
+      margin-top: 0.75rem;
+      margin-bottom: 0.35rem;
+      color: var(--md-sys-color-on-surface);
+    }
+    .release-notes ul {
+      list-style-type: disc;
+      padding-inline-start: 1.25rem;
+      margin-bottom: 0.5rem;
+    }
+    .release-notes li {
+      margin-bottom: 0.25rem;
+    }
+    .release-notes code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.85em;
+      padding: 0.15rem 0.4rem;
+      border-radius: 6px;
+      background-color: var(--md-sys-color-surface-container-highest);
+    }
+    .release-notes a {
+      color: var(--md-sys-color-primary);
+      text-decoration: underline;
+    }
+
+    /* Expressive Squircle Badge */
+    .m3-squircle {
+      border-radius: 32%;
+    }
+
+    /* Pulse indicator */
+    @keyframes soft-pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.65; }
+    }
+    .animate-soft-pulse {
+      animation: soft-pulse 2.2s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="font-sans antialiased selection:bg-[var(--md-sys-color-primary-container)] selection:text-[var(--md-sys-color-on-primary-container)]">
+
+  <!-- Interactive Fluid Mouse-Reactive Material You Background Canvas -->
+  <canvas id="m3-bg-canvas"></canvas>
+
+  <!-- Main Content Wrapper -->
+  <div class="relative z-10 flex flex-col min-h-screen">
+
+    <!-- ======================================================================
+         TOP APP BAR (Material 3 Center/Small App Bar)
+         ====================================================================== -->
+    <header class="sticky top-0 z-40 px-4 sm:px-6 pt-3 pb-2">
+      <nav class="max-w-6xl mx-auto m3-glass rounded-m3-full px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-sm">
+        <!-- Brand Logo & Title -->
+        <a href="#" class="flex items-center gap-3 group focus:outline-none">
+          <div class="w-10 h-10 m3-squircle flex items-center justify-center transition-transform duration-300 group-hover:rotate-12 group-hover:scale-105"
+               style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);">
+            <span class="material-symbols-rounded filled text-[22px]">photo_camera</span>
+          </div>
+          <div class="flex flex-col">
+            <div class="flex items-center gap-2">
+              <span class="font-extrabold text-base sm:text-lg tracking-tight leading-none" style="color: var(--md-sys-color-on-surface);">Camera</span>
+              <span id="nav-latest-badge" class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tracking-wide"
+                    style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);">
+                ...
+              </span>
+            </div>
+            <span class="text-[11px] font-medium opacity-75 hidden md:block">frafol/camera</span>
+          </div>
+        </a>
+
+        <!-- Center Navigation Pills (Desktop) -->
+        <div class="hidden lg:flex items-center gap-1 p-1 rounded-full" style="background-color: var(--md-sys-color-surface-container-low);">
+          <a href="#stable-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:opacity-80"
+             style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+             data-i18n="navStable">Stable</a>
+          <a href="#prerelease-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:bg-black/5 dark:hover:bg-white/5"
+             style="color: var(--md-sys-color-on-surface-variant);"
+             data-i18n="navPreRelease">Pre-Releases</a>
+          <a href="#readme-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:bg-black/5 dark:hover:bg-white/5"
+             style="color: var(--md-sys-color-on-surface-variant);"
+             data-i18n="navAbout">About</a>
+        </div>
+
+        <!-- Right Controls: Palette Picker, Language Picker, Light/Dark Toggle, GitHub -->
+        <div class="flex items-center gap-1.5 sm:gap-2">
+
+          <!-- Dynamic Color Palette Picker Button -->
+          <div class="relative">
+            <button id="palette-btn" type="button" aria-label="Change Material You Palette"
+                    class="m3-ripple w-10 h-10 rounded-full flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    style="color: var(--md-sys-color-on-surface);" title="Material You Colors">
+              <span class="material-symbols-rounded text-[22px]">palette</span>
+            </button>
+            <!-- Palette Dropdown -->
+            <div id="palette-menu" class="m3-popover absolute right-0 mt-2 w-56 p-3 rounded-m3-lg shadow-xl z-50 m3-surface-high border"
+                 style="border-color: var(--md-sys-color-outline-variant);">
+              <p class="text-xs font-bold uppercase tracking-wider px-2 pb-2 opacity-75" data-i18n="dynamicColorTitle">Dynamic Palette</p>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" data-set-palette="ocean" class="palette-option flex items-center gap-2 p-2 rounded-m3-md text-xs font-semibold transition-all hover:scale-[1.02]"
+                        style="background-color: var(--md-sys-color-surface-container-low);">
+                  <span class="w-4 h-4 rounded-full shrink-0" style="background: linear-gradient(135deg, #0061a4, #9ecaff);"></span>
+                  <span>Ocean</span>
+                </button>
+                <button type="button" data-set-palette="sage" class="palette-option flex items-center gap-2 p-2 rounded-m3-md text-xs font-semibold transition-all hover:scale-[1.02]"
+                        style="background-color: var(--md-sys-color-surface-container-low);">
+                  <span class="w-4 h-4 rounded-full shrink-0" style="background: linear-gradient(135deg, #006a60, #82d5c8);"></span>
+                  <span>Sage</span>
+                </button>
+                <button type="button" data-set-palette="lavender" class="palette-option flex items-center gap-2 p-2 rounded-m3-md text-xs font-semibold transition-all hover:scale-[1.02]"
+                        style="background-color: var(--md-sys-color-surface-container-low);">
+                  <span class="w-4 h-4 rounded-full shrink-0" style="background: linear-gradient(135deg, #6750a4, #d0bcff);"></span>
+                  <span>Lavender</span>
+                </button>
+                <button type="button" data-set-palette="terracotta" class="palette-option flex items-center gap-2 p-2 rounded-m3-md text-xs font-semibold transition-all hover:scale-[1.02]"
+                        style="background-color: var(--md-sys-color-surface-container-low);">
+                  <span class="w-4 h-4 rounded-full shrink-0" style="background: linear-gradient(135deg, #9c4138, #ffb4aa);"></span>
+                  <span>Coral</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Multilingual Picker Button -->
+          <button id="lang-modal-btn" type="button" aria-label="Select Language"
+                  class="m3-ripple h-10 px-3 rounded-full flex items-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors"
+                  style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface);">
+            <span class="material-symbols-rounded text-[19px]">translate</span>
+            <span id="current-lang-code" class="uppercase">EN</span>
+          </button>
+
+          <!-- Light / Dark Theme Toggle -->
+          <button id="theme-toggle-btn" type="button" aria-label="Toggle Light or Dark Theme"
+                  class="m3-ripple w-10 h-10 rounded-full flex items-center justify-center transition-colors"
+                  style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface);">
+            <span id="theme-icon" class="material-symbols-rounded text-[21px]">dark_mode</span>
+          </button>
+
+          <!-- GitHub Repository Link -->
+          <a href="https://github.com/frafol/camera" target="_blank" rel="noopener noreferrer"
+             class="m3-ripple h-10 px-3.5 rounded-full hidden sm:inline-flex items-center gap-2 text-sm font-semibold transition-transform hover:scale-105"
+             style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);">
+            <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
+            <span>GitHub</span>
+          </a>
+        </div>
+      </nav>
+
+      <!-- Translation Progress Banner (shown when translating to any extra world language) -->
+      <div id="translation-status-banner" class="hidden max-w-md mx-auto mt-2 px-4 py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-2 shadow-md"
+           style="background-color: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container);">
+        <span class="material-symbols-rounded text-[16px] animate-spin">sync</span>
+        <span id="translation-status-text">Translating page...</span>
+      </div>
+    </header>
+
+    <!-- ======================================================================
+         HERO & PRIMARY STABLE DOWNLOAD SECTION
+         ====================================================================== -->
+    <main id="stable-section" class="flex-1 px-4 sm:px-6 pt-6 pb-16">
+      <div class="max-w-6xl mx-auto">
+
+        <!-- API Error / Rate Limit Banner (Hidden unless GitHub API fails) -->
+        <div id="github-error-banner" class="hidden mb-6 p-4 rounded-m3-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+             style="background-color: var(--md-sys-color-surface-container-high); border-color: var(--md-sys-color-outline-variant);">
+          <div class="flex items-center gap-3">
+            <span class="material-symbols-rounded text-[24px]" style="color: var(--md-sys-color-primary);">cloud_off</span>
+            <div>
+              <p id="github-error-title" class="text-sm font-bold" style="color: var(--md-sys-color-on-surface);" data-i18n="apiErrorTitle">
+                Unable to load live data from GitHub API
+              </p>
+              <p id="github-error-desc" class="text-xs opacity-80" data-i18n="apiErrorDesc">
+                GitHub API rate limit reached or network unavailable. You can retry or browse releases directly on GitHub.
+              </p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button id="retry-github-btn" type="button"
+                    class="m3-ripple px-4 py-2 rounded-full text-xs font-bold"
+                    style="background-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);"
+                    data-i18n="retryBtn">Retry</button>
+            <a href="https://github.com/frafol/camera/releases" target="_blank" rel="noopener noreferrer"
+               class="px-4 py-2 rounded-full text-xs font-bold"
+               style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+               data-i18n="openGithubBtn">GitHub Releases</a>
+          </div>
+        </div>
+
+        <!-- Hero Card Container -->
+        <section class="m3-glass rounded-m3-xl p-6 sm:p-10 lg:p-12 shadow-sm relative overflow-visible">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+
+            <!-- Left Column: App Info & Split Download Action -->
+            <div class="lg:col-span-7 flex flex-col items-start text-start">
+
+              <!-- Top Pill Badges (Real Repo Metadata) -->
+              <div class="flex flex-wrap items-center gap-2 mb-5">
+                <span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold tracking-wide"
+                      style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);">
+                  <span class="w-2 h-2 rounded-full animate-soft-pulse" style="background-color: var(--md-sys-color-primary);"></span>
+                  <span data-i18n="heroBadgeStable">STABLE RELEASE</span>
+                </span>
+                <span id="repo-updated-pill" class="hidden inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold"
+                      style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);">
+                  <span class="material-symbols-rounded text-[15px]">update</span>
+                  <span id="repo-updated-text"></span>
+                </span>
+                <span id="repo-stars-pill" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold"
+                      style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);">
+                  <span class="material-symbols-rounded filled text-[15px]">star</span>
+                  <span id="repo-stars-count">...</span>
+                </span>
+              </div>
+
+              <!-- Hero Headline -->
+              <h1 class="text-4xl sm:text-5xl lg:text-[56px] font-extrabold tracking-tight leading-[1.08] mb-4"
+                  style="color: var(--md-sys-color-on-surface);">
+                Camera
+              </h1>
+
+              <!-- App Description (Dynamically populated from GitHub repo description & README) -->
+              <p id="hero-description" class="text-base sm:text-lg leading-relaxed mb-7 max-w-2xl"
+                 style="color: var(--md-sys-color-on-surface-variant);" data-i18n="loadingRepoDesc">
+                Loading repository details from github.com/frafol/camera...
+              </p>
+
+              <!-- PRIMARY STABLE SPLIT BUTTON + DROPDOWN FOR OLDER VERSIONS -->
+              <div class="w-full sm:w-auto relative z-30">
+                <div class="flex flex-wrap items-center gap-3">
+                  <!-- Split Button Group -->
+                  <div class="m3-split-btn-group">
+                    <!-- Primary Download Button (Opens APK Selector Modal for Latest Stable) -->
+                    <button id="primary-stable-download-btn" type="button"
+                            class="m3-ripple m3-split-main px-6 sm:px-8 py-4 flex items-center gap-3.5 cursor-pointer select-none">
+                      <span class="material-symbols-rounded text-[26px]">download</span>
+                      <div class="flex flex-col text-start">
+                        <span class="text-base sm:text-lg font-bold leading-tight" data-i18n="downloadStableBtn">Download Stable</span>
+                        <span id="primary-stable-meta" class="text-xs font-medium opacity-90 font-mono" data-i18n="loadingReleases">Loading releases...</span>
+                      </div>
+                    </button>
+
+                    <!-- Connected Dropdown Arrow Button for Previous Versions -->
+                    <button id="stable-versions-toggle" type="button" aria-expanded="false" aria-haspopup="true"
+                            aria-label="Select previous stable version"
+                            title="Previous Stable Versions"
+                            class="m3-ripple m3-split-arrow px-4 sm:px-5 flex items-center justify-center cursor-pointer">
+                      <span class="material-symbols-rounded arrow-icon text-[26px]">keyboard_arrow_down</span>
+                    </button>
+                  </div>
+
+                  <!-- Quick QR Code Button for Mobile Scan -->
+                  <button id="hero-qr-btn" type="button"
+                          class="m3-ripple h-[64px] px-5 rounded-full flex items-center gap-2 font-semibold text-sm transition-transform hover:scale-105"
+                          style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+                          title="Scan QR code">
+                    <span class="material-symbols-rounded text-[22px]">qr_code_2</span>
+                    <span class="hidden sm:inline" data-i18n="qrButton">QR Code</span>
+                  </button>
+                </div>
+
+                <!-- DROPDOWN MENU: PREVIOUS STABLE VERSIONS -->
+                <div id="stable-versions-popover"
+                     class="m3-popover absolute left-0 mt-3 w-full sm:w-[440px] rounded-m3-xl p-3 shadow-2xl border z-50 m3-surface-high"
+                     style="border-color: var(--md-sys-color-outline-variant);">
+                  <div class="flex items-center justify-between px-3 py-2 border-b mb-2"
+                       style="border-color: var(--md-sys-color-outline-variant);">
+                    <div class="flex items-center gap-2">
+                      <span class="material-symbols-rounded text-[19px]" style="color: var(--md-sys-color-primary);">history</span>
+                      <span class="text-xs font-extrabold uppercase tracking-wider" data-i18n="previousVersionsTitle">Previous Stable Versions</span>
+                    </div>
+                    <span id="stable-count-badge" class="text-xs font-bold px-2 py-0.5 rounded-full"
+                          style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);">0</span>
+                  </div>
+
+                  <!-- Scrollable List of Older Stable Releases -->
+                  <div id="previous-stable-list" class="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+                    <!-- Populated dynamically via JS -->
+                  </div>
+
+                  <div class="mt-2 pt-2 border-t flex items-center justify-between px-2"
+                       style="border-color: var(--md-sys-color-outline-variant);">
+                    <a href="https://github.com/frafol/camera/releases" target="_blank" rel="noopener noreferrer"
+                       class="text-xs font-bold inline-flex items-center gap-1 hover:underline"
+                       style="color: var(--md-sys-color-primary);">
+                      <span data-i18n="viewAllOnGithub">View all releases on GitHub</span>
+                      <span class="material-symbols-rounded text-[15px]">open_in_new</span>
+                    </a>
+                    <button id="latest-notes-trigger" type="button"
+                            class="text-xs font-bold inline-flex items-center gap-1 hover:underline"
+                            style="color: var(--md-sys-color-on-surface-variant);">
+                      <span class="material-symbols-rounded text-[15px]">article</span>
+                      <span data-i18n="changelogBtn">Release Notes</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Quick Info Footnote (Real Repo License & Topics) -->
+              <div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium"
+                   style="color: var(--md-sys-color-on-surface-variant);">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="material-symbols-rounded text-[16px]" style="color: var(--md-sys-color-primary);">android</span>
+                  <span data-i18n="chooseApkHint">Choose APK variant on download</span>
+                </span>
+                <span id="repo-license-wrapper" class="hidden inline-flex items-center gap-1.5">
+                  <span class="material-symbols-rounded text-[16px]" style="color: var(--md-sys-color-primary);">lock_open</span>
+                  <span id="repo-license-text"></span>
+                </span>
+                <button id="hero-changelog-link" type="button" class="inline-flex items-center gap-1 font-bold hover:underline"
+                        style="color: var(--md-sys-color-primary);">
+                  <span class="material-symbols-rounded text-[16px]">notes</span>
+                  <span data-i18n="readReleaseNotes">Read release notes & APK info</span>
+                </button>
+              </div>
+
+              <!-- Repo Topics Pills -->
+              <div id="repo-topics-container" class="mt-3 flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <!-- Right Column: Interactive Material You Camera Phone Mockup -->
+            <div class="lg:col-span-5 flex justify-center">
+              <div id="phone-mockup-card" class="relative w-full max-w-[310px] rounded-[38px] p-3 shadow-2xl border-2 transition-transform duration-300"
+                   style="background-color: var(--md-sys-color-surface-container-highest); border-color: var(--md-sys-color-outline-variant);">
+                <!-- Phone Screen -->
+                <div class="rounded-[28px] overflow-hidden relative aspect-[9/16] flex flex-col justify-between p-4"
+                     style="background: radial-gradient(circle at 30% 25%, var(--md-sys-color-primary-container), var(--md-sys-color-surface-container-low) 70%);">
+
+                  <!-- Top Viewfinder HUD -->
+                  <div class="flex items-center justify-between px-3 py-1.5 rounded-full m3-glass">
+                    <span class="material-symbols-rounded text-[18px]" style="color: var(--md-sys-color-on-surface);">flash_auto</span>
+                    <span class="text-[11px] font-mono font-bold tracking-wider px-2 py-0.5 rounded-full"
+                          style="background-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);">CAMERA</span>
+                    <span class="material-symbols-rounded text-[18px]" style="color: var(--md-sys-color-on-surface);">tune</span>
+                  </div>
+
+                  <!-- Center Animated Viewfinder Lens Reticle -->
+                  <div class="my-auto flex flex-col items-center justify-center relative">
+                    <div class="w-36 h-36 rounded-full border-2 border-dashed flex items-center justify-center animate-[spin_28s_linear_infinite]"
+                         style="border-color: color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);">
+                    </div>
+                    <div class="absolute w-24 h-24 m3-squircle flex items-center justify-center shadow-lg transition-transform duration-500 hover:scale-110"
+                         style="background-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);">
+                      <span class="material-symbols-rounded filled text-[42px]">photo_camera</span>
+                    </div>
+                    <div class="mt-4 px-3 py-1 rounded-full text-[11px] font-semibold m3-glass"
+                         style="color: var(--md-sys-color-on-surface);">
+                      <span id="mockup-status-pill">frafol/camera</span>
+                    </div>
+                  </div>
+
+                  <!-- Bottom Camera Controls -->
+                  <div class="flex flex-col gap-3">
+                    <div class="flex items-center justify-center gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold m3-glass">0.6x</span>
+                      <span class="px-3 py-0.5 rounded-full text-[11px] font-extrabold shadow-sm"
+                            style="background-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);">1x</span>
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold m3-glass">2x</span>
+                    </div>
+
+                    <!-- Shutter Row -->
+                    <div class="flex items-center justify-between px-3 py-2 rounded-m3-xl m3-glass">
+                      <div class="w-10 h-10 rounded-full flex items-center justify-center"
+                           style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);">
+                        <span class="material-symbols-rounded text-[20px]">photo_library</span>
+                      </div>
+                      <button id="mockup-shutter-btn" type="button" aria-label="Test shutter animation"
+                              class="w-14 h-14 rounded-full p-1 border-2 transition-transform active:scale-90 cursor-pointer"
+                              style="border-color: var(--md-sys-color-primary);">
+                        <span class="block w-full h-full rounded-full" style="background-color: var(--md-sys-color-primary);"></span>
+                      </button>
+                      <div class="w-10 h-10 rounded-full flex items-center justify-center"
+                           style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);">
+                        <span class="material-symbols-rounded text-[20px]">flip_camera_android</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </section>
+
+        <!-- ====================================================================
+             DEDICATED PRE-RELEASE / EXPERIMENTAL BUILDS SECTION
+             ==================================================================== -->
+        <section id="prerelease-section" class="mt-12 reveal-item">
+          <div class="rounded-m3-xl p-6 sm:p-8 lg:p-10 border relative overflow-hidden"
+               style="background-color: color-mix(in srgb, var(--md-sys-color-tertiary-container) 42%, var(--md-sys-color-surface-container));
+                      border-color: color-mix(in srgb, var(--md-sys-color-tertiary) 35%, transparent);">
+
+            <!-- Section Header -->
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b"
+                 style="border-color: color-mix(in srgb, var(--md-sys-color-tertiary) 25%, transparent);">
+              <div class="flex items-start sm:items-center gap-4">
+                <div class="w-12 h-12 sm:w-14 sm:h-14 m3-squircle shrink-0 flex items-center justify-center shadow-sm"
+                     style="background-color: var(--md-sys-color-tertiary); color: var(--md-sys-color-on-tertiary);">
+                  <span class="material-symbols-rounded filled text-[28px]">science</span>
+                </div>
+                <div>
+                  <div class="flex flex-wrap items-center gap-2 mb-1">
+                    <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight"
+                        style="color: var(--md-sys-color-on-surface);" data-i18n="preReleaseSectionTitle">
+                      Pre-Release Builds
+                    </h2>
+                    <span class="px-3 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-wider"
+                          style="background-color: var(--md-sys-color-tertiary); color: var(--md-sys-color-on-tertiary);"
+                          data-i18n="experimentalBadge">
+                      Pre-release
+                    </span>
+                  </div>
+                  <p class="text-sm sm:text-base" style="color: var(--md-sys-color-on-surface-variant);" data-i18n="preReleaseSectionDesc">
+                    Early builds published on GitHub Releases before reaching the stable channel.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Pre-release counter pill -->
+              <div class="self-start md:self-center shrink-0">
+                <span id="prerelease-total-badge" class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold"
+                      style="background-color: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface);">
+                  <span class="material-symbols-rounded text-[17px]" style="color: var(--md-sys-color-tertiary);">biotech</span>
+                  <span id="prerelease-count-text" data-i18n="loadingReleases">Loading releases...</span>
+                </span>
+              </div>
+            </div>
+
+            <!-- Pre-Release Builds Grid -->
+            <div id="prerelease-list-container" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <!-- Populated dynamically via JS from GitHub API -->
+            </div>
+          </div>
+        </section>
+
+        <!-- ====================================================================
+             DYNAMIC GITHUB README SECTION (100% Real Content from Repo README)
+             ==================================================================== -->
+        <section id="readme-section" class="mt-14 reveal-item">
+          <div class="text-center max-w-2xl mx-auto mb-10">
+            <span class="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider mb-3"
+                  style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+                  data-i18n="readmeEyebrow">
+              From Repository README
+            </span>
+            <h2 class="text-2xl sm:text-4xl font-extrabold tracking-tight mb-3"
+                style="color: var(--md-sys-color-on-surface);" data-i18n="readmeHeading">
+              About Camera
+            </h2>
+            <p class="text-sm sm:text-base" style="color: var(--md-sys-color-on-surface-variant);" data-i18n="readmeSubheading">
+              Information parsed directly from github.com/frafol/camera/blob/main/README.md
+            </p>
+          </div>
+
+          <!-- Dynamically Parsed README Cards & Content -->
+          <div id="readme-cards-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <!-- Populated dynamically from GitHub README API -->
+            <div class="col-span-full m3-glass rounded-m3-xl p-8 text-center text-sm opacity-75" data-i18n="loadingReadme">
+              Fetching README.md from GitHub...
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+
+    <!-- ======================================================================
+         FOOTER
+         ====================================================================== -->
+    <footer class="mt-auto px-4 sm:px-6 pb-8 pt-4">
+      <div class="max-w-6xl mx-auto m3-glass rounded-m3-xl px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 m3-squircle flex items-center justify-center"
+               style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);">
+            <span class="material-symbols-rounded filled text-[20px]">photo_camera</span>
+          </div>
+          <div>
+            <p class="font-bold" style="color: var(--md-sys-color-on-surface);">Camera</p>
+            <p class="text-xs opacity-75">github.com/frafol/camera</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-center gap-4 text-xs font-semibold" style="color: var(--md-sys-color-on-surface-variant);">
+          <a href="https://github.com/frafol/camera" target="_blank" rel="noopener noreferrer" class="hover:underline" data-i18n="footerSource">Source Code</a>
+          <span>•</span>
+          <a href="https://github.com/frafol/camera/releases" target="_blank" rel="noopener noreferrer" class="hover:underline" data-i18n="footerReleases">All Releases</a>
+          <span>•</span>
+          <a href="https://github.com/frafol/camera/issues" target="_blank" rel="noopener noreferrer" class="hover:underline" data-i18n="footerIssues">Report an Issue</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ========================================================================
+       MODAL 1: APK VARIANT SELECTION & RELEASE NOTES DIALOG (Material 3 Dialog)
+       Opens whenever user clicks Download or Release Notes on any build!
+       ======================================================================== -->
+  <div id="apk-selector-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+    <div class="w-full max-w-2xl rounded-m3-xl p-6 sm:p-7 shadow-2xl border m3-surface-high flex flex-col max-h-[90vh]"
+         style="border-color: var(--md-sys-color-outline-variant);">
+
+      <!-- Modal Header -->
+      <div class="flex items-start justify-between gap-4 pb-4 border-b shrink-0" style="border-color: var(--md-sys-color-outline-variant);">
+        <div>
+          <div class="flex flex-wrap items-center gap-2 mb-1.5">
+            <span id="modal-release-tag" class="px-2.5 py-0.5 rounded-full text-xs font-bold font-mono"
+                  style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);"></span>
+            <span id="modal-release-type" class="px-2.5 py-0.5 rounded-full text-xs font-bold"
+                  style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"></span>
+            <span id="modal-release-date" class="text-xs opacity-75"></span>
+          </div>
+          <h3 id="modal-release-title" class="text-xl font-extrabold" style="color: var(--md-sys-color-on-surface);"></h3>
+        </div>
+        <button id="close-apk-modal" type="button" class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 shrink-0">
+          <span class="material-symbols-rounded">close</span>
+        </button>
+      </div>
+
+      <!-- Scrollable Body: APK Assets First + Release Notes Explaining Each APK -->
+      <div class="overflow-y-auto py-4 space-y-5 pr-1">
+
+        <!-- Section A: Choose APK Variant to Download -->
+        <div>
+          <div class="flex items-center justify-between mb-2.5">
+            <span class="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5"
+                  style="color: var(--md-sys-color-primary);">
+              <span class="material-symbols-rounded text-[18px]">android</span>
+              <span data-i18n="selectApkHeader">Select APK Variant to Download</span>
+            </span>
+            <span id="modal-apk-count" class="text-xs font-bold opacity-75"></span>
+          </div>
+
+          <div id="modal-apk-list" class="space-y-2.5">
+            <!-- Dynamically populated with each attached APK & its matched description -->
+          </div>
+        </div>
+
+        <!-- Section B: Full Release Notes from GitHub -->
+        <div class="pt-4 border-t" style="border-color: var(--md-sys-color-outline-variant);">
+          <span class="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5 mb-2"
+                style="color: var(--md-sys-color-on-surface-variant);">
+            <span class="material-symbols-rounded text-[18px]">article</span>
+            <span data-i18n="releaseNotesHeader">Release Notes (What each APK does & Changelog)</span>
+          </span>
+          <div id="modal-release-body" class="release-notes p-4 rounded-m3-lg text-sm leading-relaxed"
+               style="background-color: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface-variant);">
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="pt-4 border-t flex flex-wrap items-center justify-between gap-3 shrink-0" style="border-color: var(--md-sys-color-outline-variant);">
+        <a id="modal-github-release-link" href="https://github.com/frafol/camera/releases" target="_blank" rel="noopener noreferrer"
+           class="text-xs font-bold inline-flex items-center gap-1 hover:underline"
+           style="color: var(--md-sys-color-primary);">
+          <span data-i18n="viewReleaseOnGithub">View release page on GitHub</span>
+          <span class="material-symbols-rounded text-[15px]">open_in_new</span>
+        </a>
+        <button id="modal-close-secondary" type="button"
+                class="px-5 py-2 rounded-full text-sm font-bold"
+                style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+                data-i18n="closeBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODAL 2: QR CODE DIALOG FOR MOBILE APK DOWNLOAD
+       ======================================================================== -->
+  <div id="qr-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+    <div class="w-full max-w-sm rounded-m3-xl p-6 text-center shadow-2xl border m3-surface-high"
+         style="border-color: var(--md-sys-color-outline-variant);">
+      <div class="flex items-center justify-between mb-3">
+        <span class="text-xs font-extrabold uppercase tracking-wider px-3 py-1 rounded-full"
+              style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);"
+              data-i18n="qrModalBadge">Direct Phone Download</span>
+        <button id="close-qr-modal" type="button" class="w-8 h-8 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10">
+          <span class="material-symbols-rounded text-[20px]">close</span>
+        </button>
+      </div>
+
+      <h3 id="qr-modal-title" class="text-lg font-extrabold mb-1" style="color: var(--md-sys-color-on-surface);">Scan with your phone</h3>
+      <p id="qr-modal-subtitle" class="text-xs mb-5 opacity-80" data-i18n="qrModalSubtitle">Point your Android camera at this QR code to download the build directly.</p>
+
+      <div class="bg-white p-4 rounded-m3-lg inline-flex items-center justify-center shadow-inner mx-auto mb-5">
+        <div id="qrcode-container"></div>
+      </div>
+
+      <p id="qr-version-label" class="text-xs font-mono font-bold mb-4" style="color: var(--md-sys-color-primary);"></p>
+
+      <button id="qr-done-btn" type="button"
+              class="w-full py-2.5 rounded-full text-sm font-bold"
+              style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
+              data-i18n="doneBtn">Done</button>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODAL 3: MULTILINGUAL SELECTOR (Built-in + Auto-Translate to Any Language)
+       ======================================================================== -->
+  <div id="lang-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+    <div class="w-full max-w-lg rounded-m3-xl p-6 shadow-2xl border m3-surface-high"
+         style="border-color: var(--md-sys-color-outline-variant);">
+      <div class="flex items-center justify-between pb-3 mb-4 border-b" style="border-color: var(--md-sys-color-outline-variant);">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-rounded" style="color: var(--md-sys-color-primary);">translate</span>
+          <h3 class="text-lg font-extrabold" style="color: var(--md-sys-color-on-surface);" data-i18n="selectLanguageTitle">Choose Language</h3>
+        </div>
+        <button id="close-lang-modal" type="button" class="w-8 h-8 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10">
+          <span class="material-symbols-rounded">close</span>
+        </button>
+      </div>
+
+      <!-- Search any world language -->
+      <div class="relative mb-4">
+        <span class="material-symbols-rounded absolute left-3.5 top-1/2 -translate-y-1/2 text-[20px] opacity-60">search</span>
+        <input id="lang-search-input" type="text" placeholder="Search 60+ languages (e.g., Italiano, Español, 日本語, العربية...)"
+               class="w-full pl-10 pr-4 py-2.5 rounded-full text-sm outline-none border transition-colors"
+               style="background-color: var(--md-sys-color-surface-container-low); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface);" />
+      </div>
+
+      <p class="text-[11px] font-bold uppercase tracking-wider mb-2 opacity-70" data-i18n="instantOrAutoNote">
+        Instant native dictionaries + automatic neural translation for all languages
+      </p>
+
+      <!-- Language Grid -->
+      <div id="language-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
+        <!-- Populated via JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       APPLICATION LOGIC (Canvas Physics, GitHub Releases, i18n, Theme, UI)
+       ======================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      /* ----------------------------------------------------------------------
+         1. MULTILINGUAL DICTIONARY + AUTOMATIC TRANSLATION ENGINE
+         ---------------------------------------------------------------------- */
+      const BASE_ENGLISH = {
+        navStable: "Stable",
+        navPreRelease: "Pre-Releases",
+        navAbout: "About",
+        dynamicColorTitle: "Dynamic Palette",
+        heroBadgeStable: "STABLE RELEASE",
+        loadingRepoDesc: "Loading repository details from github.com/frafol/camera...",
+        downloadStableBtn: "Download Stable",
+        loadingReleases: "Loading releases...",
+        qrButton: "QR Code",
+        previousVersionsTitle: "Previous Stable Versions",
+        viewAllOnGithub: "View all releases on GitHub",
+        changelogBtn: "Release Notes",
+        chooseApkHint: "Choose APK variant on download",
+        readReleaseNotes: "Read release notes & APK info",
+        preReleaseSectionTitle: "Pre-Release Builds",
+        experimentalBadge: "Pre-release",
+        preReleaseSectionDesc: "Early builds published on GitHub Releases before reaching the stable channel.",
+        readmeEyebrow: "From Repository README",
+        readmeHeading: "About Camera",
+        readmeSubheading: "Information parsed directly from github.com/frafol/camera/blob/main/README.md",
+        loadingReadme: "Fetching README.md from GitHub...",
+        footerSource: "Source Code",
+        footerReleases: "All Releases",
+        footerIssues: "Report an Issue",
+        closeBtn: "Close",
+        selectApkHeader: "Select APK Variant to Download",
+        releaseNotesHeader: "Release Notes (What each APK does & Changelog)",
+        viewReleaseOnGithub: "View release page on GitHub",
+        downloadAssetBtn: "Download APK",
+        qrModalBadge: "Direct Phone Download",
+        qrModalSubtitle: "Point your Android camera at this QR code to download the APK directly.",
+        doneBtn: "Done",
+        selectLanguageTitle: "Choose Language",
+        instantOrAutoNote: "Instant built-in languages + automatic translation for any world language",
+        noOlderStable: "No previous stable versions found on GitHub.",
+        noPreReleases: "No pre-release builds currently published on GitHub.",
+        buildsAvailable: "builds available",
+        latestBadge: "LATEST",
+        chooseApkBtn: "Choose APK",
+        apiErrorTitle: "Unable to load live data from GitHub API",
+        apiErrorDesc: "GitHub API rate limit reached or network unavailable. Retry or open GitHub directly.",
+        retryBtn: "Retry",
+        openGithubBtn: "GitHub Releases",
+        noAssetsAttached: "No APK assets attached to this release. Open on GitHub to inspect source archives."
+      };
+
+      const BUILTIN_TRANSLATIONS = {
+        en: BASE_ENGLISH,
+        it: {
+          navStable: "Stabile",
+          navPreRelease: "Pre-Release",
+          navAbout: "Informazioni",
+          dynamicColorTitle: "Tavolozza Dinamica",
+          heroBadgeStable: "VERSIONE STABILE",
+          loadingRepoDesc: "Caricamento informazioni da github.com/frafol/camera...",
+          downloadStableBtn: "Scarica Stabile",
+          loadingReleases: "Caricamento release...",
+          qrButton: "Codice QR",
+          previousVersionsTitle: "Versioni Stabili Precedenti",
+          viewAllOnGithub: "Vedi tutte le release su GitHub",
+          changelogBtn: "Note di rilascio",
+          chooseApkHint: "Scegli il tipo di APK al download",
+          readReleaseNotes: "Leggi note di rilascio e info APK",
+          preReleaseSectionTitle: "Build Pre-Release",
+          experimentalBadge: "Pre-release",
+          preReleaseSectionDesc: "Build preliminari pubblicate su GitHub Releases prima di arrivare nel canale stabile.",
+          readmeEyebrow: "Dal README del Repository",
+          readmeHeading: "Informazioni su Camera",
+          readmeSubheading: "Informazioni estratte direttamente da github.com/frafol/camera/blob/main/README.md",
+          loadingReadme: "Recupero di README.md da GitHub...",
+          footerSource: "Codice Sorgente",
+          footerReleases: "Tutte le Release",
+          footerIssues: "Segnala un problema",
+          closeBtn: "Chiudi",
+          selectApkHeader: "Scegli il tipo di APK da scaricare",
+          releaseNotesHeader: "Note di rilascio (Cosa fa ogni APK e Changelog)",
+          viewReleaseOnGithub: "Apri pagina release su GitHub",
+          downloadAssetBtn: "Scarica APK",
+          qrModalBadge: "Download Diretto su Telefono",
+          qrModalSubtitle: "Inquadra questo codice QR con il tuo smartphone Android per scaricare direttamente l'APK.",
+          doneBtn: "Fatto",
+          selectLanguageTitle: "Scegli Lingua",
+          instantOrAutoNote: "Lingue integrate istantanee + traduzione automatica per tutte le lingue del mondo",
+          noOlderStable: "Nessuna versione stabile precedente trovata su GitHub.",
+          noPreReleases: "Nessuna build pre-release pubblicata al momento su GitHub.",
+          buildsAvailable: "build disponibili",
+          latestBadge: "ULTIMA",
+          chooseApkBtn: "Scegli APK",
+          apiErrorTitle: "Impossibile caricare i dati live dalle API di GitHub",
+          apiErrorDesc: "Limite richieste GitHub raggiunto o rete non disponibile. Riprova o apri GitHub.",
+          retryBtn: "Riprova",
+          openGithubBtn: "Release GitHub",
+          noAssetsAttached: "Nessun file APK allegato a questa release. Apri su GitHub per vedere gli archivi."
+        },
+        es: {
+          navStable: "Estable",
+          navPreRelease: "Pre-Lanzamientos",
+          navAbout: "Acerca de",
+          dynamicColorTitle: "Paleta Dinámica",
+          heroBadgeStable: "VERSIÓN ESTABLE",
+          loadingRepoDesc: "Cargando detalles desde github.com/frafol/camera...",
+          downloadStableBtn: "Descargar Estable",
+          loadingReleases: "Cargando versiones...",
+          qrButton: "Código QR",
+          previousVersionsTitle: "Versiones Estables Anteriores",
+          viewAllOnGithub: "Ver todas las versiones en GitHub",
+          changelogBtn: "Notas de versión",
+          chooseApkHint: "Elige el tipo de APK al descargar",
+          readReleaseNotes: "Leer notas de versión e info de APK",
+          preReleaseSectionTitle: "Compilaciones Pre-Release",
+          experimentalBadge: "Pre-release",
+          preReleaseSectionDesc: "Compilaciones preliminares publicadas en GitHub Releases antes del canal estable.",
+          readmeEyebrow: "Desde el README del Repositorio",
+          readmeHeading: "Acerca de Camera",
+          readmeSubheading: "Información obtenida directamente de github.com/frafol/camera/blob/main/README.md",
+          loadingReadme: "Obteniendo README.md desde GitHub...",
+          footerSource: "Código Fuente",
+          footerReleases: "Todas las Versiones",
+          footerIssues: "Reportar Problema",
+          closeBtn: "Cerrar",
+          selectApkHeader: "Selecciona el tipo de APK a descargar",
+          releaseNotesHeader: "Notas de versión (Qué hace cada APK y cambios)",
+          viewReleaseOnGithub: "Ver página de versión en GitHub",
+          downloadAssetBtn: "Descargar APK",
+          qrModalBadge: "Descarga Directa en el Móvil",
+          qrModalSubtitle: "Escanea este código QR con tu teléfono Android para descargar el APK directamente.",
+          doneBtn: "Listo",
+          selectLanguageTitle: "Seleccionar Idioma",
+          instantOrAutoNote: "Idiomas integrados instantáneos + traducción automática para todos los idiomas",
+          noOlderStable: "No se encontraron versiones estables anteriores en GitHub.",
+          noPreReleases: "No hay compilaciones pre-release publicadas actualmente.",
+          buildsAvailable: "compilaciones disponibles",
+          latestBadge: "ÚLTIMA",
+          chooseApkBtn: "Elegir APK",
+          apiErrorTitle: "No se pudieron cargar los datos en vivo de GitHub",
+          apiErrorDesc: "Límite de API de GitHub alcanzado o sin conexión. Reintenta o abre GitHub.",
+          retryBtn: "Reintentar",
+          openGithubBtn: "Releases en GitHub",
+          noAssetsAttached: "No hay archivos APK adjuntos a esta versión."
+        },
+        fr: {
+          navStable: "Stable",
+          navPreRelease: "Pré-versions",
+          navAbout: "À propos",
+          dynamicColorTitle: "Palette Dynamique",
+          heroBadgeStable: "VERSION STABLE",
+          loadingRepoDesc: "Chargement des détails depuis github.com/frafol/camera...",
+          downloadStableBtn: "Télécharger Stable",
+          loadingReleases: "Chargement des versions...",
+          qrButton: "Code QR",
+          previousVersionsTitle: "Versions Stables Précédentes",
+          viewAllOnGithub: "Voir toutes les versions sur GitHub",
+          changelogBtn: "Notes de version",
+          chooseApkHint: "Choisissez la variante APK au téléchargement",
+          readReleaseNotes: "Lire les notes de version et infos APK",
+          preReleaseSectionTitle: "Versions Pré-Release",
+          experimentalBadge: "Pré-release",
+          preReleaseSectionDesc: "Versions préliminaires publiées sur GitHub Releases avant le canal stable.",
+          readmeEyebrow: "Depuis le README du Dépôt",
+          readmeHeading: "À propos de Camera",
+          readmeSubheading: "Informations extraites directement de github.com/frafol/camera/blob/main/README.md",
+          loadingReadme: "Récupération de README.md depuis GitHub...",
+          footerSource: "Code Source",
+          footerReleases: "Toutes les Versions",
+          footerIssues: "Signaler un bug",
+          closeBtn: "Fermer",
+          selectApkHeader: "Sélectionnez le type d'APK à télécharger",
+          releaseNotesHeader: "Notes de version (Rôle de chaque APK et changements)",
+          viewReleaseOnGithub: "Voir la page sur GitHub",
+          downloadAssetBtn: "Télécharger l'APK",
+          qrModalBadge: "Téléchargement Direct sur Mobile",
+          qrModalSubtitle: "Scannez ce code QR avec votre téléphone Android pour télécharger l'APK.",
+          doneBtn: "Terminé",
+          selectLanguageTitle: "Choisir la Langue",
+          instantOrAutoNote: "Langues intégrées instantanées + traduction automatique pour toutes les langues",
+          noOlderStable: "Aucune version stable précédente trouvée sur GitHub.",
+          noPreReleases: "Aucune pré-version publiée actuellement sur GitHub.",
+          buildsAvailable: "versions disponibles",
+          latestBadge: "DERNIÈRE",
+          chooseApkBtn: "Choisir APK",
+          apiErrorTitle: "Impossible de charger les données depuis l'API GitHub",
+          apiErrorDesc: "Limite de requêtes GitHub atteinte ou réseau indisponible.",
+          retryBtn: "Réessayer",
+          openGithubBtn: "Releases GitHub",
+          noAssetsAttached: "Aucun fichier APK joint à cette version."
+        },
+        de: {
+          navStable: "Stabil",
+          navPreRelease: "Vorabversionen",
+          navAbout: "Über",
+          dynamicColorTitle: "Dynamische Palette",
+          heroBadgeStable: "STABILE VERSION",
+          loadingRepoDesc: "Lade Repository-Details von github.com/frafol/camera...",
+          downloadStableBtn: "Stabile Version laden",
+          loadingReleases: "Lade Releases...",
+          qrButton: "QR-Code",
+          previousVersionsTitle: "Frühere Stabile Versionen",
+          viewAllOnGithub: "Alle Releases auf GitHub ansehen",
+          changelogBtn: "Release Notes",
+          chooseApkHint: "APK-Variante beim Download auswählen",
+          readReleaseNotes: "Release Notes & APK-Infos lesen",
+          preReleaseSectionTitle: "Pre-Release Builds",
+          experimentalBadge: "Pre-Release",
+          preReleaseSectionDesc: "Vorab-Builds auf GitHub Releases, bevor sie den stabilen Kanal erreichen.",
+          readmeEyebrow: "Aus der Repository-README",
+          readmeHeading: "Über Camera",
+          readmeSubheading: "Informationen direkt aus github.com/frafol/camera/blob/main/README.md",
+          loadingReadme: "Lade README.md von GitHub...",
+          footerSource: "Quellcode",
+          footerReleases: "Alle Releases",
+          footerIssues: "Problem melden",
+          closeBtn: "Schließen",
+          selectApkHeader: "APK-Variante zum Herunterladen auswählen",
+          releaseNotesHeader: "Release Notes (Funktion der einzelnen APKs & Changelog)",
+          viewReleaseOnGithub: "Release-Seite auf GitHub öffnen",
+          downloadAssetBtn: "APK herunterladen",
+          qrModalBadge: "Direkter Smartphone-Download",
+          qrModalSubtitle: "Scanne diesen QR-Code mit deinem Android-Gerät für den direkten Download.",
+          doneBtn: "Fertig",
+          selectLanguageTitle: "Sprache wählen",
+          instantOrAutoNote: "Sofortige Sprachen + automatische Übersetzung für alle Weltsprachen",
+          noOlderStable: "Keine älteren stabilen Versionen auf GitHub gefunden.",
+          noPreReleases: "Derzeit keine Pre-Release-Builds auf GitHub veröffentlicht.",
+          buildsAvailable: "Builds verfügbar",
+          latestBadge: "NEUESTE",
+          chooseApkBtn: "APK wählen",
+          apiErrorTitle: "Live-Daten konnten nicht von der GitHub-API geladen werden",
+          apiErrorDesc: "GitHub-API-Ratenlimit erreicht oder Netzwerk nicht verfügbar.",
+          retryBtn: "Erneut versuchen",
+          openGithubBtn: "GitHub Releases",
+          noAssetsAttached: "Keine APK-Dateien an dieses Release angehängt."
+        }
+      };
+
+      const SUPPORTED_LANGUAGES = [
+        { code: 'en', name: 'English', native: 'English', rtl: false },
+        { code: 'it', name: 'Italian', native: 'Italiano', rtl: false },
+        { code: 'es', name: 'Spanish', native: 'Español', rtl: false },
+        { code: 'fr', name: 'French', native: 'Français', rtl: false },
+        { code: 'de', name: 'German', native: 'Deutsch', rtl: false },
+        { code: 'pt', name: 'Portuguese', native: 'Português', rtl: false },
+        { code: 'ru', name: 'Russian', native: 'Русский', rtl: false },
+        { code: 'ja', name: 'Japanese', native: '日本語', rtl: false },
+        { code: 'ko', name: 'Korean', native: '한국어', rtl: false },
+        { code: 'zh-CN', name: 'Chinese (Simplified)', native: '简体中文', rtl: false },
+        { code: 'zh-TW', name: 'Chinese (Traditional)', native: '繁體中文', rtl: false },
+        { code: 'ar', name: 'Arabic', native: 'العربية', rtl: true },
+        { code: 'hi', name: 'Hindi', native: 'हिन्दी', rtl: false },
+        { code: 'nl', name: 'Dutch', native: 'Nederlands', rtl: false },
+        { code: 'pl', name: 'Polish', native: 'Polski', rtl: false },
+        { code: 'tr', name: 'Turkish', native: 'Türkçe', rtl: false },
+        { code: 'uk', name: 'Ukrainian', native: 'Українська', rtl: false },
+        { code: 'vi', name: 'Vietnamese', native: 'Tiếng Việt', rtl: false },
+        { code: 'th', name: 'Thai', native: 'ไทย', rtl: false },
+        { code: 'id', name: 'Indonesian', native: 'Bahasa Indonesia', rtl: false },
+        { code: 'sv', name: 'Swedish', native: 'Svenska', rtl: false },
+        { code: 'no', name: 'Norwegian', native: 'Norsk', rtl: false },
+        { code: 'da', name: 'Danish', native: 'Dansk', rtl: false },
+        { code: 'fi', name: 'Finnish', native: 'Suomi', rtl: false },
+        { code: 'el', name: 'Greek', native: 'Ελληνικά', rtl: false },
+        { code: 'cs', name: 'Czech', native: 'Čeština', rtl: false },
+        { code: 'ro', name: 'Romanian', native: 'Română', rtl: false },
+        { code: 'hu', name: 'Hungarian', native: 'Magyar', rtl: false },
+        { code: 'he', name: 'Hebrew', native: 'עברית', rtl: true },
+        { code: 'fa', name: 'Persian', native: 'فارسی', rtl: true },
+        { code: 'bn', name: 'Bengali', native: 'বাংলা', rtl: false },
+        { code: 'ms', name: 'Malay', native: 'Bahasa Melayu', rtl: false },
+        { code: 'tl', name: 'Filipino', native: 'Tagalog', rtl: false },
+        { code: 'ca', name: 'Catalan', native: 'Català', rtl: false },
+        { code: 'hr', name: 'Croatian', native: 'Hrvatski', rtl: false },
+        { code: 'sk', name: 'Slovak', native: 'Slovenčina', rtl: false },
+        { code: 'bg', name: 'Bulgarian', native: 'Български', rtl: false },
+        { code: 'sr', name: 'Serbian', native: 'Српски', rtl: false },
+        { code: 'sl', name: 'Slovenian', native: 'Slovenščina', rtl: false },
+        { code: 'lt', name: 'Lithuanian', native: 'Lietuvių', rtl: false },
+        { code: 'lv', name: 'Latvian', native: 'Latviešu', rtl: false },
+        { code: 'et', name: 'Estonian', native: 'Eesti', rtl: false },
+        { code: 'sw', name: 'Swahili', native: 'Kiswahili', rtl: false },
+        { code: 'ta', name: 'Tamil', native: 'தமிழ்', rtl: false },
+        { code: 'te', name: 'Telugu', native: 'తెలుగు', rtl: false },
+        { code: 'mr', name: 'Marathi', native: 'मराठी', rtl: false },
+        { code: 'ur', name: 'Urdu', native: 'اردو', rtl: true }
+      ];
+
+      let currentLang = 'en';
+      let activeDictionary = { ...BASE_ENGLISH };
+
+      // Dynamic GitHub content caches so language switching also translates live GitHub text
+      let rawRepoDescription = '';
+      let rawReadmeSections = [];
+      let activeModalRelease = null;
+
+      async function translateDynamicText(text, targetLang) {
+        if (!text || !targetLang || targetLang === 'en') return text;
+        const hash = text.slice(0, 40) + '_' + text.length;
+        const cacheKey = `frafol_dyn_${targetLang}_${hash}`;
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) return cached;
+        } catch (e) {}
+
+        try {
+          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+          const res = await fetch(url);
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data) && Array.isArray(data[0])) {
+              const out = data[0].map(c => c[0]).join('');
+              try { localStorage.setItem(cacheKey, out); } catch (e) {}
+              return out;
+            }
+          }
+        } catch (e) {}
+        return text;
+      }
+
+      async function applyTranslationsToDOM(dict) {
+        activeDictionary = { ...BASE_ENGLISH, ...dict };
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+          const key = el.getAttribute('data-i18n');
+          if (activeDictionary[key]) {
+            el.textContent = activeDictionary[key];
+          }
+        });
+
+        // Re-render dynamic GitHub sections in chosen language
+        if (rawRepoDescription) {
+          const translatedDesc = await translateDynamicText(rawRepoDescription, currentLang);
+          const heroDescEl = document.getElementById('hero-description');
+          if (heroDescEl) heroDescEl.textContent = translatedDesc;
+        }
+
+        if (rawReadmeSections.length > 0) {
+          await renderReadmeSections(rawReadmeSections);
+        }
+
+        if (window.__releasesState) {
+          renderReleasesUI(window.__releasesState.stable, window.__releasesState.preReleases);
+        }
+
+        if (activeModalRelease && !document.getElementById('apk-selector-modal').classList.contains('hidden')) {
+          await openApkSelectorModal(activeModalRelease);
+        }
+      }
+
+      async function translateDictionaryAutomatically(targetLang) {
+        const cacheKey = `frafol_camera_i18n_${targetLang}`;
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) {
+            return JSON.parse(cached);
+          }
+        } catch (e) {}
+
+        const banner = document.getElementById('translation-status-banner');
+        const statusText = document.getElementById('translation-status-text');
+        banner.classList.remove('hidden');
+        statusText.textContent = `Translating interface to ${targetLang.toUpperCase()}...`;
+
+        const keys = Object.keys(BASE_ENGLISH);
+        const translatedDict = {};
+
+        // Batch translate strings using Google Translate public gtx endpoint with MyMemory fallback
+        await Promise.all(keys.map(async (key) => {
+          const sourceText = BASE_ENGLISH[key];
+          try {
+            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(sourceText)}`;
+            const res = await fetch(url);
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data) && Array.isArray(data[0])) {
+                translatedDict[key] = data[0].map(chunk => chunk[0]).join('');
+                return;
+              }
+            }
+          } catch (err) {
+            // Fallback to MyMemory API
+            try {
+              const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sourceText)}&langpair=en|${encodeURIComponent(targetLang)}`;
+              const mmRes = await fetch(mmUrl);
+              const mmData = await mmRes.json();
+              if (mmData?.responseData?.translatedText) {
+                translatedDict[key] = mmData.responseData.translatedText;
+                return;
+              }
+            } catch (e2) {}
+          }
+          translatedDict[key] = sourceText;
+        }));
+
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify(translatedDict));
+        } catch (e) {}
+
+        banner.classList.add('hidden');
+        return translatedDict;
+      }
+
+      async function setLanguage(langCode) {
+        currentLang = langCode;
+        const langObj = SUPPORTED_LANGUAGES.find(l => l.code.toLowerCase() === langCode.toLowerCase()) ||
+                        { code: langCode, rtl: ['ar', 'he', 'fa', 'ur'].includes(langCode) };
+
+        document.documentElement.lang = langObj.code;
+        document.documentElement.dir = langObj.rtl ? 'rtl' : 'ltr';
+        document.getElementById('current-lang-code').textContent = langObj.code.split('-')[0].toUpperCase();
+
+        try {
+          localStorage.setItem('frafol_camera_lang', langObj.code);
+        } catch (e) {}
+
+        const shortCode = langObj.code.split('-')[0].toLowerCase();
+        if (BUILTIN_TRANSLATIONS[langObj.code]) {
+          applyTranslationsToDOM(BUILTIN_TRANSLATIONS[langObj.code]);
+        } else if (BUILTIN_TRANSLATIONS[shortCode]) {
+          applyTranslationsToDOM(BUILTIN_TRANSLATIONS[shortCode]);
+        } else {
+          const autoDict = await translateDictionaryAutomatically(langObj.code);
+          applyTranslationsToDOM(autoDict);
+        }
+      }
+
+      /* ----------------------------------------------------------------------
+         4. 100% REAL GITHUB API DATA FETCHER (REPO, README, RELEASES)
+         ---------------------------------------------------------------------- */
+      function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '';
+        const mb = bytes / (1024 * 1024);
+        return `${mb.toFixed(1)} MB`;
+      }
+
+      function formatDate(isoString) {
+        if (!isoString) return '';
+        try {
+          return new Date(isoString).toLocaleDateString(currentLang || 'en', {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric'
+          });
+        } catch (e) {
+          return isoString.slice(0, 10);
+        }
+      }
+
+      function decodeBase64Utf8(base64Str) {
+        const clean = base64Str.replace(/\s/g, '');
+        const binary = atob(clean);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+
+      function simpleMarkdownToHtml(md) {
+        if (!md) return '<p class="opacity-75">No release notes provided on GitHub.</p>';
+        let escaped = md
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+
+        escaped = escaped
+          .replace(/^### (.*$)/gim, '<h3>$1</h3>')
+          .replace(/^## (.*$)/gim, '<h2>$1</h2>')
+          .replace(/^# (.*$)/gim, '<h1>$1</h1>')
+          .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+          .replace(/`([^`]+)`/g, '<code>$1</code>')
+          .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+          .replace(/^\s*[-*]\s+(.*)$/gim, '<li>$1</li>');
+
+        escaped = escaped.replace(/(<li>.*<\/li>)/gms, '<ul>$1</ul>');
+        return escaped.replace(/\n/g, '<br>');
+      }
+
+      /**
+       * Text cleanup helpers for README markdown -> clean, readable UI text
+       */
+      const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{2B50}\u{2B06}]/gu;
+      function stripInline(s) {
+        return (s || '')
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+          .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/g, ' ')
+          .replace(EMOJI_RE, '')
+          .replace(/[*_`~]/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .replace(/^[\s:–—\-|]+|[\s|]+$/g, '')
+          .trim();
+      }
+      function escapeHtml(s) {
+        return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+      // Split "**Label**: description" / "Label - description" into {label, text}
+      function splitBullet(raw) {
+        let m = raw.match(/^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*[:\-–—]?\s*(.*)$/);
+        if (m && stripInline(m[1]).length <= 42) {
+          return { label: stripInline(m[1]).replace(/[:：]$/, ''), text: stripInline(m[2]) };
+        }
+        const clean = stripInline(raw);
+        m = clean.match(/^(.{2,36}?)\s*(?::|\s[–—-]\s)\s+(.{6,})$/);
+        if (m) return { label: m[1].trim(), text: m[2].trim() };
+        return { label: '', text: clean };
+      }
+
+      /**
+       * Parses real Markdown from github.com/frafol/camera README.md into structured cards
+       */
+      function parseReadmeMarkdown(markdownText) {
+        const lines = markdownText.split(/\r?\n/);
+        const sections = [];
+        let currentSection = null;
+        let introParagraphs = [];
+        let inCode = false;
+
+        const pushSection = () => {
+          if (currentSection && (currentSection.bullets.length > 0 || currentSection.paragraphs.length > 0)) {
+            sections.push(currentSection);
+          }
+        };
+
+        for (let rawLine of lines) {
+          const line = rawLine.trim();
+          if (line.startsWith('```')) { inCode = !inCode; continue; }
+          if (inCode) continue;
+          if (!line || line.startsWith('[![') || line.startsWith('![') || /^<\/?[a-z]/i.test(line) ||
+              line.startsWith('|') || line.startsWith('<!--') || /^[-*_]{3,}$/.test(line)) {
+            continue;
+          }
+          if (/^#\s+/.test(line)) continue;
+
+          const headingMatch = line.match(/^#{2,3}\s+(.+)$/);
+          if (headingMatch) {
+            pushSection();
+            currentSection = { title: stripInline(headingMatch[1]), paragraphs: [], bullets: [] };
+            continue;
+          }
+
+          const bulletMatch = line.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
+          if (bulletMatch) {
+            const item = splitBullet(bulletMatch[1]);
+            if (!item.text && !item.label) continue;
+            if (currentSection) currentSection.bullets.push(item);
+            else introParagraphs.push(item.label ? `${item.label}: ${item.text}` : item.text);
+            continue;
+          }
+
+          const cleanPara = stripInline(line.replace(/^>\s*/, ''));
+          if (cleanPara.length > 4) {
+            if (currentSection) currentSection.paragraphs.push(cleanPara);
+            else introParagraphs.push(cleanPara);
+          }
+        }
+
+        pushSection();
+        return { introParagraphs, sections };
+      }
+
+      // Pick a fitting icon from the section title / content
+      function pickIconForSection(sec, idx) {
+        const t = (sec.title + ' ' + (sec.bullets[0] ? sec.bullets[0].label : '')).toLowerCase();
+        const map = [
+          [/feature|funzional|capabil|highlight/, 'auto_awesome'],
+          [/install|download|setup|get started|usage|use/, 'download'],
+          [/build|compil|develop|contribut/, 'build'],
+          [/licen/, 'verified_user'],
+          [/camera|photo|video|capture|record/, 'photo_camera'],
+          [/setting|config|custom|option/, 'tune'],
+          [/privacy|secur|permission/, 'shield'],
+          [/support|issue|bug|help|faq/, 'support_agent'],
+          [/credit|thank|author|about/, 'favorite'],
+          [/requirement|compat|android|device/, 'android'],
+          [/screenshot|preview|gallery/, 'photo_library'],
+          [/translat|language|locali/, 'translate']
+        ];
+        for (const [re, icon] of map) if (re.test(t)) return icon;
+        return ['photo_camera', 'tune', 'auto_awesome', 'bolt', 'extension', 'palette'][idx % 6];
+      }
+
+      async function renderReadmeSections(sections) {
+        const container = document.getElementById('readme-cards-container');
+        if (!container) return;
+        container.innerHTML = '';
+
+        if (!sections || sections.length === 0) {
+          container.innerHTML = `
+            <div class="col-span-full m3-glass rounded-m3-xl p-6 text-center text-sm opacity-80">
+              <a href="https://github.com/frafol/camera#readme" target="_blank" rel="noopener noreferrer" class="underline font-bold" style="color: var(--md-sys-color-primary);">
+                View README.md on GitHub
+              </a>
+            </div>`;
+          return;
+        }
+
+        // Alternate container/accent tones so cards feel varied but cohesive
+        const tones = [
+          ['--md-sys-color-primary-container', '--md-sys-color-on-primary-container', '--md-sys-color-primary'],
+          ['--md-sys-color-secondary-container', '--md-sys-color-on-secondary-container', '--md-sys-color-secondary'],
+          ['--md-sys-color-tertiary-container', '--md-sys-color-on-tertiary-container', '--md-sys-color-tertiary']
+        ];
+
+        for (let i = 0; i < sections.length; i++) {
+          const sec = sections[i];
+          const [bg, fg, accent] = tones[i % tones.length];
+          const translatedTitle = escapeHtml(await translateDynamicText(sec.title, currentLang));
+          const iconName = pickIconForSection(sec, i);
+          const hasBullets = sec.bullets.length > 0;
+
+          const card = document.createElement('article');
+          card.className = 'm3-glass m3-card-interactive rounded-m3-xl p-6 flex flex-col relative overflow-hidden'
+            + (hasBullets && sec.bullets.length > 5 ? ' md:col-span-2' : '');
+
+          let bodyHtml = '';
+          if (sec.paragraphs.length > 0) {
+            const rawJoined = sec.paragraphs.slice(0, 3).join(' ');
+            const translatedPara = escapeHtml(await translateDynamicText(rawJoined, currentLang));
+            bodyHtml += `<p class="text-sm leading-relaxed ${hasBullets ? 'mb-4' : ''}" style="color: var(--md-sys-color-on-surface-variant);">${translatedPara}</p>`;
+          }
+
+          if (hasBullets) {
+            const items = await Promise.all(sec.bullets.slice(0, 10).map(async (b) => ({
+              label: b.label ? escapeHtml(await translateDynamicText(b.label, currentLang)) : '',
+              text: b.text ? escapeHtml(await translateDynamicText(b.text, currentLang)) : ''
+            })));
+            const twoCols = items.length > 5;
+            bodyHtml += `<ul class="grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}">
+              ${items.map(it => `
+                <li class="flex items-start gap-3 p-3 rounded-m3-md"
+                    style="background-color: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 55%, transparent);">
+                  <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                        style="background-color: var(${bg}); color: var(${fg});">
+                    <span class="material-symbols-rounded filled text-[15px]">check</span>
+                  </span>
+                  <span class="text-sm leading-snug min-w-0" style="color: var(--md-sys-color-on-surface-variant);">
+                    ${it.label ? `<strong class="block font-bold mb-0.5" style="color: var(--md-sys-color-on-surface);">${it.label}</strong>` : ''}
+                    ${it.text}
+                  </span>
+                </li>`).join('')}
+            </ul>`;
+          }
+
+          card.innerHTML = `
+            <div class="absolute -top-10 -right-10 w-32 h-32 rounded-full opacity-40 pointer-events-none"
+                 style="background: radial-gradient(circle, var(${bg}), transparent 70%);"></div>
+            <div class="relative flex items-center gap-3.5 mb-4">
+              <div class="w-12 h-12 m3-squircle flex items-center justify-center shrink-0"
+                   style="background-color: var(${bg}); color: var(${fg});">
+                <span class="material-symbols-rounded filled text-[26px]">${iconName}</span>
+              </div>
+              <h3 class="text-lg font-extrabold leading-tight" style="color: var(--md-sys-color-on-surface);">${translatedTitle}</h3>
+            </div>
+            <div class="relative">${bodyHtml}</div>
+          `;
+          container.appendChild(card);
+        }
+      }
+
+      /**
+       * Extracts relevant explanation for a specific APK asset from the GitHub release notes (release.body)
+       * and filename tokens (e.g., arm64-v8a, armeabi-v7a, universal, gplay, foss, etc.)
+       */
+      function extractApkDescriptionFromRelease(assetName, releaseBody) {
+        const lowerName = assetName.toLowerCase();
+        const extractedLines = [];
+
+        if (releaseBody) {
+          const lines = releaseBody.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          // Tokenize distinctive parts of the apk name (excluding common words like app, release, camera, apk, version numbers)
+          const tokens = lowerName
+            .replace(/\.apk$/i, '')
+            .split(/[-_.]/)
+            .filter(t => t.length >= 3 && !['app', 'release', 'debug', 'camera', 'frafol', 'signed', 'unsigned'].includes(t) && !/^\d+$/.test(t));
+
+          for (const line of lines) {
+            const lowerLine = line.toLowerCase();
+            // Direct filename mention or distinctive variant token mention
+            if (lowerLine.includes(lowerName) || tokens.some(tok => lowerLine.includes(tok))) {
+              const cleanLine = line.replace(/^[-*#>\s]+/, '').replace(/[*`]/g, '').trim();
+              if (cleanLine && !extractedLines.includes(cleanLine)) {
+                extractedLines.push(cleanLine);
+              }
+            }
+          }
+        }
+
+        // Architecture / build-type technical tags from filename
+        const tags = [];
+        if (lowerName.includes('arm64-v8a') || lowerName.includes('arm64')) {
+          tags.push('ARM64 (64-bit modern Android devices)');
+        } else if (lowerName.includes('armeabi-v7a') || lowerName.includes('arm32')) {
+          tags.push('ARMv7 (32-bit older Android devices)');
+        } else if (lowerName.includes('x86_64')) {
+          tags.push('x86_64 (64-bit emulators / Chromebooks)');
+        } else if (lowerName.includes('x86')) {
+          tags.push('x86 (32-bit emulators)');
+        } else if (lowerName.includes('universal')) {
+          tags.push('Universal APK (All CPU architectures)');
+        }
+
+        if (lowerName.includes('foss')) tags.push('FOSS build');
+        if (lowerName.includes('gms') || lowerName.includes('play')) tags.push('Google Services flavor');
+        if (lowerName.includes('debug')) tags.push('Debug build');
+
+        return {
+          releaseNoteMatch: extractedLines.slice(0, 2).join(' • '),
+          variantTags: tags
+        };
+      }
+
+      async function fetchGitHubData() {
+        const errorBanner = document.getElementById('github-error-banner');
+        errorBanner.classList.add('hidden');
+
+        try {
+          const [repoRes, releasesRes, readmeRes] = await Promise.all([
+            fetch('https://api.github.com/repos/frafol/camera'),
+            fetch('https://api.github.com/repos/frafol/camera/releases?per_page=50'),
+            fetch('https://api.github.com/repos/frafol/camera/readme')
+          ]);
+
+          if (!repoRes.ok && !releasesRes.ok) {
+            throw new Error(`GitHub API HTTP ${repoRes.status}`);
+          }
+
+          // 1. Repository Metadata
+          if (repoRes.ok) {
+            const repoData = await repoRes.json();
+            if (typeof repoData.stargazers_count === 'number') {
+              document.getElementById('repo-stars-count').textContent = repoData.stargazers_count;
+            }
+            if (repoData.license && repoData.license.spdx_id && repoData.license.spdx_id !== 'NOASSERTION') {
+              document.getElementById('repo-license-wrapper').classList.remove('hidden');
+              document.getElementById('repo-license-text').textContent = `${repoData.license.spdx_id} License`;
+            }
+            if (repoData.pushed_at) {
+              document.getElementById('repo-updated-pill').classList.remove('hidden');
+              document.getElementById('repo-updated-text').textContent = formatDate(repoData.pushed_at);
+            }
+            if (Array.isArray(repoData.topics) && repoData.topics.length > 0) {
+              const topicsContainer = document.getElementById('repo-topics-container');
+              topicsContainer.innerHTML = repoData.topics.map(topic => `
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold"
+                      style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);">
+                  #${topic}
+                </span>
+              `).join('');
+            }
+            if (repoData.description) {
+              rawRepoDescription = repoData.description;
+              document.getElementById('hero-description').textContent = await translateDynamicText(rawRepoDescription, currentLang);
+            }
+          }
+
+          // 2. README.md Real Content
+          if (readmeRes.ok) {
+            const readmeJson = await readmeRes.json();
+            if (readmeJson.content) {
+              const decodedMd = decodeBase64Utf8(readmeJson.content);
+              const parsed = parseReadmeMarkdown(decodedMd);
+              if (!rawRepoDescription && parsed.introParagraphs.length > 0) {
+                rawRepoDescription = parsed.introParagraphs[0];
+                document.getElementById('hero-description').textContent = await translateDynamicText(rawRepoDescription, currentLang);
+              }
+              rawReadmeSections = parsed.sections;
+              await renderReadmeSections(rawReadmeSections);
+            }
+          }
+
+          // 3. Real Releases & Pre-releases
+          let releases = [];
+          if (releasesRes.ok) {
+            const rawReleases = await releasesRes.json();
+            releases = Array.isArray(rawReleases) ? rawReleases.filter(r => !r.draft) : [];
+          }
+
+          const stable = releases.filter(r => !r.prerelease);
+          const preReleases = releases.filter(r => r.prerelease);
+
+          window.__releasesState = { stable, preReleases };
+          renderReleasesUI(stable, preReleases);
+
+        } catch (err) {
+          console.error('GitHub API error:', err);
+          errorBanner.classList.remove('hidden');
+          document.getElementById('repo-stars-count').textContent = '—';
+          document.getElementById('primary-stable-meta').textContent = 'github.com/frafol/camera';
+          document.getElementById('primary-stable-download-btn').onclick = () => {
+            window.open('https://github.com/frafol/camera/releases/latest', '_blank', 'noopener,noreferrer');
+          };
+        }
+      }
+
+      function renderReleasesUI(stableList, preReleaseList) {
+        const latestStable = stableList[0];
+        const olderStables = stableList.slice(1);
+
+        // 1. Update Primary Hero Stable Button -> Opens APK Selector Modal!
+        if (latestStable) {
+          const assetsCount = (latestStable.assets || []).filter(a => a.name.toLowerCase().endsWith('.apk')).length || (latestStable.assets || []).length;
+          const primaryBtn = document.getElementById('primary-stable-download-btn');
+          const metaEl = document.getElementById('primary-stable-meta');
+          const navBadge = document.getElementById('nav-latest-badge');
+
+          const dateStr = latestStable.published_at ? ` • ${formatDate(latestStable.published_at)}` : '';
+          const apkBadge = assetsCount > 0 ? ` • ${assetsCount} APK` : '';
+          metaEl.textContent = `${latestStable.tag_name}${apkBadge}${dateStr}`;
+          if (navBadge) navBadge.textContent = latestStable.tag_name;
+
+          // Clicking Download opens the APK Selection Modal so user chooses which APK to download
+          primaryBtn.onclick = () => openApkSelectorModal(latestStable);
+          document.getElementById('hero-changelog-link').onclick = () => openApkSelectorModal(latestStable);
+          document.getElementById('latest-notes-trigger').onclick = () => {
+            closeAllPopovers();
+            openApkSelectorModal(latestStable);
+          };
+
+          const firstAsset = (latestStable.assets && latestStable.assets[0]) ? latestStable.assets[0].browser_download_url : latestStable.html_url;
+          document.getElementById('hero-qr-btn').onclick = () => {
+            openQrModal(firstAsset, `${latestStable.tag_name}`);
+          };
+        }
+
+        // 2. Populate Previous Stable Versions Popover List
+        const prevContainer = document.getElementById('previous-stable-list');
+        const stableCountBadge = document.getElementById('stable-count-badge');
+        stableCountBadge.textContent = olderStables.length;
+        prevContainer.innerHTML = '';
+
+        if (olderStables.length === 0) {
+          prevContainer.innerHTML = `
+            <div class="p-4 text-center text-xs opacity-75 rounded-m3-md" style="background-color: var(--md-sys-color-surface-container-low);">
+              ${activeDictionary.noOlderStable}
+            </div>`;
+        } else {
+          olderStables.forEach(rel => {
+            const apks = (rel.assets || []).filter(a => a.name.toLowerCase().endsWith('.apk'));
+            const countLabel = apks.length > 0 ? `${apks.length} APK` : `${(rel.assets || []).length} assets`;
+
+            const row = document.createElement('div');
+            row.className = 'flex items-center justify-between gap-2 p-2.5 rounded-m3-md transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer';
+            row.style.backgroundColor = 'var(--md-sys-color-surface-container-low)';
+
+            row.innerHTML = `
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="font-mono font-bold text-sm" style="color: var(--md-sys-color-primary);">${rel.tag_name}</span>
+                  <span class="text-[11px] opacity-70">${formatDate(rel.published_at)}</span>
+                </div>
+                <p class="text-xs truncate opacity-80">${rel.name || rel.tag_name} • ${countLabel}</p>
+              </div>
+              <button type="button"
+                      class="m3-ripple px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                      style="background-color: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);">
+                <span class="material-symbols-rounded text-[15px]">download</span>
+                <span>${activeDictionary.chooseApkBtn}</span>
+              </button>
+            `;
+
+            row.addEventListener('click', () => {
+              closeAllPopovers();
+              openApkSelectorModal(rel);
+            });
+            prevContainer.appendChild(row);
+          });
+        }
+
+        // 3. Populate Dedicated Pre-Releases Section
+        const preContainer = document.getElementById('prerelease-list-container');
+        const preCountText = document.getElementById('prerelease-count-text');
+        preCountText.textContent = `${preReleaseList.length} ${activeDictionary.buildsAvailable}`;
+        preContainer.innerHTML = '';
+
+        if (preReleaseList.length === 0) {
+          preContainer.innerHTML = `
+            <div class="col-span-full p-6 text-center rounded-m3-lg m3-glass text-sm opacity-80">
+              ${activeDictionary.noPreReleases}
+            </div>`;
+        } else {
+          preReleaseList.forEach((rel, idx) => {
+            const apks = (rel.assets || []).filter(a => a.name.toLowerCase().endsWith('.apk'));
+            const assetSummary = apks.length > 0
+              ? `${apks.length} APK (${apks.map(a => a.name).join(', ')})`
+              : `${(rel.assets || []).length} assets`;
+
+            const card = document.createElement('div');
+            card.className = 'm3-glass m3-card-interactive rounded-m3-lg p-5 flex flex-col justify-between gap-4';
+
+            const latestTagHtml = idx === 0
+              ? `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider"
+                       style="background-color: var(--md-sys-color-tertiary); color: var(--md-sys-color-on-tertiary);">
+                   ${activeDictionary.latestBadge}
+                 </span>`
+              : '';
+
+            card.innerHTML = `
+              <div>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono font-extrabold text-base" style="color: var(--md-sys-color-tertiary);">${rel.tag_name}</span>
+                    ${latestTagHtml}
+                  </div>
+                  <span class="text-xs font-medium opacity-75">${formatDate(rel.published_at)}</span>
+                </div>
+                <h3 class="font-bold text-sm sm:text-base mb-1.5 line-clamp-1" style="color: var(--md-sys-color-on-surface);">
+                  ${rel.name || rel.tag_name}
+                </h3>
+                <p class="text-xs font-mono opacity-75 truncate">
+                  ${assetSummary}
+                </p>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t"
+                   style="border-color: color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);">
+                <button type="button" class="pre-notes-btn px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/5"
+                        style="color: var(--md-sys-color-on-surface-variant);">
+                  <span class="material-symbols-rounded text-[16px]">description</span>
+                  <span>${activeDictionary.changelogBtn}</span>
+                </button>
+
+                <button type="button"
+                        class="pre-download-btn m3-ripple px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-transform hover:scale-105"
+                        style="background-color: var(--md-sys-color-tertiary); color: var(--md-sys-color-on-tertiary);">
+                  <span class="material-symbols-rounded text-[16px]">download</span>
+                  <span>${activeDictionary.chooseApkBtn}</span>
+                </button>
+              </div>
+            `;
+
+            card.querySelector('.pre-notes-btn').addEventListener('click', () => openApkSelectorModal(rel));
+            card.querySelector('.pre-download-btn').addEventListener('click', () => openApkSelectorModal(rel));
+
+            preContainer.appendChild(card);
+          });
+        }
+      }
+
+      /* ----------------------------------------------------------------------
+         5. APK VARIANT SELECTION MODAL & QR CODE DIALOG
+         ---------------------------------------------------------------------- */
+      async function openApkSelectorModal(release) {
+        activeModalRelease = release;
+
+        document.getElementById('modal-release-tag').textContent = release.tag_name;
+        document.getElementById('modal-release-type').textContent = release.prerelease
+          ? activeDictionary.experimentalBadge
+          : activeDictionary.navStable;
+        document.getElementById('modal-release-date').textContent = formatDate(release.published_at);
+        document.getElementById('modal-release-title').textContent = release.name || `Camera ${release.tag_name}`;
+        document.getElementById('modal-github-release-link').href = release.html_url || 'https://github.com/frafol/camera/releases';
+
+        const modal = document.getElementById('apk-selector-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+
+        // Render attached APK assets with matched descriptions from release.body
+        const apkListEl = document.getElementById('modal-apk-list');
+        const apkCountEl = document.getElementById('modal-apk-count');
+        apkListEl.innerHTML = '';
+
+        const assets = Array.isArray(release.assets) ? release.assets : [];
+        const apkAssets = assets.filter(a => a.name.toLowerCase().endsWith('.apk'));
+        const displayAssets = apkAssets.length > 0 ? apkAssets : assets;
+
+        apkCountEl.textContent = `${displayAssets.length} file${displayAssets.length === 1 ? '' : 's'}`;
+
+        if (displayAssets.length === 0) {
+          apkListEl.innerHTML = `
+            <div class="p-4 rounded-m3-lg text-xs opacity-80" style="background-color: var(--md-sys-color-surface-container-low);">
+              ${activeDictionary.noAssetsAttached}
+            </div>`;
+        } else {
+          for (const asset of displayAssets) {
+            const info = extractApkDescriptionFromRelease(asset.name, release.body);
+            const translatedNoteMatch = info.releaseNoteMatch
+              ? await translateDynamicText(info.releaseNoteMatch, currentLang)
+              : '';
+
+            const tagsHtml = info.variantTags.map(t => `
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                    style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);">
+                ${t}
+              </span>
+            `).join('');
+
+            const noteHtml = translatedNoteMatch
+              ? `<p class="text-xs mt-1.5 leading-relaxed" style="color: var(--md-sys-color-on-surface-variant);">${translatedNoteMatch}</p>`
+              : '';
+
+            const card = document.createElement('div');
+            card.className = 'p-4 rounded-m3-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors';
+            card.style.backgroundColor = 'var(--md-sys-color-surface-container-low)';
+            card.style.borderColor = 'var(--md-sys-color-outline-variant)';
+
+            card.innerHTML = `
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono font-bold text-sm break-all" style="color: var(--md-sys-color-on-surface);">${asset.name}</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mt-1">
+                  ${asset.size ? `<span class="text-xs font-mono font-semibold opacity-75">${formatBytes(asset.size)}</span>` : ''}
+                  ${typeof asset.download_count === 'number' ? `<span class="text-xs opacity-70">• ${asset.download_count.toLocaleString()} downloads</span>` : ''}
+                  ${tagsHtml}
+                </div>
+                ${noteHtml}
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <button type="button" class="asset-qr-btn w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10"
+                        title="QR Code">
+                  <span class="material-symbols-rounded text-[19px]">qr_code_2</span>
+                </button>
+                <a href="${asset.browser_download_url}" target="_blank" rel="noopener noreferrer"
+                   class="m3-ripple px-4 py-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-transform hover:scale-105"
+                   style="background-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);">
+                  <span class="material-symbols-rounded text-[17px]">download</span>
+                  <span>${activeDictionary.downloadAssetBtn}</span>
+                </a>
+              </div>
+            `;
+
+            card.querySelector('.asset-qr-btn').addEventListener('click', () => {
+              openQrModal(asset.browser_download_url, `${release.tag_name} — ${asset.name}`);
+            });
+
+            apkListEl.appendChild(card);
+          }
+        }
+
+        // Render Full Release Notes (translated if language != en)
+        const rawBody = release.body || '';
+        const translatedBody = rawBody ? await translateDynamicText(rawBody, currentLang) : '';
+        document.getElementById('modal-release-body').innerHTML = simpleMarkdownToHtml(translatedBody);
+      }
+
+      function closeApkModal() {
+        activeModalRelease = null;
+        const modal = document.getElementById('apk-selector-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+
+      function openQrModal(url, label) {
+        const qrContainer = document.getElementById('qrcode-container');
+        qrContainer.innerHTML = '';
+        if (typeof QRCode !== 'undefined') {
+          new QRCode(qrContainer, {
+            text: url,
+            width: 180,
+            height: 180,
+            colorDark: "#111318",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.M
+          });
+        }
+        document.getElementById('qr-version-label').textContent = label;
+        const modal = document.getElementById('qr-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
+
+      function closeQrModal() {
+        const modal = document.getElementById('qr-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+
+      function renderLanguageGrid(filter = '') {
+        const grid = document.getElementById('language-grid');
+        grid.innerHTML = '';
+        const q = filter.trim().toLowerCase();
+
+        const filtered = SUPPORTED_LANGUAGES.filter(l =>
+          l.name.toLowerCase().includes(q) ||
+          l.native.toLowerCase().includes(q) ||
+          l.code.toLowerCase().includes(q)
+        );
+
+        filtered.forEach(lang => {
+          const isSelected = lang.code.toLowerCase() === currentLang.toLowerCase();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'p-2.5 rounded-m3-md text-start transition-all flex flex-col hover:scale-[1.02]';
+          btn.style.backgroundColor = isSelected
+            ? 'var(--md-sys-color-primary-container)'
+            : 'var(--md-sys-color-surface-container-low)';
+          btn.style.color = isSelected
+            ? 'var(--md-sys-color-on-primary-container)'
+            : 'var(--md-sys-color-on-surface)';
+
+          btn.innerHTML = `
+            <span class="text-xs font-extrabold truncate">${lang.native}</span>
+            <span class="text-[11px] opacity-70 truncate">${lang.name}</span>
+          `;
+
+          btn.addEventListener('click', () => {
+            closeLangModal();
+            setLanguage(lang.code);
+          });
+          grid.appendChild(btn);
+        });
+      }
+
+      function openLangModal() {
+        renderLanguageGrid();
+        const modal = document.getElementById('lang-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        setTimeout(() => document.getElementById('lang-search-input').focus(), 80);
+      }
+
+      function closeLangModal() {
+        const modal = document.getElementById('lang-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+
+      function closeAllPopovers() {
+        const stablePopover = document.getElementById('stable-versions-popover');
+        const stableToggle = document.getElementById('stable-versions-toggle');
+        const paletteMenu = document.getElementById('palette-menu');
+        if (stablePopover) stablePopover.classList.remove('open');
+        if (stableToggle) stableToggle.setAttribute('aria-expanded', 'false');
+        if (paletteMenu) paletteMenu.classList.remove('open');
+      }
+
+      function setupInteractions() {
+        // Material Ripple Effect on click
+        document.addEventListener('pointerdown', (e) => {
+          const target = e.target.closest('.m3-ripple');
+          if (!target) return;
+          const rect = target.getBoundingClientRect();
+          const size = Math.max(rect.width, rect.height);
+          const wave = document.createElement('span');
+          wave.className = 'm3-ripple-wave';
+          wave.style.width = wave.style.height = `${size}px`;
+          wave.style.left = `${e.clientX - rect.left - size / 2}px`;
+          wave.style.top = `${e.clientY - rect.top - size / 2}px`;
+          target.appendChild(wave);
+          setTimeout(() => wave.remove(), 650);
+        });
+
+        // Split Button Dropdown Toggle
+        const stableToggle = document.getElementById('stable-versions-toggle');
+        const stablePopover = document.getElementById('stable-versions-popover');
+        stableToggle.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isOpen = stablePopover.classList.contains('open');
+          closeAllPopovers();
+          if (!isOpen) {
+            stablePopover.classList.add('open');
+            stableToggle.setAttribute('aria-expanded', 'true');
+          }
+        });
+
+        // Palette Menu Toggle
+        const paletteBtn = document.getElementById('palette-btn');
+        const paletteMenu = document.getElementById('palette-menu');
+        paletteBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isOpen = paletteMenu.classList.contains('open');
+          closeAllPopovers();
+          if (!isOpen) paletteMenu.classList.add('open');
+        });
+
+        document.querySelectorAll('[data-set-palette]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            applyPalette(btn.getAttribute('data-set-palette'));
+            closeAllPopovers();
+          });
+        });
+
+        // Close popovers when clicking outside
+        document.addEventListener('click', (e) => {
+          if (!e.target.closest('#stable-versions-popover') && !e.target.closest('#stable-versions-toggle') &&
+              !e.target.closest('#palette-menu') && !e.target.closest('#palette-btn')) {
+            closeAllPopovers();
+          }
+        });
+
+        // Theme Toggle
+        document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+          const current = document.documentElement.getAttribute('data-theme');
+          applyTheme(current === 'dark' ? 'light' : 'dark');
+        });
+
+        // Language Modal Events
+        document.getElementById('lang-modal-btn').addEventListener('click', openLangModal);
+        document.getElementById('close-lang-modal').addEventListener('click', closeLangModal);
+        document.getElementById('lang-search-input').addEventListener('input', (e) => {
+          renderLanguageGrid(e.target.value);
+        });
+        document.getElementById('lang-modal').addEventListener('click', (e) => {
+          if (e.target.id === 'lang-modal') closeLangModal();
+        });
+
+        // APK Selector Modal Events
+        document.getElementById('close-apk-modal').addEventListener('click', closeApkModal);
+        document.getElementById('modal-close-secondary').addEventListener('click', closeApkModal);
+        document.getElementById('apk-selector-modal').addEventListener('click', (e) => {
+          if (e.target.id === 'apk-selector-modal') closeApkModal();
+        });
+
+        // Retry GitHub API button
+        document.getElementById('retry-github-btn').addEventListener('click', fetchGitHubData);
+
+        // QR Modal Events
+        document.getElementById('close-qr-modal').addEventListener('click', closeQrModal);
+        document.getElementById('qr-done-btn').addEventListener('click', closeQrModal);
+        document.getElementById('qr-modal').addEventListener('click', (e) => {
+          if (e.target.id === 'qr-modal') closeQrModal();
+        });
+
+        // Escape key closes modals & popovers
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            closeAllPopovers();
+            closeApkModal();
+            closeQrModal();
+            closeLangModal();
+          }
+        });
+
+        // Interactive Phone Mockup Shutter Flash Feedback
+        const shutterBtn = document.getElementById('mockup-shutter-btn');
+        const statusPill = document.getElementById('mockup-status-pill');
+        shutterBtn.addEventListener('click', () => {
+          statusPill.textContent = '📸 Camera';
+          setTimeout(() => {
+            statusPill.textContent = 'frafol/camera';
+          }, 1200);
+        });
+
+        // Subtle 3D Tilt on Phone Mockup with mouse movement
+        const mockupCard = document.getElementById('phone-mockup-card');
+        mockupCard.addEventListener('pointermove', (e) => {
+          const rect = mockupCard.getBoundingClientRect();
+          const x = (e.clientX - rect.left) / rect.width - 0.5;
+          const y = (e.clientY - rect.top) / rect.height - 0.5;
+          mockupCard.style.transform = `perspective(900px) rotateY(${x * 12}deg) rotateX(${-y * 12}deg) translateY(-4px)`;
+        });
+        mockupCard.addEventListener('pointerleave', () => {
+          mockupCard.style.transform = 'perspective(900px) rotateY(0deg) rotateX(0deg) translateY(0px)';
+        });
+
+        // Scroll Reveal Observer
+        const observer = new IntersectionObserver((entries) => {
+          entries.forEach(entry => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('visible');
+            }
+          });
+        }, { threshold: 0.1 });
+
+        document.querySelectorAll('.reveal-item').forEach(el => observer.observe(el));
+      }
+
+      /* ----------------------------------------------------------------------
+         6. THEME, PALETTE & FLUID MOUSE-REACTIVE CANVAS ENGINE
+         ---------------------------------------------------------------------- */
+      function applyTheme(theme) {
+        document.documentElement.setAttribute('data-theme', theme);
+        const icon = document.getElementById('theme-icon');
+        if (icon) {
+          icon.textContent = theme === 'dark' ? 'light_mode' : 'dark_mode';
+        }
+        try {
+          localStorage.setItem('frafol_camera_theme', theme);
+        } catch (e) {}
+      }
+
+      function applyPalette(palette) {
+        document.documentElement.setAttribute('data-palette', palette);
+        try {
+          localStorage.setItem('frafol_camera_palette', palette);
+        } catch (e) {}
+      }
+
+      function initThemeAndPalette() {
+        let savedTheme = null;
+        let savedPalette = null;
+        try {
+          savedTheme = localStorage.getItem('frafol_camera_theme');
+          savedPalette = localStorage.getItem('frafol_camera_palette');
+        } catch (e) {}
+
+        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        applyTheme(savedTheme || (prefersDark ? 'dark' : 'light'));
+        applyPalette(savedPalette || 'ocean');
+      }
+
+      function initInteractiveCanvas() {
+        const canvas = document.getElementById('m3-bg-canvas');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        let width = (canvas.width = window.innerWidth);
+        let height = (canvas.height = window.innerHeight);
+
+        const mouse = { x: width * 0.5, y: height * 0.4, tx: width * 0.5, ty: height * 0.4 };
+
+        window.addEventListener('resize', () => {
+          width = canvas.width = window.innerWidth;
+          height = canvas.height = window.innerHeight;
+        });
+
+        window.addEventListener('pointermove', (e) => {
+          mouse.tx = e.clientX;
+          mouse.ty = e.clientY;
+        }, { passive: true });
+
+        const orbs = [
+          { rx: 0.22, ry: 0.26, radius: 0.36, speed: 0.0007, phase: 0, parallax: 0.08, cssVar: '--blob-1' },
+          { rx: 0.78, ry: 0.35, radius: 0.32, speed: 0.00055, phase: 2.1, parallax: -0.06, cssVar: '--blob-2' },
+          { rx: 0.52, ry: 0.80, radius: 0.38, speed: 0.00062, phase: 4.2, parallax: 0.05, cssVar: '--blob-3' }
+        ];
+
+        function animate(time) {
+          mouse.x += (mouse.tx - mouse.x) * 0.055;
+          mouse.y += (mouse.ty - mouse.y) * 0.055;
+
+          ctx.clearRect(0, 0, width, height);
+          const styles = getComputedStyle(document.documentElement);
+          const baseDim = Math.max(width, height);
+
+          orbs.forEach((orb) => {
+            const color = styles.getPropertyValue(orb.cssVar).trim() || 'rgba(0, 97, 164, 0.14)';
+            const offsetX = Math.cos(time * orb.speed + orb.phase) * (width * 0.06);
+            const offsetY = Math.sin(time * orb.speed * 1.15 + orb.phase) * (height * 0.06);
+            const px = (mouse.x - width * 0.5) * orb.parallax;
+            const py = (mouse.y - height * 0.5) * orb.parallax;
+
+            const cx = width * orb.rx + offsetX + px;
+            const cy = height * orb.ry + offsetY + py;
+            const r = baseDim * orb.radius;
+
+            const grad = ctx.createRadialGradient(cx, cy, r * 0.05, cx, cy, r);
+            grad.addColorStop(0, color);
+            grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fill();
+          });
+
+          requestAnimationFrame(animate);
+        }
+
+        requestAnimationFrame(animate);
+      }
+
+      /* ----------------------------------------------------------------------
+         7. BOOTSTRAP APPLICATION ON LOAD
+         ---------------------------------------------------------------------- */
+      window.addEventListener('DOMContentLoaded', () => {
+        initThemeAndPalette();
+        initInteractiveCanvas();
+        setupInteractions();
+
+        // Detect saved or browser language (defaulting to English)
+        const savedLang = localStorage.getItem('frafol_camera_lang');
+        const browserLang = (navigator.language || 'en').split('-')[0];
+        const initialLang = savedLang || (SUPPORTED_LANGUAGES.some(l => l.code === browserLang) ? browserLang : 'en');
+        setLanguage(initialLang);
+
+        // Fetch live releases from GitHub
+        fetchGitHubData();
+      });
+    })();
+  </script>
+</body>
+</html>

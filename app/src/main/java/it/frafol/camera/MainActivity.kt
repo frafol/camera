@@ -2463,10 +2463,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Portrait visual preview
         if (captureMode == CaptureMode.PORTRAIT) {
-            PortraitLiveOverlay(
+            PortraitLiveBokeh(
+                previewView = previewView,
+                origin = previewOrigin,
                 subjectNorm = portraitSubjectNorm,
                 aperture = activePortraitAperture,
-                blurStrength = settings.portraitBlurStrength
+                blurStrength = settings.portraitBlurStrength,
+                lifecycleOwner = lifecycleOwner
             )
         }
 
