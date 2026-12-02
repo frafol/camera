@@ -837,7 +837,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         zoomDisplayState.floatValue = startDisplayZoom
     }
 
-    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
+    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
         val (low, high) = zoomBounds()
@@ -853,14 +853,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val targetObj = desiredCameraLens(displayZoom)
             val currentId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
             if (targetObj != null && targetObj.id != currentId) {
-                // Keep selectedLensId tied to the sensor that is actually active.
-                // switchLens updates it only after the new Camera2 session succeeds.
+                // Keep the active ID unchanged until the destination camera has actually bound.
+                // CameraX must receive the destination ID explicitly; otherwise makeCameraSelector()
+                // can accidentally reuse selectedLensId and reopen the previous sensor.
                 zoomTargetRef[0] = displayZoom
                 if (publishToUi) zoomDisplayState.floatValue = displayZoom
                 if (camera2Active) {
                     switchLens(targetObj.type, displayZoom, targetObj.id)
                 } else if (activeRecording == null) {
-                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom) }
+                    scope.launch {
+                        bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom, targetObj.id)
+                    }
                 }
                 return
             }
@@ -1348,13 +1351,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return session
     }
 
-    fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
+    fun makeCameraSelector(
+        lens: LensType,
+        front: Boolean,
+        requestedCameraId: String? = null
+    ): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
-            selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
+            requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
         )
         cameraPlan.logicalId != null -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
-        else -> MultiCameraHelper.buildSelectorForLens(selectedLensId ?: cameraPlan.lensIds[lens])
+        else -> MultiCameraHelper.buildSelectorForLens(
+            requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens]
+        )
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
@@ -1409,8 +1418,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraError = null
     }
 
-	suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
-        val id = selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
+	suspend fun startCamera2(
+        lens: LensType,
+        startZoom: Float,
+        requestedCameraId: String? = null
+    ): Boolean {
+        val id = requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
         val reqFps = selectedFps.value ?: 30
         val cfg = camera2Engine.negotiateAny(
             id = id,
@@ -1454,6 +1467,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         springCurrentLog[0] = ln(zoomTargetRef[0].coerceAtLeast(0.05f))
         springTargetLog[0] = springCurrentLog[0]
         activeCameraId = id
+        selectedLensId = id
         activeVideoRes = cfg.res
         negotiatedVideoRes = cfg.res
         val actualFps = cfg.fpsRange.upper
@@ -1469,7 +1483,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
-        startZoom: Float = zoomTargetRef[0]
+        startZoom: Float = zoomTargetRef[0],
+        requestedCameraId: String? = null
     ) {
         val provider = cameraProvider ?: return
         bindMutex.withLock {
@@ -1479,6 +1494,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             fps60FeatureActive = false
             negotiatedVideoRes = null
             var currentLogicalMode = isLogicalCameraMode()
+            val targetCameraId = requestedCameraId ?: when {
+                front -> null
+                currentLogicalMode -> cameraPlan.logicalId
+                else -> selectedLensId ?: cameraPlan.lensIds[lens]
+            }
             isSwitchingLens = true
             try {
                 cameraError = null
@@ -1507,7 +1527,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
                 if (!front && usesPhysicalSensorsVideo()) {
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
-                    if (startCamera2(c2Lens, startZoom)) {
+                    if (startCamera2(c2Lens, startZoom, targetCameraId)) {
                         selectedLens = c2Lens
                         return@withLock
                     }
@@ -1524,7 +1544,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val effectiveLens = if (!front && !currentLogicalMode && !cameraPlan.lensIds.containsKey(lens)) {
                     LensType.WIDE
                 } else lens
-                val selector = makeCameraSelector(effectiveLens, front)
+                val selector = makeCameraSelector(effectiveLens, front, targetCameraId)
                 val selectedInfo = try {
                     provider.getCameraInfo(selector)
                 } catch (_: Exception) {
@@ -1700,7 +1720,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             val fallbackSelector = if (front) {
                                 CameraSelector.DEFAULT_FRONT_CAMERA
                             } else {
-                                val targetId = selectedLensId ?: cameraPlan.lensIds[effectiveLens] ?: cameraPlan.lensIds[LensType.WIDE]
+                                val targetId = cameraPlan.lensIds[effectiveLens]
+                                    ?: cameraPlan.lensIds[LensType.WIDE]
+                                    ?: selectedLensId
                                 MultiCameraHelper.buildSelectorForLens(targetId)
                             }
                             val fallbackInfo = try { provider.getCameraInfo(fallbackSelector) } catch (_: Exception) { null }
@@ -1730,8 +1752,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         currentLogicalMode || usedFallbackLens -> LensType.WIDE
                         else -> effectiveLens
                     }
-                    if (usedFallbackLens) {
-                        selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                    selectedLensId = when {
+                        front -> null
+                        usedFallbackLens -> cameraPlan.lensIds[LensType.WIDE]
+                        else -> try {
+                            Camera2CameraInfo.from(camera.cameraInfo).cameraId
+                        } catch (_: Exception) {
+                            targetCameraId ?: cameraPlan.lensIds[effectiveLens]
+                        }
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
                 } else if (cameraError == null) {
@@ -1749,7 +1777,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    bindRef[0] = { l, f, z -> bindCameraForLens(l, f, z) }
+    bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
 
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
