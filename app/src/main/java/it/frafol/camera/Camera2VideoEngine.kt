@@ -567,8 +567,12 @@ class Camera2VideoEngine(private val context: Context) {
                         return@suspendCancellableCoroutine
                     }
                     val characteristics = manager.getCameraCharacteristics(activeId)
-                    val availableAf = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_AF_MODES)?.toSet().orEmpty()
-                    val availableAe = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toSet().orEmpty()
+                    // Camera2 publishes supported AF request modes through CONTROL_AF_AVAILABLE_MODES.
+                    // Keep the set type explicit so Kotlin can infer the nullable IntArray conversion.
+                    val availableAf: Set<Int> =
+                        characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toSet() ?: emptySet()
+                    val availableAe: Set<Int> =
+                        characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toSet() ?: emptySet()
                     val flashAvailable = flash && characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                     val useAlwaysFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH in availableAe
                     val useAutoFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH in availableAe
