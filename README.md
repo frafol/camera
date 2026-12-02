@@ -25,7 +25,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (software bokeh with adjustable aperture, blur strength and lighting), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video.
+- **Capture modes:** Photo, Portrait (real subject segmentation + disc bokeh with live preview, adjustable aperture, blur strength and Studio/Contour lighting), Macro (close-up lens selection, manual focus with distance readout, real focus peaking, sharpest-of-3 shots, macro light) and Video.
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).

@@ -129,7 +129,7 @@ object PhotoEnhancer {
     }
 
     /** Saves the original bytes untouched (they already carry correct EXIF orientation). */
-    private fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
+    fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
         val uri = createPendingUri(context, displayName) ?: return null
         return try {
             context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }

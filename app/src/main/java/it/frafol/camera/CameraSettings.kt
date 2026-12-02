@@ -183,6 +183,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var portraitLighting by mutableStateOf(enumPref("portraitLighting", PortraitLightingMode.NATURAL))
     var macroFocusPeaking by mutableStateOf(prefs.getBoolean("macroFocusPeaking", true))
     var macroPeakingColor by mutableStateOf(enumPref("macroPeakingColor", PeakingColor.RED))
+    var macroBestOfBurst by mutableStateOf(prefs.getBoolean("macroBestOfBurst", true))
     var macroDefaultZoom by mutableFloatStateOf(prefs.getFloat("macroDefaultZoom", profile.defFloat("macroDefaultZoom", 1.5f)).coerceIn(1.0f, 3.0f))
     var mirrorFrontPhoto by mutableStateOf(prefs.getBoolean("mirrorFrontPhoto", true))
     var photoEnhance by mutableStateOf(prefs.getBoolean("photoEnhance", profile.defBool("photoEnhance", false)))
@@ -257,6 +258,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("portraitLighting", portraitLighting.ordinal)
             .putBoolean("macroFocusPeaking", macroFocusPeaking)
             .putInt("macroPeakingColor", macroPeakingColor.ordinal)
+            .putBoolean("macroBestOfBurst", macroBestOfBurst)
             .putFloat("macroDefaultZoom", macroDefaultZoom)
             .putBoolean("mirrorFrontPhoto", mirrorFrontPhoto)
             .putBoolean("photoEnhance", photoEnhance)
@@ -306,6 +308,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         portraitLighting = PortraitLightingMode.NATURAL
         macroFocusPeaking = true
         macroPeakingColor = PeakingColor.RED
+        macroBestOfBurst = true
         macroDefaultZoom = profile.defFloat("macroDefaultZoom", 1.5f).coerceIn(1.0f, 3.0f)
         mirrorFrontPhoto = true
         photoEnhance = profile.defBool("photoEnhance", false)

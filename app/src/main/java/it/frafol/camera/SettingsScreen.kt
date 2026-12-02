@@ -453,6 +453,13 @@ fun FullProSettingsScreen(
                                 onCheckedChange = { settings.macroFocusPeaking = it; settings.save() }
                             )
 
+                            ProSwitchRow(
+                                title = tr("Sharpest of 3 shots"),
+                                subtitle = tr("Takes 3 shots in a row and saves the sharpest, to beat hand shake at close range."),
+                                checked = settings.macroBestOfBurst,
+                                onCheckedChange = { settings.macroBestOfBurst = it; settings.save() }
+                            )
+
                             SettingsGroupLabel(tr("Focus Peaking Color"))
                             SegmentedOptionsRow(
                                 options = PeakingColor.entries.map { it.label },

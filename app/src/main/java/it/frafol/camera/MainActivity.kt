@@ -171,6 +171,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -326,6 +327,8 @@ private suspend fun awaitPreviewState(
 
 class MainActivity : ComponentActivity() {
     var onVolumeKeyAction: ((Boolean) -> Boolean)? = null
+    private var availableUpdate by mutableStateOf<UpdateChecker.UpdateInfo?>(null)
+    private var updateDownloading by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -344,15 +347,51 @@ class MainActivity : ComponentActivity() {
         setContent {
             CameraTheme {
                 AppRoot(registerVolumeHandler = { handler -> onVolumeKeyAction = handler })
+                val info = availableUpdate
+                if (info != null) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { if (!updateDownloading) availableUpdate = null },
+                        title = { Text(tr("Update available")) },
+                        text = {
+                            Text(
+                                if (updateDownloading) tr("Downloading update…")
+                                else tr("Version {0} is available. Do you want to download it?", info.version)
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !updateDownloading,
+                                onClick = {
+                                    updateDownloading = true
+                                    lifecycleScope.launch {
+                                        val apk = UpdateChecker.download(this@MainActivity, info)
+                                        updateDownloading = false
+                                        availableUpdate = null
+                                        if (apk != null && !isFinishing) {
+                                            UpdateChecker.install(this@MainActivity, apk)
+                                        } else {
+                                            Toast.makeText(this@MainActivity, tr("Update download failed"), Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            ) { Text(tr("Download")) }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !updateDownloading,
+                                onClick = { availableUpdate = null }
+                            ) { Text(tr("Not now")) }
+                        }
+                    )
+                }
             }
         }
 
+        // At startup only CHECK: the user decides in the popup whether to download.
         if (UpdateChecker.isEnabled(this)) {
             lifecycleScope.launch {
-                val apk = UpdateChecker.checkAndDownload(this@MainActivity)
-                if (apk != null && !isFinishing && UpdateChecker.isEnabled(this@MainActivity)) {
-                    UpdateChecker.install(this@MainActivity, apk)
-                }
+                val info = UpdateChecker.check(this@MainActivity)
+                if (info != null && !isFinishing) availableUpdate = info
             }
         }
     }
@@ -501,7 +540,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var portraitSubjectNorm by remember { mutableStateOf(PointF(0.5f, 0.40f)) }
     var macroManualFocusEnabled by remember { mutableStateOf(false) }
     var macroManualFocusRatio by remember { mutableFloatStateOf(0.85f) } // 0 = infinity, 1 = close-up macro
-    var peakingPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var peakingBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var portraitOverlay by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var portraitPersonFound by remember { mutableStateOf(false) }
+    var portraitSubjectTapped by remember { mutableStateOf(false) }
+    val analysisTick = remember { LongArray(2) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { analysisExecutor.shutdown() } }
 
@@ -1030,7 +1073,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             if (captureMode == CaptureMode.MACRO && macroManualFocusEnabled) {
                 val maxDiopters = cameraPlan.macroMinFocusDiopters.coerceAtLeast(10f)
-                val targetDiopters = (macroManualFocusRatio.coerceIn(0f, 1f) * maxDiopters)
+                val targetDiopters = kotlin.math.sqrt(macroManualFocusRatio.coerceIn(0f, 1f)) * maxDiopters
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, targetDiopters)
             } else if (captureMode == CaptureMode.MACRO) {
@@ -1234,7 +1277,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         imageCapture = null
         videoCapture = null
-        peakingPoints = emptyList()
+        peakingBitmap = null
+        portraitOverlay = null
 
         if (captureMode == CaptureMode.VIDEO) {
             val recorderBuilder = Recorder.Builder()
@@ -1292,12 +1336,66 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = newImageCapture
             useCases += newImageCapture
 
+            val analysisSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(
+                    if (aspect == AspectRatio.RATIO_16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                    else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                )
+                .setResolutionStrategy(
+                    androidx.camera.core.resolutionselector.ResolutionStrategy(
+                        android.util.Size(640, 480),
+                        androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    )
+                )
+                .build()
+
             if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setResolutionSelector(analysisSelector)
                     .build()
                 analysis.setAnalyzer(analysisExecutor) { proxy ->
-                    computeFocusPeaking(proxy) { pts -> peakingPoints = pts }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - analysisTick[0] < 90) {
+                        proxy.close()
+                    } else {
+                        analysisTick[0] = now
+                        try {
+                            val bmp = FocusPeaking.analyze(proxy, settings.macroPeakingColor.argb.toInt())
+                            runOnMain { peakingBitmap = bmp }
+                        } finally {
+                            proxy.close()
+                        }
+                    }
+                }
+                useCases += analysis
+            }
+
+            if (captureMode == CaptureMode.PORTRAIT) {
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setResolutionSelector(analysisSelector)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor) { proxy ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - analysisTick[1] < 110) {
+                        proxy.close()
+                    } else {
+                        analysisTick[1] = now
+                        val overlay = try {
+                            PortraitBokehProcessor.analyzeFrame(
+                                proxy, portraitSubjectNorm, portraitSubjectTapped,
+                                activePortraitAperture, settings.portraitBlurStrength
+                            )
+                        } finally {
+                            proxy.close()
+                        }
+                        runOnMain {
+                            portraitOverlay = overlay?.bitmap
+                            portraitPersonFound = overlay?.person ?: false
+                        }
+                    }
                 }
                 useCases += analysis
             }
@@ -1917,6 +2015,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    suspend fun captureJpegInMemory(capture: ImageCapture): Pair<ByteArray, Int>? =
+        suspendCancellableCoroutine { cont ->
+            capture.takePicture(
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        var result: Pair<ByteArray, Int>? = null
+                        try {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            result = bytes to image.imageInfo.rotationDegrees
+                        } catch (_: Exception) {
+                        } finally {
+                            image.close()
+                        }
+                        if (cont.isActive) cont.resumeWith(Result.success(result))
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        if (cont.isActive) cont.resumeWith(Result.success(null))
+                    }
+                }
+            )
+        }
+
     fun executePhotoOrPortraitShutter() {
         // Independent camera IDs are opened directly through Camera2 in Photo mode.
         // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
@@ -2016,6 +2140,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     context = context,
                                     imageProxy = image,
                                     subjectNorm = portraitSubjectNorm,
+                                    subjectTapped = portraitSubjectTapped,
+                                    previewMirrored = isFrontCamera,
                                     aperture = activePortraitAperture,
                                     blurStrength = settings.portraitBlurStrength,
                                     lightingMode = settings.portraitLighting,
@@ -2045,6 +2171,47 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         val prefix = if (captureMode == CaptureMode.MACRO) "${settings.filePrefix.photoPrefix}_MACRO" else settings.filePrefix.photoPrefix
         val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
+
+        if (captureMode == CaptureMode.MACRO && settings.macroBestOfBurst) {
+            // Handheld close-ups: take 3 shots in a row and keep the sharpest one.
+            if (isProcessingPortrait) return
+            isProcessingPortrait = true
+            val enhance = settings.photoEnhance
+            val strength = settings.photoEnhanceStrength.factor
+            val quality = settings.jpegQuality
+            val savedLabel = tr("Macro photo saved to Gallery")
+            scope.launch {
+                val shots = ArrayList<Pair<ByteArray, Int>>()
+                for (i in 0 until 3) {
+                    val shot = captureJpegInMemory(capture) ?: break
+                    shots += shot
+                }
+                val savedUri = withContext(Dispatchers.Default) {
+                    val best = shots.maxByOrNull { FocusPeaking.sharpness(it.first) }
+                    when {
+                        best == null -> null
+                        enhance -> PhotoEnhancer.processAndSave(
+                            context = context,
+                            jpegBytes = best.first,
+                            fallbackRotationDeg = best.second,
+                            mirrorHorizontal = false,
+                            strength = strength,
+                            jpegQuality = quality,
+                            displayNamePrefix = "${prefix}_$fileName"
+                        )
+                        else -> PhotoEnhancer.saveRaw(context, best.first, "${prefix}_$fileName.jpg")
+                    }
+                }
+                shots.clear()
+                isProcessingPortrait = false
+                if (savedUri != null) {
+                    capturedMedia = CapturedMedia(savedUri, false, savedLabel)
+                } else {
+                    Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
 
         if (settings.photoEnhance) {
             // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
@@ -2223,6 +2390,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
+                portraitSubjectTapped = false
+                portraitSubjectNorm = PointF(0.5f, 0.40f)
             }
             CaptureMode.PHOTO, CaptureMode.VIDEO -> {
                 if (isFrontCamera) {
@@ -2277,7 +2446,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             (screenPosition.y - previewOrigin.y).coerceIn(0f, h)
         )
         if (captureMode == CaptureMode.PORTRAIT) {
-            portraitSubjectNorm = PointF((position.x / w).coerceIn(0.18f, 0.82f), (position.y / h).coerceIn(0.18f, 0.78f))
+            portraitSubjectNorm = PointF((position.x / w).coerceIn(0.05f, 0.95f), (position.y / h).coerceIn(0.05f, 0.95f))
+            portraitSubjectTapped = true
         }
         if (captureMode == CaptureMode.MACRO && macroManualFocusEnabled) {
             macroManualFocusEnabled = false
@@ -2447,26 +2617,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Real-time Focus Peaking overlay (Macro mode)
-        if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking && peakingPoints.isNotEmpty()) {
-            val peakCol = Color(settings.macroPeakingColor.argb).copy(alpha = 0.78f)
-            Canvas(Modifier.fillMaxSize()) {
-                val r = 2.dp.toPx()
-                for (pt in peakingPoints) {
-                    drawCircle(
-                        color = peakCol,
-                        radius = r,
-                        center = Offset(pt.x * size.width, pt.y * size.height)
-                    )
-                }
+        if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
+            peakingBitmap?.let { bmp ->
+                androidx.compose.foundation.Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 
-        // Portrait visual preview
+        // Portrait: real blurred background (same pipeline as the saved photo) + subject frame
         if (captureMode == CaptureMode.PORTRAIT) {
+            portraitOverlay?.let { bmp ->
+                androidx.compose.foundation.Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = if (isFrontCamera) -1f else 1f }
+                )
+            }
             PortraitLiveOverlay(
                 subjectNorm = portraitSubjectNorm,
-                aperture = activePortraitAperture,
-                blurStrength = settings.portraitBlurStrength
+                personFound = portraitPersonFound
             )
         }
 
@@ -2836,6 +3012,7 @@ AnimatedVisibility(
                     zoomState = zoomDisplayState,
                     manualFocusEnabled = macroManualFocusEnabled,
                     manualFocusRatio = macroManualFocusRatio,
+                    maxDiopters = cameraPlan.macroMinFocusDiopters.coerceAtLeast(10f),
                     torchOn = isFlashOn,
                     onSelectMacroZoom = { mult ->
                         vibrate(14)
@@ -3276,6 +3453,7 @@ private fun MacroHudControls(
     zoomState: MutableFloatState,
     manualFocusEnabled: Boolean,
     manualFocusRatio: Float,
+    maxDiopters: Float,
     torchOn: Boolean,
     onSelectMacroZoom: (Float) -> Unit,
     onToggleManualFocus: () -> Unit,
@@ -3362,7 +3540,12 @@ private fun MacroHudControls(
                         activeTrackColor = Color(0xFF69F0AE)
                     )
                 )
-                Text("2.5 cm", color = Color(0xFF69F0AE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                val focusCm = if (manualFocusRatio < 0.02f) null else 100f / (maxDiopters * kotlin.math.sqrt(manualFocusRatio))
+                Text(
+                    if (focusCm == null || focusCm > 99f) "\u221e" else String.format(Locale.US, "%.1f cm", focusCm),
+                    modifier = Modifier.width(48.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    color = Color(0xFF69F0AE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -3371,34 +3554,16 @@ private fun MacroHudControls(
 @Composable
 private fun PortraitLiveOverlay(
     subjectNorm: PointF,
-    aperture: Float,
-    blurStrength: Float
+    personFound: Boolean
 ) {
-    val apertureNorm = ((16f - aperture.coerceIn(1.4f, 16f)) / (16f - 1.4f)).coerceIn(0f, 1f)
-    val vignetteAlpha = (0.12f + apertureNorm * blurStrength * 0.34f).coerceIn(0.08f, 0.48f)
-
+    // The blur itself is the real preview (bitmap overlay); this is only the subject frame.
     Canvas(Modifier.fillMaxSize()) {
         val cx = subjectNorm.x * size.width
         val cy = subjectNorm.y * size.height
-        val radius = maxOf(size.width, size.height) * 0.78f
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                0.0f to Color.Transparent,
-                0.34f to Color.Transparent,
-                0.75f to Color(0xFF0A0A10).copy(alpha = vignetteAlpha * 0.55f),
-                1.0f to Color(0xFF0A0A10).copy(alpha = vignetteAlpha),
-                center = Offset(cx, cy),
-                radius = radius
-            ),
-            radius = radius,
-            center = Offset(cx, cy)
-        )
-
         val boxW = 148.dp.toPx()
         val boxH = 182.dp.toPx()
         drawRoundRect(
-            color = Color(0xFFFFD54F).copy(alpha = 0.65f),
+            color = (if (personFound) Color(0xFFFFD54F) else Color.White).copy(alpha = if (personFound) 0.65f else 0.35f),
             topLeft = Offset(cx - boxW / 2f, cy - boxH / 2f),
             size = Size(boxW, boxH),
             cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
@@ -3519,51 +3684,6 @@ private fun QuickEvSideHud(
                 }
             }
         }
-    }
-}
-
-/** Fast in-focus edge detection (Sobel on Y plane) for Macro Focus Peaking. */
-private fun computeFocusPeaking(image: ImageProxy, onResult: (List<Offset>) -> Unit) {
-    try {
-        val plane = image.planes[0]
-        val buf = plane.buffer
-        val w = image.width
-        val h = image.height
-        val rowStride = plane.rowStride
-        val step = (maxOf(w, h) / 72).coerceAtLeast(4)
-        val points = ArrayList<Offset>(180)
-        val rot = image.imageInfo.rotationDegrees
-
-        for (y in step until h - step step step) {
-            val rowAbove = (y - 1) * rowStride
-            val rowCurr = y * rowStride
-            val rowBelow = (y + 1) * rowStride
-            for (x in step until w - step step step) {
-                if (rowBelow + x + 1 >= buf.limit()) break
-                val l = buf.get(rowCurr + x - 1).toInt() and 0xFF
-                val r = buf.get(rowCurr + x + 1).toInt() and 0xFF
-                val u = buf.get(rowAbove + x).toInt() and 0xFF
-                val d = buf.get(rowBelow + x).toInt() and 0xFF
-                val grad = abs(r - l) + abs(d - u)
-                if (grad > 95) {
-                    val nx = x.toFloat() / w
-                    val ny = y.toFloat() / h
-                    val mapped = when (rot) {
-                        90 -> Offset(1f - ny, nx)
-                        270 -> Offset(ny, 1f - nx)
-                        180 -> Offset(1f - nx, 1f - ny)
-                        else -> Offset(nx, ny)
-                    }
-                    points.add(mapped)
-                    if (points.size >= 220) break
-                }
-            }
-            if (points.size >= 220) break
-        }
-        runOnMain { onResult(points) }
-    } catch (_: Exception) {
-    } finally {
-        image.close()
     }
 }
 

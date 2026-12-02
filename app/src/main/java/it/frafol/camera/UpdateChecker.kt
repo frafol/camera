@@ -9,18 +9,20 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Checks the latest stable GitHub release and prepares the APK matching this app's package id. */
+/** Checks GitHub for a newer stable release (never pre-releases) and, only when the user agrees, downloads the APK matching this app's package id. */
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
     private const val PREFS = "automatic_updates"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_PENDING_APK = "pending_apk"
-    private const val RELEASE_URL = "https://api.github.com/repos/frafol/camera/releases/latest"
+    private const val RELEASES_URL = "https://api.github.com/repos/frafol/camera/releases?per_page=30"
+    private val STABLE_TAG = Regex("^v?\\d+(\\.\\d+){0,3}$")
     private const val MAX_APK_BYTES = 150L * 1024L * 1024L
 
     fun isEnabled(context: Context): Boolean =
@@ -32,15 +34,29 @@ object UpdateChecker {
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    /** Returns an updated APK file, or null if there is no newer stable build for this package. */
-    suspend fun checkAndDownload(context: Context): File? = withContext(Dispatchers.IO) {
+    /** A newer STABLE release that the user can choose to download. Nothing is downloaded until asked. */
+    data class UpdateInfo(
+        val version: String,
+        val tag: String,
+        val notes: String,
+        val downloadUrl: String,
+        val size: Long,
+        val variant: String
+    )
+
+    /**
+     * Only looks at GitHub: returns the newest stable release if it is strictly newer than the installed
+     * version name, otherwise null. Pre-releases, drafts and "-build" tags are never considered.
+     */
+    suspend fun check(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         if (!isEnabled(app)) return@withContext null
         val variant = variantForPackage(app.packageName) ?: return@withContext null
+        val localVersion = parseVersion(BuildConfig.VERSION_NAME) ?: return@withContext null
 
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL(RELEASE_URL).openConnection() as HttpURLConnection).apply {
+            connection = (URL(RELEASES_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 12_000
                 readTimeout = 20_000
@@ -51,13 +67,27 @@ object UpdateChecker {
             }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
 
-            val release = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            if (release.optBoolean("draft", false) || release.optBoolean("prerelease", true)) return@withContext null
+            val releases = JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            var best: JSONObject? = null
+            var bestVersion: List<Int>? = null
+            for (i in 0 until releases.length()) {
+                val r = releases.optJSONObject(i) ?: continue
+                if (r.optBoolean("draft", false) || r.optBoolean("prerelease", false)) continue
+                val tag = r.optString("tag_name").trim()
+                if (!STABLE_TAG.matches(tag)) continue          // "v1.0.1-build12" etc. are not releases
+                val v = parseVersion(tag) ?: continue
+                if (bestVersion == null || compareVersions(v, bestVersion) > 0) {
+                    best = r
+                    bestVersion = v
+                }
+            }
+            val release = best ?: return@withContext null
+            val remote = bestVersion ?: return@withContext null
 
-            val tag = release.optString("tag_name").trim()
-            val remoteVersion = parseVersion(tag) ?: return@withContext null
-            val localVersion = parseVersion(BuildConfig.VERSION_NAME) ?: return@withContext null
-            if (compareVersions(remoteVersion, localVersion) <= 0) return@withContext null
+            if (compareVersions(remote, localVersion) <= 0) {
+                clearPending(app)
+                return@withContext null
+            }
 
             val assetName = "Camera-$variant.apk"
             val assets = release.optJSONArray("assets") ?: return@withContext null
@@ -71,17 +101,36 @@ object UpdateChecker {
             }
             val downloadUrl = asset?.optString("browser_download_url")?.takeIf { it.startsWith("https://") }
                 ?: return@withContext null
-            val expectedSize = asset?.optLong("size", -1L) ?: -1L
-            if (expectedSize > MAX_APK_BYTES) return@withContext null
+            val size = asset?.optLong("size", -1L) ?: -1L
+            if (size > MAX_APK_BYTES) return@withContext null
 
+            val tag = release.optString("tag_name").trim()
+            UpdateInfo(
+                version = remote.joinToString("."),
+                tag = tag,
+                notes = release.optString("body").trim(),
+                downloadUrl = downloadUrl,
+                size = size,
+                variant = variant
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Update check failed", e)
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** Downloads and validates the APK of [info]. Called only after the user accepted the update popup. */
+    suspend fun download(context: Context, info: UpdateInfo): File? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        try {
             val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
-            val safeTag = tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val apkFile = File(updatesDir, "$safeTag-$variant.apk")
-            if (!apkFile.isFile || apkFile.length() <= 0L || expectedSize > 0L && apkFile.length() != expectedSize) {
-                downloadApk(downloadUrl, apkFile, expectedSize)
+            val safeTag = info.tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val apkFile = File(updatesDir, "$safeTag-${info.variant}.apk")
+            if (!apkFile.isFile || apkFile.length() <= 0L || info.size > 0L && apkFile.length() != info.size) {
+                downloadApk(info.downloadUrl, apkFile, info.size)
             }
-
-            // Validate that the downloaded package is actually the matching variant and is newer.
             val archiveInfo = app.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
                 ?: throw IllegalStateException("Downloaded file is not a valid APK")
             if (archiveInfo.packageName != app.packageName) {
@@ -93,11 +142,13 @@ object UpdateChecker {
             }
             apkFile
         } catch (e: Exception) {
-            Log.w(TAG, "Update check failed", e)
+            Log.w(TAG, "Update download failed", e)
             null
-        } finally {
-            connection?.disconnect()
         }
+    }
+
+    private fun clearPending(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_PENDING_APK).apply()
     }
 
     /** Complete a deferred install after the user enables "Install unknown apps" for this app. */
@@ -107,10 +158,19 @@ object UpdateChecker {
         val path = prefs.getString(KEY_PENDING_APK, null) ?: return
         prefs.edit().remove(KEY_PENDING_APK).apply()
         val apk = File(path)
-        if (apk.isFile && apk.length() > 0L) launchInstaller(context, apk)
+        if (!apk.isFile || apk.length() <= 0L) return
+        // only if it is really newer than what is installed (e.g. the user may have installed another build meanwhile)
+        val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+        if (archive == null || archive.packageName != context.packageName ||
+            archive.longVersionCode <= installedVersionCode(context)
+        ) {
+            apk.delete()
+            return
+        }
+        launchInstaller(context, apk)
     }
 
-    /** Downloads automatically; Android's package installer performs the user-approved installation. */
+    /** Hands the APK to Android's package installer (the user confirms there). */
     fun install(context: Context, apk: File) {
         if (!apk.isFile || apk.length() <= 0L) return
         if (!canInstallPackages(context)) {
