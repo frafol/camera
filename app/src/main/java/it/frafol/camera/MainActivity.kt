@@ -811,7 +811,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
                 val pend = pendingZoomRef[0]
                 pendingZoomRef[0] = 0f
-                if (switched && pend > 0f) applyDisplayZoom(pend, true)
+                if (switched && pend > 0f) {
+                    // The finger may have crossed another lens threshold while the
+                    // camera session was being recreated. Re-check the latest target
+                    // against the sensor that is now actually active; chain another
+                    // switch if needed, otherwise apply the pending zoom normally.
+                    val nextObj = desiredCameraLens(pend)
+                    val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+                    if (nextObj != null && nextObj.id != activeId) {
+                        switchLens(nextObj.type, pend, nextObj.id)
+                    } else {
+                        applyDisplayZoom(pend, true)
+                    }
+                }
             }
             return
         }
@@ -836,7 +848,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val targetObj = desiredCameraLens(displayZoom)
             val currentId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
             if (targetObj != null && targetObj.id != currentId) {
-                selectedLensId = targetObj.id
+                // Keep selectedLensId tied to the sensor that is actually active.
+                // switchLens updates it only after the new Camera2 session succeeds.
                 zoomTargetRef[0] = displayZoom
                 if (publishToUi) zoomDisplayState.floatValue = displayZoom
                 if (camera2Active) {
