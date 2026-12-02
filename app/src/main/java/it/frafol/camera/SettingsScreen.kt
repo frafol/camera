@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.Memory
@@ -148,7 +147,7 @@ fun FullProSettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Pro header
+            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -156,35 +155,13 @@ fun FullProSettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(8.dp).size(20.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            tr("Camera Settings"),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${profile.name} • ${tr("Sensor ID")} ${activeCameraId ?: "auto"} • ${activeVideoRes.label} • ${if (camera2Active) "GL 60Hz Pipeline" else "CameraX"}",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+                Text(
+                    "${profile.name} • ${tr("Sensor ID")} ${activeCameraId ?: "auto"} • ${activeVideoRes.label}",
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 1
+                )
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
@@ -192,7 +169,7 @@ fun FullProSettingsScreen(
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = tr("Close"), tint = MaterialTheme.colorScheme.onSurface)
+                    Icon(Icons.Rounded.Close, contentDescription = tr("Close"), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
                 }
             }
 

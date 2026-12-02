@@ -1,4 +1,4 @@
-# Camera Pro
+# Camera
 
 A feature-rich Android camera app built with **Jetpack Compose (Material 3)**, **CameraX** and **Camera2**.
 It exposes every lens and tuning option your phone really supports (0.5x / 1x / 3x lenses, 60 FPS video with

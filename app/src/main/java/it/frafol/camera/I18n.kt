@@ -134,14 +134,22 @@ object I18n {
                     context.assets.open("lang/en.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
                 ).keys().asSequence().toList()
                 val done = AtomicInteger(0)
-                val gate = Semaphore(6)
+                val gate = Semaphore(4)
+                val lastUi = java.util.concurrent.atomic.AtomicLong(0)
+                val total = keys.size
                 var failures = 0
                 val results = coroutineScope {
                     keys.map { key ->
                         async {
                             gate.withPermit {
-                                val translated = Translator.translate(key, code)
-                                onProgress(done.incrementAndGet().toFloat() / keys.size)
+                                val translated = try { Translator.translate(key, code) } catch (_: Throwable) { null }
+                                val n = done.incrementAndGet()
+                                val now = System.currentTimeMillis()
+                                if (n == total || now - lastUi.get() > 150) {
+                                    lastUi.set(now)
+                                    val p = (n.toFloat() / total).coerceIn(0f, 1f)
+                                    withContext(Dispatchers.Main) { try { onProgress(p) } catch (_: Throwable) {} }
+                                }
                                 key to translated
                             }
                         }
@@ -156,8 +164,10 @@ object I18n {
                 val file = downloadedFile(context, code)
                 file.parentFile?.mkdirs()
                 file.writeText(json.toString(1), Charsets.UTF_8)
-                withContext(Dispatchers.Main) { select(context, code) }
-            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { select(context.applicationContext, code) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 Log.w(TAG, "Language download failed for $code", e)
                 false
             }

@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title Camera Pro - Debug APK Build
+title Camera - Debug APK Build
 
 set "REQUIRED_GRADLE=8.11.1"
 set "GRADLE_HOME_LOCAL=%USERPROFILE%\.gradle\manual\gradle-%REQUIRED_GRADLE%"

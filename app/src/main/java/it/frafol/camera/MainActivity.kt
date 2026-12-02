@@ -98,6 +98,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -416,7 +417,7 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
                 modifier = Modifier.padding(28.dp)
             ) {
                 Icon(Icons.Rounded.CameraAlt, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(54.dp))
-                Text(tr("Camera Pro"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+                Text(tr("Camera"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
                 Text(
                     tr("To use the app, allow access to the camera. The microphone is only used to record video with audio."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium
@@ -3315,11 +3316,13 @@ private fun ModeOption(
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+                .padding(horizontal = 11.dp, vertical = 8.dp)
                 .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, tint = content, modifier = Modifier.size(16.dp))
+            Icon(icon, null, tint = content, modifier = Modifier.size(18.dp))
             AnimatedVisibility(
                 visible = selected,
                 enter = fadeIn(tween(220)) + expandHorizontally(tween(280, easing = FastOutSlowInEasing)),

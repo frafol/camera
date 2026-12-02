@@ -180,7 +180,7 @@ fun SetupScreen(onFinished: () -> Unit) {
                             modifier = Modifier.padding(20.dp).size(40.dp)
                         )
                     }
-                    Text(tr("Welcome to Camera Pro"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                    Text(tr("Welcome to Camera"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                     Text(
                         tr("Let's check your phone and pick a language. This only takes a moment."),
                         style = MaterialTheme.typography.bodyMedium,
@@ -301,7 +301,9 @@ fun LanguageCard() {
                                 downloading = lang
                                 progress = 0f
                                 scope.launch {
-                                    val ok = I18n.downloadAndSelect(context, lang.code) { progress = it }
+                                    val ok = try {
+                                        I18n.downloadAndSelect(context.applicationContext, lang.code) { progress = it }
+                                    } catch (e: Throwable) { false }
                                     downloading = null
                                     if (!ok) failed = lang
                                 }
