@@ -109,7 +109,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(grep -oP 'versionName "\\K[^"]+' app/build.gradle)"
+          VERSION="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)".*/\1/p' app/build.gradle | head -n 1)"
+          if [[ -z "${VERSION}" ]]; then
+            echo "::error::Could not read versionName from app/build.gradle"
+            exit 1
+          fi
           STABLE_TAG="v${VERSION}"
 
           STABLE_TAGS="$(git ls-remote --tags origin "refs/tags/${STABLE_TAG}")"
