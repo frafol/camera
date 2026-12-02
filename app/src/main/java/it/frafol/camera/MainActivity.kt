@@ -2716,7 +2716,9 @@ AnimatedVisibility(
                     lenses = dynamicLenses,
                     onLensClick = { lens ->
                         vibrate(18)
-                        selectedLensId = lens.id
+                        // Do not mark the destination as active before the camera session
+                        // has actually switched. pushZoom/switchLens compare against the
+                        // currently active sensor ID to decide whether a physical switch is needed.
                         animateZoomTo(lens.zoomFactor)
                     }
                 )
