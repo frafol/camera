@@ -15,6 +15,12 @@ enum class PhotoAspectRatio(private val labelKey: String, val ratioValue: Float)
     val label: String get() = tr(labelKey)
 }
 
+enum class VideoAspectRatio(private val labelKey: String, val portraitRatio: Float) {
+    RATIO_16_9("16:9", 9f / 16f),
+    RATIO_4_3("4:3", 3f / 4f);
+    val label: String get() = tr(labelKey)
+}
+
 enum class PhotoCapturePriority(private val labelKey: String) {
     MAX_QUALITY("Max Quality"),
     LOW_LATENCY("Fast Shot");
@@ -33,6 +39,14 @@ enum class NoiseReductionSetting(private val labelKey: String, val camera2Mode: 
     MINIMAL("Minimal", CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL),
     FAST("Fast", CaptureRequest.NOISE_REDUCTION_MODE_FAST),
     HIGH_QUALITY("High Quality", CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+    val label: String get() = tr(labelKey)
+}
+
+/** Strength of the automatic photo enhancement / video denoise. [factor] 1.0 = default. */
+enum class EnhanceStrength(private val labelKey: String, val factor: Float) {
+    LIGHT("Light", 0.6f),
+    MEDIUM("Medium", 1.0f),
+    STRONG("Strong", 1.4f);
     val label: String get() = tr(labelKey)
 }
 
@@ -151,6 +165,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
 
     // ---- PHOTO SECTION ----
     var photoAspectRatio by mutableStateOf(enumPref("photoAspectRatio", PhotoAspectRatio.RATIO_4_3))
+    var videoAspectRatio by mutableStateOf(enumPref("videoAspectRatio", VideoAspectRatio.RATIO_16_9))
+    // Last used video choices (restored on next launch)
+    var lastVideoRes by mutableStateOf(enumPref("lastVideoRes", VideoRes.FHD_1080))
+    var lastFps by mutableStateOf(enumPref("lastFps", TargetFps.AUTO))
     var jpegQuality by mutableIntStateOf(prefs.getInt("jpegQuality", profile.defInt("jpegQuality", 100)).coerceIn(70, 100))
     var photoPriority by mutableStateOf(enumPref("photoPriority", PhotoCapturePriority.MAX_QUALITY))
     var edgeMode by mutableStateOf(enumPref("edgeMode", EdgeEnhanceMode.HIGH_QUALITY))
@@ -167,6 +185,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var macroPeakingColor by mutableStateOf(enumPref("macroPeakingColor", PeakingColor.RED))
     var macroDefaultZoom by mutableFloatStateOf(prefs.getFloat("macroDefaultZoom", profile.defFloat("macroDefaultZoom", 1.5f)).coerceIn(1.0f, 3.0f))
     var mirrorFrontPhoto by mutableStateOf(prefs.getBoolean("mirrorFrontPhoto", true))
+    var photoEnhance by mutableStateOf(prefs.getBoolean("photoEnhance", profile.defBool("photoEnhance", false)))
+    var photoEnhanceStrength by mutableStateOf(enumPref("photoEnhanceStrength", EnhanceStrength.MEDIUM))
 
     // ---- VIDEO SECTION ----
     var videoCodec by mutableStateOf(enumPref("videoCodec", VideoCodecSetting.H264))
@@ -177,6 +197,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var audioBitrate by mutableIntStateOf(prefs.getInt("audioBitrate", profile.defInt("audioBitrate", 192_000)))
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
+    var videoDenoise by mutableStateOf(prefs.getBoolean("videoDenoise", profile.defBool("videoDenoise", false)))
+    var videoDenoiseStrength by mutableStateOf(enumPref("videoDenoiseStrength", EnhanceStrength.MEDIUM))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -218,6 +240,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     fun save() {
         prefs.edit()
             .putInt("photoAspectRatio", photoAspectRatio.ordinal)
+            .putInt("videoAspectRatio", videoAspectRatio.ordinal)
+            .putInt("lastVideoRes", lastVideoRes.ordinal)
+            .putInt("lastFps", lastFps.ordinal)
             .putInt("jpegQuality", jpegQuality)
             .putInt("photoPriority", photoPriority.ordinal)
             .putInt("edgeMode", edgeMode.ordinal)
@@ -234,6 +259,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("macroPeakingColor", macroPeakingColor.ordinal)
             .putFloat("macroDefaultZoom", macroDefaultZoom)
             .putBoolean("mirrorFrontPhoto", mirrorFrontPhoto)
+            .putBoolean("photoEnhance", photoEnhance)
+            .putInt("photoEnhanceStrength", photoEnhanceStrength.ordinal)
+            .putBoolean("videoDenoise", videoDenoise)
+            .putInt("videoDenoiseStrength", videoDenoiseStrength.ordinal)
             .putInt("videoCodec", videoCodec.ordinal)
             .putInt("videoBitrateMode", videoBitrateMode.ordinal)
             .putInt("videoStabilization", videoStabilization.ordinal)
@@ -260,6 +289,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     fun resetAll() {
         prefs.edit().clear().apply()
         photoAspectRatio = PhotoAspectRatio.entries[profile.defEnumOrdinal("photoAspectRatio", PhotoAspectRatio.entries, PhotoAspectRatio.RATIO_4_3)]
+        videoAspectRatio = VideoAspectRatio.RATIO_16_9
+        lastVideoRes = VideoRes.FHD_1080
+        lastFps = TargetFps.AUTO
         jpegQuality = profile.defInt("jpegQuality", 100).coerceIn(70, 100)
         photoPriority = PhotoCapturePriority.entries[profile.defEnumOrdinal("photoPriority", PhotoCapturePriority.entries, PhotoCapturePriority.MAX_QUALITY)]
         edgeMode = EdgeEnhanceMode.entries[profile.defEnumOrdinal("edgeMode", EdgeEnhanceMode.entries, EdgeEnhanceMode.HIGH_QUALITY)]
@@ -276,6 +308,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         macroPeakingColor = PeakingColor.RED
         macroDefaultZoom = profile.defFloat("macroDefaultZoom", 1.5f).coerceIn(1.0f, 3.0f)
         mirrorFrontPhoto = true
+        photoEnhance = profile.defBool("photoEnhance", false)
+        photoEnhanceStrength = EnhanceStrength.MEDIUM
+        videoDenoise = profile.defBool("videoDenoise", false)
+        videoDenoiseStrength = EnhanceStrength.MEDIUM
         videoCodec = VideoCodecSetting.entries[profile.defEnumOrdinal("videoCodec", VideoCodecSetting.entries, VideoCodecSetting.H264)]
         videoBitrateMode = VideoBitrateSetting.entries[profile.defEnumOrdinal("videoBitrateMode", VideoBitrateSetting.entries, VideoBitrateSetting.AUTO)]
         videoStabilization = StabilizationSetting.entries[profile.defEnumOrdinal("videoStabilization", StabilizationSetting.entries, StabilizationSetting.AUTO)]

@@ -167,6 +167,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -472,10 +474,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
-    var selectedRes by remember { mutableStateOf(VideoRes.FHD_1080) }
+    var selectedRes by remember { mutableStateOf(settings.lastVideoRes) }
     var activeVideoRes by remember { mutableStateOf(VideoRes.FHD_1080) }
     var negotiatedVideoRes by remember { mutableStateOf<VideoRes?>(null) }
-    var selectedFps by remember { mutableStateOf(TargetFps.AUTO) }
+    var selectedFps by remember { mutableStateOf(settings.lastFps) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
 
     // Dedicated Portrait & Macro states
@@ -591,10 +593,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     val previewView = remember {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            // COMPATIBLE (TextureView): a SurfaceView lags behind Compose's graphicsLayer scale/clip and
+            // leaves black bands around the preview while zooming.
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
+    // Portrait width/height of what will be saved. The preview box is sized from this (not from the camera
+    // stream), so its black bars never change size when the lens switches while zooming.
+    val previewAspect = when {
+        captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
+        settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
+        else -> 3f / 4f
+    }
+    var previewOrigin by remember { mutableStateOf(Offset.Zero) }
+    var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
     val bindMutex = remember { Mutex() }
     var focusPosition by remember { mutableStateOf<Offset?>(null) }
     var focusMarkerVisible by remember { mutableStateOf(false) }
@@ -720,7 +733,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 currentCamera?.cameraControl?.setZoomRatio(ratio)
                 if (TransitionTuning.subFrameZoomInterp && springLoopActive) {
                     val targetMag = exp(springTargetLog[0])
-                    val bridge = (targetMag / shown.coerceAtLeast(0.05f)).coerceIn(0.92f, 1.10f)
+                    val bridge = (targetMag / shown.coerceAtLeast(0.05f)).coerceIn(1f, 1.10f)
                     visualBridgeScaleState.floatValue = 1f + (bridge - 1f) * 0.45f
                 } else {
                     visualBridgeScaleState.floatValue = 1f
@@ -922,6 +935,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
+        camera2Engine.videoAspect43 = settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
         camera2Engine.refreshProParameters()
 
         val cam = currentCamera ?: return
@@ -1091,6 +1106,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
                 )
             }
+            // Same distortion-correction mode as the still capture: it changes the field of view
+            // (on ultra-wide lenses especially), so preview and photo must agree.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && captureMode != CaptureMode.VIDEO) {
+                val distortionModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)
+                val targetDist = if (settings.distortionCorrection) CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                else CaptureRequest.DISTORTION_CORRECTION_MODE_OFF
+                if (distortionModes?.contains(targetDist) == true) {
+                    extender.setCaptureRequestOption(CaptureRequest.DISTORTION_CORRECTION_MODE, targetDist)
+                }
+            }
         } catch (_: Exception) {}
     }
 
@@ -1117,11 +1142,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         VideoRes.HD_720 -> listOf(VideoRes.HD_720)
     }
 
+    /**
+     * CameraX video path (30 fps / logical camera / front): the GL denoise only exists on the Camera2 engine,
+     * so when "Video denoise" is on we ask the ISP for its best noise reduction instead.
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun configureVideoDenoise(builder: VideoCapture.Builder<Recorder>, cameraInfo: CameraInfo?) {
+        if (cameraInfo == null || !settings.videoDenoise) return
+        try {
+            val modes = Camera2CameraInfo.from(cameraInfo)
+                .getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+            if (modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true) {
+                Camera2Interop.Extender(builder).setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
     fun makeUseCases(
         cameraInfo: CameraInfo? = null,
         useFeatureGroupVideoQuality: Boolean = false
     ): List<UseCase> {
+        // The preview sits in a box with the saved aspect ratio (see previewAspect), so FILL_CENTER crops nothing.
+        previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
         val previewBuilder = Preview.Builder()
+        // Video is always recorded 16:9 (9:16 in portrait): the preview stream must have the same aspect,
+        // otherwise a 4:3 preview stream is shown "zoomed" compared with the recorded file.
+        val previewIs169 = captureMode == CaptureMode.VIDEO || settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+        previewBuilder.setResolutionSelector(
+            ResolutionSelector.Builder()
+                .setAspectRatioStrategy(
+                    if (previewIs169) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                    else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                )
+                .build()
+        )
         configurePreviewQuality(previewBuilder, cameraInfo)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
         val useCases = mutableListOf<UseCase>(preview)
@@ -1142,7 +1199,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             settings.videoBitrateMode.bps.takeIf { it > 0 }?.let { recorderBuilder.setTargetVideoEncodingBitRate(it) }
             val recorder = recorderBuilder.build()
-            val newVideoCapture = VideoCapture.Builder(recorder).build()
+            val videoCaptureBuilder = VideoCapture.Builder(recorder)
+            configureVideoDenoise(videoCaptureBuilder, cameraInfo)
+            val newVideoCapture = videoCaptureBuilder.build()
             videoCapture = newVideoCapture
             useCases += newVideoCapture
         } else {
@@ -1174,7 +1233,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 imageBuilder.setTargetAspectRatio(aspect)
             }
             // Ultra HDR only for plain photos saved straight to file (not portrait processing / high resolution)
-            lastBindUsedUltraHdr = settings.ultraHdr && !settings.highResolution && !ultraHdrBroken &&
+            lastBindUsedUltraHdr = settings.ultraHdr && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
                 captureMode == CaptureMode.PHOTO && supportsUltraHdr(cameraInfo)
             if (lastBindUsedUltraHdr) {
                 imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
@@ -1205,6 +1264,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         generation: Long = cameraBindGeneration
     ): SessionConfig {
         val builder = SessionConfig.Builder(useCases)
+        boundVideoAspect = settings.videoAspectRatio
+        if (captureMode == CaptureMode.VIDEO && settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3) {
+            // Crop preview + recording to 3:4 together (the stream itself stays 16:9)
+            try {
+                builder.setViewPort(
+                    androidx.camera.core.ViewPort.Builder(
+                        android.util.Rational(3, 4),
+                        previewView.display?.rotation ?: Surface.ROTATION_0
+                    ).setScaleType(androidx.camera.core.ViewPort.FILL_CENTER).build()
+                )
+            } catch (_: Exception) {}
+        }
         if (preferFps60) {
             if (recordingQualityFeature != null) {
                 builder.setPreferredFeatureGroup(FPS_60, recordingQualityFeature)
@@ -1330,7 +1401,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
+        camera2Engine.videoAspect43 = settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
+        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
         val ok = camera2Engine.open(id, cfg, surface, ratio, isFlashOn && captureMode == CaptureMode.VIDEO)
         if (!ok) {
             camera2Engine.closeAll()
@@ -1487,7 +1560,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val supported = try {
                         targetInfo?.isSessionConfigSupported(targetSession) == true
                     } catch (_: Exception) { false }
-                    return if (supported || preserveSessionConfig) {
+                    val crop43Video = captureMode == CaptureMode.VIDEO &&
+                        settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3 && selectedFps != TargetFps.FPS_60
+                    return if (crop43Video) {
+                        // Classic shared ViewPort: crops preview and recording to 3:4 together
+                        val group = androidx.camera.core.UseCaseGroup.Builder()
+                            .setViewPort(
+                                androidx.camera.core.ViewPort.Builder(
+                                    android.util.Rational(3, 4),
+                                    previewView.display?.rotation ?: Surface.ROTATION_0
+                                ).setScaleType(androidx.camera.core.ViewPort.FILL_CENTER).build()
+                            )
+                            .apply { targetUseCases.forEach { addUseCase(it) } }
+                            .build()
+                        provider.bindToLifecycle(lifecycleOwner, targetSelector, group)
+                    } else if (supported || preserveSessionConfig) {
                         provider.bindToLifecycle(lifecycleOwner, targetSelector, targetSession)
                     } else {
                         provider.bindToLifecycle(lifecycleOwner, targetSelector, *targetUseCases.toTypedArray())
@@ -1753,7 +1840,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     lightingMode = settings.portraitLighting,
                                     jpegQuality = settings.jpegQuality,
                                     mirrorHorizontal = isFrontCamera && settings.mirrorFrontPhoto,
-                                    filePrefix = settings.filePrefix.photoPrefix
+                                    filePrefix = settings.filePrefix.photoPrefix,
+                                    enhanceStrength = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
                                 )
                             }
                             isProcessingPortrait = false
@@ -1776,6 +1864,56 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         val prefix = if (captureMode == CaptureMode.MACRO) "${settings.filePrefix.photoPrefix}_MACRO" else settings.filePrefix.photoPrefix
         val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
+
+        if (settings.photoEnhance) {
+            // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
+            // enhance on a background thread and save. Several quick shots queue up safely.
+            val mirror = isFrontCamera && settings.mirrorFrontPhoto
+            val strength = settings.photoEnhanceStrength.factor
+            val quality = settings.jpegQuality
+            val savedLabel = if (captureMode == CaptureMode.MACRO) tr("Macro photo saved to Gallery") else tr("Photo saved to Gallery")
+            capture.takePicture(
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        val bytes: ByteArray
+                        val rotation: Int
+                        try {
+                            val buffer = image.planes[0].buffer
+                            bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            rotation = image.imageInfo.rotationDegrees
+                        } finally {
+                            image.close()
+                        }
+                        scope.launch {
+                            val savedUri = withContext(Dispatchers.Default) {
+                                PhotoEnhancer.processAndSave(
+                                    context = context,
+                                    jpegBytes = bytes,
+                                    fallbackRotationDeg = rotation,
+                                    mirrorHorizontal = mirror,
+                                    strength = strength,
+                                    jpegQuality = quality,
+                                    displayNamePrefix = "${prefix}_$fileName"
+                                )
+                            }
+                            if (savedUri != null) {
+                                capturedMedia = CapturedMedia(savedUri, false, savedLabel)
+                            } else {
+                                Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+                    }
+                }
+            )
+            return
+        }
+
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -1929,6 +2067,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun selectFps(fps: TargetFps) {
         if (recordingActive()) return
         selectedFps = fps
+        settings.lastFps = fps
+        settings.save()
         vibrate(14)
         if (captureMode != CaptureMode.VIDEO) return
         val desiredObj = if (isFrontCamera) null else desiredCameraLens(zoomTargetRef[0])
@@ -1941,13 +2081,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
         selectedRes = resolution
+        settings.lastVideoRes = resolution
+        settings.save()
         vibrate(14)
         if (captureMode == CaptureMode.VIDEO) scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) }
     }
 
-    fun focusAt(position: Offset) {
+    fun focusAt(screenPosition: Offset) {
         val w = previewView.width.toFloat().coerceAtLeast(1f)
         val h = previewView.height.toFloat().coerceAtLeast(1f)
+        // gestures arrive in screen coordinates; the preview box is centered with bars around it
+        val position = Offset(
+            (screenPosition.x - previewOrigin.x).coerceIn(0f, w),
+            (screenPosition.y - previewOrigin.y).coerceIn(0f, h)
+        )
         if (captureMode == CaptureMode.PORTRAIT) {
             portraitSubjectNorm = PointF((position.x / w).coerceIn(0.18f, 0.82f), (position.y / h).coerceIn(0.18f, 0.78f))
         }
@@ -1957,19 +2104,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         if (camera2Active) {
-            val (cw, ch) = if (w / h > 9f / 16f) w to (w * 16f / 9f) else (h * 9f / 16f) to h
-            val nx = ((position.x - (w - cw) / 2f) / cw).coerceIn(0f, 1f)
-            val ny = ((position.y - (h - ch) / 2f) / ch).coerceIn(0f, 1f)
+            // the GL frame is 9:16 and is cropped (cover) into the preview box
+            val frameAspect = 9f / 16f
+            val visibleH = if (previewAspect > frameAspect) frameAspect / previewAspect else 1f
+            val nx = (position.x / w).coerceIn(0f, 1f)
+            val ny = (0.5f + ((position.y / h) - 0.5f) * visibleH).coerceIn(0f, 1f)
             val ok = camera2Engine.focusAt(nx, ny)
-            focusPosition = position
+            focusPosition = screenPosition
             focusMarkerVisible = true
             focusMarkerSuccess = ok
             focusMarkerKey++
             return
         }
         val camera = currentCamera ?: return
-        val safeX = position.x.coerceIn(0f, w)
-        val safeY = position.y.coerceIn(0f, h)
+        val safeX = position.x
+        val safeY = position.y
         val point = try { previewView.meteringPointFactory.createPoint(safeX, safeY, 0.10f) }
         catch (_: Exception) { return }
 
@@ -1978,7 +2127,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             .build()
         val autoFocusAvailable = camera.cameraInfo.isFocusMeteringSupported(afOnly)
 
-        focusPosition = Offset(safeX, safeY)
+        focusPosition = screenPosition
         focusMarkerVisible = true
         focusMarkerSuccess = autoFocusAvailable
         focusMarkerKey++
@@ -2014,6 +2163,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    settings.save()
                     needsCameraRefreshOnResume = true
                     scope.launch {
                         bindMutex.withLock {
@@ -2067,18 +2217,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // PreviewView with 120Hz visual bridge
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds()
-                .graphicsLayer {
-                    val s = visualBridgeScaleState.floatValue
-                    scaleX = s
-                    scaleY = s
-                }
-        ) {
-            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        // PreviewView with 120Hz visual bridge, in a fixed box with the saved aspect ratio
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val bw = maxWidth
+            val bh = maxHeight
+            val boxW = if (bw / bh > previewAspect) bh * previewAspect else bw
+            val boxH = if (bw / bh > previewAspect) bh else bw / previewAspect
+            Box(
+                modifier = Modifier
+                    .requiredSize(boxW, boxH)
+                    .onGloballyPositioned { previewOrigin = it.positionInParent() }
+                    .clipToBounds()
+            ) {
+                AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            }
         }
 
         // Camera2 OpenGL 120Hz preview (60 FPS video)
@@ -2086,8 +2238,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
                 val h = maxHeight
-                val cw = if (w / h > 9f / 16f) w else h * (9f / 16f)
-                val ch = if (w / h > 9f / 16f) w * (16f / 9f) else h
+                val cw = if (w / h > previewAspect) h * previewAspect else w
+                val ch = if (w / h > previewAspect) h else w / previewAspect
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
@@ -2296,32 +2448,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Material top bar
         Row(
-            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
+            // Buttons sit in the black band above the preview; the mode info replaces the old "Camera" title
+            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 0.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(tr("Camera"), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                    if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(Icons.Rounded.Timer, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(11.dp))
-                                Text("${settings.timerSeconds}s", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 AnimatedContent(
                     targetState = when (captureMode) {
-                            CaptureMode.VIDEO -> "${tr("VIDEO")} • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
+                            CaptureMode.VIDEO -> "${tr("VIDEO")} • ${settings.videoAspectRatio.label} • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
                             CaptureMode.PORTRAIT -> String.format(Locale.US, "%s • f/%.1f • %s", tr("PORTRAIT"), activePortraitAperture, settings.portraitLighting.label)
                             CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
                             CaptureMode.PHOTO -> "${tr("PHOTO")} • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
@@ -2334,10 +2473,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 ) { subtitle ->
                     Text(
                         text = subtitle,
-                        color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2
                     )
+                }
+                if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Timer, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(11.dp))
+                            Text("${settings.timerSeconds}s", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2723,7 +2878,7 @@ AnimatedVisibility(
                 },
                 onDismiss = {
                     showSettings = false
-                    if (!recordingActive() && captureMode != CaptureMode.VIDEO) {
+                    if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
                         scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) }
                     }
                 }
@@ -3154,7 +3309,7 @@ private fun QuickEvSideHud(
                     val active = abs(evValue - preset) < 0.35f
                     Box(
                         modifier = Modifier
-                            .size(width = 28.dp, height = 18.dp)
+                            .size(width = 28.dp, height = 20.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(if (active) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.12f))
                             .clickable {
@@ -3167,7 +3322,15 @@ private fun QuickEvSideHud(
                             if (preset == 0f) "0" else String.format(Locale.US, "%+.0f", preset),
                             color = if (active) Color.Black else Color.White,
                             fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
+                            lineHeight = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = androidx.compose.ui.text.TextStyle(
+                                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                                lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                                    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                                    trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+                                )
+                            )
                         )
                     }
                 }
@@ -3275,7 +3438,11 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
         shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
     ) {
-        Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             modes.forEach { mode ->
                 val icon = when (mode) {
                     CaptureMode.PHOTO -> Icons.Rounded.PhotoCamera
@@ -3316,8 +3483,9 @@ private fun ModeOption(
     ) {
         Row(
             modifier = Modifier
-                .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
-                .padding(horizontal = 11.dp, vertical = 8.dp)
+                .height(40.dp)
+                .defaultMinSize(minWidth = 40.dp)
+                .padding(horizontal = 11.dp)
                 .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically

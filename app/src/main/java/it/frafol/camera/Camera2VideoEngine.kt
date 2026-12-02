@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.MediaRecorder
 import android.net.Uri
@@ -90,6 +92,8 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var awbMode: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
     @Volatile var colorEffectMode: Int = CaptureRequest.CONTROL_EFFECT_MODE_OFF
     @Volatile var stabilizationSetting: StabilizationSetting = StabilizationSetting.AUTO
+    /** Record 4:3 (portrait 3:4) instead of 16:9; the GL pipeline crops the frame to the surface. */
+    @Volatile var videoAspect43: Boolean = false
     @Volatile var lockAe: Boolean = false
 
     private var recorder: MediaRecorder? = null
@@ -107,6 +111,9 @@ class Camera2VideoEngine(private val context: Context) {
     val isHoldCovered: Boolean get() = gl.holdCovered
     fun setDisplayMag(m: Float) = gl.setDisplayMag(m)
     fun setCameraMag(m: Float) = gl.setCameraMag(m)
+
+    /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
+    fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
 
     private fun targetHeights(preferred: VideoRes): List<VideoRes> = when (preferred) {
         VideoRes.UHD_4K -> listOf(VideoRes.UHD_4K, VideoRes.FHD_1080, VideoRes.HD_720)
@@ -308,6 +315,12 @@ class Camera2VideoEngine(private val context: Context) {
             session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
         ) {
             gl.markNewStream()
+        }
+
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
+        ) {
+            result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { gl.setSensorIso(it) }
         }
     }
 
@@ -528,7 +541,9 @@ class Camera2VideoEngine(private val context: Context) {
             r.setOutputFile(pfd.fileDescriptor)
             r.setVideoEncodingBitRate(effectiveBitrate)
             r.setVideoFrameRate(cfg.fpsRange.upper)
-            r.setVideoSize(cfg.recordSize.height, cfg.recordSize.width)
+            val recW = cfg.recordSize.height
+            val recH = if (videoAspect43) (recW * 4 / 3) / 2 * 2 else cfg.recordSize.width
+            r.setVideoSize(recW, recH)
             r.setVideoEncoder(videoEncoder)
             if (audio) {
                 r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)

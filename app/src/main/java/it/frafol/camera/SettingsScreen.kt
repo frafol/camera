@@ -112,7 +112,7 @@ fun FullProSettingsScreen(
         controller?.isAppearanceLightStatusBars = !darkTheme
         onDispose { controller?.isAppearanceLightStatusBars = false }
     }
-    var activeTab by remember { mutableStateOf(SettingsTab.PHOTO) }
+    var activeTab by remember { mutableStateOf(if (captureMode == CaptureMode.VIDEO) SettingsTab.VIDEO else SettingsTab.PHOTO) }
     var confirmResetAll by remember { mutableStateOf(false) }
 
     // Reactive local states for TransitionTuning
@@ -270,6 +270,24 @@ fun FullProSettingsScreen(
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
                             )
+                            ProSwitchRow(
+                                title = tr("Photo enhancement"),
+                                subtitle = tr("Automatic post-processing after each shot: balanced exposure, recovered shadows and highlights, more local contrast and livelier colors. Replaces Ultra HDR while on; saving takes a little longer."),
+                                checked = settings.photoEnhance,
+                                onCheckedChange = { settings.photoEnhance = it; settings.save(); onProParametersChanged() }
+                            )
+                            if (settings.photoEnhance) {
+                                SettingsGroupLabel(tr("Enhancement strength"))
+                                SegmentedOptionsRow(
+                                    options = EnhanceStrength.entries.map { it.label },
+                                    selectedIndex = settings.photoEnhanceStrength.ordinal,
+                                    enabled = true,
+                                    onSelect = {
+                                        settings.photoEnhanceStrength = EnhanceStrength.entries[it]
+                                        settings.save()
+                                    }
+                                )
+                            }
                             ProSwitchRow(
                                 title = tr("High resolution (full sensor)"),
                                 subtitle = tr("Uses the sensor's maximum resolution when the phone allows it. Photos are larger and capture is slower."),
@@ -450,6 +468,18 @@ fun FullProSettingsScreen(
 
                     SettingsTab.VIDEO -> {
                         SettingsGroupCard(tr("RESOLUTION & FRAME RATE")) {
+                            SettingsGroupLabel(tr("Video Frame Aspect Ratio"))
+                            SegmentedOptionsRow(
+                                options = VideoAspectRatio.entries.map { it.label },
+                                selectedIndex = settings.videoAspectRatio.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.videoAspectRatio = VideoAspectRatio.entries[it]
+                                    settings.save()
+                                    onProParametersChanged()
+                                }
+                            )
+
                             SettingsGroupLabel(tr("Video Resolution"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 VideoRes.entries.filter { it in caps.supportedResolutions }.forEach { res ->
@@ -529,6 +559,30 @@ fun FullProSettingsScreen(
                                     enabled = !recordingActive,
                                     onSelect = {
                                         settings.videoStabilization = stabOptions[it]
+                                        settings.save()
+                                        onProParametersChanged()
+                                    }
+                                )
+                            }
+
+                            ProSwitchRow(
+                                title = tr("Video noise reduction"),
+                                subtitle = tr("Cleans up grain, especially in low light. On the 60 FPS multi-sensor engine it uses an edge-aware spatial and temporal filter that adapts to ISO and motion; otherwise it asks the camera for its best hardware noise reduction."),
+                                checked = settings.videoDenoise,
+                                onCheckedChange = {
+                                    settings.videoDenoise = it
+                                    settings.save()
+                                    onProParametersChanged()
+                                }
+                            )
+                            if (settings.videoDenoise) {
+                                SettingsGroupLabel(tr("Noise reduction strength"))
+                                SegmentedOptionsRow(
+                                    options = EnhanceStrength.entries.map { it.label },
+                                    selectedIndex = settings.videoDenoiseStrength.ordinal,
+                                    enabled = true,
+                                    onSelect = {
+                                        settings.videoDenoiseStrength = EnhanceStrength.entries[it]
                                         settings.save()
                                         onProParametersChanged()
                                     }

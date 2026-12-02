@@ -45,7 +45,8 @@ object PortraitBokehProcessor {
         lightingMode: PortraitLightingMode,
         jpegQuality: Int,
         mirrorHorizontal: Boolean,
-        filePrefix: String
+        filePrefix: String,
+        enhanceStrength: Float = 0f
     ): Uri? {
         return try {
             val buffer = imageProxy.planes[0].buffer
@@ -75,6 +76,9 @@ object PortraitBokehProcessor {
                 lightingMode = lightingMode
             )
             if (finalBitmap !== upright) upright.recycle()
+            if (enhanceStrength > 0f) {
+                try { PhotoEnhancer.enhanceInPlace(finalBitmap, enhanceStrength) } catch (_: Throwable) {}
+            }
 
             val fileName = "${filePrefix}_PORTRAIT_" +
                 SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())

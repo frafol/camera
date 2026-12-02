@@ -1,0 +1,472 @@
+package it.frafol.camera
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Log
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayInputStream
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/**
+ * Post-processing applied to photos after capture (Settings -> Photo -> "Photo enhancement").
+ *
+ * Everything is automatic and scene-adaptive (no fixed filter):
+ *  1. Auto levels: gentle black/white point from the luma histogram (never a hard stretch).
+ *  2. Auto exposure: gamma that moves the average brightness towards a pleasant target (limited range,
+ *     so night shots stay night shots).
+ *  3. Mild S-curve for contrast.
+ *  4. Local tone mapping from a heavily blurred luma map: lifts shadows, recovers highlights.
+ *  5. Local contrast ("clarity") from the same map.
+ *  6. Vibrance: boosts dull colors more than saturated ones, with reduced effect on skin-like tones.
+ *
+ * Pixels are processed in row blocks on several threads, so a 50 MP photo does not need a second full copy.
+ */
+object PhotoEnhancer {
+    private const val TAG = "PhotoEnhancer"
+
+    /** Only one photo at a time is processed: bursts queue instead of exhausting memory. */
+    private val gate = Semaphore(1)
+
+    /**
+     * Decodes [jpegBytes], enhances, and saves to the Gallery. Returns the Uri, or null on failure.
+     * If the image cannot be processed (e.g. out of memory) the untouched original is saved instead.
+     */
+    fun processAndSave(
+        context: Context,
+        jpegBytes: ByteArray,
+        fallbackRotationDeg: Int,
+        mirrorHorizontal: Boolean,
+        strength: Float,
+        jpegQuality: Int,
+        displayNamePrefix: String
+    ): Uri? {
+        gate.acquireUninterruptibly()
+        try {
+            val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
+            val name = displayNamePrefix + ".jpg"
+
+            val bmp: Bitmap? = try {
+                val opts = BitmapFactory.Options().apply {
+                    inMutable = true
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
+            } catch (t: Throwable) {
+                Log.w(TAG, "decode failed", t)
+                null
+            }
+            if (bmp == null) return saveRaw(context, jpegBytes, name)
+
+            val ok = try {
+                enhanceInPlace(bmp, strength)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "enhance failed", t)
+                false
+            }
+            if (!ok) {
+                bmp.recycle()
+                return saveRaw(context, jpegBytes, name)
+            }
+
+            val uri = createPendingUri(context, name) ?: run { bmp.recycle(); return null }
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "compress failed", t)
+                bmp.recycle()
+                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                return saveRaw(context, jpegBytes, name)
+            }
+            bmp.recycle()
+            writeExif(context, uri, srcExif, fallbackRotationDeg, mirrorHorizontal)
+            publish(context, uri)
+            return uri
+        } finally {
+            gate.release()
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Saving helpers
+    // ---------------------------------------------------------------------------------------------
+
+    private fun createPendingUri(context: Context, displayName: String): Uri? {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        return try {
+            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        } catch (t: Throwable) {
+            Log.w(TAG, "insert failed", t)
+            null
+        }
+    }
+
+    private fun publish(context: Context, uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            try { context.contentResolver.update(uri, done, null, null) } catch (_: Exception) {}
+        }
+    }
+
+    /** Saves the original bytes untouched (they already carry correct EXIF orientation). */
+    private fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
+        val uri = createPendingUri(context, displayName) ?: return null
+        return try {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            publish(context, uri)
+            uri
+        } catch (t: Throwable) {
+            Log.w(TAG, "saveRaw failed", t)
+            null
+        }
+    }
+
+    private val COPIED_TAGS = arrayOf(
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_F_NUMBER,
+        ExifInterface.TAG_EXPOSURE_TIME,
+        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+        ExifInterface.TAG_FOCAL_LENGTH,
+        ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+        ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_WHITE_BALANCE,
+        ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP
+    )
+
+    /** Re-encoding drops EXIF: copy the useful tags back and restore the orientation. */
+    private fun writeExif(context: Context, uri: Uri, src: ExifInterface?, fallbackRotationDeg: Int, mirror: Boolean) {
+        try {
+            context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                val dst = ExifInterface(pfd.fileDescriptor)
+                if (src != null) {
+                    for (tag in COPIED_TAGS) {
+                        val v = src.getAttribute(tag)
+                        if (v != null) dst.setAttribute(tag, v)
+                    }
+                }
+                val srcOrientation = src?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+                    ?: ExifInterface.ORIENTATION_UNDEFINED
+                dst.setAttribute(
+                    ExifInterface.TAG_ORIENTATION,
+                    if (srcOrientation != ExifInterface.ORIENTATION_UNDEFINED) srcOrientation.toString()
+                    else ExifInterface.ORIENTATION_NORMAL.toString()
+                )
+                if (srcOrientation == ExifInterface.ORIENTATION_UNDEFINED && fallbackRotationDeg != 0) {
+                    dst.rotate(fallbackRotationDeg)
+                }
+                if (mirror) dst.flipHorizontally()
+                dst.setAttribute(ExifInterface.TAG_SOFTWARE, "CameraEdge Enhance")
+                dst.saveAttributes()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "writeExif failed", t)
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Image processing
+    // ---------------------------------------------------------------------------------------------
+
+    private fun smoothstep(e0: Float, e1: Float, x: Float): Float {
+        val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun percentile(hist: IntArray, total: Int, p: Float): Float {
+        val target = (total * p).toInt()
+        var acc = 0
+        for (i in hist.indices) {
+            acc += hist[i]
+            if (acc >= target) return i / 255f
+        }
+        return 1f
+    }
+
+    /** Box-blur (separable, clamped edges) on a small float map. */
+    private fun blurMap(src: FloatArray, w: Int, h: Int, radius: Int, passes: Int): FloatArray {
+        var a = src
+        var b = FloatArray(src.size)
+        repeat(passes) {
+            // horizontal
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    var sum = 0f
+                    for (k in -radius..radius) sum += a[row + (x + k).coerceIn(0, w - 1)]
+                    b[row + x] = sum / (2 * radius + 1)
+                }
+            }
+            // vertical
+            val c = FloatArray(src.size)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    var sum = 0f
+                    for (k in -radius..radius) sum += b[(y + k).coerceIn(0, h - 1) * w + x]
+                    c[y * w + x] = sum / (2 * radius + 1)
+                }
+            }
+            a = c
+            b = FloatArray(src.size)
+        }
+        return a
+    }
+
+    private fun downscaled(bmp: Bitmap, targetW: Int): Bitmap {
+        var cur = bmp
+        while (cur.width / 2 >= targetW) {
+            val next = Bitmap.createScaledBitmap(cur, cur.width / 2, cur.height / 2, true)
+            if (cur !== bmp) cur.recycle()
+            cur = next
+        }
+        if (cur.width > targetW) {
+            val h = max(1, (cur.height.toLong() * targetW / cur.width).toInt())
+            val next = Bitmap.createScaledBitmap(cur, targetW, h, true)
+            if (cur !== bmp) cur.recycle()
+            cur = next
+        }
+        return cur
+    }
+
+    /**
+     * Enhances [bmp] in place. [strength] 1.0 = default, ~0.6 light, ~1.4 strong.
+     * [bmp] must be mutable ARGB_8888 (otherwise it is returned untouched).
+     */
+    fun enhanceInPlace(bmp: Bitmap, strength: Float): Bitmap {
+        if (!bmp.isMutable || bmp.config != Bitmap.Config.ARGB_8888) return bmp
+        val s = strength.coerceIn(0.2f, 1.8f)
+        val w = bmp.width
+        val h = bmp.height
+
+        // ---- 1. Analysis on a small copy ----
+        val small = downscaled(bmp, 480)
+        val sw = small.width
+        val sh = small.height
+        val spx = IntArray(sw * sh)
+        small.getPixels(spx, 0, sw, 0, 0, sw, sh)
+        if (small !== bmp) small.recycle()
+
+        val luma = FloatArray(sw * sh)
+        val hist = IntArray(256)
+        for (i in spx.indices) {
+            val p = spx[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val y = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            luma[i] = y
+            hist[(y * 255f + 0.5f).toInt().coerceIn(0, 255)]++
+        }
+        val total = spx.size
+
+        val low = percentile(hist, total, 0.004f)
+        val high = percentile(hist, total, 0.996f)
+        val bp = min(low, 0.05f) * 0.6f * min(1f, s)
+        val wp = 1f - (1f - max(high, 0.88f)) * min(1f, s)
+        val range = max(wp - bp, 0.5f)
+
+        var meanAfterLevels = 0.0
+        for (i in 0 until 256) {
+            val t = ((i / 255f - bp) / range).coerceIn(0f, 1f)
+            meanAfterLevels += t.toDouble() * hist[i]
+        }
+        meanAfterLevels /= total.toDouble()
+
+        val target = 0.46
+        val rawGamma = if (meanAfterLevels in 0.02..0.98) (ln(target) / ln(meanAfterLevels)).toFloat() else 1f
+        val gamma = 1f + (rawGamma.coerceIn(0.80f, 1.12f) - 1f) * min(1f, 0.85f * s)
+        val contrast = (0.32f * s).coerceAtMost(0.55f)
+
+        // ---- 2. Global tone: ratio output/input luma, per 8-bit luma value ----
+        val ratioLut = FloatArray(256)
+        val curveLut = FloatArray(256)
+        for (i in 0 until 256) {
+            val y = i / 255f
+            val t = ((y - bp) / range).coerceIn(0f, 1f)
+            val gm = t.pow(gamma)
+            val sc = gm + contrast * (gm * gm * (3f - 2f * gm) - gm)
+            curveLut[i] = sc
+            var ratio = if (i == 0) 1f else (sc / y).coerceIn(0.5f, 2.4f)
+            ratio = 1f + (ratio - 1f) * smoothstep(0.0f, 0.07f, y)
+            ratioLut[i] = ratio
+        }
+
+        // ---- 3. Low-resolution base (heavily blurred) luma map for local tone/contrast ----
+        val mw = max(8, sw / 3)
+        val mh = max(8, sh / 3)
+        val base = FloatArray(mw * mh)
+        for (my in 0 until mh) {
+            val y0 = my * sh / mh
+            val y1 = max(y0 + 1, (my + 1) * sh / mh)
+            for (mx in 0 until mw) {
+                val x0 = mx * sw / mw
+                val x1 = max(x0 + 1, (mx + 1) * sw / mw)
+                var sum = 0f
+                var n = 0
+                for (yy in y0 until min(y1, sh)) for (xx in x0 until min(x1, sw)) {
+                    sum += luma[yy * sw + xx]; n++
+                }
+                base[my * mw + mx] = if (n > 0) sum / n else 0f
+            }
+        }
+        val blurred = blurMap(base, mw, mh, 3, 2)
+        // base brightness AFTER the global curve (this is what local adjustments react to)
+        for (i in blurred.indices) {
+            blurred[i] = curveLut[(blurred[i] * 255f + 0.5f).toInt().coerceIn(0, 255)]
+        }
+
+        // Local gain as function of local brightness (256 entries)
+        val shadowAmt = 0.42f * s
+        val highlightAmt = 0.10f * s
+        val localLut = FloatArray(256)
+        for (i in 0 until 256) {
+            val b = i / 255f
+            var g = 1f
+            if (b < 0.42f) {
+                val k = (0.42f - b) / 0.42f
+                g += shadowAmt * k * sqrt(k)
+            }
+            if (b > 0.70f) {
+                val k = (b - 0.70f) / 0.30f
+                g -= highlightAmt * k
+            }
+            localLut[i] = g
+        }
+        val clarity = 0.24f * s
+        val vibrance = 0.34f * s
+        val baseSat = 0.04f * s
+
+        // x interpolation tables (shared by all threads)
+        val xi0 = IntArray(w)
+        val xf = FloatArray(w)
+        val sx = mw.toFloat() / w
+        for (x in 0 until w) {
+            val fx = ((x + 0.5f) * sx - 0.5f).coerceIn(0f, (mw - 1).toFloat())
+            val i0 = fx.toInt().coerceAtMost(mw - 2)
+            xi0[x] = i0
+            xf[x] = fx - i0
+        }
+        val sy = mh.toFloat() / h
+
+        // ---- 4. Per-pixel pass, block-parallel ----
+        val blockRows = 128
+        val nBlocks = (h + blockRows - 1) / blockRows
+        val nextBlock = AtomicInteger(0)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val nThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+
+        val worker = Runnable {
+            try {
+                val buf = IntArray(w * blockRows)
+                while (failure.get() == null) {
+                    val bi = nextBlock.getAndIncrement()
+                    if (bi >= nBlocks) break
+                    val y0 = bi * blockRows
+                    val rows = min(blockRows, h - y0)
+                    bmp.getPixels(buf, 0, w, 0, y0, w, rows)
+                    for (ry in 0 until rows) {
+                        val y = y0 + ry
+                        val fy = ((y + 0.5f) * sy - 0.5f).coerceIn(0f, (mh - 1).toFloat())
+                        val j0 = fy.toInt().coerceAtMost(mh - 2)
+                        val wy = fy - j0
+                        val rowA = j0 * mw
+                        val rowB = (j0 + 1) * mw
+                        val off = ry * w
+                        for (x in 0 until w) {
+                            val p = buf[off + x]
+                            val a = p ushr 24
+                            var r = ((p shr 16) and 0xFF).toFloat()
+                            var g = ((p shr 8) and 0xFF).toFloat()
+                            var b = (p and 0xFF).toFloat()
+
+                            val yi = ((0.299f * r + 0.587f * g + 0.114f * b) + 0.5f).toInt().coerceIn(0, 255)
+                            val y1n = yi / 255f
+
+                            // local base brightness (bilinear)
+                            val i0 = xi0[x]
+                            val wx = xf[x]
+                            val top = blurred[rowA + i0] * (1f - wx) + blurred[rowA + i0 + 1] * wx
+                            val bot = blurred[rowB + i0] * (1f - wx) + blurred[rowB + i0 + 1] * wx
+                            val bl = top * (1f - wy) + bot * wy
+
+                            val ratio = ratioLut[yi]
+                            val yG = y1n * ratio                          // luma after global tone
+                            var gain = ratio * localLut[(bl * 255f + 0.5f).toInt().coerceIn(0, 255)]
+
+                            // clarity: boost deviation from local base, faded in the deep shadows (no noise boost)
+                            if (yG > 0.001f) {
+                                val fade = smoothstep(0.02f, 0.16f, yG)
+                                val cf = 1f + clarity * fade * (yG - bl) / yG
+                                gain *= cf.coerceIn(0.75f, 1.30f)
+                            }
+
+                            // keep hue: never let a channel exceed 255
+                            val mx = max(r, max(g, b))
+                            if (mx > 0f) gain = min(gain, 255f / mx)
+                            r *= gain; g *= gain; b *= gain
+
+                            // vibrance (less on skin-like warm tones)
+                            val cmax = max(r, max(g, b))
+                            val cmin = min(r, min(g, b))
+                            if (cmax > 1f) {
+                                val sat = (cmax - cmin) / cmax
+                                var boost = 1f + baseSat + vibrance * (1f - sat) * (1f - sat)
+                                if (r > g && g > b && sat < 0.62f) boost = 1f + (boost - 1f) * 0.45f
+                                val yy = 0.299f * r + 0.587f * g + 0.114f * b
+                                r = (yy + (r - yy) * boost).coerceIn(0f, 255f)
+                                g = (yy + (g - yy) * boost).coerceIn(0f, 255f)
+                                b = (yy + (b - yy) * boost).coerceIn(0f, 255f)
+                            }
+                            buf[off + x] = (a shl 24) or
+                                ((r + 0.5f).toInt() shl 16) or
+                                ((g + 0.5f).toInt() shl 8) or
+                                (b + 0.5f).toInt()
+                        }
+                    }
+                    bmp.setPixels(buf, 0, w, 0, y0, w, rows)
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            }
+        }
+        val threads = List(nThreads) { Thread(worker, "PhotoEnhance-$it").apply { start() } }
+        threads.forEach { it.join() }
+        failure.get()?.let { throw it }
+        return bmp
+    }
+}

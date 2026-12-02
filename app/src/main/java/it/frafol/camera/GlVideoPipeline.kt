@@ -23,9 +23,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
@@ -121,6 +123,34 @@ class GlVideoPipeline {
         private set
     @Volatile private var started = false
 
+    // ---- Denoise (spatial + motion-adaptive temporal), runs once per camera frame ----
+    private class DnProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aTex = GLES20.glGetAttribLocation(id, "aTex")
+        val uStm = GLES20.glGetUniformLocation(id, "uStm")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uPrev = GLES20.glGetUniformLocation(id, "uPrev")
+        val uStep = GLES20.glGetUniformLocation(id, "uStep")
+        val uSpatial = GLES20.glGetUniformLocation(id, "uSpatial")
+        val uTemporal = GLES20.glGetUniformLocation(id, "uTemporal")
+        val uSigma = GLES20.glGetUniformLocation(id, "uSigma")
+        val uHavePrev = GLES20.glGetUniformLocation(id, "uHavePrev")
+    }
+    private var dnProg: DnProg? = null
+    private var dnBuildFailed = false
+    private val dnTex = IntArray(2)
+    private val dnFbo = IntArray(2)
+    private var dnW = 0
+    private var dnH = 0
+    private var dnCur = 0
+    private var dnHavePrev = false
+    /** True when [dnTex] holds the denoised version of the frame currently in the OES texture. */
+    @Volatile private var dnValid = false
+    @Volatile private var dnEnabled = false
+    @Volatile private var dnStrength = 1f
+    @Volatile private var sensorIso = 100f
+    private var dnWasEnabled = false
+
     private val posBuf: FloatBuffer = floatBuf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
     private val texBufs = arrayOf(
         floatBuf(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)),
@@ -203,7 +233,19 @@ class GlVideoPipeline {
         }
     }
 
-    fun setSensorOrientation(degrees: Int) { sync { sensorOrientation = degrees; Unit } }
+    fun setSensorOrientation(degrees: Int) { sync { sensorOrientation = degrees; dnHavePrev = false; Unit } }
+
+    /** Turns the video denoise on/off (live). [strength] 1.0 = default (0.6 light .. 1.4 strong). */
+    fun setDenoise(enabled: Boolean, strength: Float) {
+        dnStrength = strength.coerceIn(0.3f, 2f)
+        dnEnabled = enabled
+        if (!enabled) dnValid = false
+    }
+
+    /** Latest ISO reported by the camera: noise level (and so denoise strength) follows it. */
+    fun setSensorIso(iso: Int) {
+        if (iso > 0) sensorIso = iso.toFloat()
+    }
 
     fun setPreview(surface: Surface?) {
         sync {
@@ -238,6 +280,7 @@ class GlVideoPipeline {
             if (!started || st == null || !gotFirstFrame) return@sync Unit
             zoomSubFrameRunning = false
             handler.removeCallbacks(zoomSubFrameTicker)
+            dnHavePrev = false
             if (mode == Mode.NORMAL) captureHold()
             holdOrientation = if (mode == Mode.NORMAL) sensorOrientation else holdOrientation
             val old = magOld.coerceAtLeast(0.05f)
@@ -427,6 +470,7 @@ class GlVideoPipeline {
             return
         }
         gotFirstFrame = true
+        runDenoisePass()
         when (mode) {
             Mode.NORMAL -> renderFrameAll(previewOnly = false)
             Mode.GAP -> {
@@ -488,7 +532,7 @@ class GlVideoPipeline {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, statFbo)
         GLES20.glViewport(0, 0, STAT, STAT)
         statPass = true
-        if (hold) drawHold(0, scale, 1f) else drawOes(liveRotation(), scale, 1f)
+        if (hold) drawHold(0, scale, 1f) else drawLive(liveRotation(), scale, 1f)
         statPass = false
         statBuf.clear()
         GLES20.glReadPixels(0, 0, STAT, STAT, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, statBuf)
@@ -593,7 +637,14 @@ class GlVideoPipeline {
         val h = querySize(egl, EGL14.EGL_HEIGHT).takeIf { it > 0 } ?: hHint
         if (w <= 0 || h <= 0) return
         EGL14.eglMakeCurrent(display, egl, egl, context)
-        GLES20.glViewport(0, 0, w, h)
+        // Cover-fit the upright camera frame into the surface: a 4:3 recorder/preview surface crops the
+        // 9:16 frame at top/bottom instead of squeezing it.
+        val frameAspect = (min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat()).coerceAtLeast(0.1f)
+        val surfAspect = w.toFloat() / h.toFloat()
+        val vpW: Int
+        val vpH: Int
+        if (surfAspect > frameAspect) { vpW = w; vpH = (w / frameAspect).toInt() } else { vpH = h; vpW = (h * frameAspect).toInt() }
+        GLES20.glViewport((w - vpW) / 2, (h - vpH) / 2, vpW, vpH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val rot = liveRotation()
@@ -602,7 +653,7 @@ class GlVideoPipeline {
                 val residualScale = if (TransitionTuning.subFrameZoomInterp && isPreview) {
                     (smoothRenderMag / camMag.coerceAtLeast(0.05f)).coerceIn(0.82f, 1.28f)
                 } else 1f
-                drawOes(rot, residualScale, 1f)
+                drawLive(rot, residualScale, 1f)
             }
             Mode.GAP -> drawHold(0, curHold, 1f)
             Mode.REVEAL -> {
@@ -610,7 +661,7 @@ class GlVideoPipeline {
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 gainOn = true
-                drawOes(rot, curSNew, curAlpha)
+                drawLive(rot, curSNew, curAlpha)
                 gainOn = false
                 GLES20.glDisable(GLES20.GL_BLEND)
             }
@@ -652,6 +703,167 @@ class GlVideoPipeline {
         draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, stm, rot, scale, alpha)
     }
 
+    /** Live camera frame: the denoised copy when available, otherwise the raw OES texture. */
+    private fun drawLive(rot: Int, scale: Float, alpha: Float) {
+        if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
+            val p = texProg ?: return
+            // dnTex is already upright (rotation baked in by the denoise pass), like holdTex.
+            draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, scale, alpha)
+        } else {
+            drawOes(rot, scale, alpha)
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Denoise pass
+    // ---------------------------------------------------------------------------------------------
+
+    private fun buildDenoiseProgram(): DnProg? {
+        if (dnProg != null) return dnProg
+        if (dnBuildFailed) return null
+        return try {
+            val vs = """
+                attribute vec4 aPos; attribute vec2 aTex; uniform mat4 uStm;
+                varying vec2 vTex; varying vec2 vUv;
+                void main() {
+                    gl_Position = aPos;
+                    vUv = aPos.xy * 0.5 + 0.5;
+                    vTex = (uStm * vec4(aTex, 0.0, 1.0)).xy;
+                }
+            """.trimIndent()
+            val fs = """
+                #extension GL_OES_EGL_image_external : require
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                precision highp float;
+                #else
+                precision mediump float;
+                #endif
+                uniform samplerExternalOES uTex;
+                uniform sampler2D uPrev;
+                uniform vec2 uStep;
+                uniform float uSpatial;
+                uniform float uTemporal;
+                uniform float uSigma;
+                uniform float uHavePrev;
+                varying vec2 vTex; varying vec2 vUv;
+                float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+                void main() {
+                    vec3 c = texture2D(uTex, vTex).rgb;
+                    vec3 n = texture2D(uTex, vTex + vec2(0.0, uStep.y)).rgb;
+                    vec3 s = texture2D(uTex, vTex - vec2(0.0, uStep.y)).rgb;
+                    vec3 e = texture2D(uTex, vTex + vec2(uStep.x, 0.0)).rgb;
+                    vec3 w = texture2D(uTex, vTex - vec2(uStep.x, 0.0)).rgb;
+                    float lc = lum(c);
+                    float inv = 1.0 / (uSigma * uSigma + 1e-6);
+                    float dn = lum(n) - lc; float wn = 1.0 / (1.0 + dn * dn * inv);
+                    float ds = lum(s) - lc; float ws = 1.0 / (1.0 + ds * ds * inv);
+                    float de = lum(e) - lc; float we = 1.0 / (1.0 + de * de * inv);
+                    float dw = lum(w) - lc; float ww = 1.0 / (1.0 + dw * dw * inv);
+                    vec3 sp = (c + n * wn + s * ws + e * we + w * ww) / (1.0 + wn + ws + we + ww);
+                    vec3 cur = mix(c, sp, uSpatial);
+                    if (uHavePrev > 0.5) {
+                        vec3 p = texture2D(uPrev, vUv).rgb;
+                        vec3 dc = abs(sp - p);
+                        float dm = max(abs(lum(sp) - lum(p)), max(dc.r, max(dc.g, dc.b)) * 0.6);
+                        float motion = smoothstep(uSigma * 1.2, uSigma * 4.0, dm);
+                        cur = mix(cur, p, uTemporal * (1.0 - motion));
+                    }
+                    gl_FragColor = vec4(cur, 1.0);
+                }
+            """.trimIndent()
+            DnProg(buildProgram(vs, fs)).also { dnProg = it }
+        } catch (e: Throwable) {
+            Log.w(tag, "denoise shader unavailable", e)
+            dnBuildFailed = true
+            dnEnabled = false
+            null
+        }
+    }
+
+    private fun ensureDenoiseTargets(w: Int, h: Int) {
+        if (dnTex[0] != 0 && dnW == w && dnH == h) return
+        for (i in 0..1) {
+            if (dnTex[i] != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(dnTex[i]), 0)
+                GLES20.glDeleteFramebuffers(1, intArrayOf(dnFbo[i]), 0)
+            }
+            val t = IntArray(1)
+            GLES20.glGenTextures(1, t, 0)
+            dnTex[i] = t[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dnTex[i])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            val f = IntArray(1)
+            GLES20.glGenFramebuffers(1, f, 0)
+            dnFbo[i] = f[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dnFbo[i])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, dnTex[i], 0)
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        dnW = w
+        dnH = h
+        dnHavePrev = false
+        dnCur = 0
+    }
+
+    /**
+     * Once per new camera frame: renders the OES frame (rotation baked in, like the hold texture) through the
+     * denoise shader into a ping-pong texture. Preview, recorder and the 120 Hz ticks all read that result.
+     */
+    private fun runDenoisePass() {
+        if (!dnEnabled) { dnValid = false; dnWasEnabled = false; return }
+        if (!dnWasEnabled) { dnHavePrev = false; dnWasEnabled = true }
+        val prog = buildDenoiseProgram() ?: run { dnValid = false; return }
+        try {
+            val w = min(camW, camH)
+            val h = max(camW, camH)
+            ensureDenoiseTargets(w, h)
+            val target = 1 - dnCur
+            val st = dnStrength
+            val isoT = (ln(sensorIso.coerceAtLeast(50f) / 100f) / ln(2f) / 5f).coerceIn(0f, 1f)
+            val sigma = (0.008f * sqrt(sensorIso.coerceAtLeast(50f) / 100f) * st).coerceIn(0.006f, 0.09f)
+            val spatial = ((0.30f + 0.45f * isoT) * st).coerceIn(0f, 0.85f)
+            val temporal = ((0.45f + 0.30f * isoT) * st).coerceIn(0f, 0.86f)
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dnFbo[target])
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUseProgram(prog.id)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+            GLES20.glUniform1i(prog.uTex, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dnTex[dnCur])
+            GLES20.glUniform1i(prog.uPrev, 1)
+            GLES20.glUniformMatrix4fv(prog.uStm, 1, false, stm, 0)
+            GLES20.glUniform2f(prog.uStep, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
+            GLES20.glUniform1f(prog.uSpatial, spatial)
+            GLES20.glUniform1f(prog.uTemporal, temporal)
+            GLES20.glUniform1f(prog.uSigma, sigma)
+            GLES20.glUniform1f(prog.uHavePrev, if (dnHavePrev) 1f else 0f)
+            GLES20.glEnableVertexAttribArray(prog.aPos)
+            GLES20.glVertexAttribPointer(prog.aPos, 2, GLES20.GL_FLOAT, false, 8, posBuf)
+            GLES20.glEnableVertexAttribArray(prog.aTex)
+            GLES20.glVertexAttribPointer(prog.aTex, 2, GLES20.GL_FLOAT, false, 8, texBufs[(liveRotation() / 90) and 3])
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDisableVertexAttribArray(prog.aPos)
+            GLES20.glDisableVertexAttribArray(prog.aTex)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+
+            dnCur = target
+            dnHavePrev = true
+            dnValid = true
+        } catch (e: Throwable) {
+            Log.w(tag, "denoise pass failed", e)
+            dnValid = false
+            dnEnabled = false
+        }
+    }
+
     private fun drawHold(rot: Int, scale: Float, alpha: Float) {
         val p = texProg ?: return
         if (holdTex == 0) return
@@ -686,7 +898,7 @@ class GlVideoPipeline {
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        drawOes(liveRotation(), 1f, 1f)
+        drawLive(liveRotation(), 1f, 1f)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
