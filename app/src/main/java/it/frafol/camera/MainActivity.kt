@@ -764,7 +764,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun desiredCameraLens(displayZoom: Float): CameraLens? {
         val list = cameraPlan.lenses
         if (list.isEmpty()) return null
-        return list.lastOrNull { displayZoom >= it.zoomFactor * 0.95f } ?: list.first()
+        // Switch at the physical sensor's 1x boundary, not 95% of it.
+        // A tele sensor with zoomFactor=3.0 and minZoomRatio=1.0 cannot
+        // produce a display zoom below 3.0; a 0.95 threshold is therefore
+        // unreachable and traps zoom-out at 3.0x. The requested value is
+        // evaluated before applyDisplayZoom clamps it to the active sensor.
+        return list.lastOrNull { displayZoom >= it.zoomFactor } ?: list.first()
     }
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
