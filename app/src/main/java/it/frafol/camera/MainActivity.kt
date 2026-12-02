@@ -546,10 +546,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun macroLensNow(): LensType =
         profile.macroLens?.takeIf { cameraPlan.lensIds.containsKey(it) } ?: cameraPlan.macroLens
 
-    val camera2Physical60Available = remember(cameraPlan, selectedRes) {
-        val profileOverride = profile.camera2PhysicalEngine60 &&
-            cameraPlan.logicalId != null && cameraPlan.physicalParentId != null && cameraPlan.lenses.size >= 2
-        profileOverride || camera2Engine.supportsPhysicalLensSet(cameraPlan.lenses, selectedRes, 60)
+    val camera2Physical60Available = remember(cameraPlan, selectedRes, profile) {
+        // A logical multi-camera already owns the HAL's native lens switching and
+        // must stay on that single CameraX stream for seamless zoom, including 60 FPS.
+        // The GL/Camera2 per-lens engine performs explicit stop/reopen transitions;
+        // enable it on logical devices only when a device profile deliberately opts in
+        // (currently used by the Motorola Edge 60 Pro tuning). Standalone cameras with
+        // no logical parent continue through the existing independent-sensor path.
+        profile.camera2PhysicalEngine60 &&
+            cameraPlan.logicalId != null &&
+            cameraPlan.physicalParentId != null &&
+            cameraPlan.lenses.size >= 2
     }
 
     var selectedLens by remember { mutableStateOf(LensType.WIDE) }

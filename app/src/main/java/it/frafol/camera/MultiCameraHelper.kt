@@ -151,8 +151,10 @@ object MultiCameraHelper {
         val report = StringBuilder()
         val backs = mutableListOf<BackInfo>()
 
-        // Discover auxiliary sensors from CameraManager, not CameraX's selector list:
-        // some OEMs expose extra IDs through Camera2 while CameraX only advertises main.
+        // Camera2 is the source of truth for logical multi-camera groups. Do not
+        // require the logical ID to also appear in CameraX's initial selector list:
+        // some OEM CameraX extensions expose only a subset while Camera2 still
+        // reports the logical parent and its physical children.
         val cameraXBackIds = availableCameraInfos.mapNotNull { info ->
             try {
                 val c2 = Camera2CameraInfo.from(info)
@@ -164,6 +166,7 @@ object MultiCameraHelper {
 
         try {
             report.append("Visible Camera2 IDs: ${manager.cameraIdList.joinToString()}\n")
+            report.append("CameraX back IDs: ${cameraXBackIds.joinToString().ifBlank { "none" }}\n")
             for (id in manager.cameraIdList) {
                 try {
                     val c = manager.getCameraCharacteristics(id)
@@ -204,12 +207,20 @@ object MultiCameraHelper {
             Log.e(TAG, "Camera2 scan error", e)
         }
 
-        val logical = backs.filter { info ->
+        val logicalCandidates = backs.filter { info ->
             info.id !in excludedIds &&
                 info.physical.size >= 2 &&
-                info.minZoom < 0.95f &&
-                (cameraXBackIds.isEmpty() || info.id in cameraXBackIds)
-        }.maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
+                info.minZoom < 0.95f
+        }
+        report.append(
+            "Camera2 logical candidates: " +
+                (logicalCandidates.joinToString { candidate ->
+                    "${candidate.id} [physical=${candidate.physical.joinToString()}]"
+                }.ifBlank { "none" }) + "\n"
+        )
+        val logical = logicalCandidates.maxByOrNull {
+            it.maxZoom / it.minZoom.coerceAtLeast(0.1f)
+        }
 
         data class RawSensor(
             val id: String,
