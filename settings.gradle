@@ -1,2 +1,2 @@
-rootProject.name = "Fotocamera"
+rootProject.name = "Camera"
 include ':app'

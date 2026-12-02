@@ -28,13 +28,13 @@ import kotlin.math.min
 import kotlin.math.pow
 
 /**
- * Pipeline OpenGL fra Camera2 e (anteprima + MediaRecorder).
+ * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
  *
- * Novita v25:
- * - Interpolazione zoom sub-frame a 120 Hz (8 ms) in Mode.NORMAL: compensa la latenza
- *   di 1-2 frame dell'HAL Camera2 applicando lo scarto residuo direttamente nello shader GL.
- * - Nitidezza adattiva (unsharp mask) durante lo zoom digitale.
- * - Tracking continuo di matchScale() attraverso GAP e REVEAL per cambi lente senza scatti.
+ * What's new in v25:
+ * - Sub-frame zoom interpolation at 120 Hz (8 ms) in Mode.NORMAL: compensates the
+ *   1-2 frame latency of the Camera2 HAL by applying the residual offset directly in the GL shader.
+ * - Adaptive sharpening (unsharp mask) during digital zoom.
+ * - Continuous tracking of matchScale() across GAP and REVEAL for stutter-free lens changes.
  */
 class GlVideoPipeline {
     private enum class Mode { NORMAL, GAP, REVEAL }
@@ -133,11 +133,11 @@ class GlVideoPipeline {
         override fun run() {
             if (mode == Mode.NORMAL || !started) return
             renderFrameAll()
-            handler.postDelayed(this, 8) // 120 Hz durante switch sensore
+            handler.postDelayed(this, 8) // 120 Hz during sensor switch
         }
     }
 
-    /** Ticker ad alta frequenza (120 Hz) attivo solo durante zoom rapido in Mode.NORMAL. */
+    /** High-frequency ticker (120 Hz) active only during fast zoom in Mode.NORMAL. */
     private val zoomSubFrameTicker = object : Runnable {
         override fun run() {
             if (!started || mode != Mode.NORMAL || !TransitionTuning.subFrameZoomInterp) {
@@ -288,7 +288,7 @@ class GlVideoPipeline {
         val configs = arrayOfNulls<EGLConfig>(1)
         val num = IntArray(1)
         EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0)
-        config = configs[0] ?: throw IllegalStateException("Nessuna EGLConfig")
+        config = configs[0] ?: throw IllegalStateException(tr("No EGLConfig"))
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
@@ -308,7 +308,7 @@ class GlVideoPipeline {
             }
         """.trimIndent()
 
-        // Shader con zoom blur radiale (durante switch) + nitidezza adattiva (durante zoom digitale)
+        // Shader with radial zoom blur (during switch) + adaptive sharpening (during digital zoom)
         val blurBody = """
             void main() {
                 if (uBlur >= 0.002) {
@@ -534,7 +534,7 @@ class GlVideoPipeline {
             if (TransitionTuning.subFrameZoomInterp) {
                 val dtSec = if (lastSubFrameTickNs == 0L) 0.008f
                 else ((nowNs - lastSubFrameTickNs) / 1e9f).coerceIn(0.001f, 0.032f)
-                // Costante di tempo 12ms: insegue il target a 120Hz eliminando i micro-scatti dell'HAL
+                // 12 ms time constant: tracks the target at 120Hz, eliminating HAL micro-stutters
                 val alpha = 1f - exp(-dtSec / 0.012f)
                 smoothRenderMag += (trackMag - smoothRenderMag) * alpha
             } else {

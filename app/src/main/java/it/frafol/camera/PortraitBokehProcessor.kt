@@ -30,9 +30,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Motore di sfocatura ottica Bokeh e illuminazione Ritratto ad alta risoluzione.
- * Genera un bokeh circolare morbido proporzionale all'apertura (f/1.4 - f/16),
- * preservando la nitidezza del soggetto rilevato (volto / punto di fuoco) e dei bordi ad alto contrasto.
+ * High-resolution optical Bokeh blur and Portrait lighting engine.
+ * Generates a soft circular bokeh proportional to the aperture (f/1.4 - f/16),
+ * preserving the sharpness of the detected subject (face / focus point) and of high-contrast edges.
  */
 object PortraitBokehProcessor {
 
@@ -77,12 +77,12 @@ object PortraitBokehProcessor {
             if (finalBitmap !== upright) upright.recycle()
 
             val fileName = "${filePrefix}_PORTRAIT_" +
-                SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ITALIAN).format(System.currentTimeMillis())
+                SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Fotocamera")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
@@ -125,12 +125,12 @@ object PortraitBokehProcessor {
         val h = source.height
         val out = source.copy(Bitmap.Config.ARGB_8888, true)
 
-        // Fattore apertura: f/1.4 -> 1.0, f/16 -> ~0.05
+        // Aperture factor: f/1.4 -> 1.0, f/16 -> ~0.05
         val apertureFactor = ((16f - aperture.coerceIn(1.4f, 16f)) / (16f - 1.4f)).coerceIn(0f, 1f)
         val effectiveStrength = (apertureFactor * blurStrength.coerceIn(0f, 1f)).coerceIn(0f, 1f)
 
         if (effectiveStrength > 0.03f) {
-            // Downscale per calcolare il disco bokeh circolare in modo velocissimo e cremoso
+            // Downscale to compute the circular bokeh disc very fast and creamy
             val scale = 0.22f
             val bw = max(64, (w * scale).roundToInt())
             val bh = max(64, (h * scale).roundToInt())
@@ -146,7 +146,7 @@ object PortraitBokehProcessor {
             bokehFull.getPixels(blurPixels, 0, w, 0, 0, w, h)
             bokehFull.recycle()
 
-            // Sagoma ritratto: testa (ellisse superiore) + busto/spalle (ellisse inferiore) centrati sul soggetto
+            // Portrait silhouette: head (upper ellipse) + torso/shoulders (lower ellipse) centered on the subject
             val cx = subjectNorm.x.coerceIn(0.15f, 0.85f) * w
             val cy = subjectNorm.y.coerceIn(0.15f, 0.80f) * h
             val headRx = w * 0.23f
@@ -168,7 +168,7 @@ object PortraitBokehProcessor {
                     val dTorso = hypot(dxTorso, dyTorso)
                     val subjectDist = min(dHead, dTorso)
 
-                    // Transizione graduale campo di profondita (DOF)
+                    // Gradual depth-of-field (DOF) transition
                     val rawMask = ((subjectDist - 0.82f) / 0.65f).coerceIn(0f, 1f)
                     val smoothMask = rawMask * rawMask * (3f - 2f * rawMask) * effectiveStrength
 
@@ -183,7 +183,7 @@ object PortraitBokehProcessor {
                         val bg = (bp shr 8) and 0xFF
                         val bb = bp and 0xFF
 
-                        // Protezione bordi fini (capelli/spalle) nella fascia di transizione
+                        // Fine edge protection (hair/shoulders) in the transition band
                         val lumaDiff = abs((sr + sg + sb) - (br + bg + bb)) / 765f
                         val edgeGuard = if (subjectDist < 1.25f) (1f - lumaDiff * 1.4f).coerceIn(0.35f, 1f) else 1f
                         val wBlur = (smoothMask * edgeGuard).coerceIn(0f, 1f)
@@ -199,7 +199,7 @@ object PortraitBokehProcessor {
             out.setPixels(srcPixels, 0, w, 0, 0, w, h)
         }
 
-        // Illuminazione Ritratto (Studio / Contorno)
+        // Portrait lighting (Studio / Contour)
         if (lightingMode != PortraitLightingMode.NATURAL) {
             val canvas = Canvas(out)
             val cx = subjectNorm.x.coerceIn(0.15f, 0.85f) * w
@@ -240,7 +240,7 @@ object PortraitBokehProcessor {
         return out
     }
 
-    /** Bokeh circolare multi-anello con leggera enfasi sulle alte luci (specular bokeh). */
+    /** Multi-ring circular bokeh with slight emphasis on highlights (specular bokeh). */
     private fun diskBokehBlur(src: Bitmap, radiusPx: Int): Bitmap {
         val w = src.width
         val h = src.height
@@ -249,7 +249,7 @@ object PortraitBokehProcessor {
         val dst = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // Precalcola offset del disco di campionamento (centro + 2 anelli concentrici)
+        // Precompute sampling disc offsets (center + 2 concentric rings)
         val offsets = ArrayList<Pair<Int, Int>>(25)
         offsets.add(0 to 0)
         for (ring in 1..2) {
@@ -275,7 +275,7 @@ object PortraitBokehProcessor {
                     val cr = (c shr 16) and 0xFF
                     val cg = (c shr 8) and 0xFF
                     val cb = c and 0xFF
-                    // Enfasi alte luci per dischi bokeh naturali
+                    // Highlight emphasis for natural bokeh discs
                     val luma = (cr + cg + cb) / 765f
                     val weight = 1f + luma * luma * 0.85f
                     accR += cr * weight

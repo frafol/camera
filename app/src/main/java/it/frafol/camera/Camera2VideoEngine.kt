@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
-/** Configurazione video negoziata per un sensore. */
+/** Video configuration negotiated for a sensor. */
 data class VideoConfig(
     val res: VideoRes,
     val recordSize: Size,
@@ -41,8 +41,8 @@ data class VideoConfig(
 )
 
 /**
- * Pipeline Camera2 + MediaRecorder per il video ad alta fluidita (60 FPS).
- * Include coda zoom coalescente lock-free per evitare saturazione HAL e microscatti.
+ * Camera2 + MediaRecorder pipeline for high-smoothness video (60 FPS).
+ * Includes a lock-free coalescing zoom queue to avoid HAL saturation and micro-stutters.
  */
 class Camera2VideoEngine(private val context: Context) {
     private val tag = "Camera2VideoEngine"
@@ -65,7 +65,7 @@ class Camera2VideoEngine(private val context: Context) {
 
     private suspend fun awaitIdle(timeoutMs: Long = 1500L): Boolean {
         val ok = withTimeoutOrNull(timeoutMs) { while (busy.isNotEmpty()) kotlinx.coroutines.delay(5); true } ?: false
-        if (!ok) Log.w(tag, "awaitIdle: ancora occupate $busy")
+        if (!ok) Log.w(tag, "awaitIdle: still busy $busy")
         return ok
     }
 
@@ -80,12 +80,12 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var zoomRatio = 1f
     private var torchOn = false
 
-    // Coda zoom coalescente: evita di accodare 120 setRepeatingRequest/s sull'HAL
+    // Coalescing zoom queue: avoids queuing 120 setRepeatingRequest/s on the HAL
     private val latestPendingZoom = AtomicReference(1f)
     private val zoomApplyScheduled = AtomicBoolean(false)
     private var lastZoomDispatchNs = 0L
 
-    // Parametri Pro correnti
+    // Current Pro parameters
     @Volatile var evCompensation: Float = 0f
     @Volatile var awbMode: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
     @Volatile var colorEffectMode: Int = CaptureRequest.CONTROL_EFFECT_MODE_OFF
@@ -129,7 +129,7 @@ class Camera2VideoEngine(private val context: Context) {
     fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
         val primary = negotiate(id, preferred, targetFps, true)
             ?: negotiate(id, preferred, targetFps, false).also {
-                if (it != null) Log.w(tag, "negotiate($id): uso la modalita permissiva ${it.res} @ ${targetFps}fps")
+                if (it != null) Log.w(tag, "negotiate($id): using permissive mode ${it.res} @ ${targetFps}fps")
             }
         if (primary != null || !allowFpsFallback || targetFps <= 30) return primary
         return negotiate(id, preferred, 30, true)
@@ -173,7 +173,7 @@ class Camera2VideoEngine(private val context: Context) {
             }
             null
         } catch (e: Exception) {
-            Log.w(tag, "negotiate($id) fallita", e)
+            Log.w(tag, "negotiate($id) failed", e)
             null
         }
     }
@@ -190,11 +190,11 @@ class Camera2VideoEngine(private val context: Context) {
                 }
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    if (cont.isActive) cont.resume(null) else if (device === camera) fatal("Camera disconnessa")
+                    if (cont.isActive) cont.resume(null) else if (device === camera) fatal(tr("Camera disconnected"))
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    if (cont.isActive) cont.resume(null) else if (device === camera) fatal("Errore camera ($error)")
+                    if (cont.isActive) cont.resume(null) else if (device === camera) fatal("Camera error ($error)")
                 }
                 override fun onClosed(camera: CameraDevice) {
                     if (device === camera) device = null
@@ -323,7 +323,7 @@ class Camera2VideoEngine(private val context: Context) {
             s.setRepeatingRequest(b.build(), captureCallback, handler)
             true
         } catch (e: Exception) {
-            Log.w(tag, "setRepeatingRequest fallita", e)
+            Log.w(tag, "setRepeatingRequest failed", e)
             false
         }
     }
@@ -388,14 +388,14 @@ class Camera2VideoEngine(private val context: Context) {
         }
         if (dev == null) {
             gl.abortSwitch()
-            fatal("Apertura sensore $id fallita")
+            fatal("Opening sensor $id failed")
             return false
         }
         device = dev
         val ok = configureSession()
         if (!ok) {
             gl.abortSwitch()
-            fatal("Sessione sensore $id non configurabile")
+            fatal("Sensor $id session could not be configured")
         }
         return ok
     }
@@ -417,7 +417,7 @@ class Camera2VideoEngine(private val context: Context) {
         }
     }
 
-    /** Imposta lo zoom coalescendo le richieste a 60 Hz per evitare microscatti nell'HAL. */
+    /** Sets the zoom, coalescing requests at 60 Hz to avoid micro-stutters in the HAL. */
     fun setZoom(ratio: Float) {
         val cfg = config ?: return
         val clamped = ratio.coerceIn(cfg.zoomMin, cfg.zoomMax)
@@ -500,13 +500,13 @@ class Camera2VideoEngine(private val context: Context) {
         val cfg = config ?: return false
         if (recording || !isOpen) return false
         try {
-            val prefix = settings?.filePrefix?.videoPrefix ?: "FOTOCAMERA"
-            val name = "${prefix}_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ITALIAN).format(System.currentTimeMillis())
+            val prefix = settings?.filePrefix?.videoPrefix ?: "CAMERA"
+            val name = "${prefix}_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
                 put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Fotocamera")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Camera")
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
             }
@@ -549,7 +549,7 @@ class Camera2VideoEngine(private val context: Context) {
             }
             return true
         } catch (e: Exception) {
-            Log.e(tag, "startRecording fallita", e)
+            Log.e(tag, "startRecording failed", e)
             gl.setRecorder(null, 0)
             abortRecording()
             return false

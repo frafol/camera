@@ -1,6 +1,6 @@
 {
   "id": "fallback",
-  "name": "Profilo universale (dispositivo non supportato nativamente)",
+  "name": "Universal profile (device not natively supported)",
   "match": {},
   "engine": {
     "camera2PhysicalEngine60fps": false,
@@ -20,7 +20,7 @@
     "jpegQuality": 95,
     "photoPriority": "MAX_QUALITY",
     "edgeMode": "NATURAL",
-    "noiseReduction": "FAST",
+    "noiseReduction": "HIGH_QUALITY",
     "distortionCorrection": true,
     "shadingCorrection": true,
     "videoCodec": "H264",

@@ -9,120 +9,137 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-enum class PhotoAspectRatio(val label: String, val ratioValue: Float) {
+enum class PhotoAspectRatio(private val labelKey: String, val ratioValue: Float) {
     RATIO_4_3("4:3", 4f / 3f),
-    RATIO_16_9("16:9", 16f / 9f)
+    RATIO_16_9("16:9", 16f / 9f);
+    val label: String get() = tr(labelKey)
 }
 
-enum class PhotoCapturePriority(val label: String) {
-    MAX_QUALITY("Qualita Max"),
-    LOW_LATENCY("Scatto Rapido")
+enum class PhotoCapturePriority(private val labelKey: String) {
+    MAX_QUALITY("Max Quality"),
+    LOW_LATENCY("Fast Shot");
+    val label: String get() = tr(labelKey)
 }
 
-enum class EdgeEnhanceMode(val label: String, val camera2Mode: Int) {
+enum class EdgeEnhanceMode(private val labelKey: String, val camera2Mode: Int) {
     OFF("Off", CaptureRequest.EDGE_MODE_OFF),
-    NATURAL("Naturale", CaptureRequest.EDGE_MODE_FAST),
-    HIGH_QUALITY("Alta Qualita", CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+    NATURAL("Natural", CaptureRequest.EDGE_MODE_FAST),
+    HIGH_QUALITY("High Quality", CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+    val label: String get() = tr(labelKey)
 }
 
-enum class NoiseReductionSetting(val label: String, val camera2Mode: Int) {
+enum class NoiseReductionSetting(private val labelKey: String, val camera2Mode: Int) {
     OFF("Off", CaptureRequest.NOISE_REDUCTION_MODE_OFF),
-    MINIMAL("Minima", CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL),
-    FAST("Veloce", CaptureRequest.NOISE_REDUCTION_MODE_FAST),
-    HIGH_QUALITY("Alta Qualita", CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+    MINIMAL("Minimal", CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL),
+    FAST("Fast", CaptureRequest.NOISE_REDUCTION_MODE_FAST),
+    HIGH_QUALITY("High Quality", CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+    val label: String get() = tr(labelKey)
 }
 
-enum class PortraitLightingMode(val label: String) {
-    NATURAL("Naturale"),
+enum class PortraitLightingMode(private val labelKey: String) {
+    NATURAL("Natural"),
     STUDIO("Studio"),
-    CONTOUR("Contorno")
+    CONTOUR("Contour");
+    val label: String get() = tr(labelKey)
 }
 
-enum class PeakingColor(val label: String, val argb: Long) {
-    RED("Rosso", 0xFFFF3B30),
-    GREEN("Verde", 0xFF34C759),
-    YELLOW("Giallo", 0xFFFFD60A),
-    CYAN("Ciano", 0xFF32ADE6)
+enum class PeakingColor(private val labelKey: String, val argb: Long) {
+    RED("Red", 0xFFFF3B30),
+    GREEN("Green", 0xFF34C759),
+    YELLOW("Yellow", 0xFFFFD60A),
+    CYAN("Cyan", 0xFF32ADE6);
+    val label: String get() = tr(labelKey)
 }
 
-enum class VideoCodecSetting(val label: String, val encoder: Int) {
+enum class VideoCodecSetting(private val labelKey: String, val encoder: Int) {
     H264("H.264", MediaRecorder.VideoEncoder.H264),
-    HEVC("H.265 HEVC", MediaRecorder.VideoEncoder.HEVC)
+    HEVC("H.265 HEVC", MediaRecorder.VideoEncoder.HEVC);
+    val label: String get() = tr(labelKey)
 }
 
-enum class VideoBitrateSetting(val label: String, val bps: Int) {
+enum class VideoBitrateSetting(private val labelKey: String, val bps: Int) {
     AUTO("Auto", 0),
     STANDARD("20 Mbps", 20_000_000),
     HIGH("50 Mbps", 50_000_000),
-    EXTREME("100 Mbps", 100_000_000)
+    EXTREME("100 Mbps", 100_000_000);
+    val label: String get() = tr(labelKey)
 }
 
-enum class StabilizationSetting(val label: String) {
+enum class StabilizationSetting(private val labelKey: String) {
     AUTO("Auto (OIS/EIS)"),
-    OPTICAL("Solo Ottica (OIS)"),
-    ELECTRONIC("Elettronica (EIS)"),
-    OFF("Disattivata")
+    OPTICAL("Optical only (OIS)"),
+    ELECTRONIC("Electronic (EIS)"),
+    OFF("Disabled");
+    val label: String get() = tr(labelKey)
 }
 
-enum class AudioSourceSetting(val label: String, val source: Int) {
+enum class AudioSourceSetting(private val labelKey: String, val source: Int) {
     CAMCORDER("Camcorder", MediaRecorder.AudioSource.CAMCORDER),
-    MIC("Microfono", MediaRecorder.AudioSource.MIC),
-    VOICE("Voce", MediaRecorder.AudioSource.VOICE_RECOGNITION),
-    UNPROCESSED("Raw", MediaRecorder.AudioSource.UNPROCESSED)
+    MIC("Microphone", MediaRecorder.AudioSource.MIC),
+    VOICE("Voice", MediaRecorder.AudioSource.VOICE_RECOGNITION),
+    UNPROCESSED("Raw", MediaRecorder.AudioSource.UNPROCESSED);
+    val label: String get() = tr(labelKey)
 }
 
-enum class AwbPreset(val label: String, val mode: Int) {
+enum class AwbPreset(private val labelKey: String, val mode: Int) {
     AUTO("Auto", CaptureRequest.CONTROL_AWB_MODE_AUTO),
-    DAYLIGHT("5500K Sole", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT),
-    CLOUDY("6500K Nuvoloso", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
-    TUNGSTEN("3200K Tungsteno", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT),
+    DAYLIGHT("5500K Sunny", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT),
+    CLOUDY("6500K Cloudy", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
+    TUNGSTEN("3200K Tungsten", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT),
     FLUORESCENT("4000K Fluoresc.", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT),
-    SHADE("7500K Ombra", CaptureRequest.CONTROL_AWB_MODE_SHADE)
+    SHADE("7500K Shade", CaptureRequest.CONTROL_AWB_MODE_SHADE);
+    val label: String get() = tr(labelKey)
 }
 
-/** Solo profili realmente applicabili via Camera2 (EFFECT_MODE). Nessun profilo "finto". */
-enum class ColorProfileSetting(val label: String, val effectMode: Int) {
-    NATURAL("Naturale", CaptureRequest.CONTROL_EFFECT_MODE_OFF),
-    MONO("Bianco & Nero", CaptureRequest.CONTROL_EFFECT_MODE_MONO)
+/** Only profiles that can really be applied via Camera2 (EFFECT_MODE). No "fake" profiles. */
+enum class ColorProfileSetting(private val labelKey: String, val effectMode: Int) {
+    NATURAL("Natural", CaptureRequest.CONTROL_EFFECT_MODE_OFF),
+    MONO("Black & White", CaptureRequest.CONTROL_EFFECT_MODE_MONO);
+    val label: String get() = tr(labelKey)
 }
 
-enum class GridStyle(val label: String) {
-    NONE("Nessuna"),
+enum class GridStyle(private val labelKey: String) {
+    NONE("None"),
     THIRDS("3x3"),
     FOUR_BY_FOUR("4x4"),
-    GOLDEN("Sezione Aurea"),
-    DIAGONALS("Diagonali")
+    GOLDEN("Golden Ratio"),
+    DIAGONALS("Diagonals");
+    val label: String get() = tr(labelKey)
 }
 
-enum class ZoomBadgeMode(val label: String) {
-    ALWAYS("Sempre"),
-    WHILE_ZOOMING("Solo in zoom"),
-    HIDDEN("Nascosto")
+enum class ZoomBadgeMode(private val labelKey: String) {
+    ALWAYS("Always"),
+    WHILE_ZOOMING("Only while zooming"),
+    HIDDEN("Hidden");
+    val label: String get() = tr(labelKey)
 }
 
-enum class HapticIntensity(val label: String, val durationMs: Long) {
+enum class HapticIntensity(private val labelKey: String, val durationMs: Long) {
     OFF("Off", 0L),
-    LIGHT("Leggera", 10L),
-    MEDIUM("Media", 18L),
-    STRONG("Forte", 32L)
+    LIGHT("Light", 10L),
+    MEDIUM("Medium", 18L),
+    STRONG("Strong", 32L);
+    val label: String get() = tr(labelKey)
 }
 
-enum class VolumeKeyAction(val label: String) {
-    SHUTTER("Scatta / REC"),
+enum class VolumeKeyAction(private val labelKey: String) {
+    SHUTTER("Shutter / REC"),
     ZOOM("Zoom +/-"),
-    DISABLED("Disattivato")
+    DISABLED("Disabled");
+    val label: String get() = tr(labelKey)
 }
 
-enum class FilePrefixSetting(val label: String, val photoPrefix: String, val videoPrefix: String) {
-    FOTOCAMERA("FOTOCAMERA_", "FOTOCAMERA", "FOTOCAMERA"),
+enum class FilePrefixSetting(private val labelKey: String, val photoPrefix: String, val videoPrefix: String) {
+    CAMERA("CAMERA_", "CAMERA", "CAMERA"),
     STANDARD("IMG / VID", "IMG", "VID"),
-    CAM("CAM_", "CAM", "CAM")
+    CAM("CAM_", "CAM", "CAM");
+    val label: String get() = tr(labelKey)
 }
 
 /**
- * Stato centralizzato e persistente di tutte le impostazioni dell'app.
- * I valori predefiniti (prima installazione e "Ripristina") arrivano dal profilo del telefono
- * (assets/device_profiles/NOME.json); i valori salvati dall'utente hanno sempre la precedenza.
+ * Centralized, persistent state of all app settings.
+ * Default values (first install and "Reset") come from the phone's profile
+ * (assets/device_profiles/NAME.json); values saved by the user always take precedence.
  */
 class CameraSettingsState(private val context: Context, private val profile: DeviceProfile) {
     private val prefs = context.getSharedPreferences("camera_settings_v1", Context.MODE_PRIVATE)
@@ -132,14 +149,16 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         return entries.getOrElse(prefs.getInt(key, profile.defEnumOrdinal(key, entries, fallback))) { fallback }
     }
 
-    // ---- SEZIONE FOTO ----
+    // ---- PHOTO SECTION ----
     var photoAspectRatio by mutableStateOf(enumPref("photoAspectRatio", PhotoAspectRatio.RATIO_4_3))
     var jpegQuality by mutableIntStateOf(prefs.getInt("jpegQuality", profile.defInt("jpegQuality", 100)).coerceIn(70, 100))
     var photoPriority by mutableStateOf(enumPref("photoPriority", PhotoCapturePriority.MAX_QUALITY))
     var edgeMode by mutableStateOf(enumPref("edgeMode", EdgeEnhanceMode.HIGH_QUALITY))
-    var noiseReduction by mutableStateOf(enumPref("noiseReduction", NoiseReductionSetting.MINIMAL))
+    var noiseReduction by mutableStateOf(enumPref("noiseReduction", NoiseReductionSetting.HIGH_QUALITY))
     var distortionCorrection by mutableStateOf(prefs.getBoolean("distortionCorrection", profile.defBool("distortionCorrection", true)))
     var shadingCorrection by mutableStateOf(prefs.getBoolean("shadingCorrection", profile.defBool("shadingCorrection", true)))
+    var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
+    var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
     var timerSeconds by mutableIntStateOf(prefs.getInt("timerSeconds", 0))
     var portraitAperture by mutableFloatStateOf(prefs.getFloat("portraitAperture", profile.defFloat("portraitAperture", 2.0f)).coerceIn(1.4f, 16f))
     var portraitBlurStrength by mutableFloatStateOf(prefs.getFloat("portraitBlurStrength", profile.defFloat("portraitBlurStrength", 0.72f)).coerceIn(0f, 1f))
@@ -149,7 +168,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var macroDefaultZoom by mutableFloatStateOf(prefs.getFloat("macroDefaultZoom", profile.defFloat("macroDefaultZoom", 1.5f)).coerceIn(1.0f, 3.0f))
     var mirrorFrontPhoto by mutableStateOf(prefs.getBoolean("mirrorFrontPhoto", true))
 
-    // ---- SEZIONE VIDEO ----
+    // ---- VIDEO SECTION ----
     var videoCodec by mutableStateOf(enumPref("videoCodec", VideoCodecSetting.H264))
     var videoBitrateMode by mutableStateOf(enumPref("videoBitrateMode", VideoBitrateSetting.AUTO))
     var videoStabilization by mutableStateOf(enumPref("videoStabilization", StabilizationSetting.AUTO))
@@ -159,13 +178,13 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
 
-    // ---- SEZIONE PRO & COLORE ----
+    // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
     var awbMode by mutableStateOf(enumPref("awbMode", AwbPreset.AUTO))
     var colorProfile by mutableStateOf(enumPref("colorProfile", ColorProfileSetting.NATURAL))
     var showEvHud by mutableStateOf(prefs.getBoolean("showEvHud", true))
 
-    // ---- SEZIONE ALTRO ----
+    // ---- OTHER SECTION ----
     var gridStyle by mutableStateOf(enumPref("gridStyle", GridStyle.NONE))
     var horizonLevelEnabled by mutableStateOf(prefs.getBoolean("horizonLevelEnabled", true))
     var zoomBadgeMode by mutableStateOf(enumPref("zoomBadgeMode", ZoomBadgeMode.ALWAYS))
@@ -173,11 +192,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var hapticIntensity by mutableStateOf(enumPref("hapticIntensity", HapticIntensity.MEDIUM))
     var shutterSound by mutableStateOf(prefs.getBoolean("shutterSound", false))
     var volumeKeyAction by mutableStateOf(enumPref("volumeKeyAction", VolumeKeyAction.SHUTTER))
-    var filePrefix by mutableStateOf(enumPref("filePrefix", FilePrefixSetting.FOTOCAMERA))
+    var filePrefix by mutableStateOf(enumPref("filePrefix", FilePrefixSetting.CAMERA))
 
     /**
-     * Riporta a un valore valido le scelte salvate che questo telefono non espone
-     * (es. profilo colore non disponibile, codec HEVC assente, modalita ISP non supportate).
+     * Resets to a valid value any saved choices that this phone does not expose
+     * (e.g. color profile unavailable, HEVC codec missing, unsupported ISP modes).
      */
     fun sanitize(caps: DeviceCapabilities) {
         if (caps.edgeModes.isNotEmpty() && !caps.supportsEdge(edgeMode)) {
@@ -205,6 +224,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("noiseReduction", noiseReduction.ordinal)
             .putBoolean("distortionCorrection", distortionCorrection)
             .putBoolean("shadingCorrection", shadingCorrection)
+            .putBoolean("ultraHdr", ultraHdr)
+            .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
             .putFloat("portraitAperture", portraitAperture)
             .putFloat("portraitBlurStrength", portraitBlurStrength)
@@ -242,9 +263,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         jpegQuality = profile.defInt("jpegQuality", 100).coerceIn(70, 100)
         photoPriority = PhotoCapturePriority.entries[profile.defEnumOrdinal("photoPriority", PhotoCapturePriority.entries, PhotoCapturePriority.MAX_QUALITY)]
         edgeMode = EdgeEnhanceMode.entries[profile.defEnumOrdinal("edgeMode", EdgeEnhanceMode.entries, EdgeEnhanceMode.HIGH_QUALITY)]
-        noiseReduction = NoiseReductionSetting.entries[profile.defEnumOrdinal("noiseReduction", NoiseReductionSetting.entries, NoiseReductionSetting.MINIMAL)]
+        noiseReduction = NoiseReductionSetting.entries[profile.defEnumOrdinal("noiseReduction", NoiseReductionSetting.entries, NoiseReductionSetting.HIGH_QUALITY)]
         distortionCorrection = profile.defBool("distortionCorrection", true)
         shadingCorrection = profile.defBool("shadingCorrection", true)
+        ultraHdr = profile.defBool("ultraHdr", true)
+        highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0
         portraitAperture = profile.defFloat("portraitAperture", 2.0f).coerceIn(1.4f, 16f)
         portraitBlurStrength = profile.defFloat("portraitBlurStrength", 0.72f).coerceIn(0f, 1f)
@@ -272,7 +295,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         hapticIntensity = HapticIntensity.MEDIUM
         shutterSound = false
         volumeKeyAction = VolumeKeyAction.SHUTTER
-        filePrefix = FilePrefixSetting.FOTOCAMERA
+        filePrefix = FilePrefixSetting.CAMERA
         TransitionTuning.reset(context)
         save()
     }

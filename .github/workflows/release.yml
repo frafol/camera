@@ -1,4 +1,4 @@
-name: Build e Release APK
+name: Build and Release APKs
 
 on:
   push:
@@ -15,10 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Una riga per ogni build. "appId" e' il package con cui l'APK viene compilato.
-        # Aggiungi qui nuovi telefoni che richiedono un package dedicato per vedere tutti i sensori.
+        # One row per build. "appId" is the package the APK is compiled with.
+        # Add new rows here for phones that need a dedicated package to expose all their sensors.
         variant:
-          - { name: generale, appId: it.frafol.camera }
+          - { name: generic, appId: it.frafol.camera }
           - { name: motorola, appId: com.motorola.camera3 }
           - { name: snapcam,  appId: org.codeaurora.snapcam }
           - { name: samsung,  appId: com.samsung.android.scan3d }
@@ -35,7 +35,7 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Keystore (opzionale)
+      - name: Keystore (optional)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
@@ -44,17 +44,17 @@ jobs:
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Compila APK release
+      - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease -PappId=${{ matrix.variant.appId }} --no-daemon
 
-      - name: Rinomina APK
+      - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk "dist/Fotocamera-${{ matrix.variant.name }}.apk"
+          cp app/build/outputs/apk/release/*.apk "dist/Camera-${{ matrix.variant.name }}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -73,7 +73,7 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Versione
+      - name: Version
         id: ver
         run: |
           V=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
@@ -83,13 +83,10 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: Fotocamera ${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          name: Camera Pro ${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
           generate_release_notes: true
           files: dist/*.apk
           body: |
-            APK disponibili:
-            - **Fotocamera-snapcam.apk**: package `org.codeaurora.snapcam`, per Motorola con camera3 di sistema, Xiaomi/Redmi datati, OnePlus e dispositivi Snapdragon.
-            - **Fotocamera-motorola.apk**: package `com.motorola.camera3`, per Motorola senza camera3 preinstallata.
-            - **Fotocamera-samsung.apk**: package `com.samsung.android.scan3d`, per Samsung Galaxy (Snapdragon).
-            - **Fotocamera-aweme.apk**: package `com.ss.android.ugc.aweme`, per OPPO, Realme, Vivo e OnePlus recenti.
-            - **Fotocamera-generale.apk**: package `it.frafol.camera`, per Pixel, ASUS, Nothing, Sony e Xiaomi/Redmi recenti.
+            Available APKs:
+            - **Camera-motorola.apk**: for Motorola phones (Edge 60 Pro and similar). Package `com.motorola.camera3`, exposes all sensors.
+            - **Camera-generic.apk**: for every other phone. Uses whatever Camera2 / CameraX expose.

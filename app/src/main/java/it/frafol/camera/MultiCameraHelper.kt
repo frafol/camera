@@ -102,7 +102,7 @@ object MultiCameraHelper {
         }.toSet()
 
         try {
-            report.append("ID Camera2 visibili: ${manager.cameraIdList.joinToString()}\n")
+            report.append("Visible Camera2 IDs: ${manager.cameraIdList.joinToString()}\n")
             for (id in manager.cameraIdList) {
                 try {
                     val c = manager.getCameraCharacteristics(id)
@@ -115,20 +115,20 @@ object MultiCameraHelper {
                     val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
 
                     backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro)
-                    val minDistCm = if (minFocus > 0.01f) String.format(Locale.ITALIAN, "%.1f cm", 100f / minFocus) else "fuoco fisso"
+                    val minDistCm = if (minFocus > 0.01f) String.format(Locale.US, "%.1f cm", 100f / minFocus) else tr("fixed focus")
                     report.append(
                         String.format(
-                            Locale.ITALIAN,
-                            "• ID %s: %.1f MP, focale %.2f mm, zoom %.1f–%.1fx, minFocus %s, fisici [%s]\n",
+                            Locale.US,
+                            "• ID %s: %.1f MP, focal %.2f mm, zoom %.1f–%.1fx, minFocus %s, physical [%s]\n",
                             id, mp, focal, zMin, zMax, minDistCm, phys.joinToString()
                         )
                     )
                 } catch (e: Exception) {
-                    Log.w(TAG, "ID $id non leggibile", e)
+                    Log.w(TAG, "ID $id not readable", e)
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Errore scansione Camera2", e)
+            Log.e(TAG, "Camera2 scan error", e)
         }
 
         val logical = backs.filter { info ->

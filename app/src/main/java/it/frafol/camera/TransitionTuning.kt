@@ -3,9 +3,9 @@ package it.frafol.camera
 import android.content.Context
 
 /**
- * Parametri della transizione fra sensori (video 60 FPS, Camera2 + GL) e del motore zoom 120Hz.
- * Letti dalla pipeline a ogni frame: le modifiche hanno effetto immediato.
- * Modificabili da Impostazioni -> Avanzate e salvati in SharedPreferences.
+ * Parameters of the transition between sensors (60 FPS video, Camera2 + GL) and of the 120Hz zoom engine.
+ * Read by the pipeline every frame: changes take effect immediately.
+ * Editable from Settings -> Advanced and saved in SharedPreferences.
  */
 object TransitionTuning {
     @Volatile var DEF_BLUR_MAX = 0f
@@ -19,48 +19,48 @@ object TransitionTuning {
     @Volatile var DEF_ULTRA_FACTOR = 0.5f
     @Volatile var DEF_TELE_FACTOR = 3.0f
 
-    // Nuovi parametri v25: fluidita zoom 120Hz senza microscatti
+    // New v25 parameters: smooth 120Hz zoom without micro-stutters
     @Volatile var DEF_ZOOM_STIFFNESS = 195f
     @Volatile var DEF_ZOOM_DAMPING = 1.0f
     @Volatile var DEF_SUBFRAME_ZOOM_INTERP = true
     @Volatile var DEF_PINCH_SENSITIVITY = 1.0f
     @Volatile var DEF_GL_SHARPEN = 0.35f
 
-    /** Intensita massima della sfocatura radiale (0 = disattivata). */
+    /** Maximum intensity of the radial blur (0 = disabled). */
     @Volatile var blurMax = DEF_BLUR_MAX
-    /** Tempo di salita della sfocatura all'inizio dello switch. */
+    /** Blur ramp-up time at the start of the switch. */
     @Volatile var blurInMs = DEF_BLUR_IN_MS
-    /** Frame del nuovo sensore scartati prima della dissolvenza (assestamento AE/AWB). */
+    /** New sensor frames discarded before the crossfade (AE/AWB settling). */
     @Volatile var settleFrames = DEF_SETTLE_FRAMES
-    /** Durata dello zoom digitale sul fermo-immagine durante l'attesa del nuovo sensore. */
+    /** Duration of the digital zoom on the freeze-frame while waiting for the new sensor. */
     @Volatile var gapZoomMs = DEF_GAP_ZOOM_MS
-    /** Durata della dissolvenza fermo-immagine -> nuovo sensore. */
+    /** Duration of the crossfade freeze-frame -> new sensor. */
     @Volatile var revealMs = DEF_REVEAL_MS
-    /** Quanto la luminosita/colore del nuovo sensore viene portata su quelli del vecchio (0 = off, 1 = pieno). */
+    /** How much the new sensor's brightness/color is matched to the old one's (0 = off, 1 = full). */
     @Volatile var colorMatch = DEF_COLOR_MATCH
-    /** Nel dezoom con cambio sensore: cambia sensore PRIMA di far partire l'animazione (unica curva fluida). */
+    /** On zoom-out with sensor change: switch sensor BEFORE starting the animation (single smooth curve). */
     @Volatile var lookAhead = DEF_LOOK_AHEAD
-    /** Foto/video a 30 FPS (camera logica): converte lo zoom reale dei sensori nella scala nominale dell'HAL. */
+    /** 30 FPS photo/video (logical camera): converts the sensors' real zoom to the HAL's nominal scale. */
     @Volatile var zoomCalibration = DEF_ZOOM_CALIBRATION
     @Volatile var ultraFactor = DEF_ULTRA_FACTOR
     @Volatile var teleFactor = DEF_TELE_FACTOR
 
-    /** Rigidita molla fisica dello zoom (80..320). */
+    /** Stiffness of the zoom physics spring (80..320). */
     @Volatile var zoomStiffness = DEF_ZOOM_STIFFNESS
-    /** Rapporto smorzamento molla zoom (1.0 = smorzamento critico senza rimbalzo). */
+    /** Zoom spring damping ratio (1.0 = critical damping, no bounce). */
     @Volatile var zoomDamping = DEF_ZOOM_DAMPING
-    /** Interpolazione sub-frame a 120Hz tra frame sensore per eliminare microscatti. */
+    /** Sub-frame interpolation at 120Hz between sensor frames to eliminate micro-stutters. */
     @Volatile var subFrameZoomInterp = DEF_SUBFRAME_ZOOM_INTERP
-    /** Moltiplicatore sensibilita gesto pinch-to-zoom (0.5..2.0). */
+    /** Pinch-to-zoom gesture sensitivity multiplier (0.5..2.0). */
     @Volatile var pinchSensitivity = DEF_PINCH_SENSITIVITY
-    /** Nitidezza adattiva OpenGL durante lo zoom digitale (0..1). */
+    /** OpenGL adaptive sharpening during digital zoom (0..1). */
     @Volatile var glSharpen = DEF_GL_SHARPEN
 
     private const val PREFS = "transition_tuning"
 
     /**
-     * Imposta i valori predefiniti presi dal profilo del telefono (assets/device_profiles/NOME.json).
-     * Va chiamato PRIMA di load(): i valori salvati dall'utente hanno comunque la precedenza.
+     * Sets the default values taken from the phone's profile (assets/device_profiles/NAME.json).
+     * Must be called BEFORE load(): values saved by the user still take precedence.
      */
     fun applyProfile(profile: DeviceProfile) {
         DEF_ZOOM_CALIBRATION = profile.zoomCalibration

@@ -10,8 +10,8 @@ import android.media.MediaRecorder
 import android.util.Log
 
 /**
- * Cio che l'hardware ESPONE realmente (Camera2): l'interfaccia mostra solo i pulsanti e le
- * impostazioni che hanno senso su questo telefono. Calcolato una sola volta all'avvio.
+ * What the hardware really EXPOSES (Camera2): the UI shows only the buttons and the
+ * settings that make sense on this phone. Computed only once at startup.
  */
 data class DeviceCapabilities(
     val hasFrontCamera: Boolean,
@@ -76,14 +76,14 @@ data class DeviceCapabilities(
                     if (mainBackId == null && facing == CameraCharacteristics.LENS_FACING_BACK) mainBackId = id
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Scansione camere fallita", e)
+                Log.w(TAG, tr("Camera scan failed"), e)
             }
 
             val main: CameraCharacteristics? = try {
                 mainBackId?.let { manager.getCameraCharacteristics(it) }
             } catch (_: Exception) { null }
 
-            // Fuoco ravvicinato: qualunque sensore posteriore (logico o fisico) che mette a fuoco entro ~12 cm
+            // Close focus: any rear sensor (logical or physical) that focuses within ~12 cm
             val idsToCheck = buildSet {
                 mainBackId?.let { add(it) }
                 addAll(plan.lensIds.values)
@@ -119,7 +119,7 @@ data class DeviceCapabilities(
 
             val evStep = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
             val evRange = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
-            // Corsa EV limitata a +-3 per un controllo comodo col dito
+            // EV range limited to +-3 for comfortable finger control
             val evMin = if (evRange != null && evStep > 0f) (evRange.lower * evStep).coerceAtLeast(-3f) else 0f
             val evMax = if (evRange != null && evStep > 0f) (evRange.upper * evStep).coerceAtMost(3f) else 0f
 
@@ -162,7 +162,7 @@ data class DeviceCapabilities(
                 evMax = evMax,
                 hevcEncoder = hevc,
                 unprocessedAudio = unprocessed
-            ).also { Log.i(TAG, "Capacita rilevate: $it") }
+            ).also { Log.i(TAG, "Detected capabilities: $it") }
         }
     }
 }

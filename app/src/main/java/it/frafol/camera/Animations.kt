@@ -1,0 +1,221 @@
+package it.frafol.camera
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.util.Size
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** A photo or video that has just been saved. [id] changes on every capture so the card re-animates. */
+data class CapturedMedia(val uri: Uri?, val isVideo: Boolean, val label: String, val id: Long = System.nanoTime())
+
+/**
+ * Quick black "shutter blink" over the viewfinder. [tick] must change on every capture
+ * (the animation starts at the moment of the shot, not when the file is saved).
+ */
+@Composable
+fun ShutterBlink(tick: Int, modifier: Modifier = Modifier) {
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(tick) {
+        if (tick > 0) {
+            alpha.snapTo(0.92f)
+            alpha.animateTo(0f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+        }
+    }
+    if (alpha.value > 0.001f) {
+        Box(modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }.background(Color.Black))
+    }
+}
+
+/** Expanding ring that radiates from the shutter button on every capture / record start / stop. */
+@Composable
+fun ShutterRipple(tick: Int, color: Color, modifier: Modifier = Modifier) {
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(tick) {
+        if (tick > 0) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(durationMillis = 520, easing = LinearOutSlowInEasing))
+        }
+    }
+    if (progress.value < 1f) {
+        Box(
+            modifier
+                .graphicsLayer {
+                    val s = 1f + 0.55f * progress.value
+                    scaleX = s; scaleY = s
+                    alpha = 0.75f * (1f - progress.value)
+                }
+                .border(3.dp, color, CircleShape)
+        )
+    }
+}
+
+/**
+ * "Saved" card: the thumbnail of the picture / video that was just taken pops in near the top-left,
+ * stays for a moment and fades away. Tap it to open the file in the Gallery.
+ */
+@Composable
+fun CapturedMediaCard(media: CapturedMedia?, onExpired: (Long) -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var shown by remember { mutableStateOf<CapturedMedia?>(null) }
+    var visible by remember { mutableStateOf(false) }
+    var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(media?.id) {
+        if (media == null) { visible = false; return@LaunchedEffect }
+        shown = media
+        thumbnail = null
+        visible = true
+        thumbnail = withContext(Dispatchers.IO) { loadThumbnail(context, media.uri) }
+        delay(3200)
+        visible = false
+        delay(450)
+        onExpired(media.id)
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = scaleIn(
+            initialScale = 0.35f,
+            transformOrigin = TransformOrigin(0.5f, 0.2f),
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
+        ) + fadeIn(tween(160)) + slideInVertically(tween(380, easing = FastOutSlowInEasing)) { it / 3 },
+        exit = scaleOut(targetScale = 0.85f, animationSpec = tween(260)) + fadeOut(tween(260)) +
+            slideOutVertically(tween(260)) { -it / 4 }
+    ) {
+        val current = shown ?: return@AnimatedVisibility
+        Surface(
+            color = Color(0xE61B1B22),
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { openInGallery(context, current) }
+        ) {
+            Row(
+                modifier = Modifier.padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF2A2C34)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = thumbnail
+                    if (bmp != null) {
+                        Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Icon(
+                            if (current.isVideo) Icons.Rounded.PlayCircle else Icons.Rounded.CheckCircle,
+                            null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    if (current.isVideo && bmp != null) {
+                        Icon(Icons.Rounded.PlayCircle, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                    }
+                }
+                Column(modifier = Modifier.padding(end = 10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text(current.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(tr("Tap to open"), color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
+    if (uri == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    return try {
+        val resolver: ContentResolver = context.contentResolver
+        resolver.loadThumbnail(uri, Size(256, 256), null)
+    } catch (_: Exception) { null }
+}
+
+private fun openInGallery(context: Context, media: CapturedMedia) {
+    val uri = media.uri ?: return
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, if (media.isVideo) "video/*" else "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (_: Exception) {}
+}
+
+/** Fades and slides its content in after [index] * 90 ms: used for the staggered entrance of the Setup screen. */
+@Composable
+fun Appear(index: Int, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(index * 90L)
+        visible = true
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(420)) + slideInVertically(tween(520, easing = FastOutSlowInEasing)) { it / 6 } +
+            scaleIn(initialScale = 0.96f, animationSpec = tween(520, easing = FastOutSlowInEasing))
+    ) { content() }
+}

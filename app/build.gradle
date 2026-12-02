@@ -9,8 +9,8 @@ android {
     compileSdk 36
 
     defaultConfig {
-        // Su Motorola l'HAL espone i sensori fisici (0.5x/1x/3x) solo al package "com.motorola.camera3".
-        // Default = Moto. Per altri telefoni: gradlew assembleDebug -PappId=it.frafol.camera
+        // On Motorola phones the camera HAL only exposes the physical sensors (0.5x/1x/3x) to the package
+        // "com.motorola.camera3". Default = Motorola build. Generic build: gradle assembleDebug -PappId=it.frafol.camera
         applicationId (project.findProperty("appId") ?: "com.motorola.camera3")
         minSdk 28
         targetSdk 34
@@ -23,8 +23,8 @@ android {
         }
     }
 
-    // Firma: in CI usa il keystore dai secrets GitHub (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD).
-    // Senza keystore (build locale) l'APK release viene firmato con la chiave debug, quindi resta installabile.
+    // Signing: in CI the keystore comes from GitHub secrets (KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD).
+    // Without a keystore (local build) the release APK is signed with the debug key, so it stays installable.
     signingConfigs {
         ci {
             def ks = System.getenv("KEYSTORE_FILE")

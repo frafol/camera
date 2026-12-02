@@ -3,6 +3,14 @@ package it.frafol.camera
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.util.Range
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,12 +69,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import java.util.Locale
 
-private enum class SettingsTab(val title: String, val icon: ImageVector) {
-    PHOTO("Foto", Icons.Rounded.PhotoCamera),
+private enum class SettingsTab(private val titleKey: String, val icon: ImageVector) {
+    PHOTO("Photo", Icons.Rounded.PhotoCamera),
     VIDEO("Video", Icons.Rounded.Videocam),
-    PRO("Pro & Colore", Icons.Rounded.Exposure),
-    ADVANCED("Avanzate", Icons.Rounded.Memory),
-    OTHER("Altro", Icons.Rounded.Tune)
+    PRO("Pro & Color", Icons.Rounded.Exposure),
+    ADVANCED("Advanced", Icons.Rounded.Memory),
+    OTHER("Other", Icons.Rounded.Tune);
+    val title: String get() = tr(titleKey)
 }
 
 @Composable
@@ -96,10 +105,18 @@ fun FullProSettingsScreen(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(darkTheme) {
+        val window = (context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowInsetsControllerCompat(it, hostView) }
+        controller?.isAppearanceLightStatusBars = !darkTheme
+        onDispose { controller?.isAppearanceLightStatusBars = false }
+    }
     var activeTab by remember { mutableStateOf(SettingsTab.PHOTO) }
     var confirmResetAll by remember { mutableStateOf(false) }
 
-    // Stati locali reattivi per TransitionTuning
+    // Reactive local states for TransitionTuning
     var tuneStiffness by remember { mutableFloatStateOf(TransitionTuning.zoomStiffness) }
     var tuneDamping by remember { mutableFloatStateOf(TransitionTuning.zoomDamping) }
     var tuneSubFrame by remember { mutableStateOf(TransitionTuning.subFrameZoomInterp) }
@@ -123,7 +140,7 @@ fun FullProSettingsScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF111318)
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -131,7 +148,7 @@ fun FullProSettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Header Pro
+            // Pro header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -156,14 +173,14 @@ fun FullProSettingsScreen(
                     }
                     Column {
                         Text(
-                            "Impostazioni Fotocamera",
-                            color = Color.White,
+                            tr("Camera Settings"),
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "${profile.name} • Sensore ID ${activeCameraId ?: "auto"} • ${activeVideoRes.label} • ${if (camera2Active) "Pipeline 60Hz GL" else "CameraX"}",
-                            color = Color.White.copy(alpha = 0.62f),
+                            "${profile.name} • ${tr("Sensor ID")} ${activeCameraId ?: "auto"} • ${activeVideoRes.label} • ${if (camera2Active) "GL 60Hz Pipeline" else "CameraX"}",
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
                             fontSize = 11.sp
                         )
                     }
@@ -173,13 +190,13 @@ fun FullProSettingsScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF23252E))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Chiudi", tint = Color.White)
+                    Icon(Icons.Rounded.Close, contentDescription = tr("Close"), tint = MaterialTheme.colorScheme.onSurface)
                 }
             }
 
-            // Barra Tab Orizzontale
+            // Horizontal tab bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -193,12 +210,12 @@ fun FullProSettingsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .clickable { activeTab = tab },
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color(0xFF1D1F27),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(
                             1.dp,
                             if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            else Color.White.copy(alpha = 0.10f)
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
                         )
                     ) {
                         Row(
@@ -209,12 +226,12 @@ fun FullProSettingsScreen(
                             Icon(
                                 tab.icon,
                                 contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.72f),
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 tab.title,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                                 fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
@@ -225,7 +242,7 @@ fun FullProSettingsScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            // Contenuto scorrevole della tab selezionata
+            // Scrollable content of the selected tab
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -234,10 +251,20 @@ fun FullProSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (activeTab) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { dir * it / 5 } + fadeIn(tween(260))) togetherWith
+                            (slideOutHorizontally(tween(240)) { -dir * it / 5 } + fadeOut(tween(160)))
+                    },
+                    label = "settingsTab"
+                ) { tabState ->
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (tabState) {
                     SettingsTab.PHOTO -> {
-                        SettingsGroupCard("SCATTO & QUALITA IMMAGINE") {
-                            SettingsGroupLabel("Proporzioni Fotogramma")
+                        SettingsGroupCard(tr("CAPTURE & IMAGE QUALITY")) {
+                            SettingsGroupLabel(tr("Frame Aspect Ratio"))
                             SegmentedOptionsRow(
                                 options = PhotoAspectRatio.entries.map { it.label },
                                 selectedIndex = settings.photoAspectRatio.ordinal,
@@ -250,8 +277,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Qualita compressione JPEG",
-                                subtitle = "100% conserva il massimo dettaglio senza artefatti di compressione.",
+                                title = tr("JPEG Compression Quality"),
+                                subtitle = tr("100% keeps maximum detail with no compression artifacts."),
                                 value = settings.jpegQuality.toFloat(),
                                 range = 75f..100f,
                                 steps = 24,
@@ -260,7 +287,20 @@ fun FullProSettingsScreen(
                                 onFinished = { settings.save(); onProParametersChanged() }
                             )
 
-                            SettingsGroupLabel("Priorita Elaborazione Scatto")
+                            ProSwitchRow(
+                                title = tr("Ultra HDR photos"),
+                                subtitle = tr("Saves HDR JPEGs with a gain map: more vivid colors and highlight detail in Gallery. Needs Android 14+ and a camera that supports it; ignored in high resolution mode."),
+                                checked = settings.ultraHdr,
+                                onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
+                            )
+                            ProSwitchRow(
+                                title = tr("High resolution (full sensor)"),
+                                subtitle = tr("Uses the sensor's maximum resolution when the phone allows it. Photos are larger and capture is slower."),
+                                checked = settings.highResolution,
+                                onCheckedChange = { settings.highResolution = it; settings.save(); onProParametersChanged() }
+                            )
+
+                            SettingsGroupLabel(tr("Capture Processing Priority"))
                             SegmentedOptionsRow(
                                 options = PhotoCapturePriority.entries.map { it.label },
                                 selectedIndex = settings.photoPriority.ordinal,
@@ -272,7 +312,7 @@ fun FullProSettingsScreen(
                                 }
                             )
 
-                            SettingsGroupLabel("Autoscatto (Timer)")
+                            SettingsGroupLabel(tr("Self-Timer"))
                             val timers = listOf(0, 3, 5, 10)
                             SegmentedOptionsRow(
                                 options = timers.map { if (it == 0) "Off" else "${it}s" },
@@ -285,21 +325,21 @@ fun FullProSettingsScreen(
                             )
 
                             ProSwitchRow(
-                                title = "Specchia selfie fotocamera frontale",
-                                subtitle = "Salva gli autoscatti esattamente come appaiono nell'anteprima.",
+                                title = tr("Mirror front camera selfies"),
+                                subtitle = tr("Saves selfies exactly as they appear in the preview."),
                                 checked = settings.mirrorFrontPhoto,
                                 onCheckedChange = { settings.mirrorFrontPhoto = it; settings.save() }
                             )
                         }
 
-                        SettingsGroupCard("OTTIMIZZAZIONE ISP & OTTICA (CAMERA2)") {
+                        SettingsGroupCard(tr("ISP & OPTICS TUNING (CAMERA2)")) {
                             val edgeOptions = EdgeEnhanceMode.entries.filter { caps.supportsEdge(it) }
                             val noiseOptions = NoiseReductionSetting.entries.filter { caps.supportsNoise(it) }
                             val hasDistortion = CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY in caps.distortionModes
                             val hasShading = CaptureRequest.SHADING_MODE_HIGH_QUALITY in caps.shadingModes
 
                             if (edgeOptions.size > 1) {
-                                SettingsGroupLabel("Nitidezza Bordi (Edge Enhancement) - foto")
+                                SettingsGroupLabel(tr("Edge Enhancement - photos"))
                                 SegmentedOptionsRow(
                                     options = edgeOptions.map { it.label },
                                     selectedIndex = edgeOptions.indexOf(settings.edgeMode).coerceAtLeast(0),
@@ -313,7 +353,7 @@ fun FullProSettingsScreen(
                             }
 
                             if (noiseOptions.size > 1) {
-                                SettingsGroupLabel("Riduzione Rumore (Denoise) - foto")
+                                SettingsGroupLabel(tr("Noise Reduction (Denoise) - photos"))
                                 SegmentedOptionsRow(
                                     options = noiseOptions.map { it.label },
                                     selectedIndex = noiseOptions.indexOf(settings.noiseReduction).coerceAtLeast(0),
@@ -328,8 +368,8 @@ fun FullProSettingsScreen(
 
                             if (hasDistortion) {
                                 ProSwitchRow(
-                                    title = "Correzione distorsione grandangolo",
-                                    subtitle = "Raddrizza le linee curve ai bordi (foto).",
+                                    title = tr("Wide-angle distortion correction"),
+                                    subtitle = tr("Straightens curved lines at the edges (photos)."),
                                     checked = settings.distortionCorrection,
                                     onCheckedChange = {
                                         settings.distortionCorrection = it
@@ -341,8 +381,8 @@ fun FullProSettingsScreen(
 
                             if (hasShading) {
                                 ProSwitchRow(
-                                    title = "Correzione vignettatura ottica (Shading)",
-                                    subtitle = "Uniforma la luminosita tra il centro e gli angoli del sensore (foto).",
+                                    title = tr("Lens shading (vignetting) correction"),
+                                    subtitle = tr("Evens out brightness between the center and corners of the sensor (photos)."),
                                     checked = settings.shadingCorrection,
                                     onCheckedChange = {
                                         settings.shadingCorrection = it
@@ -354,16 +394,16 @@ fun FullProSettingsScreen(
 
                             if (edgeOptions.size <= 1 && noiseOptions.size <= 1 && !hasDistortion && !hasShading) {
                                 Text(
-                                    "Questo telefono non espone regolazioni ISP aggiuntive per le foto.",
-                                    color = Color.White.copy(alpha = 0.60f),
+                                    tr("This phone does not expose additional ISP adjustments for photos."),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                     fontSize = 11.sp
                                 )
                             }
                         }
 
-                        if (caps.isModeAvailable(CaptureMode.PORTRAIT, profile)) SettingsGroupCard("MODALITA RITRATTO (BOKEH)") {
+                        if (caps.isModeAvailable(CaptureMode.PORTRAIT, profile)) SettingsGroupCard(tr("PORTRAIT MODE (BOKEH)")) {
                             val apertures = listOf(1.4f, 2.0f, 2.8f, 4.0f, 5.6f, 8.0f)
-                            SettingsGroupLabel("Apertura Diaframma Predefinita")
+                            SettingsGroupLabel(tr("Default Aperture"))
                             SegmentedOptionsRow(
                                 options = apertures.map { String.format(Locale.US, "f/%.1f", it) },
                                 selectedIndex = apertures.indexOfFirst { kotlin.math.abs(it - settings.portraitAperture) < 0.15f }.coerceAtLeast(1),
@@ -375,8 +415,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Intensita sfocatura sfondo (Bokeh)",
-                                subtitle = "Regola la cremosita della sfocatura ottica dietro il soggetto.",
+                                title = tr("Background Blur Strength (Bokeh)"),
+                                subtitle = tr("Adjusts the creaminess of the optical blur behind the subject."),
                                 value = settings.portraitBlurStrength,
                                 range = 0f..1f,
                                 steps = 19,
@@ -385,7 +425,7 @@ fun FullProSettingsScreen(
                                 onFinished = { settings.save() }
                             )
 
-                            SettingsGroupLabel("Illuminazione Ritratto")
+                            SettingsGroupLabel(tr("Portrait Lighting"))
                             SegmentedOptionsRow(
                                 options = PortraitLightingMode.entries.map { it.label },
                                 selectedIndex = settings.portraitLighting.ordinal,
@@ -398,9 +438,9 @@ fun FullProSettingsScreen(
 
                         }
 
-                        if (caps.isModeAvailable(CaptureMode.MACRO, profile)) SettingsGroupCard("MODALITA MACRO (RAVVICINATO)") {
+                        if (caps.isModeAvailable(CaptureMode.MACRO, profile)) SettingsGroupCard(tr("MACRO MODE (CLOSE-UP)")) {
                             val macroZooms = listOf(1.0f, 1.5f, 2.0f)
-                            SettingsGroupLabel("Ingrandimento Macro Predefinito")
+                            SettingsGroupLabel(tr("Default Macro Magnification"))
                             SegmentedOptionsRow(
                                 options = macroZooms.map { String.format(Locale.US, "%.1fx", it) },
                                 selectedIndex = macroZooms.indexOfFirst { kotlin.math.abs(it - settings.macroDefaultZoom) < 0.1f }.coerceAtLeast(1),
@@ -413,12 +453,12 @@ fun FullProSettingsScreen(
 
                             ProSwitchRow(
                                 title = "Focus Peaking in Macro",
-                                subtitle = "Evidenzia in tempo reale i bordi esattamente a fuoco.",
+                                subtitle = tr("Highlights in-focus edges in real time."),
                                 checked = settings.macroFocusPeaking,
                                 onCheckedChange = { settings.macroFocusPeaking = it; settings.save() }
                             )
 
-                            SettingsGroupLabel("Colore Focus Peaking")
+                            SettingsGroupLabel(tr("Focus Peaking Color"))
                             SegmentedOptionsRow(
                                 options = PeakingColor.entries.map { it.label },
                                 selectedIndex = settings.macroPeakingColor.ordinal,
@@ -432,8 +472,8 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.VIDEO -> {
-                        SettingsGroupCard("RISOLUZIONE & FRAME RATE") {
-                            SettingsGroupLabel("Risoluzione Video")
+                        SettingsGroupCard(tr("RESOLUTION & FRAME RATE")) {
+                            SettingsGroupLabel(tr("Video Resolution"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 VideoRes.entries.filter { it in caps.supportedResolutions }.forEach { res ->
                                     ProChoiceChip(
@@ -450,7 +490,7 @@ fun FullProSettingsScreen(
                                 }
                             }
 
-                            SettingsGroupLabel("Frequenza Fotogrammi (FPS)")
+                            SettingsGroupLabel(tr("Frame Rate (FPS)"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(TargetFps.FPS_30, TargetFps.FPS_60, TargetFps.AUTO).filter {
                                     (it != TargetFps.FPS_60 || caps.supports60fps) && (it != TargetFps.FPS_30 || caps.supports30fps)
@@ -470,17 +510,17 @@ fun FullProSettingsScreen(
                             }
 
                             Text(
-                                text = "Attiva: ${activeVideoRes.label}. Intervalli sensore: ${supportedFpsRanges.sortedBy { it.lower }.joinToString { "${it.lower}-${it.upper}" }.ifBlank { "auto" }}. ${if (profile.camera2PhysicalEngine60) "A 60 FPS e attiva la pipeline dedicata Camera2 + OpenGL con cambio lente continuo su file unico." else "A 60 FPS viene usato il motore CameraX standard."}",
-                                color = Color.White.copy(alpha = 0.60f),
+                                text = tr("Active: {0}. Sensor ranges: {1}. {2}", activeVideoRes.label, supportedFpsRanges.sortedBy { it.lower }.joinToString { "${it.lower}-${it.upper}" }.ifBlank { "auto" }, if (profile.camera2PhysicalEngine60) tr("At 60 FPS the dedicated Camera2 + OpenGL pipeline is used, with continuous lens switching in a single file.") else tr("At 60 FPS the standard CameraX engine is used.")),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp
                             )
                         }
 
-                        SettingsGroupCard("CODIFICA, BITRATE & STABILIZZAZIONE") {
+                        SettingsGroupCard(tr("ENCODING, BITRATE & STABILIZATION")) {
                             val codecOptions = VideoCodecSetting.entries.filter { it != VideoCodecSetting.HEVC || caps.hevcEncoder }
                             if (profile.camera2PhysicalEngine60 && codecOptions.size > 1) {
-                                SettingsGroupLabel("Codec Video (si applica ai video a 60 FPS)")
+                                SettingsGroupLabel(tr("Video Codec (applies to 60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = codecOptions.map { it.label },
                                     selectedIndex = codecOptions.indexOf(settings.videoCodec).coerceAtLeast(0),
@@ -492,7 +532,7 @@ fun FullProSettingsScreen(
                                 )
                             }
 
-                            SettingsGroupLabel("Bitrate Video (Flusso Dati)")
+                            SettingsGroupLabel(tr("Video Bitrate (Data Rate)"))
                             SegmentedOptionsRow(
                                 options = VideoBitrateSetting.entries.map { it.label },
                                 selectedIndex = settings.videoBitrateMode.ordinal,
@@ -505,7 +545,7 @@ fun FullProSettingsScreen(
 
                             val stabOptions = StabilizationSetting.entries.filter { caps.supportsStabilization(it) }
                             if (stabOptions.size > 1) {
-                                SettingsGroupLabel("Stabilizzazione Immagine (OIS / EIS)")
+                                SettingsGroupLabel(tr("Image Stabilization (OIS / EIS)"))
                                 SegmentedOptionsRow(
                                     options = stabOptions.map { it.label },
                                     selectedIndex = stabOptions.indexOf(settings.videoStabilization).coerceAtLeast(0),
@@ -520,8 +560,8 @@ fun FullProSettingsScreen(
 
                             if (caps.aeLockAvailable) {
                                 ProSwitchRow(
-                                    title = "Blocca esposizione (AE Lock) durante REC",
-                                    subtitle = "Evita sbalzi di luminosita durante le riprese.",
+                                    title = tr("Lock exposure (AE Lock) while recording"),
+                                    subtitle = tr("Avoids brightness jumps while filming."),
                                     checked = settings.lockAeDuringRec,
                                     onCheckedChange = {
                                         settings.lockAeDuringRec = it
@@ -532,10 +572,10 @@ fun FullProSettingsScreen(
                             }
                         }
 
-                        SettingsGroupCard("REGISTRAZIONE AUDIO") {
+                        SettingsGroupCard(tr("AUDIO RECORDING")) {
                             ProSwitchRow(
-                                title = "Registra audio nei video",
-                                subtitle = "Acquisisce la traccia stereo/AAC insieme al video.",
+                                title = tr("Record audio in videos"),
+                                subtitle = tr("Captures the stereo/AAC track along with the video."),
                                 checked = settings.audioEnabled,
                                 onCheckedChange = { settings.audioEnabled = it; settings.save() }
                             )
@@ -544,7 +584,7 @@ fun FullProSettingsScreen(
                                 val audioSources = AudioSourceSetting.entries.filter {
                                     it != AudioSourceSetting.UNPROCESSED || caps.unprocessedAudio
                                 }
-                                SettingsGroupLabel("Sorgente Microfono (video a 60 FPS)")
+                                SettingsGroupLabel(tr("Microphone Source (60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = audioSources.map { it.label },
                                     selectedIndex = audioSources.indexOf(settings.audioSource).coerceAtLeast(0),
@@ -556,7 +596,7 @@ fun FullProSettingsScreen(
                                 )
 
                                 val bitrates = listOf(128_000, 192_000, 256_000, 320_000)
-                                SettingsGroupLabel("Bitrate Audio AAC (video a 60 FPS)")
+                                SettingsGroupLabel(tr("AAC Audio Bitrate (60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = bitrates.map { "${it / 1000} kbps" },
                                     selectedIndex = bitrates.indexOf(settings.audioBitrate).coerceAtLeast(1),
@@ -568,7 +608,7 @@ fun FullProSettingsScreen(
                                 )
 
                                 val rates = listOf(44_100, 48_000)
-                                SettingsGroupLabel("Campionamento Audio (video a 60 FPS)")
+                                SettingsGroupLabel(tr("Audio Sample Rate (60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = listOf("44.1 kHz", "48 kHz (Studio)"),
                                     selectedIndex = rates.indexOf(settings.audioSampleRate).coerceAtLeast(1),
@@ -583,11 +623,11 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.PRO -> {
-                        SettingsGroupCard("ESPOSIZIONE & BILANCIAMENTO BIANCO") {
+                        SettingsGroupCard(tr("EXPOSURE & WHITE BALANCE")) {
                             if (caps.evMax > caps.evMin) {
                                 ProSliderRow(
-                                    title = "Compensazione Esposizione (EV)",
-                                    subtitle = "Schiarisce o scurisce in tempo reale foto e video. Dal mirino: tocca per mettere a fuoco, poi trascina su/giu.",
+                                    title = tr("Exposure Compensation (EV)"),
+                                    subtitle = tr("Brightens or darkens photos and video in real time. In the viewfinder: tap to focus, then drag up/down."),
                                     value = settings.evCompensation.coerceIn(caps.evMin, caps.evMax),
                                     range = caps.evMin..caps.evMax,
                                     steps = (((caps.evMax - caps.evMin) / 0.1f).roundToInt() - 1).coerceAtLeast(0),
@@ -600,20 +640,20 @@ fun FullProSettingsScreen(
                                 )
 
                                 ProSwitchRow(
-                                    title = "Barra rapida EV sul mirino",
-                                    subtitle = "Mostra i tasti rapidi di esposizione sul lato dell'anteprima.",
+                                    title = tr("Quick EV bar on the viewfinder"),
+                                    subtitle = tr("Shows exposure shortcut buttons on the side of the preview."),
                                     checked = settings.showEvHud,
                                     onCheckedChange = { settings.showEvHud = it; settings.save() }
                                 )
                             } else {
                                 Text(
-                                    "Questo telefono non espone la compensazione dell'esposizione.",
-                                    color = Color.White.copy(alpha = 0.60f),
+                                    tr("This phone does not expose exposure compensation."),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                     fontSize = 11.sp
                                 )
                             }
 
-                            SettingsGroupLabel("Bilanciamento del Bianco (AWB)")
+                            SettingsGroupLabel(tr("White Balance (AWB)"))
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AwbPreset.entries.filter { caps.supportsAwb(it) }.chunked(3).forEach { rowItems ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -636,7 +676,7 @@ fun FullProSettingsScreen(
 
                             val colorProfiles = ColorProfileSetting.entries.filter { caps.supportsColorProfile(it) }
                             if (colorProfiles.size > 1) {
-                                SettingsGroupLabel("Profilo Colore")
+                                SettingsGroupLabel(tr("Color Profile"))
                                 SegmentedOptionsRow(
                                     options = colorProfiles.map { it.label },
                                     selectedIndex = colorProfiles.indexOf(settings.colorProfile).coerceAtLeast(0),
@@ -650,7 +690,7 @@ fun FullProSettingsScreen(
                             }
 
                             ProChoiceChip(
-                                label = "Azzera EV e Bilanciamento Bianco",
+                                label = tr("Reset EV and White Balance"),
                                 selected = false,
                                 enabled = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -666,10 +706,10 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.ADVANCED -> {
-                        SettingsGroupCard("MOTORE ZOOM ULTRA-FLUIDO (120 HZ)") {
+                        SettingsGroupCard(tr("ULTRA-SMOOTH ZOOM ENGINE (120 HZ)")) {
                             ProSwitchRow(
-                                title = "Interpolazione sub-frame 120 Hz",
-                                subtitle = "Compensa la latenza HAL tra un frame e l'altro del sensore eliminando ogni micro-scatto.",
+                                title = tr("120 Hz sub-frame interpolation"),
+                                subtitle = tr("Compensates HAL latency between sensor frames, removing any micro-stutter."),
                                 checked = tuneSubFrame,
                                 onCheckedChange = {
                                     tuneSubFrame = it
@@ -679,8 +719,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Reattivita animazione zoom (Stiffness)",
-                                subtitle = "Valori alti = zoom piu rapido e scattante; valori bassi = movimento cinematografico.",
+                                title = tr("Zoom animation responsiveness (Stiffness)"),
+                                subtitle = tr("High values = faster, snappier zoom; low values = cinematic movement."),
                                 value = tuneStiffness,
                                 range = 80f..320f,
                                 steps = 23,
@@ -690,8 +730,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Smorzamento molla zoom (Damping)",
-                                subtitle = "1.00 = arresto critico perfetto senza rimbalzo.",
+                                title = tr("Zoom spring damping (Damping)"),
+                                subtitle = tr("1.00 = perfect critical damping with no bounce."),
                                 value = tuneDamping,
                                 range = 0.75f..1.15f,
                                 steps = 15,
@@ -701,8 +741,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Sensibilita gesto Pinch-to-Zoom",
-                                subtitle = "Regola la velocita dello zoom con due dita.",
+                                title = tr("Pinch-to-Zoom gesture sensitivity"),
+                                subtitle = tr("Adjusts the zoom speed with two fingers."),
                                 value = tunePinchSens,
                                 range = 0.5f..2.0f,
                                 steps = 14,
@@ -712,8 +752,8 @@ fun FullProSettingsScreen(
                             )
 
                             if (profile.camera2PhysicalEngine60) ProSliderRow(
-                                title = "Nitidezza adattiva OpenGL (GL Sharpen)",
-                                subtitle = "Recupera micro-dettagli durante lo zoom digitale.",
+                                title = tr("Adaptive OpenGL sharpening (GL Sharpen)"),
+                                subtitle = tr("Recovers micro-details during digital zoom."),
                                 value = tuneSharpen,
                                 range = 0f..1f,
                                 steps = 19,
@@ -723,10 +763,10 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        SettingsGroupCard("CALIBRAZIONE OTTICHE & SENSORI") {
+                        SettingsGroupCard(tr("LENS & SENSOR CALIBRATION")) {
                             ProSwitchRow(
-                                title = "Calibrazione zoom 30 FPS",
-                                subtitle = "Allinea i tasti 0.5x/1x/3x ai fattori ottici reali dei sensori.",
+                                title = tr("30 FPS zoom calibration"),
+                                subtitle = tr("Aligns the 0.5x/1x/3x buttons with the sensors' real optical factors."),
                                 checked = tuneZoomCal,
                                 onCheckedChange = {
                                     tuneZoomCal = it
@@ -737,29 +777,29 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Fattore ottico Ultra-Wide",
-                                subtitle = "Valore del tasto grandangolo (predefinito 0.50x).",
+                                title = tr("Ultra-Wide optical factor"),
+                                subtitle = tr("Value of the wide-angle button (default 0.50x)."),
                                 value = tuneUltra,
                                 range = 0.4f..1.0f,
                                 steps = 11,
-                                display = String.format(Locale.ITALIAN, "%.2fx", tuneUltra),
+                                display = String.format(Locale.US, "%.2fx", tuneUltra),
                                 onChange = { tuneUltra = it; TransitionTuning.ultraFactor = it },
                                 onFinished = { TransitionTuning.save(context); onCalibrationChanged() }
                             )
 
                             ProSliderRow(
-                                title = "Fattore ottico Telephoto",
-                                subtitle = "Valore del tasto teleobiettivo (predefinito 3.00x).",
+                                title = tr("Telephoto optical factor"),
+                                subtitle = tr("Value of the telephoto button (default 3.00x)."),
                                 value = tuneTele,
                                 range = 2.0f..4.0f,
                                 steps = 19,
-                                display = String.format(Locale.ITALIAN, "%.2fx", tuneTele),
+                                display = String.format(Locale.US, "%.2fx", tuneTele),
                                 onChange = { tuneTele = it; TransitionTuning.teleFactor = it },
                                 onFinished = { TransitionTuning.save(context); onCalibrationChanged() }
                             )
 
                             ProChoiceChip(
-                                label = "Usa fattori rilevati dal sensore",
+                                label = tr("Use factors detected from the sensor"),
                                 selected = false,
                                 enabled = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -773,10 +813,10 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        if (profile.camera2PhysicalEngine60) SettingsGroupCard("TRANSIZIONE SENSORI 60 FPS (OPENGL)") {
+                        if (profile.camera2PhysicalEngine60) SettingsGroupCard(tr("60 FPS SENSOR TRANSITION (OPENGL)")) {
                             ProSwitchRow(
-                                title = "Anticipa cambio nel dezoom (Look-Ahead)",
-                                subtitle = "Cambia lente prima di avviare la curva di dezoom per un movimento unico.",
+                                title = tr("Switch early when zooming out (Look-Ahead)"),
+                                subtitle = tr("Switches lens before starting the zoom-out curve for a single smooth motion."),
                                 checked = tuneLookAhead,
                                 onCheckedChange = {
                                     tuneLookAhead = it
@@ -786,30 +826,30 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Pareggio luminosita/colore (Color Match)",
-                                subtitle = "Uniforma esposizione e bilanciamento del nuovo sensore al precedente.",
+                                title = tr("Brightness/color matching (Color Match)"),
+                                subtitle = tr("Matches exposure and white balance of the new sensor to the previous one."),
                                 value = tuneColor,
                                 range = 0f..1f,
                                 steps = 9,
-                                display = String.format(Locale.ITALIAN, "%.1f", tuneColor),
+                                display = String.format(Locale.US, "%.1f", tuneColor),
                                 onChange = { tuneColor = it; TransitionTuning.colorMatch = it },
                                 onFinished = { TransitionTuning.save(context) }
                             )
 
                             ProSliderRow(
-                                title = "Sfocatura radiale transizione",
-                                subtitle = "Zoom blur durante lo switch ottico (0 = disattivata).",
+                                title = tr("Transition radial blur"),
+                                subtitle = tr("Zoom blur during the optical switch (0 = off)."),
                                 value = tuneBlurMax,
                                 range = 0f..0.25f,
                                 steps = 24,
-                                display = String.format(Locale.ITALIAN, "%.2f", tuneBlurMax),
+                                display = String.format(Locale.US, "%.2f", tuneBlurMax),
                                 onChange = { tuneBlurMax = it; TransitionTuning.blurMax = it },
                                 onFinished = { TransitionTuning.save(context) }
                             )
 
                             ProSliderRow(
-                                title = "Salita sfocatura (ms)",
-                                subtitle = "Velocita di attivazione del blur radiale.",
+                                title = tr("Blur ramp-up (ms)"),
+                                subtitle = tr("Speed at which the radial blur kicks in."),
                                 value = tuneBlurIn,
                                 range = 0f..400f,
                                 steps = 39,
@@ -819,8 +859,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Frame assestamento AE/AWB",
-                                subtitle = "Numero di frame iniziali scartati al cambio sensore.",
+                                title = tr("AE/AWB settling frames"),
+                                subtitle = tr("Number of initial frames discarded when switching sensor."),
                                 value = tuneSettle.toFloat(),
                                 range = 1f..15f,
                                 steps = 13,
@@ -830,8 +870,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Durata zoom fermo-immagine (GAP)",
-                                subtitle = "Durata massima dell'interpolazione sintetica in attesa del sensore.",
+                                title = tr("Still-frame zoom duration (GAP)"),
+                                subtitle = tr("Maximum duration of the synthetic interpolation while waiting for the sensor."),
                                 value = tuneGapZoom,
                                 range = 100f..1000f,
                                 steps = 17,
@@ -841,8 +881,8 @@ fun FullProSettingsScreen(
                             )
 
                             ProSliderRow(
-                                title = "Durata dissolvenza (REVEAL)",
-                                subtitle = "Durata della fusione progressiva sul nuovo sensore.",
+                                title = tr("Cross-fade duration (REVEAL)"),
+                                subtitle = tr("Duration of the gradual blend onto the new sensor."),
                                 value = tuneReveal,
                                 range = 100f..900f,
                                 steps = 15,
@@ -852,20 +892,20 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        SettingsGroupCard("DIAGNOSTICA HARDWARE SENSORI") {
+                        SettingsGroupCard(tr("SENSOR HARDWARE DIAGNOSTICS")) {
                             Text(
-                                text = "Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n" +
-                                    "Profilo attivo: ${profile.name} [${profile.id}]${if (profile.isFallback) " - universale" else ""}\n\n" +
+                                text = "Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n" +
+                                    "Active profile: ${profile.name} [${profile.id}]${if (profile.isFallback) " - generic" else ""}\n\n" +
                                     cameraPlan.report + "\n\n" +
-                                    "ID attivo: ${activeCameraId ?: "n/d"} | Logico: ${cameraPlan.logicalId ?: "nessuno"}\n" +
-                                    "Motore: ${when {
+                                    "Active ID: ${activeCameraId ?: "n/a"} | Logical: ${cameraPlan.logicalId ?: "none"}\n" +
+                                    "Engine: ${when {
                                         camera2Active -> "Camera2 + OpenGL 120Hz (ID ${activeCameraId ?: "?"})"
-                                        logicalMode -> "CameraX Logica Multi-Sensore"
-                                        usesPhysical60 -> "CameraX Sensore Fisico ${cameraPlan.lensIds[selectedLens] ?: "?"}"
-                                        else -> "CameraX Autonoma"
+                                        logicalMode -> tr("CameraX Multi-Sensor Logical")
+                                        usesPhysical60 -> "CameraX Physical Sensor ${cameraPlan.lensIds[selectedLens] ?: "?"}"
+                                        else -> tr("CameraX Standalone")
                                     }}\n" +
-                                    "FPS sessione: ${activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: "Auto"}",
-                                color = Color.White.copy(alpha = 0.68f),
+                                    "Session FPS: ${activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: "Auto"}",
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
                             )
@@ -873,8 +913,8 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.OTHER -> {
-                        SettingsGroupCard("MIRINO & STRUMENTI COMPOSIZIONE") {
-                            SettingsGroupLabel("Griglia di Composizione")
+                        SettingsGroupCard(tr("VIEWFINDER & COMPOSITION TOOLS")) {
+                            SettingsGroupLabel(tr("Composition Grid"))
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GridStyle.entries.chunked(3).forEach { rowItems ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -892,13 +932,13 @@ fun FullProSettingsScreen(
                             }
 
                             ProSwitchRow(
-                                title = "Livella orizzonte (Giroscopio)",
-                                subtitle = "Mostra l'inclinazione in tempo reale al centro del mirino.",
+                                title = tr("Horizon level (Gyroscope)"),
+                                subtitle = tr("Shows the tilt in real time at the center of the viewfinder."),
                                 checked = settings.horizonLevelEnabled,
                                 onCheckedChange = { settings.horizonLevelEnabled = it; settings.save() }
                             )
 
-                            SettingsGroupLabel("Indicatore Zoom Centrale")
+                            SettingsGroupLabel(tr("Center Zoom Indicator"))
                             SegmentedOptionsRow(
                                 options = ZoomBadgeMode.entries.map { it.label },
                                 selectedIndex = settings.zoomBadgeMode.ordinal,
@@ -907,15 +947,15 @@ fun FullProSettingsScreen(
                             )
 
                             ProSwitchRow(
-                                title = "Luminosita massima schermo",
-                                subtitle = "Porta la retroilluminazione al 100% mentre usi la fotocamera.",
+                                title = tr("Maximum screen brightness"),
+                                subtitle = tr("Sets the backlight to 100% while you use the camera."),
                                 checked = settings.maxScreenBrightness,
                                 onCheckedChange = { settings.maxScreenBrightness = it; settings.save() }
                             )
                         }
 
-                        SettingsGroupCard("COMANDI FISICI, FEEDBACK & FILE") {
-                            SettingsGroupLabel("Azione Tasti Volume")
+                        SettingsGroupCard(tr("PHYSICAL CONTROLS, FEEDBACK & FILES")) {
+                            SettingsGroupLabel(tr("Volume Button Action"))
                             SegmentedOptionsRow(
                                 options = VolumeKeyAction.entries.map { it.label },
                                 selectedIndex = settings.volumeKeyAction.ordinal,
@@ -923,7 +963,7 @@ fun FullProSettingsScreen(
                                 onSelect = { settings.volumeKeyAction = VolumeKeyAction.entries[it]; settings.save() }
                             )
 
-                            SettingsGroupLabel("Intensita Feedback Aptico")
+                            SettingsGroupLabel(tr("Haptic Feedback Intensity"))
                             SegmentedOptionsRow(
                                 options = HapticIntensity.entries.map { it.label },
                                 selectedIndex = settings.hapticIntensity.ordinal,
@@ -932,13 +972,13 @@ fun FullProSettingsScreen(
                             )
 
                             ProSwitchRow(
-                                title = "Suono otturatore",
-                                subtitle = "Riproduce un clic acustico allo scatto.",
+                                title = tr("Shutter sound"),
+                                subtitle = tr("Plays an audible click when taking a photo."),
                                 checked = settings.shutterSound,
                                 onCheckedChange = { settings.shutterSound = it; settings.save() }
                             )
 
-                            SettingsGroupLabel("Prefisso Nomi File")
+                            SettingsGroupLabel(tr("File Name Prefix"))
                             SegmentedOptionsRow(
                                 options = FilePrefixSetting.entries.map { it.label },
                                 selectedIndex = settings.filePrefix.ordinal,
@@ -947,27 +987,30 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        SettingsGroupCard("MANUTENZIONE") {
+                        LanguageCard()
+                        DeviceCheckCard(remember { DeviceChecker.run(context) })
+
+                        SettingsGroupCard(tr("MAINTENANCE")) {
                             if (!confirmResetAll) {
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable { confirmResetAll = true },
-                                    color = Color(0xFF3A1E24),
+                                    color = MaterialTheme.colorScheme.errorContainer,
                                     shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.4f))
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
-                                        Icon(Icons.Rounded.RestartAlt, null, tint = Color(0xFFFF8A80))
+                                        Icon(Icons.Rounded.RestartAlt, null, tint = MaterialTheme.colorScheme.error)
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            "Ripristina tutte le impostazioni predefinite",
-                                            color = Color(0xFFFF8A80),
+                                            tr("Restore all default settings"),
+                                            color = MaterialTheme.colorScheme.error,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 13.sp
                                         )
@@ -976,20 +1019,20 @@ fun FullProSettingsScreen(
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        "Confermi il ripristino di tutti i parametri Foto, Video, Pro e Avanzate?",
-                                        color = Color.White,
+                                        tr("Do you confirm restoring all Photo, Video, Pro and Advanced parameters?"),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 12.sp
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ProChoiceChip(
-                                            label = "Annulla",
+                                            label = tr("Cancel"),
                                             selected = false,
                                             enabled = true,
                                             modifier = Modifier.weight(1f),
                                             onClick = { confirmResetAll = false }
                                         )
                                         ProChoiceChip(
-                                            label = "Conferma Reset",
+                                            label = tr("Confirm Reset"),
                                             selected = true,
                                             enabled = true,
                                             modifier = Modifier.weight(1f),
@@ -1021,6 +1064,8 @@ fun FullProSettingsScreen(
                         }
                     }
                 }
+                }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -1034,9 +1079,9 @@ private fun SettingsGroupCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = Color(0xFF1A1C23),
+        color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1058,7 +1103,7 @@ private fun SettingsGroupCard(
 private fun SettingsGroupLabel(text: String) {
     Text(
         text = text,
-        color = Color.White.copy(alpha = 0.86f),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium
     )
@@ -1100,9 +1145,9 @@ private fun ProChoiceChip(
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick),
         color = when {
-            !enabled -> Color(0xFF23252E)
+            !enabled -> MaterialTheme.colorScheme.surfaceContainerHigh
             selected -> MaterialTheme.colorScheme.primaryContainer
-            else -> Color(0xFF282B36)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
         },
         shape = RoundedCornerShape(12.dp),
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null
@@ -1114,9 +1159,9 @@ private fun ProChoiceChip(
             Text(
                 text = label,
                 color = when {
-                    !enabled -> Color.White.copy(alpha = 0.30f)
+                    !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
                     selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                    else -> Color.White.copy(alpha = 0.88f)
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
                 },
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -1143,7 +1188,7 @@ private fun ProSliderRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(display, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Slider(
@@ -1156,10 +1201,10 @@ private fun ProSliderRow(
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
                 activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
             )
         )
-        Text(subtitle, color = Color.White.copy(alpha = 0.54f), fontSize = 10.sp, lineHeight = 14.sp)
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f), fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
 
@@ -1179,8 +1224,8 @@ private fun ProSwitchRow(
             modifier = Modifier.weight(1f).padding(end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Color.White.copy(alpha = 0.54f), fontSize = 10.sp, lineHeight = 14.sp)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f), fontSize = 10.sp, lineHeight = 14.sp)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

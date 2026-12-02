@@ -46,6 +46,8 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SessionConfig
 import androidx.camera.core.UseCase
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.featuregroup.GroupableFeature
 import androidx.camera.core.featuregroup.GroupableFeature.Companion.FPS_60
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -59,8 +61,24 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -112,6 +130,10 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.Button
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -191,23 +213,26 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-enum class VideoRes(val label: String, val quality: Quality) {
+enum class VideoRes(private val labelKey: String, val quality: Quality) {
     UHD_4K("4K UHD", Quality.UHD),
     FHD_1080("1080p FHD", Quality.FHD),
-    HD_720("720p HD", Quality.HD)
+    HD_720("720p HD", Quality.HD);
+    val label: String get() = tr(labelKey)
 }
 
-enum class TargetFps(val label: String, val value: Int?) {
+enum class TargetFps(private val labelKey: String, val value: Int?) {
     FPS_30("30 FPS", 30),
     FPS_60("60 FPS", 60),
-    AUTO("Auto", null)
+    AUTO("Auto", null);
+    val label: String get() = tr(labelKey)
 }
 
-enum class CaptureMode(val label: String) {
-    PHOTO("Foto"),
-    PORTRAIT("Ritratto"),
+enum class CaptureMode(private val labelKey: String) {
+    PHOTO("Photo"),
+    PORTRAIT("Portrait"),
     MACRO("Macro"),
-    VIDEO("Video")
+    VIDEO("Video");
+    val label: String get() = tr(labelKey)
 }
 
 private fun effectiveLensFactor(plan: BackCameraPlan, lens: LensType): Float {
@@ -295,22 +320,6 @@ private suspend fun awaitPreviewState(
     } ?: false
 }
 
-private val CameraColors = darkColorScheme(
-    primary = Color(0xFFD0BCFF),
-    onPrimary = Color(0xFF381E72),
-    primaryContainer = Color(0xFF4F378B),
-    onPrimaryContainer = Color(0xFFEADDFF),
-    secondary = Color(0xFFCCC2DC),
-    onSecondary = Color(0xFF332D41),
-    background = Color(0xFF111318),
-    onBackground = Color(0xFFE4E1E9),
-    surface = Color(0xFF1B1B22),
-    onSurface = Color(0xFFE4E1E9),
-    surfaceVariant = Color(0xFF34343D),
-    onSurfaceVariant = Color(0xFFCAC4D0),
-    outline = Color(0xFF938F99)
-)
-
 class MainActivity : ComponentActivity() {
     var onVolumeKeyAction: ((Boolean) -> Boolean)? = null
 
@@ -321,9 +330,16 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.BLACK
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = false
 
+        // Wide color gamut window (Display P3) so vivid colors are not clipped to sRGB on capable screens
+        if (resources.configuration.isScreenWideColorGamut) {
+            window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+        }
+
+        I18n.init(this)
+
         setContent {
-            MaterialTheme(colorScheme = CameraColors) {
-                CameraScreen(registerVolumeHandler = { handler -> onVolumeKeyAction = handler })
+            CameraTheme {
+                AppRoot(registerVolumeHandler = { handler -> onVolumeKeyAction = handler })
             }
         }
     }
@@ -334,6 +350,34 @@ class MainActivity : ComponentActivity() {
             if (handled) return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+}
+
+/** Shows the first-run Setup once, then the camera. */
+@Composable
+fun AppRoot(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
+    val context = LocalContext.current
+    var setupDone by remember { mutableStateOf(I18n.isSetupDone(context)) }
+    val darkTheme = isSystemInDarkTheme()
+    val view = LocalView.current
+    SideEffect {
+        val window = (context as? android.app.Activity)?.window ?: return@SideEffect
+        // Setup follows the phone's light/dark theme, so status bar icons must follow it too.
+        WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars = !setupDone && !darkTheme
+    }
+    AnimatedContent(
+        targetState = setupDone,
+        transitionSpec = {
+            (fadeIn(tween(450)) + scaleIn(initialScale = 0.96f, animationSpec = tween(450))) togetherWith
+                (fadeOut(tween(250)) + scaleOut(targetScale = 1.04f, animationSpec = tween(250)))
+        },
+        label = "appRoot"
+    ) { done ->
+        if (!done) {
+            SetupScreen(onFinished = { I18n.setSetupDone(context, true); setupDone = true })
+        } else {
+            CameraOverlayTheme { CameraScreen(registerVolumeHandler = registerVolumeHandler) }
+        }
     }
 }
 
@@ -363,7 +407,7 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
         CameraInterface(registerVolumeHandler = registerVolumeHandler)
     } else {
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0xFF111318)),
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -372,13 +416,13 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
                 modifier = Modifier.padding(28.dp)
             ) {
                 Icon(Icons.Rounded.CameraAlt, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(54.dp))
-                Text("Fotocamera Pro", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("Camera Pro"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Per usare l'app consenti l'accesso alla fotocamera. Il microfono serve solo per registrare video con audio.",
-                    color = Color.White.copy(alpha = 0.72f), textAlign = TextAlign.Center, fontSize = 14.sp
+                    tr("To use the app, allow access to the camera. The microphone is only used to record video with audio."),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium
                 )
-                TextButton(onClick = { permissionsState.launchMultiplePermissionRequest() }) {
-                    Text("Concedi i permessi")
+                Button(onClick = { permissionsState.launchMultiplePermissionRequest() }) {
+                    Text(tr("Grant permissions"))
                 }
             }
         }
@@ -392,7 +436,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    // Profilo del telefono (assets/device_profiles/NOME.json) + impostazioni con default per quel telefono
+    // Phone profile (assets/device_profiles/NAME.json) + settings with defaults for that phone
     val profile = remember { DeviceProfiles.resolve(context) }
     val settings = remember { CameraSettingsState(context, profile) }
     remember {
@@ -402,7 +446,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val shutterSoundPlayer = remember { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     DisposableEffect(Unit) { onDispose { shutterSoundPlayer.release() } }
 
-    // Luminosita schermo massima opzionale
+    // Optional maximum screen brightness
     LaunchedEffect(settings.maxScreenBrightness) {
         val window = (context as? Activity)?.window ?: return@LaunchedEffect
         val lp = window.attributes
@@ -413,10 +457,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var currentCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var lastBindUsedUltraHdr by remember { mutableStateOf(false) }
+    var ultraHdrBroken by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isProcessingPortrait by remember { mutableStateOf(false) }
+    var shutterTick by remember { mutableIntStateOf(0) }
+    var rippleTick by remember { mutableIntStateOf(0) }
+    var shutterPressed by remember { mutableStateOf(false) }
+    var flipTurns by remember { mutableIntStateOf(0) }
+    var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
@@ -426,16 +477,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedFps by remember { mutableStateOf(TargetFps.AUTO) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
 
-    // Stati dedicati Ritratto & Macro
+    // Dedicated Portrait & Macro states
     var activePortraitAperture by remember { mutableFloatStateOf(settings.portraitAperture) }
     var portraitSubjectNorm by remember { mutableStateOf(PointF(0.5f, 0.40f)) }
     var macroManualFocusEnabled by remember { mutableStateOf(false) }
-    var macroManualFocusRatio by remember { mutableFloatStateOf(0.85f) } // 0 = infinito, 1 = macro ravvicinato
+    var macroManualFocusRatio by remember { mutableFloatStateOf(0.85f) } // 0 = infinity, 1 = close-up macro
     var peakingPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { analysisExecutor.shutdown() } }
 
-    // Giroscopio / Livella orizzonte
+    // Gyroscope / Horizon level
     var rollDegrees by remember { mutableFloatStateOf(0f) }
     DisposableEffect(settings.horizonLevelEnabled) {
         if (!settings.horizonLevelEnabled) return@DisposableEffect onDispose {}
@@ -458,7 +509,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var cameraPlan by remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
     val hasUltraWide = cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE)
     val hasTelephoto = cameraPlan.lensIds.containsKey(LensType.TELEPHOTO)
-    // Cio che l'hardware espone davvero: l'interfaccia mostra solo i controlli supportati
+    // What the hardware actually exposes: the UI shows only supported controls
     val caps = remember(cameraPlan) {
         DeviceCapabilities.probe(context, cameraPlan, profile).also { settings.sanitize(it) }
     }
@@ -503,7 +554,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var isSwitchingLens by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var supportedFpsRanges by remember { mutableStateOf<Set<Range<Int>>>(emptySet()) }
-    var activeFpsLabel by remember { mutableStateOf("Automatico") }
+    var activeFpsLabel by remember { mutableStateOf(tr("Automatic")) }
     var activeCameraId by remember { mutableStateOf<String?>(null) }
     var activeSessionFpsRange by remember { mutableStateOf<Range<Int>?>(null) }
     var fps60SelectionResolved by remember { mutableStateOf(false) }
@@ -522,7 +573,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(1f) }
 
-    // ---- MOTORE FISICO ZOOM 120 HZ (ZERO RICOMPOSIZIONI RADICE, ZERO MICROSCATTI) ----
+    // ---- 120 HZ PHYSICS ZOOM ENGINE (ZERO ROOT RECOMPOSITIONS, ZERO MICRO-STUTTER) ----
     val zoomDisplayState = remember { mutableFloatStateOf(1f) }
     val visualBridgeScaleState = remember { mutableFloatStateOf(1f) }
     var isActivelyZooming by remember { mutableStateOf(false) }
@@ -696,7 +747,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 				allowFpsFallback = cameraPlan.logicalId == null
 			)
 			if (cfg == null) {
-                Toast.makeText(context, "Il sensore ${targetLens.label} non supporta questa risoluzione/FPS", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("Sensor {0} does not support this resolution/FPS", targetLens.label), Toast.LENGTH_SHORT).show()
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
@@ -766,7 +817,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         applyDisplayZoom(displayZoom, publishToUi)
     }
 
-    /** Controllo immediato da gesto utente (pinch / slider): aggiorna stato fisico senza scatti. */
+    /** Immediate control from user gesture (pinch / slider): updates physics state without stutter. */
     fun userZoom(value: Float) {
         val (low, high) = zoomBounds()
         val clamped = value.coerceIn(low, high)
@@ -786,7 +837,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         else -> LensType.WIDE
     }
 
-    /** Animazione fisica continua a 120 Hz con conservazione della velocita. */
+    /** Continuous 120 Hz physics animation with velocity preservation. */
     fun animateZoomTo(value: Float) {
         val (low, high) = zoomBounds()
         val targetValue = value.coerceIn(low, high)
@@ -816,7 +867,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         springLoopActive = true
     }
 
-    // Loop VSYNC nativo a 120 Hz: integra la molla criticamente smorzata senza mai riavviare da zero
+    // Native 120 Hz VSYNC loop: integrates the critically damped spring without ever restarting from zero
     LaunchedEffect(springLoopActive) {
         if (!springLoopActive) {
             visualBridgeScaleState.floatValue = 1f
@@ -863,7 +914,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    // ---- APPLICAZIONE PARAMETRI PRO & MACRO (EV, AWB, COLORE, FUOCO MANUALE) ----
+    // ---- APPLYING PRO & MACRO PARAMETERS (EV, AWB, COLOR, MANUAL FOCUS) ----
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyProParametersToActiveCamera() {
         camera2Engine.evCompensation = settings.evCompensation
@@ -886,10 +937,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         try {
             val c2Ctrl = Camera2CameraControl.from(cam.cameraControl)
             val opts = CaptureRequestOptions.Builder()
-            if (caps.supportsAwb(settings.awbMode)) {
+            if (settings.awbMode != AwbPreset.AUTO && caps.supportsAwb(settings.awbMode)) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, settings.awbMode.mode)
             }
-            if (caps.supportsColorProfile(settings.colorProfile)) {
+            if (settings.colorProfile != ColorProfileSetting.NATURAL && caps.supportsColorProfile(settings.colorProfile)) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_EFFECT_MODE, settings.colorProfile.effectMode)
             }
             if (captureMode == CaptureMode.VIDEO) {
@@ -924,7 +975,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
-    // ---- ESPOSIZIONE COL DITO (trascina su/giu dopo aver messo a fuoco) ----
+    // ---- EXPOSURE BY FINGER (drag up/down after focusing) ----
     val evAppliedRef = remember { floatArrayOf(Float.NaN) }
     var evActivityKey by remember { mutableLongStateOf(0L) }
 
@@ -995,6 +1046,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
 
+            // Best-quality ISP processing for stills (only where the phone advertises it)
+            val toneModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            if (toneModes?.contains(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY) == true) {
+                extender.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+            }
+            val aberrationModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
+            if (aberrationModes?.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) == true) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+            }
+            val hotPixelModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES)
+            if (hotPixelModes?.contains(CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY) == true) {
+                extender.setCaptureRequestOption(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
+            }
+
             if (captureMode == CaptureMode.MACRO) {
                 val afModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                 if (afModes?.contains(CaptureRequest.CONTROL_AF_MODE_MACRO) == true) {
@@ -1002,6 +1070,36 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    /** Better tone mapping / fringe correction in the live preview too (cheap, only if advertised). */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun configurePreviewQuality(builder: Preview.Builder, cameraInfo: CameraInfo?) {
+        if (cameraInfo == null) return
+        try {
+            val camera2Info = Camera2CameraInfo.from(cameraInfo)
+            val extender = Camera2Interop.Extender(builder)
+            val toneModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            if (toneModes?.contains(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY) == true) {
+                extender.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+            }
+            val aberrationModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
+            if (aberrationModes?.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) == true) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** True when this camera can save Ultra HDR JPEGs (Android 14+). */
+    fun supportsUltraHdr(cameraInfo: CameraInfo?): Boolean {
+        if (cameraInfo == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return try {
+            ImageCapture.getImageCaptureCapabilities(cameraInfo)
+                .supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+        } catch (_: Exception) { false }
     }
 
     fun supportsFps(target: Int): Boolean = chooseFpsRange(supportedFpsRanges, target) != null
@@ -1022,7 +1120,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraInfo: CameraInfo? = null,
         useFeatureGroupVideoQuality: Boolean = false
     ): List<UseCase> {
-        val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+        val previewBuilder = Preview.Builder()
+        configurePreviewQuality(previewBuilder, cameraInfo)
+        val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
         val useCases = mutableListOf<UseCase>(preview)
 
         imageCapture = null
@@ -1056,9 +1156,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(priorityMode)
-                .setTargetAspectRatio(aspect)
                 .setJpegQuality(settings.jpegQuality)
                 .setFlashMode(if (isFlashOn && !isFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+            if (settings.highResolution) {
+                // Allow the sensor's full-resolution modes (e.g. 50 MP) instead of the default binned output
+                imageBuilder.setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(
+                            if (aspect == AspectRatio.RATIO_16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                            else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                        )
+                        .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        .build()
+                )
+            } else {
+                imageBuilder.setTargetAspectRatio(aspect)
+            }
+            // Ultra HDR only for plain photos saved straight to file (not portrait processing / high resolution)
+            lastBindUsedUltraHdr = settings.ultraHdr && !settings.highResolution && !ultraHdrBroken &&
+                captureMode == CaptureMode.PHOTO && supportsUltraHdr(cameraInfo)
+            if (lastBindUsedUltraHdr) {
+                imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+            }
             configurePhotoAndProOptions(imageBuilder, cameraInfo)
             val newImageCapture = imageBuilder.build()
             imageCapture = newImageCapture
@@ -1146,7 +1265,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         activeSessionFpsRange = range
         activeFpsLabel = when {
-            selectedFps == TargetFps.AUTO -> "Automatico"
+            selectedFps == TargetFps.AUTO -> tr("Automatic")
             range == null -> "Auto"
             range.lower == range.upper -> "${range.upper} FPS"
             else -> "${range.lower}-${range.upper} FPS"
@@ -1266,7 +1385,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         delay(140)
                         provider.unbindAll()
                         if (!awaitCameraClosed(camera, 1400L)) {
-                            throw IllegalStateException("Il sensore precedente non ha rilasciato la sessione CameraX")
+                            throw IllegalStateException("The previous sensor did not release the CameraX session")
                         }
                     }
                     delay(120)
@@ -1387,11 +1506,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     lastAttemptCamera = camera
                     val cameraOpened = awaitCameraOpened(camera, 2200L)
                     if (!cameraOpened) {
-                        throw IllegalStateException("CameraDevice non aperto sul sensore ${lens.label}")
+                        throw IllegalStateException("CameraDevice not opened on sensor ${lens.label}")
                     }
                     val previewStarted = awaitPreviewState(previewView, PreviewView.StreamState.STREAMING, 1800L)
                     if (!previewStarted) {
-                        throw IllegalStateException("Preview non avviata sul sensore ${lens.label}")
+                        throw IllegalStateException("Preview not started on sensor ${lens.label}")
                     }
                     return camera
                 }
@@ -1406,6 +1525,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     )
                 } catch (firstError: Exception) {
                     firstError.printStackTrace()
+                    // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
+                    if (lastBindUsedUltraHdr) ultraHdrBroken = true
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
@@ -1432,7 +1553,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (boundCamera == null) {
                         releasePreviousSession(lastAttemptCamera)
                         lastAttemptCamera = null
-                        // Sblocca il BufferQueueProducer se la camera logica fallita ha lasciato il SurfaceView connesso
+                        // Unblocks the BufferQueueProducer if the failed logical camera left the SurfaceView connected
                         previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                         delay(120)
                         try {
@@ -1460,7 +1581,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             usedFallbackLens = !front && currentLogicalMode
                         } catch (fallbackError: Exception) {
                             try { provider.unbindAll() } catch (_: Exception) {}
-                            cameraError = fallbackError.localizedMessage ?: "Impossibile avviare la fotocamera"
+                            cameraError = fallbackError.localizedMessage ?: tr("Unable to start the camera")
                         }
                     }
                 }
@@ -1484,13 +1605,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
                 } else if (cameraError == null) {
-                    cameraError = "La fotocamera selezionata non e disponibile"
+                    cameraError = tr("The selected camera is not available")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 error.printStackTrace()
-                cameraError = error.localizedMessage ?: "Errore nella riconfigurazione della fotocamera"
+                cameraError = error.localizedMessage ?: tr("Error while reconfiguring the camera")
                 try { cameraProvider?.unbindAll() } catch (_: Exception) {}
             } finally {
                 isSwitchingLens = false
@@ -1506,7 +1627,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             try {
                 cameraProvider = future.get()
             } catch (error: Exception) {
-                cameraError = error.localizedMessage ?: "Errore durante l'avvio della fotocamera"
+                cameraError = error.localizedMessage ?: tr("Error while starting the camera")
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -1518,7 +1639,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     try { camera2Engine.closeAll() } catch (_: Exception) {}
                     camera2Recording = false
                     isRecording = false
-                    Toast.makeText(context, "Camera2: $msg. Riavvio la fotocamera.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, tr("Camera2: {0}. Restarting the camera.", msg), Toast.LENGTH_LONG).show()
                     bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
                 }
             }
@@ -1533,11 +1654,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun startRecording() {
+        rippleTick++
         if (camera2Active) {
             if (camera2Recording) return
             val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (settings.audioEnabled && !mic) {
-                Toast.makeText(context, "Microfono non autorizzato: video senza audio", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, tr("Microphone not authorized: video without audio"), Toast.LENGTH_LONG).show()
             }
             camera2Recording = true
             recordingStartTime = System.currentTimeMillis()
@@ -1549,7 +1671,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } else {
                     camera2Recording = false
                     isRecording = false
-                    Toast.makeText(context, "Impossibile avviare il video a 60 FPS", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, tr("Unable to start 60 FPS video"), Toast.LENGTH_LONG).show()
                 }
             }
             return
@@ -1558,13 +1680,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (activeRecording != null) return
 
         val hasMicrophone = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val fileName = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ITALIAN).format(System.currentTimeMillis())
+        val fileName = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
         val prefix = settings.filePrefix.videoPrefix
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.mp4")
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Fotocamera")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Camera")
             }
         }
         val output = MediaStoreOutputOptions.Builder(
@@ -1588,9 +1710,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         activeRecording = null
                         applyProParametersToActiveCamera()
                         if (!event.hasError()) {
-                            Toast.makeText(context, "Video salvato in Galleria", Toast.LENGTH_SHORT).show()
+                            capturedMedia = CapturedMedia(event.outputResults.outputUri, true, tr("Video saved to Gallery"))
                         } else {
-                            Toast.makeText(context, "Registrazione non completata (${event.error})", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, tr("Recording not completed ({0})", event.error), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -1598,12 +1720,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (error: Exception) {
             isRecording = false
             activeRecording = null
-            Toast.makeText(context, "Impossibile avviare il video", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, tr("Unable to start the video"), Toast.LENGTH_LONG).show()
         }
     }
 
     fun executePhotoOrPortraitShutter() {
         val capture = imageCapture ?: return
+        shutterTick++
+        rippleTick++
         if (settings.shutterSound) {
             try { shutterSoundPlayer.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
         }
@@ -1632,17 +1756,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 )
                             }
                             isProcessingPortrait = false
-                            Toast.makeText(
-                                context,
-                                if (savedUri != null) "Ritratto bokeh salvato in Galleria" else "Errore elaborazione ritratto",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            if (savedUri != null) {
+                                capturedMedia = CapturedMedia(savedUri, false, tr("Bokeh portrait saved to Gallery"))
+                            } else {
+                                Toast.makeText(context, tr("Portrait processing error"), Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
                         isProcessingPortrait = false
-                        Toast.makeText(context, "Errore scatto ritratto", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Portrait capture error"), Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -1650,12 +1774,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         val prefix = if (captureMode == CaptureMode.MACRO) "${settings.filePrefix.photoPrefix}_MACRO" else settings.filePrefix.photoPrefix
-        val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ITALIAN).format(System.currentTimeMillis())
+        val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Fotocamera")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
             }
         }
         val photoMetadata = ImageCapture.Metadata().apply {
@@ -1672,12 +1796,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val label = if (captureMode == CaptureMode.MACRO) "Foto Macro salvata in Galleria" else "Foto salvata in Galleria"
-                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                    val label = if (captureMode == CaptureMode.MACRO) tr("Macro photo saved to Gallery") else tr("Photo saved to Gallery")
+                    capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    Toast.makeText(context, "Errore foto: ${exception.localizedMessage ?: "riprovare"}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
                 }
             }
         )
@@ -1706,6 +1830,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun stopRecording() {
+        rippleTick++
         scope.launch {
             if (camera2Active || camera2Recording) {
                 camera2StartJob?.join()
@@ -1714,11 +1839,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (el < 800) delay(800 - el)
                     val uri = camera2Engine.stopRecording()
                     vibrate(25)
-                    Toast.makeText(
-                        context,
-                        if (uri != null) "Video salvato in Galleria" else "Registrazione non completata",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    if (uri != null) {
+                        capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
+                    } else {
+                        Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
+                    }
                 }
                 camera2Recording = false
                 isRecording = false
@@ -1737,7 +1862,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (recordingActive()) stopRecording() else startRecording()
     }
 
-    // Registra azione tasti fisici Volume
+    // Registers the action for the physical Volume keys
     DisposableEffect(captureMode, settings.volumeKeyAction) {
         registerVolumeHandler { isVolumeUp ->
             when (settings.volumeKeyAction) {
@@ -1941,7 +2066,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // PreviewView con ponte visivo 120Hz
+        // PreviewView with 120Hz visual bridge
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1955,7 +2080,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         }
 
-        // Anteprima Camera2 OpenGL 120Hz (60 FPS video)
+        // Camera2 OpenGL 120Hz preview (60 FPS video)
         if (camera2Active) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
@@ -1987,7 +2112,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Focus Peaking Overlay in tempo reale (Modalita Macro)
+        // Real-time Focus Peaking overlay (Macro mode)
         if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking && peakingPoints.isNotEmpty()) {
             val peakCol = Color(settings.macroPeakingColor.argb).copy(alpha = 0.78f)
             Canvas(Modifier.fillMaxSize()) {
@@ -2002,7 +2127,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Anteprima visiva Ritratto
+        // Portrait visual preview
         if (captureMode == CaptureMode.PORTRAIT) {
             PortraitLiveOverlay(
                 subjectNorm = portraitSubjectNorm,
@@ -2011,15 +2136,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
-        // Griglia di composizione
+        // Composition grid
         CompositionGridOverlay(gridStyle = settings.gridStyle)
 
-        // Livella Orizzonte Giroscopio
+        // Gyroscope horizon level
         if (settings.horizonLevelEnabled) {
             HorizonLevelOverlay(rollDegrees = rollDegrees)
         }
 
-        // Gradiente superiore/inferiore
+        // Top/bottom gradient
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
@@ -2031,7 +2156,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         )
 
-        // Gesti touch: tap-to-focus, pinch-to-zoom ed esposizione
+        // Touch gestures: tap-to-focus, pinch-to-zoom and exposure
         Box(
             modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera) {
                 val touchSlop = viewConfiguration.touchSlop
@@ -2091,7 +2216,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         )
 
-        // Cursore rapido EV lateralmente
+        // Quick EV slider on the side
         if (settings.showEvHud && caps.evMax > caps.evMin) {
             QuickEvSideHud(
                 evValue = settings.evCompensation,
@@ -2107,7 +2232,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
-        // Anello autofocus al tocco
+        // Autofocus ring on touch
         if (focusMarkerVisible && focusPosition != null) {
             val markerScale by animateFloatAsState(
                 targetValue = if (focusMarkerVisible) 1f else 0.82f,
@@ -2160,7 +2285,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Barra superiore Material
+        // Capture feedback: shutter blink + lens-switch veil
+        ShutterBlink(tick = shutterTick)
+        AnimatedVisibility(
+            visible = isSwitchingLens,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(320))
+        ) { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f))) }
+
+        // Material top bar
         Row(
             modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2168,7 +2301,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Fotocamera", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Camera"), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                     if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -2185,26 +2318,35 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                 }
-                Text(
-                    text = when (captureMode) {
-                        CaptureMode.VIDEO -> "VIDEO • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
-                        CaptureMode.PORTRAIT -> String.format(Locale.US, "RITRATTO • f/%.1f • %s", activePortraitAperture, settings.portraitLighting.label)
-                        CaptureMode.MACRO -> "MACRO • ${if (macroManualFocusEnabled) "Fuoco Manuale" else "AF Ravvicinato"}"
-                        CaptureMode.PHOTO -> "FOTO • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
+                AnimatedContent(
+                    targetState = when (captureMode) {
+                            CaptureMode.VIDEO -> "${tr("VIDEO")} • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
+                            CaptureMode.PORTRAIT -> String.format(Locale.US, "%s • f/%.1f • %s", tr("PORTRAIT"), activePortraitAperture, settings.portraitLighting.label)
+                            CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
+                            CaptureMode.PHOTO -> "${tr("PHOTO")} • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
+                        },
+                    transitionSpec = {
+                        (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
+                            (slideOutVertically(tween(200)) { -it } + fadeOut(tween(160)))
                     },
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                    label = "modeSubtitle"
+                ) { subtitle ->
+                    Text(
+                        text = subtitle,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (caps.hasFlash) RoundIconButton(
                     icon = if (isFlashOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                    description = if (isFlashOn) "Disattiva flash" else "Attiva flash",
+                    description = if (isFlashOn) tr("Turn flash off") else tr("Turn flash on"),
                     selected = isFlashOn,
                     onClick = {
                         if (isFrontCamera) {
-                            Toast.makeText(context, "Flash non disponibile sulla frontale", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Flash not available on the front camera"), Toast.LENGTH_SHORT).show()
                         } else {
                             isFlashOn = !isFlashOn
                             if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO) {
@@ -2219,11 +2361,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
                 if (caps.hasFrontCamera) RoundIconButton(
                     icon = Icons.Rounded.FlipCameraAndroid,
-                    description = "Cambia fotocamera",
+                    description = tr("Switch camera"),
+                    rotationDeg = flipTurns * 180f,
                     onClick = {
                         if (recordingActive()) {
-                            Toast.makeText(context, "Ferma il video prima di cambiare fotocamera", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
                         } else {
+                            flipTurns++
                             isFrontCamera = !isFrontCamera
                             isFlashOn = false
                             selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
@@ -2239,13 +2383,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
                 RoundIconButton(
                     icon = Icons.Rounded.Settings,
-                    description = "Impostazioni",
+                    description = tr("Settings"),
                     onClick = { showSettings = true; vibrate(12) }
                 )
             }
         }
 
-        // Badge REC lampeggiante
+        // Blinking REC badge
         AnimatedVisibility(
             visible = isRecording,
             enter = fadeIn() + expandVertically(),
@@ -2266,12 +2410,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(Modifier.size(8.dp).scale(pulseAlpha).clip(CircleShape).background(Color.White))
-                    Text("REC • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // Countdown timer centrale
+        // Central countdown timer
         if (countdownRemaining > 0) {
             Surface(
                 modifier = Modifier.align(Alignment.Center),
@@ -2280,12 +2424,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
             ) {
                 Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "$countdownRemaining",
-                        color = Color.White,
-                        fontSize = 42.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    AnimatedContent(
+                        targetState = countdownRemaining,
+                        transitionSpec = {
+                            (scaleIn(initialScale = 1.7f, animationSpec = tween(260)) + fadeIn(tween(200))) togetherWith
+                                (scaleOut(targetScale = 0.5f, animationSpec = tween(220)) + fadeOut(tween(180)))
+                        },
+                        label = "countdown"
+                    ) { n ->
+                        Text(
+                            text = "$n",
+                            color = Color.White,
+                            fontSize = 42.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         } else {
@@ -2302,7 +2455,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Pannello inferiore
+        // Bottom panel
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
@@ -2311,8 +2464,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Controlli dedicati Modalita RITRATTO
-            if (captureMode == CaptureMode.PORTRAIT) {
+            // Dedicated PORTRAIT mode controls
+AnimatedVisibility(
+                visible = captureMode == CaptureMode.PORTRAIT,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
                 PortraitHudControls(
                     aperture = activePortraitAperture,
                     hasTelephoto = hasTelephoto && !isFrontCamera,
@@ -2331,8 +2488,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-            // Controlli dedicati Modalita MACRO
-            if (captureMode == CaptureMode.MACRO) {
+            // Dedicated MACRO mode controls
+AnimatedVisibility(
+                visible = captureMode == CaptureMode.MACRO,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
                 MacroHudControls(
                     baseFactor = sensorZoomFactor(macroLensNow()),
                     zoomState = zoomDisplayState,
@@ -2361,8 +2522,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-            // Selettore lenti dinamico: mostra tante lenti quante ne espone realmente il dispositivo
-            if (!isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO)) {
+            // Dynamic lens selector: shows as many lenses as the device actually exposes
+AnimatedVisibility(
+                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO),
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
                 val dynamicLenses = cameraPlan.lenses.ifEmpty {
                     listOf(CameraLens("0", 1.0f, "1x", LensType.WIDE, 4.0f, 0f))
                 }
@@ -2377,7 +2542,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-            // Barra slider zoom logaritmico isolata
+            // Isolated logarithmic zoom slider bar
             val (zMin, zMax) = zoomBounds()
             ZoomSliderBar(
                 zoomState = zoomDisplayState,
@@ -2386,28 +2551,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 onUserZoom = { userZoom(it) }
             )
 
-            // Selettore 4 Modalita: Foto | Ritratto | Macro | Video
+            // 4-mode selector: Photo | Portrait | Macro | Video
             ModeSelector(
                 modes = availableModes,
                 selectedMode = captureMode,
                 onModeSelected = { changeCaptureMode(it) }
             )
 
-            // Pulsante Otturatore / REC
+            // Shutter / REC button
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                LaunchedEffect(shutterPressed, isRecording) {
+                    if (shutterPressed && !isRecording) { delay(1500); shutterPressed = false }
+                }
+                val outerScale by animateFloatAsState(
+                    targetValue = if (shutterPressed) 0.92f else 1f,
+                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
+                    label = "shutterOuterScale"
+                )
+                val ringColor by animateColorAsState(
+                    if (captureMode == CaptureMode.PORTRAIT) Color(0xFFFFD54F) else Color.White,
+                    tween(260), label = "shutterRing"
+                )
+                Box(contentAlignment = Alignment.Center) {
+                ShutterRipple(tick = rippleTick, color = ringColor, modifier = Modifier.size(76.dp))
                 Box(
-                    modifier = Modifier.size(76.dp).clip(CircleShape)
+                    modifier = Modifier.size(76.dp)
+                        .graphicsLayer { scaleX = outerScale; scaleY = outerScale }
+                        .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.10f))
-                        .border(3.dp, if (captureMode == CaptureMode.PORTRAIT) Color(0xFFFFD54F) else Color.White, CircleShape)
+                        .border(3.dp, ringColor, CircleShape)
                         .pointerInput(captureMode) {
                             val holdMs = 380L
                             val touchSlop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                shutterPressed = true
                                 var released = false
                                 try {
                                     withTimeout(holdMs) {
@@ -2424,6 +2606,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 } catch (_: PointerEventTimeoutCancellationException) {}
 
                                 if (released) {
+                                    shutterPressed = false
                                     if (captureMode == CaptureMode.VIDEO) toggleRecording()
                                     else triggerShutterWithOptionalTimer()
                                     return@awaitEachGesture
@@ -2443,7 +2626,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                         }
                                     }
                                     if (startedHere) stopRecording()
+                                    shutterPressed = false
                                 } else {
+                                    shutterPressed = false
                                     triggerShutterWithOptionalTimer()
                                 }
                             }
@@ -2457,14 +2642,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         captureMode == CaptureMode.MACRO -> Color(0xFFB9F6CA)
                         else -> Color.White
                     }
-                    Box(
-                        modifier = Modifier.size(if (isRecording) 30.dp else 60.dp)
-                            .clip(if (isRecording) RoundedCornerShape(9.dp) else CircleShape)
-                            .background(innerColor)
+                    val innerSize by animateDpAsState(
+                        targetValue = when {
+                            isRecording -> 30.dp
+                            shutterPressed -> 50.dp
+                            else -> 60.dp
+                        },
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+                        label = "shutterInner"
                     )
+                    val innerCorner by animateDpAsState(if (isRecording) 9.dp else 30.dp, tween(260), label = "shutterCorner")
+                    val innerAnimated by animateColorAsState(innerColor, tween(220), label = "shutterInnerColor")
+                    Box(
+                        modifier = Modifier.size(innerSize)
+                            .clip(RoundedCornerShape(innerCorner))
+                            .background(innerAnimated)
+                    )
+                }
                 }
             }
         }
+
+        CapturedMediaCard(
+            media = capturedMedia,
+            onExpired = { id -> if (capturedMedia?.id == id) capturedMedia = null },
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 18.dp, top = 76.dp)
+        )
 
         if (cameraError != null) {
             Surface(
@@ -2476,14 +2679,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Rounded.CameraAlt, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Fotocamera non disponibile", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Camera not available"), color = Color.White, fontWeight = FontWeight.SemiBold)
                     Text(cameraError ?: "", color = Color.White.copy(alpha = 0.70f), fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
             }
         }
 
-        // Schermata Impostazioni Pro
-        if (showSettings) {
+        // Pro Settings screen
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 8 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(260)) { it / 8 }
+        ) {
+            SystemTheme {
             FullProSettingsScreen(
                 settings = settings,
                 profile = profile,
@@ -2519,11 +2727,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
             )
+            }
         }
     }
 }
 
-// ---- COMPONENTI FOGLIA ISOLATI PER ZERO RICOMPOSIZIONI DURANTE ZOOM 120HZ ----
+// ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
 
 @Composable
 private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier = Modifier) {
@@ -2535,7 +2744,7 @@ private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier 
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
         Text(
-            String.format(Locale.ITALIAN, "%.1fx", z),
+            String.format(Locale.US, "%.1fx", z),
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             color = Color.White,
             fontSize = 15.sp,
@@ -2569,19 +2778,27 @@ private fun LensButtonsRow(
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = 400f),
                 label = "lensScale"
             )
+            val lensBg by animateColorAsState(
+                if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                tween(240), label = "lensBg"
+            )
+            val lensFg by animateColorAsState(
+                if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                tween(240), label = "lensFg"
+            )
             Surface(
                 modifier = Modifier
                     .size(width = 54.dp, height = 36.dp)
                     .scale(scale)
                     .clip(RoundedCornerShape(50))
                     .clickable { onLensClick(lens) },
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                color = lensBg,
                 shape = RoundedCornerShape(50)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         lens.label,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                        color = lensFg,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
@@ -2605,7 +2822,7 @@ private fun ZoomSliderBar(
     } else 0f
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text("ZOOM", color = Color.White.copy(alpha = 0.65f), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text(tr("ZOOM"), color = Color.White.copy(alpha = 0.65f), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         Spacer(Modifier.width(10.dp))
         Slider(
             value = zoomProgress,
@@ -2624,7 +2841,7 @@ private fun ZoomSliderBar(
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            String.format(Locale.ITALIAN, "%.1fx", z),
+            String.format(Locale.US, "%.1fx", z),
             color = MaterialTheme.colorScheme.primary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
@@ -2632,7 +2849,7 @@ private fun ZoomSliderBar(
     }
 }
 
-// ---- HUD DEDICATI RITRATTO & MACRO ----
+// ---- DEDICATED PORTRAIT & MACRO HUDS ----
 
 @Composable
 private fun PortraitHudControls(
@@ -2689,7 +2906,7 @@ private fun PortraitHudControls(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("BOKEH", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(tr("BOKEH"), color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 apertures.forEach { fVal ->
                     val sel = abs(aperture - fVal) < 0.15f
@@ -2770,7 +2987,7 @@ private fun MacroHudControls(
                     shape = RoundedCornerShape(50)
                 ) {
                     Text(
-                        if (manualFocusEnabled) "MF" else "AF Macro",
+                        if (manualFocusEnabled) "MF" else tr("AF Macro"),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         color = if (manualFocusEnabled) Color.Black else Color.White,
                         fontSize = 11.sp,
@@ -2786,7 +3003,7 @@ private fun MacroHudControls(
                 ) {
                     Icon(
                         Icons.Rounded.FlashlightOn,
-                        contentDescription = "Luce Macro",
+                        contentDescription = tr("Macro Light"),
                         tint = if (torchOn) Color.Black else Color.White,
                         modifier = Modifier.padding(5.dp).size(15.dp)
                     )
@@ -2795,7 +3012,7 @@ private fun MacroHudControls(
         }
         if (manualFocusEnabled) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Infinito", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                Text(tr("Infinity"), color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
                 Slider(
                     value = manualFocusRatio,
                     onValueChange = onManualFocusChange,
@@ -2958,7 +3175,7 @@ private fun QuickEvSideHud(
     }
 }
 
-/** Rilevazione veloce dei bordi a fuoco (Sobel su piano Y) per Focus Peaking Macro. */
+/** Fast in-focus edge detection (Sobel on Y plane) for Macro Focus Peaking. */
 private fun computeFocusPeaking(image: ImageProxy, onResult: (List<Offset>) -> Unit) {
     try {
         val plane = image.planes[0]
@@ -3008,20 +3225,44 @@ private fun RoundIconButton(
     icon: ImageVector,
     description: String,
     selected: Boolean = false,
+    rotationDeg: Float = 0f,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "iconPress"
+    )
+    val rotation by animateFloatAsState(
+        targetValue = rotationDeg,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
+        label = "iconRotation"
+    )
+    val container by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primaryContainer else Color(0xA51B1B22),
+        tween(220), label = "iconContainer"
+    )
+    val tint by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+        tween(220), label = "iconTint"
+    )
     Surface(
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color(0xA51B1B22),
+        modifier = Modifier.scale(pressScale),
+        color = container,
         shape = CircleShape,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = icon,
-                contentDescription = description,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                modifier = Modifier.size(19.dp)
-            )
+        IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.size(40.dp)) {
+            Crossfade(targetState = icon, animationSpec = tween(200), label = "iconSwap") { current ->
+                Icon(
+                    imageVector = current,
+                    contentDescription = description,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp).rotate(rotation)
+                )
+            }
         }
     }
 }
@@ -3059,28 +3300,39 @@ private fun ModeOption(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val container by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        tween(260), label = "modeContainer"
+    )
+    val content by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.78f),
+        tween(260), label = "modeContent"
+    )
     Surface(
         modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        color = container,
         shape = RoundedCornerShape(50)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                icon,
-                null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                label,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.84f),
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
+            Icon(icon, null, tint = content, modifier = Modifier.size(16.dp))
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(220)) + expandHorizontally(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(120)) + shrinkHorizontally(tween(220))
+            ) {
+                Text(
+                    label,
+                    color = content,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
         }
     }
 }

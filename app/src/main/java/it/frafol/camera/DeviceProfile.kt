@@ -8,28 +8,28 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Profilo di un telefono: tutti i valori "specifici per quel telefono" vivono in un file JSON
- * dentro app/src/main/assets/device_profiles/. Per supportare un nuovo telefono basta aggiungere
- * un nuovo file .json (nessuna modifica al codice). Se nessun profilo corrisponde viene usato
- * _fallback.json, pensato per funzionare su qualunque dispositivo.
+ * Phone profile: all "phone-specific" values live in a JSON file
+ * inside app/src/main/assets/device_profiles/. To support a new phone just add
+ * a new .json file (no code changes). If no profile matches,
+ * _fallback.json is used, designed to work on any device.
  */
 data class DeviceProfile(
     val id: String,
     val name: String,
     val isFallback: Boolean,
-    /** true = usa il motore Camera2 + OpenGL con sensori fisici per il video a 60 FPS. */
+    /** true = use the Camera2 + OpenGL engine with physical sensors for 60 FPS video. */
     val camera2PhysicalEngine60: Boolean,
-    /** true = converte lo zoom reale dell'HAL nella scala nominale dei sensori (0.5x/1x/3x). */
+    /** true = converts the HAL's real zoom to the sensors' nominal scale (0.5x/1x/3x). */
     val zoomCalibration: Boolean,
-    /** Fattore ottico dell'ultra-wide. 0 = rilevato automaticamente dall'hardware. */
+    /** Optical factor of the ultra-wide. 0 = auto-detected from the hardware. */
     val ultraWideFactor: Float,
-    /** Fattore ottico del tele. 0 = rilevato automaticamente dall'hardware. */
+    /** Optical factor of the telephoto. 0 = auto-detected from the hardware. */
     val telephotoFactor: Float,
-    /** Lente preferita per la macro. null = scelta automatica dall'hardware. */
+    /** Preferred lens for macro. null = chosen automatically from the hardware. */
     val macroLens: LensType?,
-    /** Lenti che il telefono ha di sicuro (dal JSON). Vuoto = solo cio' che l'hardware espone. */
+    /** Lenses the phone definitely has (from the JSON). Empty = only what the hardware exposes. */
     val declaredLenses: Set<LensType>,
-    /** ID Camera2 fisici espliciti per lente (opzionale, dal JSON). */
+    /** Explicit physical Camera2 IDs per lens (optional, from the JSON). */
     val physicalIds: Map<LensType, String>,
     val tuning: JSONObject,
     val defaults: JSONObject,
@@ -41,7 +41,7 @@ data class DeviceProfile(
     fun defBool(key: String, fallback: Boolean): Boolean =
         if (defaults.has(key)) defaults.optBoolean(key, fallback) else fallback
 
-    /** Indice (ordinal) dell'enum indicato per nome nel profilo, oppure quello di fallback. */
+    /** Index (ordinal) of the enum given by name in the profile, or the fallback one. */
     fun <E : Enum<E>> defEnumOrdinal(key: String, entries: List<E>, fallback: E): Int {
         val name = defaults.optString(key, "")
         return entries.firstOrNull { it.name == name }?.ordinal ?: fallback.ordinal
@@ -68,7 +68,7 @@ object DeviceProfiles {
         val resolved = synchronized(this) {
             cached ?: pick(context).also { cached = it }
         }
-        Log.i(TAG, "Profilo attivo: ${resolved.id} (${resolved.name}) per ${Build.MANUFACTURER} ${Build.MODEL}")
+        Log.i(TAG, "Active profile: ${resolved.id} (${resolved.name}) for ${Build.MANUFACTURER} ${Build.MODEL}")
         return resolved
     }
 
@@ -86,7 +86,7 @@ object DeviceProfiles {
     private fun readJson(context: Context, path: String): JSONObject? = try {
         JSONObject(context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() })
     } catch (e: Exception) {
-        Log.w(TAG, "Profilo $path non leggibile", e)
+        Log.w(TAG, "Profile $path not readable", e)
         null
     }
 
@@ -121,7 +121,7 @@ object DeviceProfiles {
         val macro = lenses.optString("macroLens", "").let { name -> LensType.entries.firstOrNull { it.name == name } }
         return DeviceProfile(
             id = json.optString("id", "sconosciuto"),
-            name = json.optString("name", "Dispositivo"),
+            name = json.optString("name", tr("Device")),
             isFallback = isFallback,
             camera2PhysicalEngine60 = engine.optBoolean("camera2PhysicalEngine60fps", false),
             zoomCalibration = engine.optBoolean("zoomCalibration", false),
@@ -140,7 +140,7 @@ object DeviceProfiles {
     }
 
     private fun hardcodedFallback() = DeviceProfile(
-        id = "fallback", name = "Profilo universale", isFallback = true,
+        id = "fallback", name = tr("Generic profile"), isFallback = true,
         camera2PhysicalEngine60 = false, zoomCalibration = false,
         ultraWideFactor = 0f, telephotoFactor = 0f, macroLens = null,
         declaredLenses = emptySet(), physicalIds = emptyMap(),

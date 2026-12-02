@@ -34,7 +34,7 @@
     "jpegQuality": 95,
     "photoPriority": "MAX_QUALITY",
     "edgeMode": "NATURAL",
-    "noiseReduction": "FAST",
+    "noiseReduction": "HIGH_QUALITY",
     "distortionCorrection": true,
     "shadingCorrection": true,
     "videoCodec": "H264",
