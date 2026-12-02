@@ -1,6 +1,8 @@
 package it.frafol.camera
 
 import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
@@ -46,6 +48,8 @@ data class BackCameraPlan(
      * no device profile needed.
      */
     val physicalEngineReady: Boolean = false,
+    /** True when at least two distinct rear lens IDs are directly openable through CameraManager. */
+    val photoEngineReady: Boolean = false,
     val report: String
 ) {
     val continuousZoom: Boolean get() = logicalId != null
@@ -62,7 +66,8 @@ private data class BackInfo(
     val isDedicatedMacro: Boolean,
     /** 35mm-equivalent focal length (0 = sensor size unknown). */
     val equivFocal: Float,
-    val supports60: Boolean
+    val supports60: Boolean,
+    val supportsPhoto: Boolean
 )
 
 object MultiCameraHelper {
@@ -100,6 +105,13 @@ object MultiCameraHelper {
 
     private fun supports60(c: CameraCharacteristics): Boolean =
         c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= 60 } == true
+
+    /** A still-photo sensor must expose both a JPEG output and a preview SurfaceTexture output. */
+    private fun supportsPhoto(c: CameraCharacteristics): Boolean = try {
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
+        !map.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty() &&
+            !map.getOutputSizes(SurfaceTexture::class.java).isNullOrEmpty()
+    } catch (_: Exception) { false }
 
     /** Depth/ToF, monochrome and other non-RGB auxiliary sensors are not real lenses. */
     private fun isAuxiliarySensor(c: CameraCharacteristics): Boolean {
@@ -152,7 +164,7 @@ object MultiCameraHelper {
                     val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
 
                     val equiv = equivalentFocal(c)
-                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(c))
+                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(c), supportsPhoto(c))
                     val minDistCm = if (minFocus > 0.01f) String.format(Locale.US, "%.1f cm", 100f / minFocus) else tr("fixed focus")
                     report.append(
                         String.format(
@@ -310,15 +322,23 @@ object MultiCameraHelper {
             if (physicalParentId == null && profile.physicalIds.size >= 2 && logical != null) physicalParentId = logical.id
         }
 
-        // Can the Camera2 + GL engine really open these lenses by itself? (listed IDs + 60 fps)
+        // Photo and high-frame-rate video have different hardware requirements.
+        // A sensor can be directly openable (enough for a JPEG capture) without exposing a 60 fps range.
         val listedIds = try { manager.cameraIdList.toSet() } catch (_: Exception) { emptySet() }
-        val usableIds = lensIds.values.distinct().filter { it in listedIds }
-        val ids60 = usableIds.filter { id -> backs.firstOrNull { it.id == id }?.supports60 == true }
-        val physicalEngineReady = lensIds.values.distinct().size >= 2 &&
-            usableIds.size == lensIds.values.distinct().size && ids60.size >= 2
-        report.append("\nCamera2 physical engine: ")
-            .append(if (physicalEngineReady) "OK (IDs ${usableIds.joinToString()} @60fps ${ids60.joinToString()})" else
-                "not available (lenses ${lensIds.values.distinct().joinToString()}, openable ${usableIds.joinToString()}, 60fps ${ids60.joinToString()})")
+        val distinctLensIds = lensIds.values.distinct()
+        val listedLensIds = distinctLensIds.filter { it in listedIds }
+        val photoIds = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supportsPhoto == true }
+        val photoEngineReady = distinctLensIds.size >= 2 && photoIds.size == distinctLensIds.size
+        val ids60 = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supports60 == true }
+        // Preserve the existing Video-engine eligibility rule; still-photo capability is independent.
+        val physicalEngineReady = distinctLensIds.size >= 2 &&
+            listedLensIds.size == distinctLensIds.size && ids60.size >= 2
+        report.append("\nCamera2 direct photo: ")
+            .append(if (photoEngineReady) "OK (JPEG + preview IDs ${photoIds.joinToString()})" else
+                "not available (lenses ${distinctLensIds.joinToString()}, JPEG + preview ${photoIds.joinToString()})")
+            .append("\nCamera2 60 fps video: ")
+            .append(if (physicalEngineReady) "OK (IDs ${ids60.joinToString()})" else
+                "not available (60fps ${ids60.joinToString()})")
             .append('\n')
 
         var bestMacroLens = if (lensIds.containsKey(LensType.ULTRAWIDE)) LensType.ULTRAWIDE else LensType.WIDE
@@ -344,6 +364,7 @@ object MultiCameraHelper {
             macroLens = bestMacroLens,
             macroMinFocusDiopters = bestDiopters,
             physicalEngineReady = physicalEngineReady,
+            photoEngineReady = photoEngineReady,
             report = report.toString().trimEnd()
         )
     }
@@ -363,4 +384,4 @@ object MultiCameraHelper {
         }
         return builder.build()
     }
-}
+}

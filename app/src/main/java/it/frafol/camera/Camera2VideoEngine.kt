@@ -2,6 +2,7 @@ package it.frafol.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -11,6 +12,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.MediaRecorder
+import android.media.ImageReader
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -29,6 +31,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Video configuration negotiated for a sensor. */
@@ -79,6 +82,11 @@ class Camera2VideoEngine(private val context: Context) {
     private var cameraId: String? = null
     private var config: VideoConfig? = null
     private var requestBuilder: CaptureRequest.Builder? = null
+    // In Photo mode the same direct Camera2 session also owns a JPEG ImageReader.
+    // This lets still capture use the exact sensor ID that the Video engine opens.
+    @Volatile private var stillCaptureEnabled: Boolean = false
+    private var stillReader: ImageReader? = null
+    private var stillAspectRatio: Float = 4f / 3f
     @Volatile private var zoomRatio = 1f
     private var torchOn = false
 
@@ -141,6 +149,51 @@ class Camera2VideoEngine(private val context: Context) {
         if (primary != null || !allowFpsFallback || targetFps <= 30) return primary
         return negotiate(id, preferred, 30, true)
             ?: negotiate(id, preferred, 30, false)
+    }
+
+    /**
+     * Negotiate only the streams needed by a still-photo session: a SurfaceTexture preview
+     * plus a JPEG ImageReader. Do not require MediaRecorder output sizes or 60 FPS support;
+     * auxiliary cameras commonly expose still JPEGs while advertising fewer video modes.
+     */
+    fun negotiateForPhoto(id: String): VideoConfig? {
+        return try {
+            val characteristics = manager.getCameraCharacteristics(id)
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+                ?.toList().orEmpty()
+            if (previewSizes.isEmpty() || map.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty()) return null
+
+            // Use a supported 16:9 preview size up to Full HD where possible. If the HAL
+            // exposes another aspect/size combination only, use its largest safe preview output.
+            val matching = previewSizes.filter {
+                it.width * 9 == it.height * 16 && it.width <= 1920 && it.height <= 1080
+            }
+            val chosen = (matching.ifEmpty {
+                previewSizes.filter { it.width <= 1920 && it.height <= 1080 }.ifEmpty { previewSizes }
+            }).maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+
+            val fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.toList().orEmpty()
+            val fpsRange = fpsRanges.minByOrNull { abs(it.upper - 30) } ?: return null
+            val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+            val maxZoom = if (zoom == null)
+                characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+            else zoom.upper
+            VideoConfig(
+                res = VideoRes.FHD_1080,
+                recordSize = chosen,
+                previewSize = chosen,
+                fpsRange = fpsRange,
+                bitrate = bitrateFor(VideoRes.FHD_1080, fpsRange.upper),
+                zoomMin = zoom?.lower ?: 1f,
+                zoomMax = maxZoom.coerceAtLeast(1f)
+            )
+        } catch (e: Exception) {
+            Log.w(tag, "negotiateForPhoto($id) failed", e)
+            null
+        }
     }
 
     fun negotiate(id: String, preferred: VideoRes, targetFps: Int = 60, strict: Boolean = true): VideoConfig? {
@@ -290,12 +343,20 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) {}
     }
 
-    private fun buildRequest(dev: CameraDevice, surfaces: List<Surface>): CaptureRequest.Builder {
-        val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-        surfaces.forEach { b.addTarget(it) }
+    private fun buildRequest(dev: CameraDevice): CaptureRequest.Builder {
+        val b = dev.createCaptureRequest(
+            if (stillCaptureEnabled) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
+        )
+        // The JPEG reader is a session output, not a repeating target. Adding it here would
+        // continuously fill ImageReader and stall the preview pipeline.
+        camSurface?.let(b::addTarget) ?: throw IllegalStateException("Preview surface unavailable")
         config?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it.fpsRange) }
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-        b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+        b.set(
+            CaptureRequest.CONTROL_AF_MODE,
+            if (stillCaptureEnabled) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
         }
@@ -304,7 +365,28 @@ class Camera2VideoEngine(private val context: Context) {
         return b
     }
 
-    private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface)
+    private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface, stillReader?.surface)
+
+    private fun createStillReader(id: String, preferredAspect: Float = stillAspectRatio): ImageReader? {
+        return try {
+            val map = manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val sizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+            if (sizes.isEmpty()) return null
+            // Match the selected Photo aspect when the sensor exposes it, while retaining the
+            // highest-resolution JPEG stream available in that aspect ratio.
+            val matching = sizes.filter { size ->
+                val ratio = size.width.toFloat() / size.height.toFloat()
+                kotlin.math.abs(ratio - preferredAspect) <= 0.025f
+            }
+            val pool = matching.ifEmpty { sizes }
+            val size = pool.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+            ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+        } catch (e: Exception) {
+            Log.w(tag, "JPEG reader unavailable for camera $id", e)
+            null
+        }
+    }
 
     private fun sensorOrientationOf(id: String?): Int = try {
         id?.let { manager.getCameraCharacteristics(it).get(CameraCharacteristics.SENSOR_ORIENTATION) } ?: 90
@@ -333,7 +415,7 @@ class Camera2VideoEngine(private val context: Context) {
         val s = createSession(dev, surfaces) ?: return false
         session = s
         return try {
-            val b = buildRequest(dev, surfaces)
+            val b = buildRequest(dev)
             requestBuilder = b
             s.setRepeatingRequest(b.build(), captureCallback, handler)
             true
@@ -348,6 +430,9 @@ class Camera2VideoEngine(private val context: Context) {
         try { session?.close() } catch (_: Exception) {}
         session = null
         requestBuilder = null
+        try { stillReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { stillReader?.close() } catch (_: Exception) {}
+        stillReader = null
         val dev = device
         if (dev != null) {
             try { dev.close() } catch (_: Exception) {}
@@ -357,8 +442,21 @@ class Camera2VideoEngine(private val context: Context) {
         }
     }
 
-    suspend fun open(id: String, cfg: VideoConfig, preview: Surface, startZoom: Float, torch: Boolean): Boolean {
+    suspend fun open(
+        id: String,
+        cfg: VideoConfig,
+        preview: Surface,
+        startZoom: Float,
+        torch: Boolean,
+        enableStillCapture: Boolean = false,
+        stillAspectRatio: Float = 4f / 3f
+    ): Boolean {
         closeCamera()
+        stillCaptureEnabled = enableStillCapture
+        this.stillAspectRatio = stillAspectRatio.coerceIn(1f, 2.2f)
+        if (stillCaptureEnabled) {
+            stillReader = createStillReader(id, this.stillAspectRatio) ?: return false
+        }
         cameraId = id
         config = cfg
         previewSurface = preview
@@ -385,10 +483,19 @@ class Camera2VideoEngine(private val context: Context) {
 
     suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float): Boolean {
         previewSurface ?: return false
+        val keepStillCapture = stillCaptureEnabled
         // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)
         gl.setCameraMag(magNew)
         closeCamera()
+        stillCaptureEnabled = keepStillCapture
+        if (stillCaptureEnabled) {
+            stillReader = createStillReader(id, stillAspectRatio)
+            if (stillReader == null) {
+                gl.abortSwitch()
+                return false
+            }
+        }
         cameraId = id
         config = cfg
         zoomRatio = startZoom.coerceIn(cfg.zoomMin, cfg.zoomMax)
@@ -414,6 +521,125 @@ class Camera2VideoEngine(private val context: Context) {
             fatal("Sensor $id session could not be configured")
         }
         return ok
+    }
+
+    /** Capture one full-resolution JPEG from the currently open physical sensor. */
+    suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
+        val dev = device ?: return null
+        val s = session ?: return null
+        val reader = stillReader ?: return null
+        if (!stillCaptureEnabled || !isOpen) return null
+
+        return withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine { continuation ->
+                val delivered = AtomicBoolean(false)
+                reader.setOnImageAvailableListener({ source ->
+                    var image: android.media.Image? = null
+                    try {
+                        image = source.acquireNextImage()
+                        if (image != null) {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                                continuation.resume(bytes)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(tag, "JPEG image read failed", e)
+                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                            continuation.resume(null)
+                        }
+                    } finally {
+                        try { image?.close() } catch (_: Exception) {}
+                    }
+                }, handler)
+
+                try {
+                    val activeId = cameraId
+                    if (activeId == null) {
+                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                            continuation.resume(null)
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                    val characteristics = manager.getCameraCharacteristics(activeId)
+                    val availableAf = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_AF_MODES)?.toSet().orEmpty()
+                    val availableAe = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toSet().orEmpty()
+                    val flashAvailable = flash && characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    val useAlwaysFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH in availableAe
+                    val useAutoFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH in availableAe
+                    val useManualSingleFlash = flashAvailable && !useAlwaysFlash && !useAutoFlash
+                    val request = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                        addTarget(reader.surface)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        val afMode = when {
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableAf -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableAf -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                            CaptureRequest.CONTROL_AF_MODE_AUTO in availableAf -> CaptureRequest.CONTROL_AF_MODE_AUTO
+                            else -> CaptureRequest.CONTROL_AF_MODE_OFF
+                        }
+                        set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                        val aeMode = when {
+                            useAlwaysFlash -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                            useAutoFlash -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                            else -> CaptureRequest.CONTROL_AE_MODE_ON
+                        }
+                        set(CaptureRequest.CONTROL_AE_MODE, aeMode)
+                        set(CaptureRequest.FLASH_MODE, if (useManualSingleFlash) CaptureRequest.FLASH_MODE_SINGLE else CaptureRequest.FLASH_MODE_OFF)
+                        set(CaptureRequest.JPEG_QUALITY, jpegQuality.coerceIn(1, 100).toByte())
+                        set(CaptureRequest.JPEG_ORIENTATION, ((jpegOrientation % 360) + 360) % 360)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
+                        }
+                        applyProOptionsToBuilder(this)
+                    }
+                    s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureFailed(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            failure: android.hardware.camera2.CaptureFailure
+                        ) {
+                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                                continuation.resume(null)
+                            }
+                        }
+
+                        override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
+                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                                continuation.resume(null)
+                            }
+                        }
+                    }, handler)
+                } catch (e: Exception) {
+                    Log.w(tag, "Still capture request failed", e)
+                    if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                        try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                        continuation.resume(null)
+                    }
+                }
+
+                continuation.invokeOnCancellation {
+                    try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    fun jpegOrientation(displayRotation: Int): Int {
+        val sensor = sensorOrientationOf(cameraId)
+        val deviceDegrees = when (displayRotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        return (sensor - deviceDegrees + 360) % 360
     }
 
     private val zoomApplyRunnable = object : Runnable {
@@ -621,6 +847,7 @@ class Camera2VideoEngine(private val context: Context) {
     suspend fun closeAll() {
         if (recording || recorder != null) stopRecording()
         closeCamera()
+        stillCaptureEnabled = false
         gl.setPreview(null)
         previewSurface = null
         cameraId = null

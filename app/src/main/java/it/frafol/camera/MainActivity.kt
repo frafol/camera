@@ -481,6 +481,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isProcessingPortrait by remember { mutableStateOf(false) }
+    var isProcessingCamera2Photo by remember { mutableStateOf(false) }
     var shutterTick by remember { mutableIntStateOf(0) }
     var rippleTick by remember { mutableIntStateOf(0) }
     var shutterPressed by remember { mutableStateOf(false) }
@@ -558,12 +559,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             cameraPlan.logicalId == null
         )
 
+    // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
+    // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
+    fun usesPhysicalSensorsPhoto(): Boolean =
+        !isFrontCamera && captureMode == CaptureMode.PHOTO &&
+            cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2
+
     fun isLogicalCameraMode(): Boolean =
-        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensorsVideo())
+        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensorsVideo() && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
         captureMode == CaptureMode.MACRO -> macroLensNow()
-        !usesPhysicalSensorsVideo() -> LensType.WIDE
+        !usesPhysicalSensorsVideo() && !usesPhysicalSensorsPhoto() -> LensType.WIDE
         cameraPlan.lensIds.containsKey(LensType.TELEPHOTO) &&
             zoom >= effectiveLensFactor(cameraPlan, LensType.TELEPHOTO) * 0.953f -> LensType.TELEPHOTO
         cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE) &&
@@ -777,13 +784,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val current = camera2Engine.currentConfig
+			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = selectedFps.value ?: 30
-			val cfg = camera2Engine.negotiateAny(
-				id = id,
-				preferred = current?.res ?: selectedRes,
-				targetFps = reqFps,
-				allowFpsFallback = cameraPlan.logicalId == null
-			)
+			val cfg = if (photoSession) {
+				camera2Engine.negotiateForPhoto(id)
+			} else {
+				camera2Engine.negotiateAny(
+					id = id,
+					preferred = current?.res ?: selectedRes,
+					targetFps = reqFps,
+					allowFpsFallback = cameraPlan.logicalId == null
+				)
+			}
 			if (cfg == null) {
                 Toast.makeText(context, tr("Sensor {0} does not support this resolution/FPS", targetLens.label), Toast.LENGTH_SHORT).show()
                 return
@@ -837,7 +849,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         zoomDisplayState.floatValue = startDisplayZoom
     }
 
-    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
+    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
         val (low, high) = zoomBounds()
@@ -853,17 +865,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val targetObj = desiredCameraLens(displayZoom)
             val currentId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
             if (targetObj != null && targetObj.id != currentId) {
-                // Keep the active ID unchanged until the destination camera has actually bound.
-                // CameraX must receive the destination ID explicitly; otherwise makeCameraSelector()
-                // can accidentally reuse selectedLensId and reopen the previous sensor.
+                // Keep selectedLensId tied to the sensor that is actually active.
+                // switchLens updates it only after the new Camera2 session succeeds.
                 zoomTargetRef[0] = displayZoom
                 if (publishToUi) zoomDisplayState.floatValue = displayZoom
                 if (camera2Active) {
                     switchLens(targetObj.type, displayZoom, targetObj.id)
                 } else if (activeRecording == null) {
-                    scope.launch {
-                        bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom, targetObj.id)
-                    }
+                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom) }
                 }
                 return
             }
@@ -1351,19 +1360,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return session
     }
 
-    fun makeCameraSelector(
-        lens: LensType,
-        front: Boolean,
-        requestedCameraId: String? = null
-    ): CameraSelector = when {
+    fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
-            requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
+            selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
         )
         cameraPlan.logicalId != null -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
-        else -> MultiCameraHelper.buildSelectorForLens(
-            requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens]
-        )
+        else -> MultiCameraHelper.buildSelectorForLens(selectedLensId ?: cameraPlan.lensIds[lens])
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
@@ -1418,19 +1421,36 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraError = null
     }
 
-	suspend fun startCamera2(
-        lens: LensType,
-        startZoom: Float,
-        requestedCameraId: String? = null
-    ): Boolean {
-        val id = requestedCameraId ?: selectedLensId ?: cameraPlan.lensIds[lens] ?: return false
-        val reqFps = selectedFps.value ?: 30
-        val cfg = camera2Engine.negotiateAny(
-            id = id,
-            preferred = selectedRes,
-            targetFps = reqFps,
-            allowFpsFallback = cameraPlan.logicalId == null
-        ) ?: return false
+	suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
+        // The requested lens wins over the previous active ID. This is especially important
+        // when entering Photo mode from a different camera mode.
+        val id = cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
+        val photoSession = captureMode == CaptureMode.PHOTO
+        if (photoSession) {
+            // CameraX ImageCapture cannot reliably select independently exposed camera IDs on all HALs.
+            // The Camera2 session below includes an ImageReader and captures JPEG from the same sensor as preview.
+            imageCapture = null
+            videoCapture = null
+        }
+        val reqFps = if (photoSession) 30 else (selectedFps.value ?: 30)
+        val cfg = (if (photoSession) {
+            // The GL preview does not need the selected video resolution. FHD keeps the
+            // Preview + JPEG ImageReader stream combination within a wider range of camera HAL limits.
+            camera2Engine.negotiateForPhoto(id)
+        } else {
+            camera2Engine.negotiateAny(
+                id = id,
+                preferred = selectedRes,
+                targetFps = reqFps,
+                allowFpsFallback = cameraPlan.logicalId == null
+            )
+        }) ?: run {
+            if (photoSession && camera2Active) {
+                camera2Engine.closeAll()
+                camera2Active = false
+            }
+            return false
+        }
         if (!camera2Active) {
             camera2Texture = null
             camera2Surface = null
@@ -1451,10 +1471,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
-        camera2Engine.videoAspect43 = settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+        camera2Engine.videoAspect43 = if (photoSession) {
+            settings.photoAspectRatio != PhotoAspectRatio.RATIO_16_9
+        } else settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
         camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
-        val ok = camera2Engine.open(id, cfg, surface, ratio, isFlashOn && captureMode == CaptureMode.VIDEO)
+        val ok = camera2Engine.open(
+            id, cfg, surface, ratio,
+            torch = isFlashOn && captureMode == CaptureMode.VIDEO,
+            enableStillCapture = photoSession,
+            stillAspectRatio = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
+        )
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
@@ -1467,15 +1494,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         springCurrentLog[0] = ln(zoomTargetRef[0].coerceAtLeast(0.05f))
         springTargetLog[0] = springCurrentLog[0]
         activeCameraId = id
-        selectedLensId = id
-        activeVideoRes = cfg.res
-        negotiatedVideoRes = cfg.res
-        val actualFps = cfg.fpsRange.upper
-        val is60 = actualFps >= 60
-        fps60SelectionResolved = is60
-        fps60FeatureActive = is60
-        activeSessionFpsRange = cfg.fpsRange
-        activeFpsLabel = "$actualFps FPS"
+        if (photoSession) selectedLensId = id
+        if (!photoSession) {
+            activeVideoRes = cfg.res
+            negotiatedVideoRes = cfg.res
+            val actualFps = cfg.fpsRange.upper
+            val is60 = actualFps >= 60
+            fps60SelectionResolved = is60
+            fps60FeatureActive = is60
+            activeSessionFpsRange = cfg.fpsRange
+            activeFpsLabel = "$actualFps FPS"
+        } else {
+            activeSessionFpsRange = null
+            activeFpsLabel = captureMode.label
+        }
         cameraError = null
         return true
     }
@@ -1483,14 +1515,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
-        startZoom: Float = zoomTargetRef[0],
-        requestedCameraId: String? = null
+        startZoom: Float = zoomTargetRef[0]
     ) {
         val provider = cameraProvider ?: return
-        // CameraX photo-mode switches can take a few hundred milliseconds. Zoom gestures are
-        // still accepted during that time and stored in pendingZoomRef by pushZoom(). Keep a
-        // success flag so the latest request can be replayed only after the new session is live.
-        var bindSucceeded = false
         bindMutex.withLock {
             cameraBindGeneration += 1L
             val thisBindGeneration = cameraBindGeneration
@@ -1498,11 +1525,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             fps60FeatureActive = false
             negotiatedVideoRes = null
             var currentLogicalMode = isLogicalCameraMode()
-            val targetCameraId = requestedCameraId ?: when {
-                front -> null
-                currentLogicalMode -> cameraPlan.logicalId
-                else -> selectedLensId ?: cameraPlan.lensIds[lens]
-            }
             isSwitchingLens = true
             try {
                 cameraError = null
@@ -1529,11 +1551,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 releasePreviousSession(previousCamera)
                 delay(80)
 
-                if (!front && usesPhysicalSensorsVideo()) {
+                if (!front && (usesPhysicalSensorsVideo() || usesPhysicalSensorsPhoto())) {
+                    val directPhotoRoute = usesPhysicalSensorsPhoto()
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
-                    if (startCamera2(c2Lens, startZoom, targetCameraId)) {
+                    if (startCamera2(c2Lens, startZoom)) {
                         selectedLens = c2Lens
-                        bindSucceeded = true
+                        if (directPhotoRoute) selectedLensId = cameraPlan.lensIds[c2Lens]
+                        return@withLock
+                    }
+                    if (directPhotoRoute) {
+                        cameraError = tr("Unable to open the selected lens for photo capture")
+                        Toast.makeText(context, cameraError, Toast.LENGTH_LONG).show()
                         return@withLock
                     }
                     if (cameraPlan.logicalId != null) {
@@ -1549,7 +1577,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val effectiveLens = if (!front && !currentLogicalMode && !cameraPlan.lensIds.containsKey(lens)) {
                     LensType.WIDE
                 } else lens
-                val selector = makeCameraSelector(effectiveLens, front, targetCameraId)
+                val selector = makeCameraSelector(effectiveLens, front)
                 val selectedInfo = try {
                     provider.getCameraInfo(selector)
                 } catch (_: Exception) {
@@ -1725,9 +1753,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             val fallbackSelector = if (front) {
                                 CameraSelector.DEFAULT_FRONT_CAMERA
                             } else {
-                                val targetId = cameraPlan.lensIds[effectiveLens]
-                                    ?: cameraPlan.lensIds[LensType.WIDE]
-                                    ?: selectedLensId
+                                val targetId = selectedLensId ?: cameraPlan.lensIds[effectiveLens] ?: cameraPlan.lensIds[LensType.WIDE]
                                 MultiCameraHelper.buildSelectorForLens(targetId)
                             }
                             val fallbackInfo = try { provider.getCameraInfo(fallbackSelector) } catch (_: Exception) { null }
@@ -1757,17 +1783,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         currentLogicalMode || usedFallbackLens -> LensType.WIDE
                         else -> effectiveLens
                     }
-                    selectedLensId = when {
-                        front -> null
-                        usedFallbackLens -> cameraPlan.lensIds[LensType.WIDE]
-                        else -> try {
-                            Camera2CameraInfo.from(camera.cameraInfo).cameraId
-                        } catch (_: Exception) {
-                            targetCameraId ?: cameraPlan.lensIds[effectiveLens]
-                        }
+                    if (usedFallbackLens) {
+                        selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
-                    bindSucceeded = true
                 } else if (cameraError == null) {
                     cameraError = tr("The selected camera is not available")
                 }
@@ -1779,33 +1798,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try { cameraProvider?.unbindAll() } catch (_: Exception) {}
             } finally {
                 isSwitchingLens = false
-            }
-        }
-
-        // A Camera2 switch already drains pendingZoomRef inside switchLens(). CameraX did not:
-        // requests arriving while its session was being rebound could be left unapplied, leaving
-        // the preview on the wrong physical lens (most visible when toggling 0.5x <-> 1x in Photo).
-        // Re-evaluate the *latest* target against the camera that actually became active. If the
-        // request crossed another lens boundary, chain one more bind; otherwise apply its zoom.
-        val pendingZoom = pendingZoomRef[0]
-        if (pendingZoom > 0f) {
-            pendingZoomRef[0] = 0f
-            if (bindSucceeded) {
-                val latestTarget = pendingZoom.coerceIn(zoomBounds().first, zoomBounds().second)
-                val nextLens = if (!isFrontCamera && !isLogicalCameraMode()) {
-                    desiredCameraLens(latestTarget)
-                } else null
-                val activeId = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
-                if (nextLens != null && nextLens.id != activeId) {
-                    bindCameraForLens(nextLens.type, isFrontCamera, latestTarget, nextLens.id)
-                } else {
-                    applyDisplayZoom(latestTarget, true)
+                val pendingZoom = pendingZoomRef[0]
+                pendingZoomRef[0] = 0f
+                if (pendingZoom > 0f && usesPhysicalSensorsPhoto() && camera2Active) {
+                    // In Photo mode, a zoom animation may finish while Camera2 is opening the requested sensor.
+                    // Re-submit its final value only after this bind has released the switch lock.
+                    scope.launch {
+                        delay(24)
+                        pushZoom(pendingZoom, true)
+                    }
                 }
             }
         }
     }
 
-    bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
+    bindRef[0] = { l, f, z -> bindCameraForLens(l, f, z) }
 
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
@@ -1911,6 +1918,82 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun executePhotoOrPortraitShutter() {
+        // Independent camera IDs are opened directly through Camera2 in Photo mode.
+        // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
+        // would either fail to select the auxiliary ID or silently capture from the wide camera.
+        if (captureMode == CaptureMode.PHOTO && camera2Active) {
+            if (isProcessingCamera2Photo) return
+            shutterTick++
+            rippleTick++
+            if (settings.shutterSound) {
+                try { shutterSoundPlayer.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
+            }
+            vibrate(30)
+            isProcessingCamera2Photo = true
+            val prefix = settings.filePrefix.photoPrefix
+            val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
+            val quality = settings.jpegQuality
+            val enhance = settings.photoEnhance
+            val strength = settings.photoEnhanceStrength.factor
+            scope.launch {
+                try {
+                    val jpeg = camera2Engine.capturePhoto(
+                        jpegQuality = quality,
+                        flash = isFlashOn,
+                        jpegOrientation = camera2Engine.jpegOrientation(previewView.display?.rotation ?: Surface.ROTATION_0)
+                    )
+                    val savedUri = if (jpeg == null) null else if (enhance) {
+                        withContext(Dispatchers.Default) {
+                            PhotoEnhancer.processAndSave(
+                                context = context,
+                                jpegBytes = jpeg,
+                                fallbackRotationDeg = 0,
+                                mirrorHorizontal = false,
+                                strength = strength,
+                                jpegQuality = quality,
+                                displayNamePrefix = "${prefix}_$fileName"
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.jpg")
+                                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
+                                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                                }
+                            }
+                            val resolver = context.contentResolver
+                            val uri = try { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) } catch (_: Exception) { null }
+                            if (uri == null) null else try {
+                                val wrote = resolver.openOutputStream(uri)?.use { out -> out.write(jpeg); true } ?: false
+                                if (!wrote) throw IllegalStateException("Photo output stream unavailable")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    val published = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                                    resolver.update(uri, published, null, null)
+                                }
+                                uri
+                            } catch (_: Exception) {
+                                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                                null
+                            }
+                        }
+                    }
+                    if (savedUri != null) {
+                        capturedMedia = CapturedMedia(savedUri, false, tr("Photo saved to Gallery"))
+                    } else {
+                        Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
+                    }
+                } catch (error: Exception) {
+                    Toast.makeText(context, tr("Photo error: {0}", error.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+                } finally {
+                    isProcessingCamera2Photo = false
+                }
+            }
+            return
+        }
+
         val capture = imageCapture ?: return
         shutterTick++
         rippleTick++
@@ -2331,7 +2414,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Camera2 OpenGL 120Hz preview (60 FPS video)
+        // Direct Camera2/OpenGL preview for independently exposed physical sensors (Photo and Video)
         if (camera2Active) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
