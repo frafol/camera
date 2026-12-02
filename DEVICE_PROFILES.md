@@ -10,18 +10,19 @@ The manufacturer, model and codename of your phone are shown in the first-run Se
 ## Fields
 
 - `match`: `manufacturers`, `modelContains` (text contained in the model), `modelPrefixes` (start of the model), `devices` (`Build.DEVICE` / `Build.PRODUCT`). A manufacturer AND at least one of model/prefix/device is required.
-- `engine.camera2PhysicalEngine60fps`: `true` = 60 FPS video with the Camera2 + OpenGL engine and continuous lens switching (needs a logical camera that exposes its physical sensors). Otherwise the standard CameraX engine is used.
+- `engine.camera2PhysicalEngine60fps`: optional, tested override for 60 FPS video with the Camera2 + OpenGL engine on devices whose physical sensor IDs need a model-specific route. Most devices do not need this flag: the app automatically enables the engine when every detected lens is an independently addressable Camera2 ID with compatible 60 FPS record/preview streams. Otherwise it uses the standard logical CameraX camera when available.
 - `engine.zoomCalibration`: `true` = converts the real HAL zoom into the nominal 0.5x / 1x / 3x factors.
-- `lenses.ultraWideFactor` / `telephotoFactor`: optical factors of the lens buttons. `0` = detected from the hardware.
+- `lenses.ultraWideFactor` / `telephotoFactor`: optical factors of the lens buttons. `0` = detected from sensor physical dimensions or intrinsic calibration; if both are hidden by the vendor, the app falls back to the reported focal-length ratio and the result may need a manual override.
 - `lenses.macroLens`: `ULTRAWIDE`, `WIDE` or `TELEPHOTO` to force the macro lens (if missing: automatic choice).
 - `tuning`: zoom / transition engine parameters (see `TransitionTuning.kt`).
 - `defaults`: default values of the settings on first install and after "Restore all default settings" (keys = names in `CameraSettings.kt`, enums by name, e.g. `"edgeMode": "HIGH_QUALITY"`).
 - `ui.disabledModes`: modes to hide (`PHOTO`, `PORTRAIT`, `MACRO`, `VIDEO`).
 
-Buttons and settings only appear when the hardware really exposes them (flash, front camera, 60 FPS, resolutions, ISP modes, stabilization, AWB, HEVC, etc.).
+Profiles are optional for basic lens/60 FPS discovery. They are intended for per-device defaults, quirks and validated overrides, not as a prerequisite for compatible devices. Buttons and settings only appear when the hardware exposes the relevant capability (flash, front camera, 60 FPS, resolutions, ISP modes, stabilization, AWB, HEVC, etc.).
 
 ## Package name per phone (Motorola)
 
-Some vendors only expose the physical sensors to their own camera package. On Motorola phones the physical
-sensors (0.5x / 1x / 3x) are only visible to the package `com.motorola.camera3`, so the Motorola APK is built with that
-application id. See the README ("Build variants") for how to add another variant.
+Some vendors only expose the physical sensors to allowlisted camera packages. For Motorola the project includes
+`com.motorola.camera3`; for Samsung it includes `com.samsung.android.scan3d` and `com.samsung.android.ruler`.
+The correct package is model-, chipset- and firmware-dependent. A profile cannot reveal sensors that the HAL hides
+from the installed package. See the README ("Build variants") for how to add another variant.

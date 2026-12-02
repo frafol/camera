@@ -523,6 +523,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { sm?.unregisterListener(listener) }
     }
 
+    // Camera2 + OpenGL engine. Runtime checks decide whether this device can
+    // switch independently addressable lenses at 60 FPS; no profile is required.
+    val camera2Engine = remember { Camera2VideoEngine(context) }
     var failedLogicalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cameraPlan by remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
     val hasUltraWide = cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE)
@@ -543,15 +546,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun macroLensNow(): LensType =
         profile.macroLens?.takeIf { cameraPlan.lensIds.containsKey(it) } ?: cameraPlan.macroLens
 
+    val camera2Physical60Available = remember(cameraPlan, selectedRes) {
+        val profileOverride = profile.camera2PhysicalEngine60 &&
+            cameraPlan.logicalId != null && cameraPlan.physicalParentId != null && cameraPlan.lenses.size >= 2
+        profileOverride || camera2Engine.supportsPhysicalLensSet(cameraPlan.lenses, selectedRes, 60)
+    }
+
     var selectedLens by remember { mutableStateOf(LensType.WIDE) }
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
-	fun usesPhysicalSensorsVideo(): Boolean =
+    fun usesPhysicalSensorsVideo(): Boolean =
         !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
-            (profile.camera2PhysicalEngine60 && selectedFps == TargetFps.FPS_60 &&
-                cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
-            cameraPlan.logicalId == null
+            (camera2Physical60Available && selectedFps == TargetFps.FPS_60) ||
+                cameraPlan.logicalId == null
         )
 
     fun isLogicalCameraMode(): Boolean =
@@ -579,8 +587,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var fps60FeatureActive by remember { mutableStateOf(false) }
     var cameraBindGeneration by remember { mutableLongStateOf(0L) }
 
-    // Camera2 + OpenGL 120Hz Engine
-    val camera2Engine = remember { Camera2VideoEngine(context) }
+    // Camera2 + OpenGL 120Hz Engine state
     var camera2Active by remember { mutableStateOf(false) }
     var camera2Recording by remember { mutableStateOf(false) }
     var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
@@ -2878,6 +2885,7 @@ AnimatedVisibility(
                 activeSessionFpsRange = activeSessionFpsRange,
                 camera2Active = camera2Active,
                 logicalMode = logicalMode,
+                camera2Physical60Available = camera2Physical60Available,
                 usesPhysical60 = usesPhysicalSensorsVideo(),
                 selectedLens = selectedLens,
                 onSelectResolution = { selectResolution(it) },

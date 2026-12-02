@@ -95,15 +95,11 @@ data class DeviceCapabilities(
                 } catch (_: Exception) { false }
             }
 
+            // Standard CameraX recording uses the logical/main device. Do not expose
+            // 60 FPS just because an auxiliary sensor supports it: the selected
+            // Camera2 multi-lens engine performs its own strict per-lens stream probe.
             val fpsRanges = main?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            val fps60 = fpsRanges?.any { it.upper >= 60 } == true ||
-                idsToCheck.any { id ->
-                    try {
-                        manager.getCameraCharacteristics(id)
-                            .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                            ?.any { it.upper >= 60 } == true
-                    } catch (_: Exception) { false }
-                }
+            val fps60 = fpsRanges?.any { it.upper >= 60 } == true
             val fps30 = fpsRanges?.any { it.upper >= 30 } != false
 
             val sizes = try {

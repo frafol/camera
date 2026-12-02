@@ -117,23 +117,24 @@ The APK ends up in `app/build/outputs/apk/`.
 
 Android lets the vendor's camera HAL decide which apps may see which sensors. On Motorola phones the physical sensors
 (ultra-wide, wide, telephoto) are only exposed to the package `com.motorola.camera3`; with any other package the phone may show just the main camera.
-Therefore the **application id** is chosen at build time with `-PappId=...` (`app/build.gradle`). GitHub Actions builds these five APKs on every run:
+Therefore the **application id** is chosen at build time with `-PappId=...` (`app/build.gradle`). GitHub Actions builds these six APKs on every run:
 
 | APK | Package name | Intended device / use |
 |---|---|---|
 | `Camera-motorola.apk` | `com.motorola.camera3` | Motorola phones without the system Camera3 package preinstalled, where the HAL exposes physical lenses to this package. Included profiles: **Motorola Edge 60 Pro** and **Moto G62 5G**. |
 | `Camera-generic.apk` | `it.frafol.camera` | Default for **Google Pixel, ASUS, Nothing, Sony and recent Xiaomi/Redmi** phones, and for devices that do not need a vendor package. Includes a profile for **Xiaomi Redmi Note 14 Pro 5G**. |
 | `Camera-snapcam.apk` | `org.codeaurora.snapcam` | Try on Motorola phones that already have the system Camera3 app, **older Xiaomi/Redmi**, **OnePlus** and other **Qualcomm/Snapdragon** devices whose HAL exposes sensors to Snap Camera. Experimental. |
-| `Camera-samsung.apk` | `com.samsung.android.scan3d` | Try on **Samsung Galaxy (especially Snapdragon variants)** when the HAL exposes extra camera sensors to Samsung 3D Scanner. Experimental; not guaranteed for every model or region. |
+| `Camera-samsung.apk` | `com.samsung.android.scan3d` | Try on **Samsung Galaxy** devices when the HAL exposes extra camera sensors to Samsung 3D Scanner. Experimental; model/firmware dependent. |
+| `Camera-samsung-ruler.apk` | `com.samsung.android.ruler` | Alternative Samsung package. Try this if `scan3d` does not expose all lenses. Experimental; model/firmware dependent. |
 | `Camera-aweme.apk` | `com.ss.android.ugc.aweme` | Try on **OPPO, realme, vivo and newer OnePlus** devices whose HAL allowlists the TikTok/Aweme package. Experimental. |
 
-All APKs contain the same app code; only the package name changes. These are intended device groups, not universal compatibility guarantees: camera HAL behavior can vary by model, chipset, firmware and region. Start with `Camera-generic.apk` unless your phone matches one of the package-specific cases. If extra lenses are missing, use **Settings > Advanced > Sensor hardware diagnostics** to inspect the camera IDs and test another variant.
+All APKs contain the same app code; only the package name changes. These are intended device groups, not universal compatibility guarantees: camera HAL behavior can vary by model, chipset, firmware and region. Start with `Camera-generic.apk` unless your phone matches one of the package-specific cases. On Samsung, test both `scan3d` and `ruler` if one does not expose all lenses. If extra lenses are missing, use **Settings > Advanced > Sensor hardware diagnostics** to inspect the camera IDs and test another variant.
 
 ## GitHub Actions: build and release channels
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on every push to `main` (and manually from the Actions tab):
 
-1. A matrix job builds all five APK variants in parallel and uploads them as workflow artifacts.
+1. A matrix job builds all six APK variants in parallel and uploads them as workflow artifacts.
 2. The release job checks whether a stable tag already exists for the current `versionName`.
 3. The **first successful build of a new version** is published as the stable release `v<versionName>` and becomes the latest release.
 4. Further builds with the **same `versionName`** are published as pre-releases named `v<versionName>-build<run number>`. They do not replace the stable release and are ignored by the in-app updater. The workflow also recognizes older `v<versionName>-buildN` tags, so versions that already had builds before this change are treated as existing versions.
@@ -181,9 +182,9 @@ app/src/main/
 
 ## Adding support for a new phone
 
-1. Install the generic APK on the phone and open **Settings > Advanced > Sensor hardware diagnostics**. Note the manufacturer, model, device codename, Camera2 IDs and physical sensors.
-2. Copy `device_profiles/motorola_edge_60_pro.json`, rename it (for example `my_phone.json`) and edit `match`, `lenses`, `engine` and `defaults`.
-3. If the phone hides its physical sensors from third-party apps, add a build variant with the package it needs (see [Build variants](#build-variants-why-there-are-several-apks)).
+1. Install the generic APK on the phone and open **Settings > Advanced > Sensor hardware diagnostics**. Note the manufacturer, model, device codename, Camera2 IDs, physical sensors, sensor sizes and advertised AE FPS ranges.
+2. Profiles are optional for ordinary hardware discovery: the app estimates lens factors from sensor dimensions/intrinsic calibration and probes independent Camera2 streams for the multi-lens 60 FPS engine. Add a profile only for device-specific tuning, known quirks, or a tested Camera2 override.
+3. If the phone hides physical sensors from third-party apps, test the vendor package variant that the camera HAL allowlists (see [Build variants](#build-variants-why-there-are-several-apks)). A profile cannot bypass a HAL package restriction.
 4. Rebuild and test the lens buttons, 60 FPS video and macro mode. Pull requests are welcome.
 
 ## Troubleshooting
@@ -197,5 +198,5 @@ app/src/main/
 
 - **Stock camera look.** Phone makers' own camera apps use private multi-frame HDR / night pipelines that no third-party API exposes. This app gets the best that Camera2 / CameraX allow (see *Image quality* above); results can still differ from the stock app. CameraX Extensions (vendor HDR / Night) are the next step where a phone provides them.
 
-- The 60 FPS multi-lens pipeline needs a logical camera that exposes its physical sensors.
-- The app is developed and tested mainly on the Motorola Edge 60 Pro; other profiles may need tuning.
+- The dedicated 60 FPS multi-lens pipeline is enabled automatically when each detected lens is an independently addressable Camera2 device and advertises compatible record/preview streams. Devices that expose only hidden physical IDs remain on the vendor's logical CameraX camera unless a tested device profile enables a known override.
+- The app is developed and tested mainly on the Motorola Edge 60 Pro; other devices and vendor HALs still require real-device validation.

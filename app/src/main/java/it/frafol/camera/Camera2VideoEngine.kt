@@ -143,6 +143,21 @@ class Camera2VideoEngine(private val context: Context) {
             ?: negotiate(id, preferred, 30, false)
     }
 
+    /**
+     * True only when every detected lens is an independently addressable Camera2
+     * device and exposes a real record/SurfaceTexture stream at the requested FPS.
+     * This lets generic devices use the multi-sensor GL pipeline without requiring
+     * a phone-specific JSON profile. Logical-only physical IDs intentionally fail
+     * this probe and stay on CameraX's logical-camera path.
+     */
+    fun supportsPhysicalLensSet(lenses: List<CameraLens>, preferred: VideoRes, targetFps: Int): Boolean {
+        if (lenses.size < 2) return false
+        val visibleIds = try { manager.cameraIdList.toSet() } catch (_: Exception) { emptySet() }
+        val ids = lenses.map { it.id }.distinct()
+        if (ids.size < 2 || ids.any { it !in visibleIds }) return false
+        return ids.all { id -> negotiate(id, preferred, targetFps, strict = true) != null }
+    }
+
     fun negotiate(id: String, preferred: VideoRes, targetFps: Int = 60, strict: Boolean = true): VideoConfig? {
         return try {
             val c = manager.getCameraCharacteristics(id)
