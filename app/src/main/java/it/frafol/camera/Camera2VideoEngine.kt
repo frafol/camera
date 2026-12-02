@@ -383,8 +383,9 @@ class Camera2VideoEngine(private val context: Context) {
 
     suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float): Boolean {
         previewSurface ?: return false
-        gl.setCameraMag(magNew)
+        // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)
+        gl.setCameraMag(magNew)
         closeCamera()
         cameraId = id
         config = cfg

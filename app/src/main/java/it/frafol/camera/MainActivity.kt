@@ -547,9 +547,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
+    // Set when the Camera2 engine could not drive the physical sensors of a logical camera on this phone:
+    // from then on the logical camera (CameraX, HAL zoom) is used instead.
+    var physicalEngineFailed by remember { mutableStateOf(false) }
+
 	fun usesPhysicalSensorsVideo(): Boolean =
         !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
-            (profile.camera2PhysicalEngine60 && selectedFps == TargetFps.FPS_60 &&
+            (profile.useCamera2Engine60(cameraPlan) && !physicalEngineFailed && selectedFps == TargetFps.FPS_60 &&
                 cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
             cameraPlan.logicalId == null
         )
@@ -1456,7 +1460,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             fps60SelectionResolved = false
             fps60FeatureActive = false
             negotiatedVideoRes = null
-            val currentLogicalMode = isLogicalCameraMode()
+            var currentLogicalMode = isLogicalCameraMode()
             isSwitchingLens = true
             try {
                 cameraError = null
@@ -1488,6 +1492,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (startCamera2(c2Lens, startZoom)) {
                         selectedLens = c2Lens
                         return@withLock
+                    }
+                    if (cameraPlan.logicalId != null) {
+                        // Physical IDs not openable by Camera2 on this phone: use the logical camera instead
+                        physicalEngineFailed = true
+                        currentLogicalMode = isLogicalCameraMode()
                     }
                 }
                 camera2Engine.closeAll()
