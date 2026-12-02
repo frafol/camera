@@ -553,15 +553,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             (profile.camera2PhysicalEngine60 || cameraPlan.logicalId == null ||
                 cameraPlan.lenses.any { !it.cameraXAvailable || it.id !in cameraPlan.logicalCoveredLensIds })
 
-    fun isLogicalCameraMode(): Boolean {
-        if (isFrontCamera) return true
-        if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
-        val target = desiredCameraLens(zoomTargetRef[0])
-        if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
-            return false
-        }
-        return true
-    }
 	
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
@@ -573,7 +564,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             zoom <= effectiveLensFactor(cameraPlan, LensType.WIDE) * 0.95f -> LensType.ULTRAWIDE
         else -> LensType.WIDE
     }
-    val logicalMode = isLogicalCameraMode()
     var isFlashOn by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var isSwitchingLens by remember { mutableStateOf(false) }
@@ -769,6 +759,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (list.isEmpty()) return null
         return list.lastOrNull { displayZoom >= it.zoomFactor * 0.95f } ?: list.first()
     }
+
+    fun isLogicalCameraMode(): Boolean {
+        if (isFrontCamera) return true
+        if (cameraPlan.logicalId == null || usesPhysicalSensorsVideo()) return false
+        val target = desiredCameraLens(zoomTargetRef[0])
+        if (target != null && target.cameraXAvailable && target.id !in cameraPlan.logicalCoveredLensIds) {
+            return false
+        }
+        return true
+    }
+    val logicalMode = isLogicalCameraMode()
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
         if (isSwitchingLens) return
