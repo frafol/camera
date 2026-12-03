@@ -969,6 +969,21 @@ fun FullProSettingsScreen(
                                 onCheckedChange = { settings.horizonLevelEnabled = it; settings.save() }
                             )
 
+                            ProSwitchRow(
+                                title = tr("Liquid Glass"),
+                                subtitle = tr("Translucent glass-style controls with soft highlights. Off by default."),
+                                checked = settings.liquidGlass,
+                                onCheckedChange = { settings.liquidGlass = it; settings.save() }
+                            )
+                            if (settings.liquidGlass) {
+                                ProSwitchRow(
+                                    title = tr("Liquid motion"),
+                                    subtitle = tr("Bouncy presses, drifting highlights and a sliding mode indicator. Turn off to save battery."),
+                                    checked = settings.liquidGlassMotion,
+                                    onCheckedChange = { settings.liquidGlassMotion = it; settings.save() }
+                                )
+                            }
+
                             SettingsGroupLabel(tr("Center Zoom Indicator"))
                             SegmentedOptionsRow(
                                 options = ZoomBadgeMode.entries.map { it.label },
