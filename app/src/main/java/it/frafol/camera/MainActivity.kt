@@ -119,12 +119,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightsStay
@@ -508,6 +509,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var shutterPressed by remember { mutableStateOf(false) }
     var flipTurns by remember { mutableIntStateOf(0) }
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    LaunchedEffect(capturedMedia) { capturedMedia?.let { lastMedia = it } }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
@@ -2872,28 +2875,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                 )
-                if (caps.hasFrontCamera) RoundIconButton(
-                    icon = Icons.Rounded.FlipCameraAndroid,
-                    description = tr("Switch camera"),
-                    rotationDeg = flipTurns * 180f,
-                    onClick = {
-                        if (recordingActive()) {
-                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
-                        } else {
-                            flipTurns++
-                            isFrontCamera = !isFrontCamera
-                            isFlashOn = false
-                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
-                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
-                            zoomTargetRef[0] = returnZoom
-                            zoomDisplayState.floatValue = returnZoom
-                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
-                            springTargetLog[0] = springCurrentLog[0]
-                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
-                            vibrate(18)
-                        }
-                    }
-                )
                 RoundIconButton(
                     icon = Icons.Rounded.Settings,
                     description = tr("Settings"),
@@ -3073,12 +3054,28 @@ AnimatedVisibility(
                 onModeSelected = { changeCaptureMode(it) }
             )
 
-            // Shutter / REC button
+            // Dock: gallery (left) | shutter / REC button (center) | front-rear switch (right)
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF1E2025))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                DockIconButton(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    description = tr("Gallery"),
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before opening the gallery"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            vibrate(12)
+                            openGallery(context, lastMedia)
+                        }
+                    }
+                )
                 LaunchedEffect(shutterPressed, isRecording) {
                     if (shutterPressed && !isRecording) { delay(1500); shutterPressed = false }
                 }
@@ -3181,6 +3178,29 @@ AnimatedVisibility(
                     )
                 }
                 }
+                if (caps.hasFrontCamera) DockIconButton(
+                    icon = Icons.Rounded.Cameraswitch,
+                    description = tr("Switch camera"),
+                    rotationDeg = flipTurns * 180f,
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            flipTurns++
+                            isFrontCamera = !isFrontCamera
+                            isFlashOn = false
+                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
+                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
+                            zoomTargetRef[0] = returnZoom
+                            zoomDisplayState.floatValue = returnZoom
+                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
+                            springTargetLog[0] = springCurrentLog[0]
+                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
+                            vibrate(18)
+                        }
+                    }
+                )
+                else Spacer(Modifier.size(DockButtonSize))
             }
         }
 
@@ -3746,6 +3766,46 @@ private fun computeFocusPeaking(image: ImageProxy, onResult: (List<Offset>) -> U
     } catch (_: Exception) {
     } finally {
         image.close()
+    }
+}
+
+private val DockButtonSize = 56.dp
+
+/** Round slate button used on the sides of the shutter dock. */
+@Composable
+private fun DockIconButton(
+    icon: ImageVector,
+    description: String,
+    rotationDeg: Float = 0f,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "dockPress"
+    )
+    val rotation by animateFloatAsState(
+        targetValue = rotationDeg,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
+        label = "dockRotation"
+    )
+    Box(
+        modifier = Modifier.size(DockButtonSize)
+            .scale(pressScale)
+            .clip(CircleShape)
+            .background(Color(0xFF3A4A5E)),
+        contentAlignment = Alignment.Center
+    ) {
+        IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = Color(0xFFDCE6F5),
+                modifier = Modifier.size(26.dp).rotate(rotation)
+            )
+        }
     }
 }
 
