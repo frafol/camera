@@ -119,12 +119,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightsStay
@@ -149,6 +150,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
@@ -508,6 +510,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var shutterPressed by remember { mutableStateOf(false) }
     var flipTurns by remember { mutableIntStateOf(0) }
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    LaunchedEffect(capturedMedia) { capturedMedia?.let { lastMedia = it } }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
@@ -2535,6 +2539,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { previewView.previewStreamState.removeObserver(streamObserver) }
     }
 
+    CompositionLocalProvider(LocalLiquidGlass provides settings.liquidGlass) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         // PreviewView with 120Hz visual bridge, in a fixed box with the saved aspect ratio
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2872,28 +2877,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                 )
-                if (caps.hasFrontCamera) RoundIconButton(
-                    icon = Icons.Rounded.FlipCameraAndroid,
-                    description = tr("Switch camera"),
-                    rotationDeg = flipTurns * 180f,
-                    onClick = {
-                        if (recordingActive()) {
-                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
-                        } else {
-                            flipTurns++
-                            isFrontCamera = !isFrontCamera
-                            isFlashOn = false
-                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
-                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
-                            zoomTargetRef[0] = returnZoom
-                            zoomDisplayState.floatValue = returnZoom
-                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
-                            springTargetLog[0] = springCurrentLog[0]
-                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
-                            vibrate(18)
-                        }
-                    }
-                )
                 RoundIconButton(
                     icon = Icons.Rounded.Settings,
                     description = tr("Settings"),
@@ -2972,7 +2955,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318))))
+                .background(
+                    if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
+                    else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
+                )
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3073,12 +3059,26 @@ AnimatedVisibility(
                 onModeSelected = { changeCaptureMode(it) }
             )
 
-            // Shutter / REC button
+            // Dock: gallery (left) | shutter / REC button (center) | front-rear switch (right)
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    .glassOr(RoundedCornerShape(50), Color(0xFF1E2025), Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                DockIconButton(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    description = tr("Gallery"),
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before opening the gallery"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            vibrate(12)
+                            openGallery(context, lastMedia)
+                        }
+                    }
+                )
                 LaunchedEffect(shutterPressed, isRecording) {
                     if (shutterPressed && !isRecording) { delay(1500); shutterPressed = false }
                 }
@@ -3181,6 +3181,29 @@ AnimatedVisibility(
                     )
                 }
                 }
+                if (caps.hasFrontCamera) DockIconButton(
+                    icon = Icons.Rounded.Cameraswitch,
+                    description = tr("Switch camera"),
+                    rotationDeg = flipTurns * 180f,
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            flipTurns++
+                            isFrontCamera = !isFrontCamera
+                            isFlashOn = false
+                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
+                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
+                            zoomTargetRef[0] = returnZoom
+                            zoomDisplayState.floatValue = returnZoom
+                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
+                            springTargetLog[0] = springCurrentLog[0]
+                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
+                            vibrate(18)
+                        }
+                    }
+                )
+                else Spacer(Modifier.size(DockButtonSize))
             }
         }
 
@@ -3251,6 +3274,7 @@ AnimatedVisibility(
             }
         }
     }
+    }
 }
 
 // ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
@@ -3258,11 +3282,12 @@ AnimatedVisibility(
 @Composable
 private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier = Modifier) {
     val z = zoomState.floatValue
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = modifier,
-        color = Color(0xB51B1B22),
+        modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(18.dp)) else modifier,
+        color = if (glass) Color.Transparent else Color(0xB51B1B22),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
         Text(
             String.format(Locale.US, "%.1fx", z),
@@ -3285,9 +3310,7 @@ private fun LensButtonsRow(
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xA51B1B22))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(50))
+            .glassOr(RoundedCornerShape(50), Color(0xA51B1B22), Color.White.copy(alpha = 0.13f))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -3651,11 +3674,12 @@ private fun QuickEvSideHud(
     onEvFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = modifier,
-        color = Color(0x991B1B22),
+        modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
+        color = if (glass) Color.Transparent else Color(0x991B1B22),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
@@ -3749,6 +3773,45 @@ private fun computeFocusPeaking(image: ImageProxy, onResult: (List<Offset>) -> U
     }
 }
 
+private val DockButtonSize = 56.dp
+
+/** Round slate button used on the sides of the shutter dock. */
+@Composable
+private fun DockIconButton(
+    icon: ImageVector,
+    description: String,
+    rotationDeg: Float = 0f,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "dockPress"
+    )
+    val rotation by animateFloatAsState(
+        targetValue = rotationDeg,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
+        label = "dockRotation"
+    )
+    Box(
+        modifier = Modifier.size(DockButtonSize)
+            .scale(pressScale)
+            .glassOr(CircleShape, Color(0xFF3A4A5E), strength = 1.3f),
+        contentAlignment = Alignment.Center
+    ) {
+        IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = Color(0xFFDCE6F5),
+                modifier = Modifier.size(26.dp).rotate(rotation)
+            )
+        }
+    }
+}
+
 @Composable
 private fun RoundIconButton(
     icon: ImageVector,
@@ -3777,11 +3840,12 @@ private fun RoundIconButton(
         if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
         tween(220), label = "iconTint"
     )
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = Modifier.scale(pressScale),
-        color = container,
+        modifier = Modifier.scale(pressScale).then(if (glass) Modifier.liquidGlass(CircleShape, if (selected) 1.8f else 1f) else Modifier),
+        color = if (glass) Color.Transparent else container,
         shape = CircleShape,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.size(40.dp)) {
             Crossfade(targetState = icon, animationSpec = tween(200), label = "iconSwap") { current ->
@@ -3820,10 +3884,12 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
     val overflow = modes.filter { it !in inlineSet }
     var menuOpen by remember { mutableStateOf(false) }
 
+    val glass = LocalLiquidGlass.current
     Surface(
-        color = Color(0xC81B1B22),
+        modifier = if (glass) Modifier.liquidGlass(RoundedCornerShape(50)) else Modifier,
+        color = if (glass) Color.Transparent else Color(0xC81B1B22),
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
     ) {
         Row(
             modifier = Modifier.padding(4.dp),

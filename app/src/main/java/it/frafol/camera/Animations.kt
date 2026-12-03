@@ -204,6 +204,32 @@ private fun openInGallery(context: Context, media: CapturedMedia) {
     } catch (_: Exception) {}
 }
 
+/**
+ * Opens the gallery: the last item captured in this session if known (direct viewer),
+ * otherwise the device's gallery app, otherwise any image viewer.
+ */
+fun openGallery(context: Context, last: CapturedMedia?) {
+    if (last?.uri != null) {
+        try {
+            openInGallery(context, last)
+            return
+        } catch (_: Exception) {}
+    }
+    try {
+        val galleryIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(galleryIntent)
+        return
+    } catch (_: Exception) {}
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (_: Exception) {}
+}
+
 /** Fades and slides its content in after [index] * 90 ms: used for the staggered entrance of the Setup screen. */
 @Composable
 fun Appear(index: Int, modifier: Modifier = Modifier, content: @Composable () -> Unit) {

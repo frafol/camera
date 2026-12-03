@@ -969,6 +969,13 @@ fun FullProSettingsScreen(
                                 onCheckedChange = { settings.horizonLevelEnabled = it; settings.save() }
                             )
 
+                            ProSwitchRow(
+                                title = tr("Liquid Glass"),
+                                subtitle = tr("Translucent glass-style controls with soft highlights. Off by default."),
+                                checked = settings.liquidGlass,
+                                onCheckedChange = { settings.liquidGlass = it; settings.save() }
+                            )
+
                             SettingsGroupLabel(tr("Center Zoom Indicator"))
                             SegmentedOptionsRow(
                                 options = ZoomBadgeMode.entries.map { it.label },

@@ -205,6 +205,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var awbMode by mutableStateOf(enumPref("awbMode", AwbPreset.AUTO))
     var colorProfile by mutableStateOf(enumPref("colorProfile", ColorProfileSetting.NATURAL))
     var showEvHud by mutableStateOf(prefs.getBoolean("showEvHud", true))
+    var liquidGlass by mutableStateOf(prefs.getBoolean("liquidGlass", false))
 
     // ---- OTHER SECTION ----
     var gridStyle by mutableStateOf(enumPref("gridStyle", GridStyle.NONE))
@@ -275,6 +276,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("awbMode", awbMode.ordinal)
             .putInt("colorProfile", colorProfile.ordinal)
             .putBoolean("showEvHud", showEvHud)
+            .putBoolean("liquidGlass", liquidGlass)
             .putInt("gridStyle", gridStyle.ordinal)
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
@@ -324,6 +326,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         awbMode = AwbPreset.AUTO
         colorProfile = ColorProfileSetting.NATURAL
         showEvHud = true
+        liquidGlass = false
         gridStyle = GridStyle.NONE
         horizonLevelEnabled = true
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
