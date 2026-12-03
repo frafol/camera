@@ -104,7 +104,7 @@ object PhotoEnhancer {
     // Saving helpers
     // ---------------------------------------------------------------------------------------------
 
-    private fun createPendingUri(context: Context, displayName: String): Uri? {
+    internal fun createPendingUri(context: Context, displayName: String): Uri? {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -121,7 +121,7 @@ object PhotoEnhancer {
         }
     }
 
-    private fun publish(context: Context, uri: Uri) {
+    internal fun publish(context: Context, uri: Uri) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             try { context.contentResolver.update(uri, done, null, null) } catch (_: Exception) {}
@@ -129,7 +129,7 @@ object PhotoEnhancer {
     }
 
     /** Saves the original bytes untouched (they already carry correct EXIF orientation). */
-    private fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
+    internal fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
         val uri = createPendingUri(context, displayName) ?: return null
         return try {
             context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
@@ -170,7 +170,7 @@ object PhotoEnhancer {
     )
 
     /** Re-encoding drops EXIF: copy the useful tags back and restore the orientation. */
-    private fun writeExif(context: Context, uri: Uri, src: ExifInterface?, fallbackRotationDeg: Int, mirror: Boolean) {
+    internal fun writeExif(context: Context, uri: Uri, src: ExifInterface?, fallbackRotationDeg: Int, mirror: Boolean) {
         try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val dst = ExifInterface(pfd.fileDescriptor)

@@ -50,11 +50,14 @@ object NativePortrait {
     }
 
     /** Selector with the manufacturer BOKEH extension enabled, or null if [base] does not support it. */
-    fun extensionSelector(base: CameraSelector): CameraSelector? {
+    fun extensionSelector(base: CameraSelector): CameraSelector? = extensionSelectorFor(base, ExtensionMode.BOKEH)
+
+    /** Selector with any CameraX extension [mode] (e.g. [ExtensionMode.NIGHT]) enabled, or null if unsupported. */
+    fun extensionSelectorFor(base: CameraSelector, mode: Int): CameraSelector? {
         val m = manager ?: return null
         return try {
-            if (m.isExtensionAvailable(base, ExtensionMode.BOKEH)) {
-                m.getExtensionEnabledCameraSelector(base, ExtensionMode.BOKEH)
+            if (m.isExtensionAvailable(base, mode)) {
+                m.getExtensionEnabledCameraSelector(base, mode)
             } else null
         } catch (_: Throwable) {
             null

@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "يحتاج وضع البورتريه إلى تنزيل نماذج الذكاء الاصطناعي لمرة واحدة",
   "Portrait AI download failed, will retry": "فشل تنزيل نماذج الذكاء الاصطناعي للبورتريه، ستتم إعادة المحاولة",
   "Portrait AI models are still downloading": "لا يزال تنزيل نماذج الذكاء الاصطناعي للبورتريه جارياً",
-  "Download": "تنزيل"
+  "Download": "تنزيل",
+  "Night": "ليلي",
+  "More": "المزيد",
+  "Night photo saved to Gallery": "تم حفظ الصورة الليلية في المعرض",
+  "Hold still… {0}/{1}": "ثبّت الهاتف… {0}/{1}",
+  "Processing night shot…": "جارٍ معالجة اللقطة الليلية…",
+  "Night capture error": "خطأ في التقاط الصورة الليلية",
+  "Night processing error": "خطأ في معالجة الصورة الليلية",
+  "Phone night mode": "وضع الليل في الهاتف",
+  "Night scene + multi-frame": "مشهد ليلي + إطارات متعددة",
+  "Multi-frame": "إطارات متعددة",
+  "NIGHT": "ليلي"
 }

@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Chế độ Chân dung cần tải xuống mô hình AI một lần",
   "Portrait AI download failed, will retry": "Tải mô hình AI chân dung thất bại, sẽ thử lại",
   "Portrait AI models are still downloading": "Các mô hình AI chân dung vẫn đang được tải xuống",
-  "Download": "Tải xuống"
+  "Download": "Tải xuống",
+  "Night": "Ban đêm",
+  "More": "Khác",
+  "Night photo saved to Gallery": "Đã lưu ảnh đêm vào Thư viện",
+  "Hold still… {0}/{1}": "Giữ yên… {0}/{1}",
+  "Processing night shot…": "Đang xử lý ảnh đêm…",
+  "Night capture error": "Lỗi chụp ảnh đêm",
+  "Night processing error": "Lỗi xử lý ảnh đêm",
+  "Phone night mode": "Chế độ ban đêm của điện thoại",
+  "Night scene + multi-frame": "Cảnh đêm + đa khung hình",
+  "Multi-frame": "Đa khung hình",
+  "NIGHT": "BAN ĐÊM"
 }

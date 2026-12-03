@@ -126,11 +126,16 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Portrait
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.Button
@@ -231,13 +236,21 @@ enum class TargetFps(private val labelKey: String, val value: Int?) {
     val label: String get() = tr(labelKey)
 }
 
-enum class CaptureMode(private val labelKey: String) {
-    PHOTO("Photo"),
-    PORTRAIT("Portrait"),
-    MACRO("Macro"),
-    VIDEO("Video");
+/**
+ * [priority] decides which modes stay in the mode bar when there are more than [MAX_INLINE_MODES]:
+ * the lowest values stay, the others go into the "More" menu. The enum order is the display order.
+ */
+enum class CaptureMode(private val labelKey: String, val priority: Int) {
+    PHOTO("Photo", 0),
+    PORTRAIT("Portrait", 1),
+    NIGHT("Night", 3),
+    MACRO("Macro", 4),
+    VIDEO("Video", 2);
     val label: String get() = tr(labelKey)
 }
+
+/** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
+private const val MAX_INLINE_MODES = 4
 
 private fun effectiveLensFactor(plan: BackCameraPlan, lens: LensType): Float {
     val override = when (lens) {
@@ -483,6 +496,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var isProcessingPortrait by remember { mutableStateOf(false) }
     // null = not decided yet, true = the phone's own portrait pipeline is used, false = our neural fallback
     var portraitNative by remember { mutableStateOf<Boolean?>(null) }
+    // Night: how the night photo is produced on this camera (null = not decided yet / not in Night mode)
+    var nightSource by remember { mutableStateOf<NightSource?>(null) }
+    var isProcessingNight by remember { mutableStateOf(false) }
+    var nightProcessing by remember { mutableStateOf(false) }
+    var nightShot by remember { mutableIntStateOf(0) }
+    var nightTotal by remember { mutableIntStateOf(0) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
     var shutterTick by remember { mutableIntStateOf(0) }
     var rippleTick by remember { mutableIntStateOf(0) }
@@ -1232,6 +1251,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         )
         configurePreviewQuality(previewBuilder, cameraInfo)
         if (captureMode == CaptureMode.PORTRAIT && NativePortrait.sceneModeActive) NativePortrait.applySceneMode(previewBuilder)
+        if (captureMode == CaptureMode.NIGHT && NativeNight.sceneModeActive) NativeNight.applySceneMode(previewBuilder)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
         val useCases = mutableListOf<UseCase>(preview)
 
@@ -1259,6 +1279,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } else {
             val priorityMode = when {
                 captureMode == CaptureMode.PORTRAIT -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                // our own burst wants fast frames; the manufacturer's night pipeline wants quality
+                captureMode == CaptureMode.NIGHT ->
+                    if (nightSource == NightSource.EXTENSION) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                    else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
                 settings.photoPriority == PhotoCapturePriority.MAX_QUALITY -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                 else -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             }
@@ -1269,8 +1293,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(priorityMode)
                 .setJpegQuality(settings.jpegQuality)
-                .setFlashMode(if (isFlashOn && !isFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
-            if (settings.highResolution) {
+                .setFlashMode(if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+            if (settings.highResolution && captureMode != CaptureMode.NIGHT) {
                 // Allow the sensor's full-resolution modes (e.g. 50 MP) instead of the default binned output
                 imageBuilder.setResolutionSelector(
                     ResolutionSelector.Builder()
@@ -1292,6 +1316,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             configurePhotoAndProOptions(imageBuilder, cameraInfo)
             if (captureMode == CaptureMode.PORTRAIT && NativePortrait.sceneModeActive) NativePortrait.applySceneMode(imageBuilder)
+            if (captureMode == CaptureMode.NIGHT && NativeNight.sceneModeActive) NativeNight.applySceneMode(imageBuilder)
             val newImageCapture = imageBuilder.build()
             imageCapture = newImageCapture
             useCases += newImageCapture
@@ -1418,7 +1443,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO)
             camera.cameraControl.enableTorch(torchShouldBeOn)
         } catch (_: Exception) {}
-        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
         activeCameraId = try { Camera2CameraInfo.from(camera.cameraInfo).cameraId } catch (_: Exception) { null }
         applyProParametersToActiveCamera()
         applyDisplayZoom(startZoom)
@@ -1608,6 +1633,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     portraitNative = null
                 }
 
+                // Night: manufacturer NIGHT extension, then Camera2 night scene mode, then our own multi-frame algorithm
+                NativeNight.sceneModeActive = false
+                if (captureMode == CaptureMode.NIGHT) {
+                    NativePortrait.ensureInit(context, provider)
+                    val nightSelector = NativeNight.extensionSelector(baseSelector)
+                    if (nightSelector != null) {
+                        selector = nightSelector
+                        nightSource = NightSource.EXTENSION
+                    } else if (NativeNight.sceneModeSupported(context, selectedInfo)) {
+                        NativeNight.sceneModeActive = true
+                        nightSource = NightSource.SCENE_MODE
+                    } else {
+                        nightSource = NightSource.SOFTWARE
+                    }
+                } else {
+                    nightSource = null
+                }
+
                 var useCases = makeUseCases(selectedInfo)
                 var baseSession = makeSessionConfig(useCases)
                 val compatibleRanges = try {
@@ -1735,6 +1778,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (portraitNative == true) {
                         portraitNative = false
                         NativePortrait.sceneModeActive = false
+                        selector = baseSelector
+                    }
+                    // The phone's night pipeline could not be bound: use our own multi-frame night mode instead
+                    if (nightSource == NightSource.EXTENSION || nightSource == NightSource.SCENE_MODE) {
+                        nightSource = NightSource.SOFTWARE
+                        NativeNight.sceneModeActive = false
                         selector = baseSelector
                     }
                     // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
@@ -2024,6 +2073,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         val capture = imageCapture ?: return
+        if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION && isProcessingNight) return
         if (captureMode == CaptureMode.PORTRAIT && portraitNative == false && !BokehModels.hasHighQualityModels(context)) {
             Toast.makeText(context, tr("Portrait AI models are still downloading"), Toast.LENGTH_SHORT).show()
             return
@@ -2034,7 +2084,47 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             try { shutterSoundPlayer.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
         }
         vibrate(30)
-        capture.flashMode = if (isFlashOn && !isFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        capture.flashMode = if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+
+        if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
+            // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
+            isProcessingNight = true
+            nightProcessing = false
+            nightShot = 0
+            nightTotal = NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
+            val mirror = isFrontCamera && settings.mirrorFrontPhoto
+            val quality = settings.jpegQuality
+            val namePrefix = settings.filePrefix.photoPrefix
+            val enhance = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
+            scope.launch {
+                try {
+                    val frames = ArrayList<NightProcessor.Frame>()
+                    while (frames.size < nightTotal) {
+                        val frame = NightProcessor.grabFrame(context, capture) ?: break
+                        frames.add(frame)
+                        nightShot = frames.size
+                    }
+                    if (frames.isEmpty()) {
+                        Toast.makeText(context, tr("Night capture error"), Toast.LENGTH_SHORT).show()
+                    } else {
+                        nightProcessing = true
+                        val savedUri = withContext(Dispatchers.Default) {
+                            NightProcessor.stackAndSave(context, frames, mirror, quality, namePrefix, enhance)
+                        }
+                        if (savedUri != null) {
+                            capturedMedia = CapturedMedia(savedUri, false, tr("Night photo saved to Gallery"))
+                        } else {
+                            Toast.makeText(context, tr("Night processing error"), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } finally {
+                    nightProcessing = false
+                    isProcessingNight = false
+                    nightShot = 0
+                }
+            }
+            return
+        }
 
         if (captureMode == CaptureMode.PORTRAIT && portraitNative != true) {
             if (isProcessingPortrait) return
@@ -2076,7 +2166,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
 
-        val prefix = if (captureMode == CaptureMode.MACRO) "${settings.filePrefix.photoPrefix}_MACRO" else settings.filePrefix.photoPrefix
+        val prefix = when (captureMode) {
+            CaptureMode.MACRO -> "${settings.filePrefix.photoPrefix}_MACRO"
+            CaptureMode.NIGHT -> "${settings.filePrefix.photoPrefix}_NIGHT"
+            else -> settings.filePrefix.photoPrefix
+        }
         val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
 
         if (settings.photoEnhance) {
@@ -2085,7 +2179,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
             val strength = settings.photoEnhanceStrength.factor
             val quality = settings.jpegQuality
-            val savedLabel = if (captureMode == CaptureMode.MACRO) tr("Macro photo saved to Gallery") else tr("Photo saved to Gallery")
+            val savedLabel = when (captureMode) {
+                CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
+                CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
+                else -> tr("Photo saved to Gallery")
+            }
             capture.takePicture(
                 ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
@@ -2149,7 +2247,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val label = if (captureMode == CaptureMode.MACRO) tr("Macro photo saved to Gallery") else tr("Photo saved to Gallery")
+                    val label = when (captureMode) {
+                        CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
+                        CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
+                        else -> tr("Photo saved to Gallery")
+                    }
                     capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
                 }
 
@@ -2236,7 +2338,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun changeCaptureMode(newMode: CaptureMode) {
-        if (captureMode == newMode || recordingActive()) return
+        if (captureMode == newMode || recordingActive() || isProcessingNight) return
         captureMode = newMode
         isFlashOn = false
         macroManualFocusEnabled = false
@@ -2257,7 +2359,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
             }
-            CaptureMode.PHOTO, CaptureMode.VIDEO -> {
+            CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO -> {
                 if (isFrontCamera) {
                     targetLens = LensType.WIDE
                     selectedLensId = null
@@ -2507,6 +2609,39 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
+        // Night mode: burst / processing progress
+        if (isProcessingNight) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Surface(
+                    color = Color(0xD91B1B22),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (nightProcessing) tr("Processing night shot…")
+                            else tr("Hold still… {0}/{1}", nightShot, nightTotal),
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (nightProcessing) {
+                            LinearProgressIndicator(modifier = Modifier.width(150.dp))
+                        } else {
+                            LinearProgressIndicator(
+                                progress = nightShot / nightTotal.coerceAtLeast(1).toFloat(),
+                                modifier = Modifier.width(150.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Composition grid
         CompositionGridOverlay(gridStyle = settings.gridStyle)
 
@@ -2681,6 +2816,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.VIDEO -> "${tr("VIDEO")} • ${settings.videoAspectRatio.label} • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
                             CaptureMode.PORTRAIT -> String.format(Locale.US, "%s • f/%.1f • %s", tr("PORTRAIT"), activePortraitAperture, settings.portraitLighting.label)
                             CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
+                            CaptureMode.NIGHT -> "${tr("NIGHT")} • ${nightSource?.label ?: tr("Auto")}"
                             CaptureMode.PHOTO -> "${tr("PHOTO")} • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
                         },
                     transitionSpec = {
@@ -2927,7 +3063,7 @@ AnimatedVisibility(
                 onUserZoom = { userZoom(it) }
             )
 
-            // 4-mode selector: Photo | Portrait | Macro | Video
+            // Mode selector: Photo | Portrait | Night | Video | More (Macro, ...)
             ModeSelector(
                 modes = availableModes,
                 selectedMode = captureMode,
@@ -2949,7 +3085,11 @@ AnimatedVisibility(
                     label = "shutterOuterScale"
                 )
                 val ringColor by animateColorAsState(
-                    if (captureMode == CaptureMode.PORTRAIT) Color(0xFFFFD54F) else Color.White,
+                    when (captureMode) {
+                        CaptureMode.PORTRAIT -> Color(0xFFFFD54F)
+                        CaptureMode.NIGHT -> Color(0xFF9FB8FF)
+                        else -> Color.White
+                    },
                     tween(260), label = "shutterRing"
                 )
                 Box(contentAlignment = Alignment.Center) {
@@ -3014,7 +3154,9 @@ AnimatedVisibility(
                     val innerColor = when {
                         isRecording -> Color(0xFFE53935)
                         isProcessingPortrait -> Color(0xFFFFD54F)
+                        isProcessingNight -> Color(0xFF9FB8FF)
                         captureMode == CaptureMode.PORTRAIT -> Color(0xFFFFECB3)
+                        captureMode == CaptureMode.NIGHT -> Color(0xFFDCE6FF)
                         captureMode == CaptureMode.MACRO -> Color(0xFFB9F6CA)
                         else -> Color.White
                     }
@@ -3651,8 +3793,30 @@ private fun RoundIconButton(
     }
 }
 
+private fun CaptureMode.icon(): ImageVector = when (this) {
+    CaptureMode.PHOTO -> Icons.Rounded.PhotoCamera
+    CaptureMode.PORTRAIT -> Icons.Rounded.Portrait
+    CaptureMode.NIGHT -> Icons.Rounded.NightsStay
+    CaptureMode.MACRO -> Icons.Rounded.CenterFocusStrong
+    CaptureMode.VIDEO -> Icons.Rounded.Videocam
+}
+
+/**
+ * Up to [MAX_INLINE_MODES] modes are shown directly. When there are more, the lowest-priority ones
+ * (see [CaptureMode.priority]) move into a "More" button at the end of the bar, which opens a menu.
+ * If the active mode lives in that menu, the button shows its icon and name, highlighted.
+ */
 @Composable
 private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, onModeSelected: (CaptureMode) -> Unit) {
+    val inlineSet = if (modes.size > MAX_INLINE_MODES) {
+        modes.sortedBy { it.priority }.take(MAX_INLINE_MODES).toSet()
+    } else {
+        modes.toSet()
+    }
+    val inline = modes.filter { it in inlineSet }
+    val overflow = modes.filter { it !in inlineSet }
+    var menuOpen by remember { mutableStateOf(false) }
+
     Surface(
         color = Color(0xC81B1B22),
         shape = RoundedCornerShape(50),
@@ -3663,19 +3827,53 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            modes.forEach { mode ->
-                val icon = when (mode) {
-                    CaptureMode.PHOTO -> Icons.Rounded.PhotoCamera
-                    CaptureMode.PORTRAIT -> Icons.Rounded.Portrait
-                    CaptureMode.MACRO -> Icons.Rounded.CenterFocusStrong
-                    CaptureMode.VIDEO -> Icons.Rounded.Videocam
-                }
+            inline.forEach { mode ->
                 ModeOption(
                     label = mode.label,
-                    icon = icon,
+                    icon = mode.icon(),
                     selected = selectedMode == mode,
                     onClick = { onModeSelected(mode) }
                 )
+            }
+            if (overflow.isNotEmpty()) {
+                val overflowSelected = selectedMode in overflow
+                Box {
+                    ModeOption(
+                        label = if (overflowSelected) selectedMode.label else tr("More"),
+                        icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
+                        selected = overflowSelected,
+                        onClick = { menuOpen = true }
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        modifier = Modifier.background(Color(0xFF1B1B22))
+                    ) {
+                        overflow.forEach { mode ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        mode.label,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (mode == selectedMode) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        mode.icon(),
+                                        contentDescription = null,
+                                        tint = if (mode == selectedMode) MaterialTheme.colorScheme.primary else Color.White
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onModeSelected(mode)
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

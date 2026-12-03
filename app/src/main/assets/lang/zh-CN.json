@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "人像模式需要一次性下载 AI 模型",
   "Portrait AI download failed, will retry": "人像 AI 模型下载失败，将重试",
   "Portrait AI models are still downloading": "人像 AI 模型仍在下载中",
-  "Download": "下载"
+  "Download": "下载",
+  "Night": "夜景",
+  "More": "更多",
+  "Night photo saved to Gallery": "夜景照片已保存到相册",
+  "Hold still… {0}/{1}": "请保持稳定… {0}/{1}",
+  "Processing night shot…": "正在处理夜景照片…",
+  "Night capture error": "夜景拍摄错误",
+  "Night processing error": "夜景处理错误",
+  "Phone night mode": "手机夜景模式",
+  "Night scene + multi-frame": "夜景场景 + 多帧",
+  "Multi-frame": "多帧",
+  "NIGHT": "夜景"
 }

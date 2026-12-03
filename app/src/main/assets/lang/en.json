@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Portrait mode needs a one-time download of the AI models",
   "Portrait AI download failed, will retry": "Portrait AI download failed, will retry",
   "Portrait AI models are still downloading": "Portrait AI models are still downloading",
-  "Download": "Download"
+  "Download": "Download",
+  "Night": "Night",
+  "More": "More",
+  "Night photo saved to Gallery": "Night photo saved to Gallery",
+  "Hold still… {0}/{1}": "Hold still… {0}/{1}",
+  "Processing night shot…": "Processing night shot…",
+  "Night capture error": "Night capture error",
+  "Night processing error": "Night processing error",
+  "Phone night mode": "Phone night mode",
+  "Night scene + multi-frame": "Night scene + multi-frame",
+  "Multi-frame": "Multi-frame",
+  "NIGHT": "NIGHT"
 }

@@ -25,7 +25,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video.
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video. When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -172,6 +172,9 @@ app/src/main/
 │   ├── Camera2VideoEngine.kt     60 FPS Camera2 engine
 │   ├── GlVideoPipeline.kt        OpenGL pipeline (lens transitions, sharpening)
 │   ├── PortraitBokehProcessor.kt Software portrait bokeh
+│   ├── NativePortrait.kt         Phone's own bokeh (CameraX BOKEH extension / Camera2 scene mode)
+│   ├── NativeNight.kt            Phone's own night mode (CameraX NIGHT extension / Camera2 night scene mode)
+│   ├── NightProcessor.kt         Software night mode: burst alignment + stacking + night tone mapping
 │   └── TransitionTuning.kt       Zoom / transition tuning values
 ├── assets/
 │   ├── device_profiles/*.json    One file per phone
@@ -200,6 +203,20 @@ app/src/main/
 - The 60 FPS multi-lens pipeline needs a logical camera that exposes its physical sensors.
 - The app is developed and tested mainly on the Motorola Edge 60 Pro; other profiles may need tuning.
 
+
+## Night mode
+
+Night picks the best source the phone offers, in this order (the active one is shown in the mode subtitle):
+
+1. **Phone night mode**: CameraX Extensions `ExtensionMode.NIGHT`, the manufacturer's multi-frame pipeline, applied to the live preview and the photo.
+2. **Night scene + multi-frame**: Camera2 `CONTROL_SCENE_MODE_NIGHT`, when the camera HAL advertises it, combined with the software stack below.
+3. **Multi-frame**: if the phone exposes nothing, `NightProcessor` does it: a burst of 8 frames, the sharpest one becomes the reference,
+   the others are aligned to it (coarse-to-fine translation search), merged with ghost-rejecting weights (moving subjects do not double),
+   then tone mapped in linear light (black point, exposure lift to a night-time target, soft highlight roll-off) and chroma-denoised.
+   Hold the phone still while the counter runs.
+
+If the phone's pipeline fails to bind, the app falls back to the next source automatically. Flash and full-sensor resolution are not used in Night.
+A phone profile can hide the mode with `"disabledModes": ["NIGHT"]`.
 
 ## Portrait bokeh (neural)
 

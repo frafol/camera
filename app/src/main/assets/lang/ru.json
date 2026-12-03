@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Режиму «Портрет» нужно однократно загрузить модели ИИ",
   "Portrait AI download failed, will retry": "Не удалось загрузить модели ИИ для портрета, повторю попытку",
   "Portrait AI models are still downloading": "Модели ИИ для портрета ещё загружаются",
-  "Download": "Скачать"
+  "Download": "Скачать",
+  "Night": "Ночь",
+  "More": "Ещё",
+  "Night photo saved to Gallery": "Ночное фото сохранено в Галерее",
+  "Hold still… {0}/{1}": "Не двигайтесь… {0}/{1}",
+  "Processing night shot…": "Обработка ночного снимка…",
+  "Night capture error": "Ошибка ночной съёмки",
+  "Night processing error": "Ошибка обработки ночного снимка",
+  "Phone night mode": "Ночной режим телефона",
+  "Night scene + multi-frame": "Ночная сцена + мультикадр",
+  "Multi-frame": "Мультикадр",
+  "NIGHT": "НОЧЬ"
 }

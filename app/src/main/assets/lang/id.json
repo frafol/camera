@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Mode Potret memerlukan unduhan model AI satu kali",
   "Portrait AI download failed, will retry": "Gagal mengunduh model AI potret, akan dicoba lagi",
   "Portrait AI models are still downloading": "Model AI potret masih diunduh",
-  "Download": "Unduh"
+  "Download": "Unduh",
+  "Night": "Malam",
+  "More": "Lainnya",
+  "Night photo saved to Gallery": "Foto malam disimpan ke Galeri",
+  "Hold still… {0}/{1}": "Tahan stabil… {0}/{1}",
+  "Processing night shot…": "Memproses foto malam…",
+  "Night capture error": "Kesalahan pengambilan foto malam",
+  "Night processing error": "Kesalahan pemrosesan foto malam",
+  "Phone night mode": "Mode malam ponsel",
+  "Night scene + multi-frame": "Adegan malam + multi-frame",
+  "Multi-frame": "Multi-frame",
+  "NIGHT": "MALAM"
 }
