@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "ポートレートモードにはAIモデルの初回ダウンロードが必要です",
   "Portrait AI download failed, will retry": "ポートレートAIモデルのダウンロードに失敗しました。再試行します",
   "Portrait AI models are still downloading": "ポートレートAIモデルをダウンロード中です",
-  "Download": "ダウンロード"
+  "Download": "ダウンロード",
+  "Night": "夜景",
+  "More": "その他",
+  "Night photo saved to Gallery": "夜景写真をギャラリーに保存しました",
+  "Hold still… {0}/{1}": "動かないでください… {0}/{1}",
+  "Processing night shot…": "夜景写真を処理中…",
+  "Night capture error": "夜景撮影エラー",
+  "Night processing error": "夜景処理エラー",
+  "Phone night mode": "スマートフォンのナイトモード",
+  "Night scene + multi-frame": "夜景シーン + マルチフレーム",
+  "Multi-frame": "マルチフレーム",
+  "NIGHT": "夜景"
 }

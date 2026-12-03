@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "पोर्ट्रेट मोड के लिए AI मॉडल एक बार डाउनलोड करने होंगे",
   "Portrait AI download failed, will retry": "पोर्ट्रेट AI मॉडल डाउनलोड नहीं हो सके, दोबारा कोशिश होगी",
   "Portrait AI models are still downloading": "पोर्ट्रेट AI मॉडल अभी डाउनलोड हो रहे हैं",
-  "Download": "डाउनलोड करें"
+  "Download": "डाउनलोड करें",
+  "Night": "रात",
+  "More": "और",
+  "Night photo saved to Gallery": "रात की फ़ोटो गैलरी में सहेजी गई",
+  "Hold still… {0}/{1}": "स्थिर रखें… {0}/{1}",
+  "Processing night shot…": "रात की फ़ोटो प्रोसेस हो रही है…",
+  "Night capture error": "रात की फ़ोटो कैप्चर में त्रुटि",
+  "Night processing error": "रात की फ़ोटो प्रोसेसिंग में त्रुटि",
+  "Phone night mode": "फ़ोन का नाइट मोड",
+  "Night scene + multi-frame": "नाइट सीन + मल्टी-फ़्रेम",
+  "Multi-frame": "मल्टी-फ़्रेम",
+  "NIGHT": "रात"
 }

@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "인물 사진 모드는 AI 모델을 한 번 다운로드해야 합니다",
   "Portrait AI download failed, will retry": "인물 사진 AI 모델 다운로드에 실패했습니다. 다시 시도합니다",
   "Portrait AI models are still downloading": "인물 사진 AI 모델을 아직 다운로드하는 중입니다",
-  "Download": "다운로드"
+  "Download": "다운로드",
+  "Night": "야간",
+  "More": "더보기",
+  "Night photo saved to Gallery": "야간 사진이 갤러리에 저장되었습니다",
+  "Hold still… {0}/{1}": "움직이지 마세요… {0}/{1}",
+  "Processing night shot…": "야간 사진 처리 중…",
+  "Night capture error": "야간 촬영 오류",
+  "Night processing error": "야간 처리 오류",
+  "Phone night mode": "휴대폰 야간 모드",
+  "Night scene + multi-frame": "야간 장면 + 멀티프레임",
+  "Multi-frame": "멀티프레임",
+  "NIGHT": "야간"
 }

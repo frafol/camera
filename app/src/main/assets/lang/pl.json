@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Tryb portretowy wymaga jednorazowego pobrania modeli AI",
   "Portrait AI download failed, will retry": "Nie udało się pobrać modeli AI trybu portretowego, spróbuję ponownie",
   "Portrait AI models are still downloading": "Modele AI trybu portretowego są jeszcze pobierane",
-  "Download": "Pobierz"
+  "Download": "Pobierz",
+  "Night": "Noc",
+  "More": "Więcej",
+  "Night photo saved to Gallery": "Zdjęcie nocne zapisane w Galerii",
+  "Hold still… {0}/{1}": "Trzymaj nieruchomo… {0}/{1}",
+  "Processing night shot…": "Przetwarzanie zdjęcia nocnego…",
+  "Night capture error": "Błąd zdjęcia nocnego",
+  "Night processing error": "Błąd przetwarzania zdjęcia nocnego",
+  "Phone night mode": "Tryb nocny telefonu",
+  "Night scene + multi-frame": "Scena nocna + wielokadrowy",
+  "Multi-frame": "Wielokadrowy",
+  "NIGHT": "NOC"
 }

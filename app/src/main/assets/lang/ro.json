@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Modul Portret necesită o descărcare unică a modelelor AI",
   "Portrait AI download failed, will retry": "Descărcarea modelelor AI pentru portret a eșuat, se va reîncerca",
   "Portrait AI models are still downloading": "Modelele AI pentru portret se descarcă încă",
-  "Download": "Descarcă"
+  "Download": "Descarcă",
+  "Night": "Noapte",
+  "More": "Mai mult",
+  "Night photo saved to Gallery": "Fotografie de noapte salvată în Galerie",
+  "Hold still… {0}/{1}": "Țineți nemișcat… {0}/{1}",
+  "Processing night shot…": "Se procesează fotografia de noapte…",
+  "Night capture error": "Eroare la captura de noapte",
+  "Night processing error": "Eroare la procesarea fotografiei de noapte",
+  "Phone night mode": "Modul noapte al telefonului",
+  "Night scene + multi-frame": "Scenă de noapte + multi-cadru",
+  "Multi-frame": "Multi-cadru",
+  "NIGHT": "NOAPTE"
 }

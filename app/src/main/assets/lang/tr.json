@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Portre modu, yapay zeka modellerinin bir kez indirilmesini gerektirir",
   "Portrait AI download failed, will retry": "Portre yapay zeka modelleri indirilemedi, yeniden denenecek",
   "Portrait AI models are still downloading": "Portre yapay zeka modelleri hâlâ indiriliyor",
-  "Download": "İndir"
+  "Download": "İndir",
+  "Night": "Gece",
+  "More": "Daha fazla",
+  "Night photo saved to Gallery": "Gece fotoğrafı Galeri'ye kaydedildi",
+  "Hold still… {0}/{1}": "Sabit tutun… {0}/{1}",
+  "Processing night shot…": "Gece fotoğrafı işleniyor…",
+  "Night capture error": "Gece çekimi hatası",
+  "Night processing error": "Gece işleme hatası",
+  "Phone night mode": "Telefonun gece modu",
+  "Night scene + multi-frame": "Gece sahnesi + çoklu kare",
+  "Multi-frame": "Çoklu kare",
+  "NIGHT": "GECE"
 }

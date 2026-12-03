@@ -255,5 +255,16 @@
   "Portrait mode needs a one-time download of the AI models": "Portretmodus heeft een eenmalige download van de AI-modellen nodig",
   "Portrait AI download failed, will retry": "Downloaden van de AI-modellen voor portret mislukt, nieuwe poging volgt",
   "Portrait AI models are still downloading": "De AI-modellen voor portret worden nog gedownload",
-  "Download": "Downloaden"
+  "Download": "Downloaden",
+  "Night": "Nacht",
+  "More": "Meer",
+  "Night photo saved to Gallery": "Nachtfoto opgeslagen in Galerij",
+  "Hold still… {0}/{1}": "Houd stil… {0}/{1}",
+  "Processing night shot…": "Nachtopname verwerken…",
+  "Night capture error": "Fout bij nachtopname",
+  "Night processing error": "Fout bij verwerken van nachtopname",
+  "Phone night mode": "Nachtmodus van de telefoon",
+  "Night scene + multi-frame": "Nachtscène + multiframe",
+  "Multi-frame": "Multiframe",
+  "NIGHT": "NACHT"
 }
