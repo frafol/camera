@@ -253,5 +253,8 @@
   "Automatic updates": "Aggiornamenti automatici",
   "Check for updates at startup. Stable releases only; Android asks before installing.": "Controlla gli aggiornamenti all’avvio. Solo versioni stabili; Android chiede conferma prima dell’installazione.",
   "Downloading portrait AI models": "Download modelli IA ritratto",
-  "Portrait AI download failed, will retry": "Download modelli IA ritratto non riuscito, riprovo"
+  "Portrait AI download failed, will retry": "Download modelli IA ritratto non riuscito, riprovo",
+  "Portrait mode needs a one-time download of the AI models": "La modalità Ritratto richiede il download una tantum dei modelli IA",
+  "Portrait AI models are still downloading": "I modelli IA del ritratto sono ancora in download",
+  "Download": "Scarica"
 }

@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Alle talen zijn in de app opgenomen en werken offline.",
   "APP UPDATES": "APP-UPDATES",
   "Automatic updates": "Automatische updates",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Controleer bij het opstarten op updates. Alleen stabiele releases; Android vraagt om bevestiging vóór installatie."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Controleer bij het opstarten op updates. Alleen stabiele releases; Android vraagt om bevestiging vóór installatie.",
+  "Portrait mode needs a one-time download of the AI models": "Portretmodus heeft een eenmalige download van de AI-modellen nodig",
+  "Portrait AI download failed, will retry": "Downloaden van de AI-modellen voor portret mislukt, nieuwe poging volgt",
+  "Portrait AI models are still downloading": "De AI-modellen voor portret worden nog gedownload",
+  "Download": "Downloaden"
 }

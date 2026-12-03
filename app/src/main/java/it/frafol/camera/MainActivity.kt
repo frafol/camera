@@ -481,6 +481,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isProcessingPortrait by remember { mutableStateOf(false) }
+    // null = not decided yet, true = the phone's own portrait pipeline is used, false = our neural fallback
+    var portraitNative by remember { mutableStateOf<Boolean?>(null) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
     var shutterTick by remember { mutableIntStateOf(0) }
     var rippleTick by remember { mutableIntStateOf(0) }
@@ -1229,6 +1231,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 .build()
         )
         configurePreviewQuality(previewBuilder, cameraInfo)
+        if (captureMode == CaptureMode.PORTRAIT && NativePortrait.sceneModeActive) NativePortrait.applySceneMode(previewBuilder)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
         val useCases = mutableListOf<UseCase>(preview)
 
@@ -1288,6 +1291,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
             }
             configurePhotoAndProOptions(imageBuilder, cameraInfo)
+            if (captureMode == CaptureMode.PORTRAIT && NativePortrait.sceneModeActive) NativePortrait.applySceneMode(imageBuilder)
             val newImageCapture = imageBuilder.build()
             imageCapture = newImageCapture
             useCases += newImageCapture
@@ -1577,12 +1581,31 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val effectiveLens = if (!front && !currentLogicalMode && !cameraPlan.lensIds.containsKey(lens)) {
                     LensType.WIDE
                 } else lens
-                val selector = makeCameraSelector(effectiveLens, front)
+                val baseSelector = makeCameraSelector(effectiveLens, front)
+                var selector = baseSelector
                 val selectedInfo = try {
                     provider.getCameraInfo(selector)
                 } catch (_: Exception) {
                     try { selector.filter(provider.availableCameraInfos).firstOrNull() }
                     catch (_: Exception) { null }
+                }
+
+                // Portrait: prefer the phone's own pipeline (CameraX BOKEH extension, then Camera2 scene mode)
+                NativePortrait.sceneModeActive = false
+                if (captureMode == CaptureMode.PORTRAIT) {
+                    NativePortrait.ensureInit(context, provider)
+                    val extSelector = NativePortrait.extensionSelector(baseSelector)
+                    if (extSelector != null) {
+                        selector = extSelector
+                        portraitNative = true
+                    } else if (NativePortrait.sceneModeSupported(context, selectedInfo)) {
+                        NativePortrait.sceneModeActive = true
+                        portraitNative = true
+                    } else {
+                        portraitNative = false
+                    }
+                } else {
+                    portraitNative = null
                 }
 
                 var useCases = makeUseCases(selectedInfo)
@@ -1708,6 +1731,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     )
                 } catch (firstError: Exception) {
                     firstError.printStackTrace()
+                    // The phone's native portrait could not be bound: use our own neural portrait instead
+                    if (portraitNative == true) {
+                        portraitNative = false
+                        NativePortrait.sceneModeActive = false
+                        selector = baseSelector
+                    }
                     // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
                     if (lastBindUsedUltraHdr) ultraHdrBroken = true
                     if (requestFps60Feature) {
@@ -1995,6 +2024,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         val capture = imageCapture ?: return
+        if (captureMode == CaptureMode.PORTRAIT && portraitNative == false && !BokehModels.hasHighQualityModels(context)) {
+            Toast.makeText(context, tr("Portrait AI models are still downloading"), Toast.LENGTH_SHORT).show()
+            return
+        }
         shutterTick++
         rippleTick++
         if (settings.shutterSound) {
@@ -2003,7 +2036,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         vibrate(30)
         capture.flashMode = if (isFlashOn && !isFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
 
-        if (captureMode == CaptureMode.PORTRAIT) {
+        if (captureMode == CaptureMode.PORTRAIT && portraitNative != true) {
             if (isProcessingPortrait) return
             isProcessingPortrait = true
             capture.takePicture(
@@ -2469,7 +2502,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 subjectNorm = portraitSubjectNorm,
                 aperture = activePortraitAperture,
                 blurStrength = settings.portraitBlurStrength,
-                lifecycleOwner = lifecycleOwner
+                lifecycleOwner = lifecycleOwner,
+                nativePortrait = portraitNative
             )
         }
 

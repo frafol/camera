@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Tất cả ngôn ngữ đều được tích hợp trong ứng dụng và hoạt động ngoại tuyến.",
   "APP UPDATES": "CẬP NHẬT ỨNG DỤNG",
   "Automatic updates": "Cập nhật tự động",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Kiểm tra cập nhật khi khởi động. Chỉ bản phát hành ổn định; Android sẽ yêu cầu xác nhận trước khi cài đặt."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Kiểm tra cập nhật khi khởi động. Chỉ bản phát hành ổn định; Android sẽ yêu cầu xác nhận trước khi cài đặt.",
+  "Portrait mode needs a one-time download of the AI models": "Chế độ Chân dung cần tải xuống mô hình AI một lần",
+  "Portrait AI download failed, will retry": "Tải mô hình AI chân dung thất bại, sẽ thử lại",
+  "Portrait AI models are still downloading": "Các mô hình AI chân dung vẫn đang được tải xuống",
+  "Download": "Tải xuống"
 }

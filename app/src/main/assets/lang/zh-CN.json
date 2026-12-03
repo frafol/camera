@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "应用已内置所有语言，可离线使用。",
   "APP UPDATES": "应用更新",
   "Automatic updates": "自动更新",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "启动时检查更新。仅检查正式稳定版；安装前 Android 会要求确认。"
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "启动时检查更新。仅检查正式稳定版；安装前 Android 会要求确认。",
+  "Portrait mode needs a one-time download of the AI models": "人像模式需要一次性下载 AI 模型",
+  "Portrait AI download failed, will retry": "人像 AI 模型下载失败，将重试",
+  "Portrait AI models are still downloading": "人像 AI 模型仍在下载中",
+  "Download": "下载"
 }

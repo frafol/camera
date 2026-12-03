@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Toate limbile sunt incluse în aplicație și funcționează offline.",
   "APP UPDATES": "ACTUALIZĂRI ALE APLICAȚIEI",
   "Automatic updates": "Actualizări automate",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Verifică actualizările la pornire. Doar versiuni stabile; Android cere confirmare înainte de instalare."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Verifică actualizările la pornire. Doar versiuni stabile; Android cere confirmare înainte de instalare.",
+  "Portrait mode needs a one-time download of the AI models": "Modul Portret necesită o descărcare unică a modelelor AI",
+  "Portrait AI download failed, will retry": "Descărcarea modelelor AI pentru portret a eșuat, se va reîncerca",
+  "Portrait AI models are still downloading": "Modelele AI pentru portret se descarcă încă",
+  "Download": "Descarcă"
 }

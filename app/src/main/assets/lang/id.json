@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Semua bahasa disertakan dalam aplikasi dan dapat digunakan secara offline.",
   "APP UPDATES": "PEMBARUAN APLIKASI",
   "Automatic updates": "Pembaruan otomatis",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Periksa pembaruan saat aplikasi dimulai. Hanya rilis stabil; Android akan meminta konfirmasi sebelum memasang."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Periksa pembaruan saat aplikasi dimulai. Hanya rilis stabil; Android akan meminta konfirmasi sebelum memasang.",
+  "Portrait mode needs a one-time download of the AI models": "Mode Potret memerlukan unduhan model AI satu kali",
+  "Portrait AI download failed, will retry": "Gagal mengunduh model AI potret, akan dicoba lagi",
+  "Portrait AI models are still downloading": "Model AI potret masih diunduh",
+  "Download": "Unduh"
 }

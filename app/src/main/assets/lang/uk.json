@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Усі мови включено в програму, вони працюють офлайн.",
   "APP UPDATES": "ОНОВЛЕННЯ ПРОГРАМИ",
   "Automatic updates": "Автоматичні оновлення",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Перевіряти оновлення під час запуску. Лише стабільні версії; Android попросить підтвердити встановлення."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Перевіряти оновлення під час запуску. Лише стабільні версії; Android попросить підтвердити встановлення.",
+  "Portrait mode needs a one-time download of the AI models": "Режиму «Портрет» потрібно одноразово завантажити моделі ШІ",
+  "Portrait AI download failed, will retry": "Не вдалося завантажити моделі ШІ для портрета, спробую ще раз",
+  "Portrait AI models are still downloading": "Моделі ШІ для портрета ще завантажуються",
+  "Download": "Завантажити"
 }

@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Tüm diller uygulamaya dahildir ve çevrimdışı çalışır.",
   "APP UPDATES": "UYGULAMA GÜNCELLEMELERİ",
   "Automatic updates": "Otomatik güncellemeler",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Başlangıçta güncellemeleri kontrol et. Yalnızca kararlı sürümler; Android kurulumdan önce onay ister."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Başlangıçta güncellemeleri kontrol et. Yalnızca kararlı sürümler; Android kurulumdan önce onay ister.",
+  "Portrait mode needs a one-time download of the AI models": "Portre modu, yapay zeka modellerinin bir kez indirilmesini gerektirir",
+  "Portrait AI download failed, will retry": "Portre yapay zeka modelleri indirilemedi, yeniden denenecek",
+  "Portrait AI models are still downloading": "Portre yapay zeka modelleri hâlâ indiriliyor",
+  "Download": "İndir"
 }

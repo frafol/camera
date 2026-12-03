@@ -6,6 +6,15 @@ import android.graphics.PointF
 import android.os.SystemClock
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -56,6 +65,9 @@ import kotlin.math.roundToInt
  *
  * [origin] is the top-left corner of the preview box inside the parent (px).
  */
+/** The CPU live blur looked poor next to the final photo, so the preview stays clean; bokeh is applied on capture. */
+private const val LIVE_BLUR = false
+
 @Composable
 fun PortraitLiveBokeh(
     previewView: PreviewView,
@@ -63,7 +75,9 @@ fun PortraitLiveBokeh(
     subjectNorm: PointF,
     aperture: Float,
     blurStrength: Float,
-    lifecycleOwner: LifecycleOwner
+    lifecycleOwner: LifecycleOwner,
+    /** null = undecided, true = the phone's own portrait is active, false = our neural fallback is needed */
+    nativePortrait: Boolean?
 ) {
     val context = LocalContext.current.applicationContext
     val density = LocalDensity.current
@@ -72,8 +86,10 @@ fun PortraitLiveBokeh(
     val strengthState = rememberUpdatedState(blurStrength)
     var overlay by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(previewView) {
-        BokehModels.startDownloadIfNeeded(context)
+    LaunchedEffect(previewView, nativePortrait) {
+        // Only phones without a native portrait pipeline need our models
+        if (nativePortrait == false) BokehModels.startDownloadIfNeeded(context)
+        if (!LIVE_BLUR || nativePortrait != false) return@LaunchedEffect
         withContext(Dispatchers.Default) {
             runLiveBokeh(
                 context = context,
@@ -102,21 +118,37 @@ fun PortraitLiveBokeh(
         )
     }
 
+    // Fallback phones: Portrait stays locked until the AI models are on the device.
     val progress = BokehModels.downloadProgress
-    if (progress >= 0) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Surface(
-                modifier = Modifier.padding(top = 96.dp),
-                color = Color(0xB51B1B22),
-                shape = RoundedCornerShape(50)
+    val ready = progress == -1 && BokehModels.hasHighQualityModels(context)
+    if (nativePortrait == false && !ready) {
+        Box(
+            Modifier.fillMaxSize().background(Color(0xE6000000)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (progress > 100) tr("Portrait AI download failed, will retry")
-                    else tr("Downloading portrait AI models") + " " + progress + "%",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    color = Color.White,
-                    fontSize = 11.sp
+                    tr("Portrait mode needs a one-time download of the AI models"),
+                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
                 )
+                if (progress in 0..100) {
+                    LinearProgressIndicator(progress = progress / 100f, modifier = Modifier.fillMaxWidth(0.7f))
+                    Text("$progress%", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                } else {
+                    if (progress > 100) {
+                        Text(tr("Portrait AI download failed, will retry"), color = Color(0xFFFF8A80), fontSize = 12.sp, textAlign = TextAlign.Center)
+                    }
+                    Surface(
+                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { BokehModels.startDownloadIfNeeded(context) },
+                        color = Color(0xFFFFD54F), shape = RoundedCornerShape(50)
+                    ) {
+                        Text(tr("Download"), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
     }

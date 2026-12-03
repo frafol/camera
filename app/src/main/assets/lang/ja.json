@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "すべての言語がアプリに含まれており、オフラインで利用できます。",
   "APP UPDATES": "アプリのアップデート",
   "Automatic updates": "自動アップデート",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "起動時にアップデートを確認します。安定版のみが対象です。インストール前にAndroidの確認が必要です。"
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "起動時にアップデートを確認します。安定版のみが対象です。インストール前にAndroidの確認が必要です。",
+  "Portrait mode needs a one-time download of the AI models": "ポートレートモードにはAIモデルの初回ダウンロードが必要です",
+  "Portrait AI download failed, will retry": "ポートレートAIモデルのダウンロードに失敗しました。再試行します",
+  "Portrait AI models are still downloading": "ポートレートAIモデルをダウンロード中です",
+  "Download": "ダウンロード"
 }

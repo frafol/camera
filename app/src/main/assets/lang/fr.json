@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "Toutes les langues sont incluses dans l’application et fonctionnent hors ligne.",
   "APP UPDATES": "MISES À JOUR DE L’APPLICATION",
   "Automatic updates": "Mises à jour automatiques",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "Recherche les mises à jour au démarrage. Versions stables uniquement ; Android demande confirmation avant l’installation."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "Recherche les mises à jour au démarrage. Versions stables uniquement ; Android demande confirmation avant l’installation.",
+  "Portrait mode needs a one-time download of the AI models": "Le mode Portrait nécessite un téléchargement unique des modèles d'IA",
+  "Portrait AI download failed, will retry": "Échec du téléchargement des modèles d'IA du portrait, nouvelle tentative",
+  "Portrait AI models are still downloading": "Les modèles d'IA du portrait sont encore en cours de téléchargement",
+  "Download": "Télécharger"
 }

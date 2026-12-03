@@ -251,5 +251,9 @@
   "All languages are included in the app and work offline.": "جميع اللغات مضمنة في التطبيق وتعمل دون اتصال بالإنترنت.",
   "APP UPDATES": "تحديثات التطبيق",
   "Automatic updates": "التحديثات التلقائية",
-  "Check for updates at startup. Stable releases only; Android asks before installing.": "تحقق من وجود تحديثات عند بدء التشغيل. الإصدارات المستقرة فقط؛ يطلب Android التأكيد قبل التثبيت."
+  "Check for updates at startup. Stable releases only; Android asks before installing.": "تحقق من وجود تحديثات عند بدء التشغيل. الإصدارات المستقرة فقط؛ يطلب Android التأكيد قبل التثبيت.",
+  "Portrait mode needs a one-time download of the AI models": "يحتاج وضع البورتريه إلى تنزيل نماذج الذكاء الاصطناعي لمرة واحدة",
+  "Portrait AI download failed, will retry": "فشل تنزيل نماذج الذكاء الاصطناعي للبورتريه، ستتم إعادة المحاولة",
+  "Portrait AI models are still downloading": "لا يزال تنزيل نماذج الذكاء الاصطناعي للبورتريه جارياً",
+  "Download": "تنزيل"
 }
