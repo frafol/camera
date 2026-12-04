@@ -12,6 +12,7 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -49,7 +50,9 @@ object PhotoEnhancer {
         mirrorHorizontal: Boolean,
         strength: Float,
         jpegQuality: Int,
-        displayNamePrefix: String
+        displayNamePrefix: String,
+        colorBoost: Float = 0f,
+        colorBoostExtra: Float = 0f
     ): Uri? {
         gate.acquireUninterruptibly()
         try {
@@ -69,7 +72,8 @@ object PhotoEnhancer {
             if (bmp == null) return saveRaw(context, jpegBytes, name)
 
             val ok = try {
-                enhanceInPlace(bmp, strength)
+                if (strength > 0f) enhanceInPlace(bmp, strength)
+                else if (colorBoost > 0f) colorBoostInPlace(bmp, adaptiveBoost(colorBoost, colorBoostExtra, srcExif))
                 true
             } catch (t: Throwable) {
                 Log.w(TAG, "enhance failed", t)
@@ -261,6 +265,179 @@ object PhotoEnhancer {
             cur = next
         }
         return cur
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Color boost + sharpening (lightweight, used when the full enhancement is off)
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Scene-adaptive color boost strength: [base] is the user's setting, [lensExtra] is added for lenses
+     * that come out flatter (ultra-wide, tele) and the result grows with low light (high ISO or a slow
+     * shutter, read from EXIF), where sensors and noise reduction wash colors out the most.
+     */
+    fun adaptiveBoost(base: Float, lensExtra: Float, exif: ExifInterface?): Float {
+        val iso = try { exif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0 } catch (_: Throwable) { 0 }
+        val expo = try { exif?.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0) ?: 0.0 } catch (_: Throwable) { 0.0 }
+        val low = max(smoothstep(150f, 1600f, iso.toFloat()), smoothstep(1f / 60f, 1f / 8f, expo.toFloat()))
+        return base * (1f + lensExtra.coerceAtLeast(0f) + 0.35f * low)
+    }
+
+    /**
+     * Brings back the punch that flat ISP output lacks: a gentle S-curve with slightly deeper blacks,
+     * a base saturation lift and vibrance (more on dull colors, less on skin-like tones).
+     * [amount] ~0.8 = natural, ~1.3 = vivid. [bmp] must be mutable ARGB_8888.
+     */
+    fun colorBoostInPlace(bmp: Bitmap, amount: Float): Bitmap {
+        if (!bmp.isMutable || bmp.config != Bitmap.Config.ARGB_8888) return bmp
+        val a = amount.coerceIn(0.1f, 2.4f)
+        val w = bmp.width
+        val h = bmp.height
+
+        val contrast = (0.20f * a).coerceAtMost(0.45f)
+        val blackPoint = 0.015f * a
+        val ratioLut = FloatArray(256)
+        for (i in 0 until 256) {
+            val y = i / 255f
+            val t = ((y - blackPoint) / (1f - blackPoint)).coerceIn(0f, 1f)
+            val sc = t + contrast * (t * t * (3f - 2f * t) - t)
+            var ratio = if (i == 0) 1f else (sc / y).coerceIn(0.6f, 1.8f)
+            ratio = 1f + (ratio - 1f) * smoothstep(0f, 0.06f, y)
+            ratioLut[i] = ratio
+        }
+        val vibrance = 0.30f * a
+        val baseSat = 0.08f * a
+
+        val blockRows = 128
+        val nBlocks = (h + blockRows - 1) / blockRows
+        val nextBlock = AtomicInteger(0)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val nThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+
+        val worker = Runnable {
+            try {
+                val buf = IntArray(w * blockRows)
+                while (failure.get() == null) {
+                    val bi = nextBlock.getAndIncrement()
+                    if (bi >= nBlocks) break
+                    val y0 = bi * blockRows
+                    val rows = min(blockRows, h - y0)
+                    bmp.getPixels(buf, 0, w, 0, y0, w, rows)
+                    for (i in 0 until rows * w) {
+                        val p = buf[i]
+                        val alpha = p ushr 24
+                        var r = ((p shr 16) and 0xFF).toFloat()
+                        var g = ((p shr 8) and 0xFF).toFloat()
+                        var b = (p and 0xFF).toFloat()
+
+                        val yi = ((0.299f * r + 0.587f * g + 0.114f * b) + 0.5f).toInt().coerceIn(0, 255)
+                        var gain = ratioLut[yi]
+                        val mx = max(r, max(g, b))
+                        if (mx > 0f) gain = min(gain, 255f / mx)
+                        r *= gain; g *= gain; b *= gain
+
+                        val cmax = max(r, max(g, b))
+                        val cmin = min(r, min(g, b))
+                        if (cmax > 1f) {
+                            val sat = (cmax - cmin) / cmax
+                            var boost = 1f + baseSat + vibrance * (1f - sat) * (1f - sat)
+                            if (r > g && g > b && sat < 0.62f) boost = 1f + (boost - 1f) * 0.45f
+                            boost = min(boost, 1.9f)
+                            val yy = 0.299f * r + 0.587f * g + 0.114f * b
+                            r = (yy + (r - yy) * boost).coerceIn(0f, 255f)
+                            g = (yy + (g - yy) * boost).coerceIn(0f, 255f)
+                            b = (yy + (b - yy) * boost).coerceIn(0f, 255f)
+                        }
+                        buf[i] = (alpha shl 24) or
+                            ((r + 0.5f).toInt() shl 16) or
+                            ((g + 0.5f).toInt() shl 8) or
+                            (b + 0.5f).toInt()
+                    }
+                    bmp.setPixels(buf, 0, w, 0, y0, w, rows)
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            }
+        }
+        val threads = List(nThreads) { Thread(worker, "ColorBoost-$it").apply { start() } }
+        threads.forEach { it.join() }
+        failure.get()?.let { throw it }
+        return bmp
+    }
+
+    /**
+     * Unsharp mask on luma with coring (tiny differences, i.e. noise, are left alone) and a limit on the
+     * correction, so it brings back fine detail without halos or amplified grain.
+     * [amount] ~0.5 = light, ~1.0 = strong. [bmp] must be mutable ARGB_8888.
+     */
+    fun sharpenInPlace(bmp: Bitmap, amount: Float): Bitmap {
+        if (!bmp.isMutable || bmp.config != Bitmap.Config.ARGB_8888 || amount <= 0f) return bmp
+        val amt = amount.coerceIn(0.05f, 1.5f)
+        val w = bmp.width
+        val h = bmp.height
+        val row = IntArray(w)
+
+        val lum = ByteArray(w * h)
+        for (y in 0 until h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            val b = y * w
+            for (x in 0 until w) {
+                val p = row[x]
+                lum[b + x] = ((77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8).toByte()
+            }
+        }
+
+        // 5x5 box blur, separable, sliding window
+        val radius = 2
+        val div = 2 * radius + 1
+        val tmp = ByteArray(w * h)
+        for (y in 0 until h) {
+            val b = y * w
+            var s = 0
+            for (k in -radius..radius) s += lum[b + k.coerceIn(0, w - 1)].toInt() and 0xFF
+            for (x in 0 until w) {
+                tmp[b + x] = (s / div).toByte()
+                val out = (x - radius).coerceIn(0, w - 1)
+                val inn = (x + radius + 1).coerceIn(0, w - 1)
+                s += (lum[b + inn].toInt() and 0xFF) - (lum[b + out].toInt() and 0xFF)
+            }
+        }
+        val blur = ByteArray(w * h)
+        val colSum = IntArray(w)
+        for (k in -radius..radius) {
+            val base = k.coerceIn(0, h - 1) * w
+            for (x in 0 until w) colSum[x] += tmp[base + x].toInt() and 0xFF
+        }
+        for (y in 0 until h) {
+            val b = y * w
+            for (x in 0 until w) blur[b + x] = (colSum[x] / div).toByte()
+            val outBase = (y - radius).coerceIn(0, h - 1) * w
+            val inBase = (y + radius + 1).coerceIn(0, h - 1) * w
+            for (x in 0 until w) {
+                colSum[x] += (tmp[inBase + x].toInt() and 0xFF) - (tmp[outBase + x].toInt() and 0xFF)
+            }
+        }
+
+        for (y in 0 until h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            val b = y * w
+            for (x in 0 until w) {
+                val yl = lum[b + x].toInt() and 0xFF
+                val d = yl - (blur[b + x].toInt() and 0xFF)
+                val m = abs(d)
+                if (m <= 2 || yl < 6) continue
+                val core = (m - 2).toFloat() * (if (d > 0) 1f else -1f)
+                val delta = (amt * 1.1f * core).coerceIn(-48f, 48f)
+                val ratio = (yl + delta) / yl
+                val p = row[x]
+                val r = (((p shr 16) and 0xFF) * ratio + 0.5f).toInt().coerceIn(0, 255)
+                val g = (((p shr 8) and 0xFF) * ratio + 0.5f).toInt().coerceIn(0, 255)
+                val bl = ((p and 0xFF) * ratio + 0.5f).toInt().coerceIn(0, 255)
+                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+            }
+            bmp.setPixels(row, 0, w, 0, y, w, 1)
+        }
+        return bmp
     }
 
     /**

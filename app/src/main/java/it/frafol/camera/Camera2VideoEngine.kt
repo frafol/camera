@@ -87,6 +87,15 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var stillCaptureEnabled: Boolean = false
     private var stillReader: ImageReader? = null
     private var stillAspectRatio: Float = 4f / 3f
+
+    // Still-photo quality, set from the settings and the device profile (Camera2 stills only)
+    @Volatile var stillNoiseMode: Int? = null
+    @Volatile var stillEdgeMode: Int? = null
+    @Volatile var stillShadingHq: Boolean = true
+    @Volatile var stillDistortionHq: Boolean = true
+    /** Per physical camera ID tuning from the device profile. */
+    @Volatile var lensStill: Map<String, StillLensTuning> = emptyMap()
+    val activeCameraId: String? get() = cameraId
     @Volatile private var zoomRatio = 1f
     private var torchOn = false
 
@@ -343,6 +352,48 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Image-quality processing for the still request. The direct Camera2 path used to leave all of this to
+     * the HAL defaults, which is why photos from the auxiliary lenses looked softer and flatter.
+     */
+    private fun applyStillQualityOptions(b: CaptureRequest.Builder, c: CameraCharacteristics, id: String) {
+        try {
+            val t = lensStill[id]
+            fun avail(key: CameraCharacteristics.Key<IntArray>): Set<Int> = c.get(key)?.toSet().orEmpty()
+
+            val nr = t?.noiseReductionMode ?: stillNoiseMode
+            if (nr != null && nr in avail(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)) {
+                b.set(CaptureRequest.NOISE_REDUCTION_MODE, nr)
+            }
+            val edge = t?.edgeMode ?: stillEdgeMode
+            if (edge != null && edge in avail(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)) {
+                b.set(CaptureRequest.EDGE_MODE, edge)
+            }
+            if (CaptureRequest.TONEMAP_MODE_HIGH_QUALITY in avail(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)) {
+                b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+            }
+            if (CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in
+                avail(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
+            ) {
+                b.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+            }
+            if (CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY in avail(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES)) {
+                b.set(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
+            }
+            val shading = if (stillShadingHq) CaptureRequest.SHADING_MODE_HIGH_QUALITY else CaptureRequest.SHADING_MODE_OFF
+            if (shading in avail(CameraCharacteristics.SHADING_AVAILABLE_MODES)) {
+                b.set(CaptureRequest.SHADING_MODE, shading)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val dist = if (stillDistortionHq) CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                else CaptureRequest.DISTORTION_CORRECTION_MODE_OFF
+                if (dist in avail(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)) {
+                    b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, dist)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun buildRequest(dev: CameraDevice): CaptureRequest.Builder {
         val b = dev.createCaptureRequest(
             if (stillCaptureEnabled) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
@@ -380,7 +431,16 @@ class Camera2VideoEngine(private val context: Context) {
                 kotlin.math.abs(ratio - preferredAspect) <= 0.025f
             }
             val pool = matching.ifEmpty { sizes }
-            val size = pool.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+            var size = pool.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+            // Device profile: some lenses look worse at their full-resolution (remosaic) stream than at the
+            // binned one, so the JPEG size can be capped per lens.
+            val capMp = lensStill[id]?.maxMegapixels ?: 0f
+            if (capMp > 0f) {
+                val limit = (capMp * 1_000_000f * 1.04f).toLong()
+                val capped = pool.filter { it.width.toLong() * it.height.toLong() <= limit }
+                size = capped.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                    ?: pool.minByOrNull { it.width.toLong() * it.height.toLong() } ?: size
+            }
             ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
         } catch (e: Exception) {
             Log.w(tag, "JPEG reader unavailable for camera $id", e)
@@ -600,6 +660,7 @@ class Camera2VideoEngine(private val context: Context) {
                             set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
                         }
                         applyProOptionsToBuilder(this)
+                        applyStillQualityOptions(this, characteristics, activeId)
                     }
                     s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureFailed(

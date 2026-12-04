@@ -119,12 +119,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightsStay
@@ -149,6 +150,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material.icons.rounded.BurstMode
+import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.HdrOn
+import androidx.compose.material.icons.rounded.Timelapse
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import android.net.Uri
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
@@ -245,8 +262,19 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     PORTRAIT("Portrait", 1),
     NIGHT("Night", 3),
     MACRO("Macro", 4),
-    VIDEO("Video", 2);
+    VIDEO("Video", 2),
+    SQUARE("Square", 5),
+    HDR("HDR", 6),
+    BURST("Burst", 7),
+    LONG_EXPOSURE("Long exposure", 8),
+    DOCUMENT("Document", 9);
     val label: String get() = tr(labelKey)
+
+    /** Modes that take several frames (flash and full-resolution capture are not used for them). */
+    val usesFrameBurst: Boolean get() = this == NIGHT || this == BURST || this == HDR || this == LONG_EXPOSURE
+
+    /** Modes handled by [ExtraModes] instead of the standard photo pipeline. */
+    val isExtraMode: Boolean get() = this == SQUARE || this == HDR || this == BURST || this == LONG_EXPOSURE || this == DOCUMENT
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -508,6 +536,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var shutterPressed by remember { mutableStateOf(false) }
     var flipTurns by remember { mutableIntStateOf(0) }
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    LaunchedEffect(capturedMedia) { capturedMedia?.let { lastMedia = it } }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
@@ -650,6 +680,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // stream), so its black bars never change size when the lens switches while zooming.
     val previewAspect = when {
         captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
+        captureMode == CaptureMode.SQUARE -> 1f
         settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
         else -> 3f / 4f
     }
@@ -1283,6 +1314,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 captureMode == CaptureMode.NIGHT ->
                     if (nightSource == NightSource.EXTENSION) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                     else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                captureMode == CaptureMode.DOCUMENT -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                captureMode == CaptureMode.BURST || captureMode == CaptureMode.HDR || captureMode == CaptureMode.LONG_EXPOSURE ->
+                    ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
                 settings.photoPriority == PhotoCapturePriority.MAX_QUALITY -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                 else -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             }
@@ -1293,8 +1327,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(priorityMode)
                 .setJpegQuality(settings.jpegQuality)
-                .setFlashMode(if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
-            if (settings.highResolution && captureMode != CaptureMode.NIGHT) {
+                .setFlashMode(if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+            if (settings.highResolution && !captureMode.usesFrameBurst) {
                 // Allow the sensor's full-resolution modes (e.g. 50 MP) instead of the default binned output
                 imageBuilder.setResolutionSelector(
                     ResolutionSelector.Builder()
@@ -1443,7 +1477,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO)
             camera.cameraControl.enableTorch(torchShouldBeOn)
         } catch (_: Exception) {}
-        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
         activeCameraId = try { Camera2CameraInfo.from(camera.cameraInfo).cameraId } catch (_: Exception) { null }
         applyProParametersToActiveCamera()
         applyDisplayZoom(startZoom)
@@ -1998,6 +2032,136 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    // Still-photo quality for the direct Camera2 path: settings + per-lens device profile tuning
+    SideEffect {
+        camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode
+        camera2Engine.stillEdgeMode = settings.edgeMode.camera2Mode
+        camera2Engine.stillShadingHq = settings.shadingCorrection
+        camera2Engine.stillDistortionHq = settings.distortionCorrection
+        camera2Engine.lensStill = profile.lensTuning
+            .mapNotNull { (lens, tuning) -> cameraPlan.lensIds[lens]?.let { it to tuning } }
+            .toMap()
+    }
+
+    fun runExtraModeShutter(mode: CaptureMode, capture: ImageCapture) {
+        if (isProcessingNight) return
+        val mirror = isFrontCamera && settings.mirrorFrontPhoto
+        val quality = settings.jpegQuality
+        val prefix = settings.filePrefix.photoPrefix
+        val enhance = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
+        val camera = currentCamera
+        val trails = settings.longExposureStyle == LongExposureStyle.TRAILS
+        val evRange = minOf(2f, minOf(caps.evMax, -caps.evMin)).coerceAtLeast(0f)
+        isProcessingNight = true
+        nightProcessing = false
+        nightShot = 0
+        nightTotal = when (mode) {
+            CaptureMode.BURST -> settings.burstLength.count
+            CaptureMode.HDR -> 3
+            CaptureMode.LONG_EXPOSURE -> settings.longExposureLength.frames
+            else -> 1
+        }
+        scope.launch {
+            var evBackup: Int? = null
+            try {
+                var savedUri: Uri? = null
+                var savedLabel = ""
+                when (mode) {
+                    CaptureMode.SQUARE, CaptureMode.DOCUMENT -> {
+                        val frame = NightProcessor.grabFrame(context, capture)
+                        if (frame != null) {
+                            nightShot = 1
+                            nightProcessing = true
+                            savedUri = withContext(Dispatchers.Default) {
+                                if (mode == CaptureMode.SQUARE) ExtraModes.squareAndSave(context, frame, mirror, quality, prefix, enhance)
+                                else ExtraModes.documentAndSave(context, frame, mirror, quality, prefix)
+                            }
+                            savedLabel = if (mode == CaptureMode.SQUARE) tr("Square photo saved to Gallery") else tr("Document saved to Gallery")
+                        }
+                    }
+                    CaptureMode.BURST -> {
+                        val base = ExtraModes.newStamp()
+                        val saves = ArrayList<Deferred<Uri?>>()
+                        var taken = 0
+                        while (taken < nightTotal) {
+                            val frame = NightProcessor.grabFrame(context, capture) ?: break
+                            taken++
+                            nightShot = taken
+                            val index = taken
+                            vibrate(8)
+                            saves.add(async(Dispatchers.IO) {
+                                ExtraModes.saveBurstFrame(context, frame, "${prefix}_BURST_${base}_${String.format(Locale.US, "%02d", index)}.jpg", mirror)
+                            })
+                        }
+                        nightProcessing = true
+                        val uris = saves.awaitAll().filterNotNull()
+                        savedUri = uris.lastOrNull()
+                        savedLabel = tr("Burst saved: {0} photos", uris.size)
+                    }
+                    CaptureMode.HDR -> {
+                        evBackup = ExtraModes.currentEvIndex(camera)
+                        val frames = ArrayList<NightProcessor.Frame>()
+                        for (stops in listOf(-evRange, 0f, evRange)) {
+                            if (ExtraModes.setEvStops(context, camera, stops)) delay(480L)
+                            val frame = NightProcessor.grabFrame(context, capture) ?: continue
+                            frames.add(frame)
+                            nightShot = frames.size
+                        }
+                        ExtraModes.restoreEvIndex(context, camera, evBackup)
+                        evBackup = null
+                        if (frames.isNotEmpty()) {
+                            nightProcessing = true
+                            savedUri = withContext(Dispatchers.Default) {
+                                ExtraModes.hdrAndSave(context, frames, mirror, quality, prefix, enhance)
+                            }
+                            savedLabel = tr("HDR photo saved to Gallery")
+                        }
+                    }
+                    CaptureMode.LONG_EXPOSURE -> {
+                        val acc = ExtraModes.LongExposure(trails)
+                        var pending: Deferred<Boolean>? = null
+                        var grabbed = 0
+                        var attempts = 0
+                        while (grabbed < nightTotal && attempts < nightTotal + 3) {
+                            attempts++
+                            val frame = NightProcessor.grabFrame(context, capture) ?: continue
+                            grabbed++
+                            nightShot = grabbed
+                            val previous = pending
+                            pending = async(Dispatchers.Default) {
+                                previous?.await()
+                                acc.add(frame)
+                            }
+                        }
+                        pending?.await()
+                        if (acc.count > 0) {
+                            nightProcessing = true
+                            savedUri = withContext(Dispatchers.Default) {
+                                acc.finish(context, mirror, quality, prefix, enhance)
+                            }
+                            savedLabel = tr("Long exposure saved to Gallery")
+                        }
+                    }
+                    else -> {}
+                }
+                if (savedUri != null) {
+                    capturedMedia = CapturedMedia(savedUri, false, savedLabel)
+                } else {
+                    Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
+            } finally {
+                if (evBackup != null) {
+                    try { ExtraModes.restoreEvIndex(context, camera, evBackup) } catch (_: Throwable) {}
+                }
+                nightProcessing = false
+                isProcessingNight = false
+                nightShot = 0
+            }
+        }
+    }
+
     fun executePhotoOrPortraitShutter() {
         // Independent camera IDs are opened directly through Camera2 in Photo mode.
         // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
@@ -2016,14 +2180,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val quality = settings.jpegQuality
             val enhance = settings.photoEnhance
             val strength = settings.photoEnhanceStrength.factor
+            val boostBase = if (enhance) 0f else settings.colorBoost.amount
+            val activeId = camera2Engine.activeCameraId
+            val lensNow = cameraPlan.lensIds.entries.firstOrNull { it.value == activeId }?.key ?: selectedLens
+            val lensTuning = profile.lensTuning[lensNow]
+            val lensExtra = (if (lensNow != LensType.WIDE) 0.30f else 0f) + (lensTuning?.colorBoostExtra ?: 0f)
+            val multi = if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1
+            val sharpenAmount = lensTuning?.sharpen ?: 0f
+            val shotOrientation = camera2Engine.jpegOrientation(previewView.display?.rotation ?: Surface.ROTATION_0)
+            if (multi > 1) {
+                isProcessingNight = true
+                nightProcessing = false
+                nightShot = 0
+                nightTotal = multi
+            }
             scope.launch {
                 try {
-                    val jpeg = camera2Engine.capturePhoto(
-                        jpegQuality = quality,
-                        flash = isFlashOn,
-                        jpegOrientation = camera2Engine.jpegOrientation(previewView.display?.rotation ?: Surface.ROTATION_0)
-                    )
-                    val savedUri = if (jpeg == null) null else if (enhance) {
+                    val frames = ArrayList<NightProcessor.Frame>()
+                    repeat(multi) {
+                        val shot = camera2Engine.capturePhoto(
+                            jpegQuality = quality,
+                            flash = isFlashOn,
+                            jpegOrientation = shotOrientation
+                        )
+                        if (shot != null) {
+                            frames.add(NightProcessor.Frame(shot, 0))
+                            if (multi > 1) nightShot = frames.size
+                        }
+                    }
+                    val jpeg: ByteArray? = frames.firstOrNull()?.jpeg
+                    var stackedUri: Uri? = null
+                    if (frames.size >= 2) {
+                        nightProcessing = true
+                        stackedUri = withContext(Dispatchers.Default) {
+                            NightProcessor.stackDetailAndSave(
+                                context, frames, quality, "${prefix}_$fileName", sharpenAmount, boostBase, lensExtra
+                            )
+                        }
+                    }
+                    val savedUri = if (stackedUri != null) stackedUri else if (jpeg == null) null else if (enhance) {
                         withContext(Dispatchers.Default) {
                             PhotoEnhancer.processAndSave(
                                 context = context,
@@ -2033,6 +2228,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 strength = strength,
                                 jpegQuality = quality,
                                 displayNamePrefix = "${prefix}_$fileName"
+                            )
+                        }
+                    } else if (boostBase > 0f) {
+                        withContext(Dispatchers.Default) {
+                            PhotoEnhancer.processAndSave(
+                                context = context,
+                                jpegBytes = jpeg,
+                                fallbackRotationDeg = 0,
+                                mirrorHorizontal = false,
+                                strength = 0f,
+                                jpegQuality = quality,
+                                displayNamePrefix = "${prefix}_$fileName",
+                                colorBoost = boostBase,
+                                colorBoostExtra = lensExtra
                             )
                         }
                     } else {
@@ -2070,6 +2279,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     Toast.makeText(context, tr("Photo error: {0}", error.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
                 } finally {
                     isProcessingCamera2Photo = false
+                    if (multi > 1) {
+                        nightProcessing = false
+                        isProcessingNight = false
+                        nightShot = 0
+                    }
                 }
             }
             return
@@ -2077,6 +2291,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         val capture = imageCapture ?: return
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION && isProcessingNight) return
+        if (captureMode.isExtraMode && isProcessingNight) return
         if (captureMode == CaptureMode.PORTRAIT && portraitNative == false && !BokehModels.hasHighQualityModels(context)) {
             Toast.makeText(context, tr("Portrait AI models are still downloading"), Toast.LENGTH_SHORT).show()
             return
@@ -2087,7 +2302,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             try { shutterSoundPlayer.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
         }
         vibrate(30)
-        capture.flashMode = if (isFlashOn && !isFrontCamera && captureMode != CaptureMode.NIGHT) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        capture.flashMode = if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+
+        if (captureMode.isExtraMode) {
+            capture.flashMode = ImageCapture.FLASH_MODE_OFF
+            runExtraModeShutter(captureMode, capture)
+            return
+        }
 
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
             // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
@@ -2176,11 +2397,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
 
-        if (settings.photoEnhance) {
+        // Color boost needs the JPEG in memory. Ultra HDR files carry a gain map that re-encoding would break,
+        // so the boost is skipped while Ultra HDR is the active output.
+        val boostOn = settings.colorBoost != ColorBoost.OFF && !settings.photoEnhance && !lastBindUsedUltraHdr &&
+            (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
+        if (settings.photoEnhance || boostOn) {
             // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
             // enhance on a background thread and save. Several quick shots queue up safely.
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
-            val strength = settings.photoEnhanceStrength.factor
+            val strength = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
+            val boostAmount = if (boostOn) settings.colorBoost.amount else 0f
+            val boostLensExtra = if (selectedLens != LensType.WIDE) 0.30f else 0f
             val quality = settings.jpegQuality
             val savedLabel = when (captureMode) {
                 CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
@@ -2210,7 +2437,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     mirrorHorizontal = mirror,
                                     strength = strength,
                                     jpegQuality = quality,
-                                    displayNamePrefix = "${prefix}_$fileName"
+                                    displayNamePrefix = "${prefix}_$fileName",
+                                    colorBoost = boostAmount,
+                                    colorBoostExtra = boostLensExtra
                                 )
                             }
                             if (savedUri != null) {
@@ -2344,6 +2573,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (captureMode == newMode || recordingActive() || isProcessingNight) return
         captureMode = newMode
         isFlashOn = false
+        if (newMode == CaptureMode.HDR || newMode == CaptureMode.LONG_EXPOSURE) {
+            Toast.makeText(context, tr("Hold the phone steady or use a tripod"), Toast.LENGTH_SHORT).show()
+        }
         macroManualFocusEnabled = false
         try { currentCamera?.cameraControl?.enableTorch(false) } catch (_: Exception) {}
 
@@ -2362,7 +2594,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
             }
-            CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO -> {
+            CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO,
+            CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
                 if (isFrontCamera) {
                     targetLens = LensType.WIDE
                     selectedLensId = null
@@ -2535,6 +2768,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { previewView.previewStreamState.removeObserver(streamObserver) }
     }
 
+    val glassMotion = settings.liquidGlass && settings.liquidGlassMotion
+    val glassPhaseState = if (glassMotion) {
+        rememberInfiniteTransition(label = "glassPhase").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Restart),
+            label = "glassPhaseValue"
+        )
+    } else null
+    val glassPhaseFn: () -> Float = remember(glassPhaseState) { { glassPhaseState?.value ?: 0f } }
+    val glassTiltFn: () -> Float = remember { { rollDegrees } }
+    CompositionLocalProvider(
+        LocalLiquidGlass provides settings.liquidGlass,
+        LocalGlassMotion provides glassMotion,
+        LocalGlassPhase provides glassPhaseFn,
+        LocalGlassTilt provides glassTiltFn
+    ) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         // PreviewView with 120Hz visual bridge, in a fixed box with the saved aspect ratio
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2626,7 +2876,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            if (nightProcessing) tr("Processing night shot…")
+                            if (nightProcessing) (if (captureMode == CaptureMode.NIGHT) tr("Processing night shot…") else tr("Processing…"))
                             else tr("Hold still… {0}/{1}", nightShot, nightTotal),
                             color = Color.White,
                             fontSize = 14.sp,
@@ -2821,6 +3071,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
                             CaptureMode.NIGHT -> "${tr("NIGHT")} • ${nightSource?.label ?: tr("Auto")}"
                             CaptureMode.PHOTO -> "${tr("PHOTO")} • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
+                            CaptureMode.SQUARE -> "${tr("SQUARE")} • 1:1 • JPEG ${settings.jpegQuality}%"
+                            CaptureMode.HDR -> "${tr("HDR")} • 3 ${tr("exposures")}"
+                            CaptureMode.BURST -> "${tr("BURST")} • ${settings.burstLength.count} ${tr("photos")}"
+                            CaptureMode.LONG_EXPOSURE -> "${tr("LONG EXPOSURE")} • ${settings.longExposureStyle.label} • ${settings.longExposureLength.frames} ${tr("frames")}"
+                            CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${tr("Black & white scan")}"
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -2869,28 +3124,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 imageCapture?.flashMode = if (isFlashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
                             }
                             vibrate(14)
-                        }
-                    }
-                )
-                if (caps.hasFrontCamera) RoundIconButton(
-                    icon = Icons.Rounded.FlipCameraAndroid,
-                    description = tr("Switch camera"),
-                    rotationDeg = flipTurns * 180f,
-                    onClick = {
-                        if (recordingActive()) {
-                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
-                        } else {
-                            flipTurns++
-                            isFrontCamera = !isFrontCamera
-                            isFlashOn = false
-                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
-                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
-                            zoomTargetRef[0] = returnZoom
-                            zoomDisplayState.floatValue = returnZoom
-                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
-                            springTargetLog[0] = springCurrentLog[0]
-                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
-                            vibrate(18)
                         }
                     }
                 )
@@ -2972,7 +3205,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318))))
+                .background(
+                    if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
+                    else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
+                )
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3073,12 +3309,26 @@ AnimatedVisibility(
                 onModeSelected = { changeCaptureMode(it) }
             )
 
-            // Shutter / REC button
+            // Dock: gallery (left) | shutter / REC button (center) | front-rear switch (right)
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    .glassOr(RoundedCornerShape(50), Color(0xFF1E2025), Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                DockIconButton(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    description = tr("Gallery"),
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before opening the gallery"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            vibrate(12)
+                            openGallery(context, lastMedia)
+                        }
+                    }
+                )
                 LaunchedEffect(shutterPressed, isRecording) {
                     if (shutterPressed && !isRecording) { delay(1500); shutterPressed = false }
                 }
@@ -3181,6 +3431,29 @@ AnimatedVisibility(
                     )
                 }
                 }
+                if (caps.hasFrontCamera) DockIconButton(
+                    icon = Icons.Rounded.Cameraswitch,
+                    description = tr("Switch camera"),
+                    rotationDeg = flipTurns * 180f,
+                    onClick = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
+                        } else {
+                            flipTurns++
+                            isFrontCamera = !isFrontCamera
+                            isFlashOn = false
+                            selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[selectedLens]
+                            val returnZoom = if (isFrontCamera) 1f else activePhysicalFactor()
+                            zoomTargetRef[0] = returnZoom
+                            zoomDisplayState.floatValue = returnZoom
+                            springCurrentLog[0] = ln(returnZoom.coerceAtLeast(0.05f))
+                            springTargetLog[0] = springCurrentLog[0]
+                            scope.launch { bindCameraForLens(selectedLens, isFrontCamera, returnZoom) }
+                            vibrate(18)
+                        }
+                    }
+                )
+                else Spacer(Modifier.size(DockButtonSize))
             }
         }
 
@@ -3251,6 +3524,7 @@ AnimatedVisibility(
             }
         }
     }
+    }
 }
 
 // ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
@@ -3258,11 +3532,12 @@ AnimatedVisibility(
 @Composable
 private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier = Modifier) {
     val z = zoomState.floatValue
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = modifier,
-        color = Color(0xB51B1B22),
+        modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(18.dp)) else modifier,
+        color = if (glass) Color.Transparent else Color(0xB51B1B22),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
         Text(
             String.format(Locale.US, "%.1fx", z),
@@ -3285,9 +3560,7 @@ private fun LensButtonsRow(
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xA51B1B22))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(50))
+            .glassOr(RoundedCornerShape(50), Color(0xA51B1B22), Color.White.copy(alpha = 0.13f))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -3307,12 +3580,15 @@ private fun LensButtonsRow(
                 if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
                 tween(240), label = "lensFg"
             )
+            val lensInteraction = remember { MutableInteractionSource() }
+            val lensPressed by lensInteraction.collectIsPressedAsState()
             Surface(
                 modifier = Modifier
                     .size(width = 54.dp, height = 36.dp)
                     .scale(scale)
+                    .glassJelly(lensPressed)
                     .clip(RoundedCornerShape(50))
-                    .clickable { onLensClick(lens) },
+                    .clickable(interactionSource = lensInteraction, indication = LocalIndication.current) { onLensClick(lens) },
                 color = lensBg,
                 shape = RoundedCornerShape(50)
             ) {
@@ -3651,11 +3927,12 @@ private fun QuickEvSideHud(
     onEvFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = modifier,
-        color = Color(0x991B1B22),
+        modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
+        color = if (glass) Color.Transparent else Color(0x991B1B22),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
@@ -3749,6 +4026,47 @@ private fun computeFocusPeaking(image: ImageProxy, onResult: (List<Offset>) -> U
     }
 }
 
+private val DockButtonSize = 56.dp
+
+/** Round slate button used on the sides of the shutter dock. */
+@Composable
+private fun DockIconButton(
+    icon: ImageVector,
+    description: String,
+    rotationDeg: Float = 0f,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "dockPress"
+    )
+    val rotation by animateFloatAsState(
+        targetValue = rotationDeg,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
+        label = "dockRotation"
+    )
+    val glass = LocalLiquidGlass.current
+    Box(
+        modifier = Modifier.size(DockButtonSize)
+            .scale(if (glass) 1f else pressScale)
+            .glassJelly(pressed)
+            .glassOr(CircleShape, Color(0xFF3A4A5E), strength = 1.3f),
+        contentAlignment = Alignment.Center
+    ) {
+        IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = Color(0xFFDCE6F5),
+                modifier = Modifier.size(26.dp).rotate(rotation)
+            )
+        }
+    }
+}
+
 @Composable
 private fun RoundIconButton(
     icon: ImageVector,
@@ -3777,11 +4095,12 @@ private fun RoundIconButton(
         if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
         tween(220), label = "iconTint"
     )
+    val glass = LocalLiquidGlass.current
     Surface(
-        modifier = Modifier.scale(pressScale),
-        color = container,
+        modifier = Modifier.scale(if (glass) 1f else pressScale).glassJelly(pressed).then(if (glass) Modifier.liquidGlass(CircleShape, if (selected) 1.8f else 1f) else Modifier),
+        color = if (glass) Color.Transparent else container,
         shape = CircleShape,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.size(40.dp)) {
             Crossfade(targetState = icon, animationSpec = tween(200), label = "iconSwap") { current ->
@@ -3802,6 +4121,11 @@ private fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.NIGHT -> Icons.Rounded.NightsStay
     CaptureMode.MACRO -> Icons.Rounded.CenterFocusStrong
     CaptureMode.VIDEO -> Icons.Rounded.Videocam
+    CaptureMode.SQUARE -> Icons.Rounded.CropSquare
+    CaptureMode.HDR -> Icons.Rounded.HdrOn
+    CaptureMode.BURST -> Icons.Rounded.BurstMode
+    CaptureMode.LONG_EXPOSURE -> Icons.Rounded.Timelapse
+    CaptureMode.DOCUMENT -> Icons.Rounded.DocumentScanner
 }
 
 /**
@@ -3820,13 +4144,46 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
     val overflow = modes.filter { it !in inlineSet }
     var menuOpen by remember { mutableStateOf(false) }
 
+    val glass = LocalLiquidGlass.current
+    // Sliding glass "lens" behind the selected mode (only with Liquid Glass + motion)
+    val slideEnabled = glass && LocalGlassMotion.current
+    val optionBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val selectedKey = if (selectedMode in inlineSet) selectedMode.name else "more"
+    val targetBounds = optionBounds[selectedKey]
+    val indicatorX = remember { Animatable(0f) }
+    val indicatorW = remember { Animatable(0f) }
+    var indicatorReady by remember { mutableStateOf(false) }
+    LaunchedEffect(targetBounds) {
+        val b = targetBounds ?: return@LaunchedEffect
+        if (!indicatorReady) {
+            indicatorX.snapTo(b.first)
+            indicatorW.snapTo(b.second)
+            indicatorReady = true
+        } else {
+            launch { indicatorX.animateTo(b.first, spring(dampingRatio = 0.5f, stiffness = 380f)) }
+            launch { indicatorW.animateTo(b.second, spring(dampingRatio = 0.5f, stiffness = 380f)) }
+        }
+    }
+    val density = LocalDensity.current
+
     Surface(
-        color = Color(0xC81B1B22),
+        modifier = if (glass) Modifier.liquidGlass(RoundedCornerShape(50)) else Modifier,
+        color = if (glass) Color.Transparent else Color(0xC81B1B22),
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+        border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
     ) {
+        Box(modifier = Modifier.padding(4.dp)) {
+        if (slideEnabled && indicatorReady) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
+                    .width(with(density) { indicatorW.value.coerceAtLeast(0f).toDp() })
+                    .height(40.dp)
+                    .liquidGlass(RoundedCornerShape(50), 2.2f)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
+            )
+        }
         Row(
-            modifier = Modifier.padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -3835,12 +4192,19 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                     label = mode.label,
                     icon = mode.icon(),
                     selected = selectedMode == mode,
-                    onClick = { onModeSelected(mode) }
+                    onClick = { onModeSelected(mode) },
+                    modifier = Modifier.onGloballyPositioned { c ->
+                        val v = c.positionInParent().x to c.size.width.toFloat()
+                        if (optionBounds[mode.name] != v) optionBounds[mode.name] = v
+                    }
                 )
             }
             if (overflow.isNotEmpty()) {
                 val overflowSelected = selectedMode in overflow
-                Box {
+                Box(modifier = Modifier.onGloballyPositioned { c ->
+                    val v = c.positionInParent().x to c.size.width.toFloat()
+                    if (optionBounds["more"] != v) optionBounds["more"] = v
+                }) {
                     ModeOption(
                         label = if (overflowSelected) selectedMode.label else tr("More"),
                         icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
@@ -3879,6 +4243,7 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                 }
             }
         }
+        }
     }
 }
 
@@ -3887,18 +4252,28 @@ private fun ModeOption(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlass.current
     val container by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        when {
+            !selected -> Color.Transparent
+            !glass -> MaterialTheme.colorScheme.primaryContainer
+            !LocalGlassMotion.current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+            else -> Color.Transparent
+        },
         tween(260), label = "modeContainer"
     )
     val content by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.78f),
+        if (selected) (if (glass) Color.White else MaterialTheme.colorScheme.onPrimaryContainer) else Color.White.copy(alpha = 0.78f),
         tween(260), label = "modeContent"
     )
+    val optInteraction = remember { MutableInteractionSource() }
+    val optPressed by optInteraction.collectIsPressedAsState()
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
+        modifier = modifier.glassJelly(optPressed).clip(RoundedCornerShape(50))
+            .clickable(interactionSource = optInteraction, indication = LocalIndication.current, onClick = onClick),
         color = container,
         shape = RoundedCornerShape(50)
     ) {

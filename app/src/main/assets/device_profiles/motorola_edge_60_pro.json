@@ -2,9 +2,15 @@
   "id": "motorola_edge_60_pro",
   "name": "Motorola Edge 60 Pro",
   "match": {
-    "manufacturers": ["motorola"],
-    "modelContains": ["edge 60 pro"],
-    "modelPrefixes": ["xt2507"],
+    "manufacturers": [
+      "motorola"
+    ],
+    "modelContains": [
+      "edge 60 pro"
+    ],
+    "modelPrefixes": [
+      "xt2507"
+    ],
     "devices": []
   },
   "engine": {
@@ -45,5 +51,15 @@
   },
   "ui": {
     "disabledModes": []
+  },
+  "lensTuning": {
+    "ULTRAWIDE": {
+      "stillMaxMegapixels": 13,
+      "noiseReduction": "FAST",
+      "edgeMode": "HIGH_QUALITY",
+      "multiFrame": 3,
+      "postSharpen": 0.55,
+      "colorBoostExtra": 0.3
+    }
   }
 }

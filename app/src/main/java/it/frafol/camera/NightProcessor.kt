@@ -151,6 +151,68 @@ object NightProcessor {
         }
     }
 
+    /**
+     * Daylight multi-frame shot (no night tone mapping): aligns and merges [frames] (the sharpest one is the
+     * reference), then sharpens and applies the color boost. Returns null if stacking is not possible, so the
+     * caller can save a single frame instead.
+     */
+    fun stackDetailAndSave(
+        context: Context,
+        frames: List<Frame>,
+        jpegQuality: Int,
+        namePrefix: String,
+        sharpen: Float,
+        colorBoost: Float,
+        colorBoostExtra: Float
+    ): Uri? {
+        if (frames.size < 2) return null
+        gate.acquireUninterruptibly()
+        try {
+            val name = "$namePrefix.jpg"
+            val stacked = try { stack(frames) } catch (t: Throwable) {
+                Log.w(TAG, "detail stack failed", t)
+                null
+            } ?: return null
+
+            val bmp = stacked.bmp
+            val ref = frames[stacked.refIndex]
+            val srcExif = try { ExifInterface(ByteArrayInputStream(ref.jpeg)) } catch (_: Exception) { null }
+            try {
+                if (sharpen > 0f) PhotoEnhancer.sharpenInPlace(bmp, sharpen)
+            } catch (t: Throwable) {
+                Log.w(TAG, "sharpen failed", t)
+            }
+            try {
+                if (colorBoost > 0f) {
+                    PhotoEnhancer.colorBoostInPlace(bmp, PhotoEnhancer.adaptiveBoost(colorBoost, colorBoostExtra, srcExif))
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "color boost failed", t)
+            }
+
+            val uri = PhotoEnhancer.createPendingUri(context, name) ?: run {
+                bmp.recycle()
+                return null
+            }
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "compress failed", t)
+                bmp.recycle()
+                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                return null
+            }
+            bmp.recycle()
+            PhotoEnhancer.writeExif(context, uri, srcExif, ref.rotationDeg, false)
+            PhotoEnhancer.publish(context, uri)
+            return uri
+        } finally {
+            gate.release()
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Decoding helpers
     // ---------------------------------------------------------------------------------------------

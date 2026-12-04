@@ -24,6 +24,7 @@ jobs:
           - { name: motorola, appId: com.motorola.camera3 }
           - { name: snapcam, appId: org.codeaurora.snapcam }
           - { name: samsung, appId: com.samsung.android.scan3d }
+          - { name: samsung-ruler, appId: com.samsung.android.ruler }
           - { name: aweme, appId: com.ss.android.ugc.aweme }
     steps:
       - uses: actions/checkout@v4
@@ -146,8 +147,18 @@ jobs:
           generate_release_notes: true
           files: dist/*.apk
           body: |
-            ## Camera release ${{ steps.ver.outputs.version }}
+            ## Choose the APK for your device
 
-            APKs are signed with the configured GitHub Actions release keystore.
-            Choose the package variant appropriate for your device.
-            Keep using the same release keystore for every update. Android permits an in-place update only when the package name and signing certificate match the installed app, and the new versionCode is higher.
+            All APKs contain the same app. Their only intentional difference is the Android package name, which can affect which physical camera sensors a vendor's camera HAL exposes.
+
+            | APK | Package name | Intended device / use |
+            |---|---|---|
+            | **Camera-motorola.apk** | `com.motorola.camera3` | Motorola phones without the system Camera3 package preinstalled, where the HAL exposes physical lenses to this package. Device profiles included: **Motorola Edge 60 Pro** and **Moto G62 5G**. |
+            | **Camera-generic.apk** | `it.frafol.camera` | Default for **Google Pixel, ASUS, Nothing, Sony and recent Xiaomi/Redmi** phones, and for devices that do not need a vendor package. Includes a profile for **Xiaomi Redmi Note 14 Pro 5G**. |
+            | **Camera-snapcam.apk** | `org.codeaurora.snapcam` | Try on Motorola phones that already have the system Camera3 app, **older Xiaomi/Redmi**, **OnePlus** and other **Qualcomm/Snapdragon** devices whose HAL exposes sensors to Snap Camera. Experimental. |
+            | **Camera-samsung.apk** | `com.samsung.android.scan3d` | Try on **Samsung Galaxy (especially Snapdragon variants)** when the HAL exposes extra camera sensors to Samsung 3D Scanner. Experimental; not guaranteed for every model or region. |
+            | **Camera-samsung-ruler.apk** | `com.samsung.android.ruler` | Alternative Samsung package. Try this if scan3d does not expose all lenses. Experimental; model/firmware dependent. |
+            | **Camera-aweme.apk** | `com.ss.android.ugc.aweme` | Try on **OPPO, realme, vivo and newer OnePlus** devices whose HAL allowlists the TikTok/Aweme package. Experimental. |
+
+            These are the intended device groups, not universal compatibility guarantees: camera HAL behavior can vary by model, chipset, firmware and region. Start with the generic APK unless your device matches one of the package-specific cases. If extra lenses do not appear, use Settings → Advanced → Sensor hardware diagnostics to inspect camera IDs and test another variant.
+

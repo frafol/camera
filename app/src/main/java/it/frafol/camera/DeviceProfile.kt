@@ -1,11 +1,30 @@
 package it.frafol.camera
 
 import android.content.Context
+import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+
+/**
+ * Optional still-photo tuning for one lens ("lensTuning" in the profile JSON, key = ULTRAWIDE / WIDE / TELEPHOTO).
+ * Only affects photos taken through the direct Camera2 path.
+ *  - stillMaxMegapixels: caps the JPEG size (e.g. 13 picks the binned 12.5 MP stream instead of a 50 MP one).
+ *  - noiseReduction / edgeMode: per-lens override of the ISP modes (OFF, MINIMAL, FAST, HIGH_QUALITY).
+ *  - multiFrame: number of shots merged into one (1 = single shot).
+ *  - postSharpen: sharpening applied after merging (0..1.5).
+ *  - colorBoostExtra: extra color boost for this lens.
+ */
+data class StillLensTuning(
+    val maxMegapixels: Float = 0f,
+    val noiseReductionMode: Int? = null,
+    val edgeMode: Int? = null,
+    val multiFrame: Int = 1,
+    val sharpen: Float = 0f,
+    val colorBoostExtra: Float = 0f
+)
 
 /**
  * Phone profile: all "phone-specific" values live in a JSON file
@@ -36,7 +55,8 @@ data class DeviceProfile(
     val physicalIds: Map<LensType, String>,
     val tuning: JSONObject,
     val defaults: JSONObject,
-    val disabledModes: Set<String>
+    val disabledModes: Set<String>,
+    val lensTuning: Map<LensType, StillLensTuning> = emptyMap()
 ) {
     fun defInt(key: String, fallback: Int): Int = if (defaults.has(key)) defaults.optInt(key, fallback) else fallback
     fun defFloat(key: String, fallback: Float): Float =
@@ -147,9 +167,32 @@ object DeviceProfiles {
             }.orEmpty(),
             tuning = json.optJSONObject("tuning") ?: JSONObject(),
             defaults = json.optJSONObject("defaults") ?: JSONObject(),
-            disabledModes = ui.optJSONArray("disabledModes").toLowerList().map { it.uppercase(Locale.ROOT) }.toSet()
+            disabledModes = ui.optJSONArray("disabledModes").toLowerList().map { it.uppercase(Locale.ROOT) }.toSet(),
+            lensTuning = json.optJSONObject("lensTuning")?.let { o ->
+                LensType.entries.mapNotNull { lt -> o.optJSONObject(lt.name)?.let { lt to parseStillTuning(it) } }.toMap()
+            }.orEmpty()
         )
     }
+
+    private fun parseStillTuning(o: JSONObject): StillLensTuning = StillLensTuning(
+        maxMegapixels = o.optDouble("stillMaxMegapixels", 0.0).toFloat().coerceAtLeast(0f),
+        noiseReductionMode = when (o.optString("noiseReduction", "").uppercase(Locale.ROOT)) {
+            "OFF" -> CaptureRequest.NOISE_REDUCTION_MODE_OFF
+            "MINIMAL" -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+            "FAST" -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+            "HIGH_QUALITY" -> CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            else -> null
+        },
+        edgeMode = when (o.optString("edgeMode", "").uppercase(Locale.ROOT)) {
+            "OFF" -> CaptureRequest.EDGE_MODE_OFF
+            "FAST", "NATURAL" -> CaptureRequest.EDGE_MODE_FAST
+            "HIGH_QUALITY" -> CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            else -> null
+        },
+        multiFrame = o.optInt("multiFrame", 1).coerceIn(1, 6),
+        sharpen = o.optDouble("postSharpen", 0.0).toFloat().coerceIn(0f, 1.5f),
+        colorBoostExtra = o.optDouble("colorBoostExtra", 0.0).toFloat().coerceIn(0f, 1f)
+    )
 
     private fun hardcodedFallback() = DeviceProfile(
         id = "fallback", name = tr("Generic profile"), isFallback = true,
