@@ -307,6 +307,30 @@ fun FullProSettingsScreen(
                                 }
                             )
 
+                            SettingsGroupLabel(tr("Burst length"))
+                            SegmentedOptionsRow(
+                                options = BurstLength.entries.map { it.label },
+                                selectedIndex = settings.burstLength.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = { settings.burstLength = BurstLength.entries[it]; settings.save() }
+                            )
+
+                            SettingsGroupLabel(tr("Long exposure style"))
+                            SegmentedOptionsRow(
+                                options = LongExposureStyle.entries.map { it.label },
+                                selectedIndex = settings.longExposureStyle.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = { settings.longExposureStyle = LongExposureStyle.entries[it]; settings.save() }
+                            )
+
+                            SettingsGroupLabel(tr("Long exposure length"))
+                            SegmentedOptionsRow(
+                                options = LongExposureLength.entries.map { it.label },
+                                selectedIndex = settings.longExposureLength.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = { settings.longExposureLength = LongExposureLength.entries[it]; settings.save() }
+                            )
+
                             SettingsGroupLabel(tr("Self-Timer"))
                             val timers = listOf(0, 3, 5, 10)
                             SegmentedOptionsRow(
@@ -968,6 +992,21 @@ fun FullProSettingsScreen(
                                 checked = settings.horizonLevelEnabled,
                                 onCheckedChange = { settings.horizonLevelEnabled = it; settings.save() }
                             )
+
+                            ProSwitchRow(
+                                title = tr("Liquid Glass"),
+                                subtitle = tr("Translucent glass-style controls with soft highlights. Off by default."),
+                                checked = settings.liquidGlass,
+                                onCheckedChange = { settings.liquidGlass = it; settings.save() }
+                            )
+                            if (settings.liquidGlass) {
+                                ProSwitchRow(
+                                    title = tr("Liquid motion"),
+                                    subtitle = tr("Bouncy presses, drifting highlights and a sliding mode indicator. Turn off to save battery."),
+                                    checked = settings.liquidGlassMotion,
+                                    onCheckedChange = { settings.liquidGlassMotion = it; settings.save() }
+                                )
+                            }
 
                             SettingsGroupLabel(tr("Center Zoom Indicator"))
                             SegmentedOptionsRow(

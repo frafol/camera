@@ -40,6 +40,7 @@ data class DeviceCapabilities(
         if (!profile.isModeEnabled(mode)) return false
         return when (mode) {
             CaptureMode.MACRO -> macroCapable
+            CaptureMode.HDR -> evMax >= 1f && evMin <= -1f
             else -> true
         }
     }

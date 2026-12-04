@@ -27,6 +27,26 @@ enum class PhotoCapturePriority(private val labelKey: String) {
     val label: String get() = tr(labelKey)
 }
 
+enum class BurstLength(private val labelKey: String, val count: Int) {
+    SIX("6 photos", 6),
+    TEN("10 photos", 10),
+    TWENTY("20 photos", 20);
+    val label: String get() = tr(labelKey)
+}
+
+enum class LongExposureStyle(private val labelKey: String) {
+    SMOOTH("Smooth"),
+    TRAILS("Light trails");
+    val label: String get() = tr(labelKey)
+}
+
+enum class LongExposureLength(private val labelKey: String, val frames: Int) {
+    SHORT("Short (8 frames)", 8),
+    MEDIUM("Medium (16 frames)", 16),
+    LONG("Long (30 frames)", 30);
+    val label: String get() = tr(labelKey)
+}
+
 enum class EdgeEnhanceMode(private val labelKey: String, val camera2Mode: Int) {
     OFF("Off", CaptureRequest.EDGE_MODE_OFF),
     NATURAL("Natural", CaptureRequest.EDGE_MODE_FAST),
@@ -205,6 +225,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var awbMode by mutableStateOf(enumPref("awbMode", AwbPreset.AUTO))
     var colorProfile by mutableStateOf(enumPref("colorProfile", ColorProfileSetting.NATURAL))
     var showEvHud by mutableStateOf(prefs.getBoolean("showEvHud", true))
+    var burstLength by mutableStateOf(enumPref("burstLength", BurstLength.TEN))
+    var longExposureStyle by mutableStateOf(enumPref("longExposureStyle", LongExposureStyle.SMOOTH))
+    var longExposureLength by mutableStateOf(enumPref("longExposureLength", LongExposureLength.MEDIUM))
+    var liquidGlass by mutableStateOf(prefs.getBoolean("liquidGlass", false))
+    var liquidGlassMotion by mutableStateOf(prefs.getBoolean("liquidGlassMotion", true))
 
     // ---- OTHER SECTION ----
     var gridStyle by mutableStateOf(enumPref("gridStyle", GridStyle.NONE))
@@ -275,6 +300,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("awbMode", awbMode.ordinal)
             .putInt("colorProfile", colorProfile.ordinal)
             .putBoolean("showEvHud", showEvHud)
+            .putBoolean("liquidGlass", liquidGlass)
+            .putInt("burstLength", burstLength.ordinal)
+            .putInt("longExposureStyle", longExposureStyle.ordinal)
+            .putInt("longExposureLength", longExposureLength.ordinal)
+            .putBoolean("liquidGlassMotion", liquidGlassMotion)
             .putInt("gridStyle", gridStyle.ordinal)
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
@@ -324,6 +354,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         awbMode = AwbPreset.AUTO
         colorProfile = ColorProfileSetting.NATURAL
         showEvHud = true
+        liquidGlass = false
+        burstLength = BurstLength.TEN
+        longExposureStyle = LongExposureStyle.SMOOTH
+        longExposureLength = LongExposureLength.MEDIUM
+        liquidGlassMotion = true
         gridStyle = GridStyle.NONE
         horizonLevelEnabled = true
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
