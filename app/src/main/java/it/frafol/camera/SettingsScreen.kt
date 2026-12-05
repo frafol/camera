@@ -307,7 +307,7 @@ fun FullProSettingsScreen(
                                 }
                             )
 
-                            SettingsGroupLabel(tr("Color boost"))
+                            SettingsGroupLabel(tr("Color boost (turns off Ultra HDR)"))
                             SegmentedOptionsRow(
                                 options = ColorBoost.entries.map { it.label },
                                 selectedIndex = settings.colorBoost.ordinal,

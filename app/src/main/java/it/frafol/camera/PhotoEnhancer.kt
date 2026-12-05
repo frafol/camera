@@ -284,85 +284,26 @@ object PhotoEnhancer {
     }
 
     /**
-     * Brings back the punch that flat ISP output lacks: a gentle S-curve with slightly deeper blacks,
-     * a base saturation lift and vibrance (more on dull colors, less on skin-like tones).
-     * [amount] ~0.8 = natural, ~1.3 = vivid. [bmp] must be mutable ARGB_8888.
+     * Color boost, calibrated against the stock camera app on the same scene (see the tuning notes in the
+     * project history): lifts shadows and midtones a little, adds local contrast (clarity) and saturation,
+     * including warm tones, without changing the overall exposure or darkening shadows.
+     * [amount] ~0.8 = natural (matches the stock look), ~1.3 = vivid. [bmp] must be mutable ARGB_8888.
      */
     fun colorBoostInPlace(bmp: Bitmap, amount: Float): Bitmap {
-        if (!bmp.isMutable || bmp.config != Bitmap.Config.ARGB_8888) return bmp
-        val a = amount.coerceIn(0.1f, 2.4f)
-        val w = bmp.width
-        val h = bmp.height
-
-        val contrast = (0.20f * a).coerceAtMost(0.45f)
-        val blackPoint = 0.015f * a
-        val ratioLut = FloatArray(256)
-        for (i in 0 until 256) {
-            val y = i / 255f
-            val t = ((y - blackPoint) / (1f - blackPoint)).coerceIn(0f, 1f)
-            val sc = t + contrast * (t * t * (3f - 2f * t) - t)
-            var ratio = if (i == 0) 1f else (sc / y).coerceIn(0.6f, 1.8f)
-            ratio = 1f + (ratio - 1f) * smoothstep(0f, 0.06f, y)
-            ratioLut[i] = ratio
-        }
-        val vibrance = 0.30f * a
-        val baseSat = 0.08f * a
-
-        val blockRows = 128
-        val nBlocks = (h + blockRows - 1) / blockRows
-        val nextBlock = AtomicInteger(0)
-        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-        val nThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-
-        val worker = Runnable {
-            try {
-                val buf = IntArray(w * blockRows)
-                while (failure.get() == null) {
-                    val bi = nextBlock.getAndIncrement()
-                    if (bi >= nBlocks) break
-                    val y0 = bi * blockRows
-                    val rows = min(blockRows, h - y0)
-                    bmp.getPixels(buf, 0, w, 0, y0, w, rows)
-                    for (i in 0 until rows * w) {
-                        val p = buf[i]
-                        val alpha = p ushr 24
-                        var r = ((p shr 16) and 0xFF).toFloat()
-                        var g = ((p shr 8) and 0xFF).toFloat()
-                        var b = (p and 0xFF).toFloat()
-
-                        val yi = ((0.299f * r + 0.587f * g + 0.114f * b) + 0.5f).toInt().coerceIn(0, 255)
-                        var gain = ratioLut[yi]
-                        val mx = max(r, max(g, b))
-                        if (mx > 0f) gain = min(gain, 255f / mx)
-                        r *= gain; g *= gain; b *= gain
-
-                        val cmax = max(r, max(g, b))
-                        val cmin = min(r, min(g, b))
-                        if (cmax > 1f) {
-                            val sat = (cmax - cmin) / cmax
-                            var boost = 1f + baseSat + vibrance * (1f - sat) * (1f - sat)
-                            if (r > g && g > b && sat < 0.62f) boost = 1f + (boost - 1f) * 0.45f
-                            boost = min(boost, 1.9f)
-                            val yy = 0.299f * r + 0.587f * g + 0.114f * b
-                            r = (yy + (r - yy) * boost).coerceIn(0f, 255f)
-                            g = (yy + (g - yy) * boost).coerceIn(0f, 255f)
-                            b = (yy + (b - yy) * boost).coerceIn(0f, 255f)
-                        }
-                        buf[i] = (alpha shl 24) or
-                            ((r + 0.5f).toInt() shl 16) or
-                            ((g + 0.5f).toInt() shl 8) or
-                            (b + 0.5f).toInt()
-                    }
-                    bmp.setPixels(buf, 0, w, 0, y0, w, rows)
-                }
-            } catch (t: Throwable) {
-                failure.compareAndSet(null, t)
-            }
-        }
-        val threads = List(nThreads) { Thread(worker, "ColorBoost-$it").apply { start() } }
-        threads.forEach { it.join() }
-        failure.get()?.let { throw it }
-        return bmp
+        val a = amount.coerceIn(0.1f, 1.8f)
+        val d = a - 0.8f
+        val look = EnhanceLook(
+            autoExposure = false,
+            levels = false,
+            fixedGamma = (0.95f - 0.04f * d).coerceIn(0.85f, 1f),
+            contrastScale = 0f,
+            shadowScale = 1.6f,
+            clarityScale = 0.8f + 0.4f * d,
+            vibranceScale = 0.8f + 0.4f * d,
+            extraSat = (0.10f + 0.12f * d).coerceIn(0.02f, 0.30f),
+            warmScale = 1.0f
+        )
+        return enhanceInPlace(bmp, (0.6f + 0.5f * d).coerceIn(0.25f, 1.2f), look)
     }
 
     /**
@@ -444,7 +385,25 @@ object PhotoEnhancer {
      * Enhances [bmp] in place. [strength] 1.0 = default, ~0.6 light, ~1.4 strong.
      * [bmp] must be mutable ARGB_8888 (otherwise it is returned untouched).
      */
-    fun enhanceInPlace(bmp: Bitmap, strength: Float): Bitmap {
+    /**
+     * Tuning of [enhanceInPlace]. The defaults are the classic "Photo enhancement" look (auto exposure, levels,
+     * contrast). The color boost uses a different one: no exposure/levels change, no contrast curve (it darkens
+     * shadows, which is the opposite of what the camera app does), a fixed slight midtone lift, more shadow lift
+     * and clarity, and saturation that also reaches warm tones.
+     */
+    data class EnhanceLook(
+        val autoExposure: Boolean = true,
+        val levels: Boolean = true,
+        val fixedGamma: Float = 1f,
+        val contrastScale: Float = 1f,
+        val shadowScale: Float = 1f,
+        val clarityScale: Float = 1f,
+        val vibranceScale: Float = 1f,
+        val extraSat: Float = 0f,
+        val warmScale: Float = 0.45f
+    )
+
+    fun enhanceInPlace(bmp: Bitmap, strength: Float, look: EnhanceLook = EnhanceLook()): Bitmap {
         if (!bmp.isMutable || bmp.config != Bitmap.Config.ARGB_8888) return bmp
         val s = strength.coerceIn(0.2f, 1.8f)
         val w = bmp.width
@@ -473,8 +432,8 @@ object PhotoEnhancer {
 
         val low = percentile(hist, total, 0.004f)
         val high = percentile(hist, total, 0.996f)
-        val bp = min(low, 0.05f) * 0.6f * min(1f, s)
-        val wp = 1f - (1f - max(high, 0.88f)) * min(1f, s)
+        val bp = if (look.levels) min(low, 0.05f) * 0.6f * min(1f, s) else 0f
+        val wp = if (look.levels) 1f - (1f - max(high, 0.88f)) * min(1f, s) else 1f
         val range = max(wp - bp, 0.5f)
 
         var meanAfterLevels = 0.0
@@ -486,8 +445,8 @@ object PhotoEnhancer {
 
         val target = 0.46
         val rawGamma = if (meanAfterLevels in 0.02..0.98) (ln(target) / ln(meanAfterLevels)).toFloat() else 1f
-        val gamma = 1f + (rawGamma.coerceIn(0.80f, 1.12f) - 1f) * min(1f, 0.85f * s)
-        val contrast = (0.32f * s).coerceAtMost(0.55f)
+        val gamma = if (look.autoExposure) 1f + (rawGamma.coerceIn(0.80f, 1.12f) - 1f) * min(1f, 0.85f * s) else look.fixedGamma
+        val contrast = (0.32f * s * look.contrastScale).coerceAtMost(0.55f)
 
         // ---- 2. Global tone: ratio output/input luma, per 8-bit luma value ----
         val ratioLut = FloatArray(256)
@@ -528,7 +487,7 @@ object PhotoEnhancer {
         }
 
         // Local gain as function of local brightness (256 entries)
-        val shadowAmt = 0.42f * s
+        val shadowAmt = 0.42f * s * look.shadowScale
         val highlightAmt = 0.10f * s
         val localLut = FloatArray(256)
         for (i in 0 until 256) {
@@ -544,9 +503,10 @@ object PhotoEnhancer {
             }
             localLut[i] = g
         }
-        val clarity = 0.24f * s
-        val vibrance = 0.34f * s
-        val baseSat = 0.04f * s
+        val clarity = 0.24f * s * look.clarityScale
+        val vibrance = 0.34f * s * look.vibranceScale
+        val baseSat = 0.04f * s + look.extraSat
+        val warmScale = look.warmScale
 
         // x interpolation tables (shared by all threads)
         val xi0 = IntArray(w)
@@ -623,7 +583,7 @@ object PhotoEnhancer {
                             if (cmax > 1f) {
                                 val sat = (cmax - cmin) / cmax
                                 var boost = 1f + baseSat + vibrance * (1f - sat) * (1f - sat)
-                                if (r > g && g > b && sat < 0.62f) boost = 1f + (boost - 1f) * 0.45f
+                                if (r > g && g > b && sat < 0.62f) boost = 1f + (boost - 1f) * warmScale
                                 val yy = 0.299f * r + 0.587f * g + 0.114f * b
                                 r = (yy + (r - yy) * boost).coerceIn(0f, 255f)
                                 g = (yy + (g - yy) * boost).coerceIn(0f, 255f)

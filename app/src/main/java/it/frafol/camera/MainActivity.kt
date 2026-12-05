@@ -678,12 +678,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     // Portrait width/height of what will be saved. The preview box is sized from this (not from the camera
     // stream), so its black bars never change size when the lens switches while zooming.
-    val previewAspect = when {
+    // Read from state every time it is called: the camera bind runs in a coroutine started right after a mode
+    // change, from a closure of the PREVIOUS composition, so a plain val here was stale (video 16:9 ->
+    // photo 4:3 gave a 9:16 buffer inside a 3:4 box = stretched preview).
+    fun livePreviewAspect(): Float = when {
         captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
         captureMode == CaptureMode.SQUARE -> 1f
         settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
         else -> 3f / 4f
     }
+    val previewAspect = livePreviewAspect()
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
     val bindMutex = remember { Mutex() }
@@ -1343,7 +1347,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 imageBuilder.setTargetAspectRatio(aspect)
             }
             // Ultra HDR only for plain photos saved straight to file (not portrait processing / high resolution)
-            lastBindUsedUltraHdr = settings.ultraHdr && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
+            lastBindUsedUltraHdr = settings.ultraHdr && settings.colorBoost == ColorBoost.OFF && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
                 captureMode == CaptureMode.PHOTO && supportsUltraHdr(cameraInfo)
             if (lastBindUsedUltraHdr) {
                 imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
@@ -1530,7 +1534,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // The buffer must have the SAME aspect as the preview box (previewAspect): the GL pipeline cover-fits the
         // camera frame into it (cropping), while a fixed 1080x1920 buffer would be squeezed by the TextureView
         // into a 3:4 box and look stretched.
-        tex.setDefaultBufferSize(1080, ((1080f / previewAspect).toInt() / 2) * 2)
+        tex.setDefaultBufferSize(1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2)
         val surface = camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
         val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
@@ -2032,6 +2036,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    /** Lens that is actually taking the photo: physical ID on the Camera2 path, zoom position on the logical-camera path. */
+    fun stillLensNow(): LensType {
+        if (isFrontCamera) return LensType.WIDE
+        if (camera2Active) {
+            val id = camera2Engine.activeCameraId
+            return cameraPlan.lensIds.entries.firstOrNull { it.value == id }?.key ?: selectedLens
+        }
+        val z = zoomDisplayState.floatValue
+        val teleAt = effectiveLensFactor(cameraPlan, LensType.TELEPHOTO)
+        return when {
+            cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE) && z < 0.95f -> LensType.ULTRAWIDE
+            cameraPlan.lensIds.containsKey(LensType.TELEPHOTO) && teleAt > 1f && z >= teleAt * 0.97f -> LensType.TELEPHOTO
+            else -> LensType.WIDE
+        }
+    }
+
     // Still-photo quality for the direct Camera2 path: settings + per-lens device profile tuning
     SideEffect {
         camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode
@@ -2397,8 +2417,60 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val fileName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
 
+        // Multi-frame detail for lenses flagged in the device profile (logical-camera / CameraX path)
+        val cxLens = stillLensNow()
+        val cxTuning = profile.lensTuning[cxLens]
+        if (captureMode == CaptureMode.PHOTO && !camera2Active && !isFrontCamera && cxTuning != null &&
+            cxTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn && !isProcessingNight
+        ) {
+            val wanted = cxTuning.multiFrame
+            val quality = settings.jpegQuality
+            val boost = if (settings.photoEnhance) 0f else settings.colorBoost.amount
+            val extra = 0.30f + cxTuning.colorBoostExtra
+            val sharpenAmount = cxTuning.sharpen
+            val name = "${prefix}_$fileName"
+            isProcessingNight = true
+            nightProcessing = false
+            nightShot = 0
+            nightTotal = wanted
+            scope.launch {
+                try {
+                    val shots = ArrayList<NightProcessor.Frame>()
+                    var attempts = 0
+                    while (shots.size < wanted && attempts < wanted + 2) {
+                        attempts++
+                        val f = NightProcessor.grabFrame(context, capture) ?: continue
+                        shots.add(f)
+                        nightShot = shots.size
+                    }
+                    var uri: Uri? = null
+                    if (shots.size >= 2) {
+                        nightProcessing = true
+                        uri = withContext(Dispatchers.Default) {
+                            NightProcessor.stackDetailAndSave(context, shots, quality, name, sharpenAmount, boost, extra)
+                        }
+                    }
+                    if (uri == null && shots.isNotEmpty()) {
+                        uri = withContext(Dispatchers.IO) { PhotoEnhancer.saveRaw(context, shots[0].jpeg, "$name.jpg") }
+                    }
+                    if (uri != null) {
+                        capturedMedia = CapturedMedia(uri, false, tr("Photo saved to Gallery"))
+                    } else {
+                        Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
+                    }
+                } catch (t: Throwable) {
+                    Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
+                } finally {
+                    nightProcessing = false
+                    isProcessingNight = false
+                    nightShot = 0
+                }
+            }
+            return
+        }
+
         // Color boost needs the JPEG in memory. Ultra HDR files carry a gain map that re-encoding would break,
-        // so the boost is skipped while Ultra HDR is the active output.
+        // so Ultra HDR is not used while the color boost is on.
         val boostOn = settings.colorBoost != ColorBoost.OFF && !settings.photoEnhance && !lastBindUsedUltraHdr &&
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
         if (settings.photoEnhance || boostOn) {
@@ -2407,7 +2479,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
             val strength = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
             val boostAmount = if (boostOn) settings.colorBoost.amount else 0f
-            val boostLensExtra = if (selectedLens != LensType.WIDE) 0.30f else 0f
+            val boostLensExtra = (if (cxLens != LensType.WIDE) 0.30f else 0f) + (cxTuning?.colorBoostExtra ?: 0f)
             val quality = settings.jpegQuality
             val savedLabel = when (captureMode) {
                 CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
@@ -2816,7 +2888,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                                     camera2Texture = st
                                 }
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                    // Keep the buffer aspect equal to the view aspect, whatever order things happen in
+                                    if (width > 0 && height > 0) {
+                                        try { st.setDefaultBufferSize(1080, ((1080f * height / width).toInt() / 2) * 2) } catch (_: Exception) {}
+                                    }
+                                }
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     if (camera2Texture === st) {
                                         try { camera2Surface?.release() } catch (_: Exception) {}
