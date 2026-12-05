@@ -15,8 +15,8 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 42
-        versionName "1.1.1"
+        versionCode 45
+        versionName "1.2.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -90,6 +90,9 @@ dependencies {
 
     // On-device neural networks for portrait bokeh (subject segmentation + depth)
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.2'
+
+    // QR code detection (pure Java, no Google Play services required)
+    implementation 'com.google.zxing:core:3.5.3'
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'

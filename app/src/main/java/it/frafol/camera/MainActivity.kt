@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.graphics.PointF
 import android.graphics.SurfaceTexture
@@ -151,6 +152,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.isActive
 import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DocumentScanner
@@ -2782,6 +2785,49 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    // ---- QR code detection (Photo mode): samples the live preview, no shutter needed ----
+    val camera2ViewHolder = remember { arrayOfNulls<TextureView>(1) }
+    var qrHit by remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrShown by remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrDialogText by remember { mutableStateOf<String?>(null) }
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    val qrActive = settings.qrScan && captureMode == CaptureMode.PHOTO && !showSettings && !isRecording &&
+        !isProcessingNight && !isProcessingCamera2Photo && qrDialogText == null &&
+        lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(qrActive, camera2Active) {
+        if (!qrActive) {
+            qrHit = null
+            return@LaunchedEffect
+        }
+        var lastSeen = 0L
+        while (isActive) {
+            delay(450)
+            val frame: Bitmap? = try {
+                if (camera2Active) {
+                    val tv = camera2ViewHolder[0]
+                    if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                        tv.getBitmap(960, (960f * tv.height / tv.width).toInt().coerceAtLeast(1))
+                    } else null
+                } else {
+                    if (previewView.width > 0) previewView.bitmap else null
+                }
+            } catch (_: Throwable) { null }
+            val found = if (frame != null) {
+                try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
+            } else null
+            frame?.recycle()
+            val now = System.currentTimeMillis()
+            if (found != null) {
+                if (qrHit?.text != found.text) vibrate(10)
+                qrHit = found
+                qrShown = found
+                lastSeen = now
+            } else if (qrHit != null && now - lastSeen > 1500) {
+                qrHit = null
+            }
+        }
+    }
+
     var needsCameraRefreshOnResume by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, cameraProvider) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -2884,6 +2930,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
+                            camera2ViewHolder[0] = this
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                                     camera2Texture = st
@@ -2909,6 +2956,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     modifier = Modifier.requiredSize(cw, ch)
                 )
             }
+        }
+
+        // QR code button (appears over the code, nothing is opened until the user chooses)
+        if (settings.qrScan && captureMode == CaptureMode.PHOTO) {
+            QrDetectionLayer(
+                hit = qrShown,
+                visible = qrHit != null && qrDialogText == null,
+                previewAspect = previewAspect,
+                onClick = { qrShown?.let { qrDialogText = it.text } }
+            )
+        }
+        qrDialogText?.let { text ->
+            QrActionsDialog(text = text, onDismiss = { qrDialogText = null; qrHit = null })
         }
 
         // Real-time Focus Peaking overlay (Macro mode)

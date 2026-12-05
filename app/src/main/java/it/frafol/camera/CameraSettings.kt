@@ -232,6 +232,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var awbMode by mutableStateOf(enumPref("awbMode", AwbPreset.AUTO))
     var colorProfile by mutableStateOf(enumPref("colorProfile", ColorProfileSetting.NATURAL))
     var showEvHud by mutableStateOf(prefs.getBoolean("showEvHud", true))
+    var qrScan by mutableStateOf(prefs.getBoolean("qrScan", true))
     var colorBoost by mutableStateOf(enumPref("colorBoost", ColorBoost.NATURAL))
     var multiFrameStills by mutableStateOf(prefs.getBoolean("multiFrameStills", true))
     var burstLength by mutableStateOf(enumPref("burstLength", BurstLength.TEN))
@@ -310,6 +311,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("colorProfile", colorProfile.ordinal)
             .putBoolean("showEvHud", showEvHud)
             .putBoolean("liquidGlass", liquidGlass)
+            .putBoolean("qrScan", qrScan)
             .putInt("colorBoost", colorBoost.ordinal)
             .putBoolean("multiFrameStills", multiFrameStills)
             .putInt("burstLength", burstLength.ordinal)
@@ -366,6 +368,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         colorProfile = ColorProfileSetting.NATURAL
         showEvHud = true
         liquidGlass = false
+        qrScan = true
         colorBoost = ColorBoost.NATURAL
         multiFrameStills = true
         burstLength = BurstLength.TEN

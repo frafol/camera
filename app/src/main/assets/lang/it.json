@@ -310,5 +310,14 @@
   "Vivid": "Intensi",
   "Multi-frame detail": "Dettaglio multi-frame",
   "Merges several shots on lenses that come out soft (the ultra-wide on this phone): sharper, but saving takes a little longer.": "Unisce più scatti sulle lenti che vengono morbide (la grandangolare su questo telefono): più nitido, ma il salvataggio richiede un po' più di tempo.",
-  "Color boost (turns off Ultra HDR)": "Colori più vivi (disattiva Ultra HDR)"
+  "Color boost (turns off Ultra HDR)": "Colori più vivi (disattiva Ultra HDR)",
+  "QR code detection": "Rilevamento codici QR",
+  "In Photo mode, shows a button when a QR code is in view, with options to open, copy or share it.": "In modalità Foto mostra un pulsante quando un codice QR è nel mirino, con le opzioni per aprirlo, copiarlo o condividerlo.",
+  "QR code found": "Codice QR trovato",
+  "Open in browser": "Apri nel browser",
+  "Open": "Apri",
+  "Copy": "Copia",
+  "Share": "Condividi",
+  "Copied": "Copiato",
+  "No app can open this": "Nessuna app può aprirlo"
 }

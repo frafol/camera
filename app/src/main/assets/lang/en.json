@@ -309,5 +309,14 @@
   "Vivid": "Vivid",
   "Multi-frame detail": "Multi-frame detail",
   "Merges several shots on lenses that come out soft (the ultra-wide on this phone): sharper, but saving takes a little longer.": "Merges several shots on lenses that come out soft (the ultra-wide on this phone): sharper, but saving takes a little longer.",
-  "Color boost (turns off Ultra HDR)": "Color boost (turns off Ultra HDR)"
+  "Color boost (turns off Ultra HDR)": "Color boost (turns off Ultra HDR)",
+  "QR code detection": "QR code detection",
+  "In Photo mode, shows a button when a QR code is in view, with options to open, copy or share it.": "In Photo mode, shows a button when a QR code is in view, with options to open, copy or share it.",
+  "QR code found": "QR code found",
+  "Open in browser": "Open in browser",
+  "Open": "Open",
+  "Copy": "Copy",
+  "Share": "Share",
+  "Copied": "Copied",
+  "No app can open this": "No app can open this"
 }

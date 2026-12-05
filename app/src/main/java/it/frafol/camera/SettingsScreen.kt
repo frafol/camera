@@ -307,6 +307,13 @@ fun FullProSettingsScreen(
                                 }
                             )
 
+                            ProSwitchRow(
+                                title = tr("QR code detection"),
+                                subtitle = tr("In Photo mode, shows a button when a QR code is in view, with options to open, copy or share it."),
+                                checked = settings.qrScan,
+                                onCheckedChange = { settings.qrScan = it; settings.save() }
+                            )
+
                             SettingsGroupLabel(tr("Color boost (turns off Ultra HDR)"))
                             SegmentedOptionsRow(
                                 options = ColorBoost.entries.map { it.label },
