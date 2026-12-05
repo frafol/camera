@@ -2958,15 +2958,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // QR code button (appears over the code, nothing is opened until the user chooses)
-        if (settings.qrScan && captureMode == CaptureMode.PHOTO) {
-            QrDetectionLayer(
-                hit = qrShown,
-                visible = qrHit != null && qrDialogText == null,
-                previewAspect = previewAspect,
-                onClick = { qrShown?.let { qrDialogText = it.text } }
-            )
-        }
         qrDialogText?.let { text ->
             QrActionsDialog(text = text, onDismiss = { qrDialogText = null; qrHit = null })
         }
@@ -3111,6 +3102,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         )
+
+        // QR code button. It must sit ABOVE the touch-gesture layer: that layer covers the whole screen and
+        // would otherwise take every tap (tap-to-focus) before the button could see it.
+        if (settings.qrScan && captureMode == CaptureMode.PHOTO) {
+            QrDetectionLayer(
+                hit = qrShown,
+                visible = qrHit != null && qrDialogText == null,
+                previewAspect = previewAspect,
+                onClick = { qrShown?.let { qrDialogText = it.text } }
+            )
+        }
 
         // Quick EV slider on the side
         if (settings.showEvHud && caps.evMax > caps.evMin) {
