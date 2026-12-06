@@ -131,6 +131,10 @@ class Camera2VideoEngine(private val context: Context) {
     fun setDisplayMag(m: Float) = gl.setDisplayMag(m)
     fun setCameraMag(m: Float) = gl.setCameraMag(m)
 
+    /** Extra digital zoom (>= 1) for lenses whose hardware zoom cannot reach the next lens. */
+    fun setSoftwareZoom(z: Float) = gl.setSoftwareZoom(z)
+    val softwareZoom: Float get() = gl.softwareZoom
+
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
     fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
 
@@ -521,12 +525,12 @@ class Camera2VideoEngine(private val context: Context) {
         return ok.also { if (!it) closeCamera() }
     }
 
-    suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float): Boolean {
+    suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float, camMagHw: Float = magNew): Boolean {
         previewSurface ?: return false
         val keepStillCapture = stillCaptureEnabled
         // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)
-        gl.setCameraMag(magNew)
+        gl.setCameraMag(camMagHw)
         closeCamera()
         stillCaptureEnabled = keepStillCapture
         if (stillCaptureEnabled) {

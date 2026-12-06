@@ -52,7 +52,8 @@ object PhotoEnhancer {
         jpegQuality: Int,
         displayNamePrefix: String,
         colorBoost: Float = 0f,
-        colorBoostExtra: Float = 0f
+        colorBoostExtra: Float = 0f,
+        cropZoom: Float = 1f
     ): Uri? {
         gate.acquireUninterruptibly()
         try {
@@ -71,31 +72,50 @@ object PhotoEnhancer {
             }
             if (bmp == null) return saveRaw(context, jpegBytes, name)
 
+            // Digital zoom between a lens and the next one: same center crop as the viewfinder shows
+            var work: Bitmap = bmp
+            if (cropZoom > 1.01f) {
+                try {
+                    val cw = (bmp.width / cropZoom).toInt().coerceAtLeast(16)
+                    val ch = (bmp.height / cropZoom).toInt().coerceAtLeast(16)
+                    val cropped = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                    val x = (bmp.width - cw) / 2
+                    val y = (bmp.height - ch) / 2
+                    android.graphics.Canvas(cropped).drawBitmap(
+                        bmp, android.graphics.Rect(x, y, x + cw, y + ch), android.graphics.Rect(0, 0, cw, ch), null
+                    )
+                    bmp.recycle()
+                    work = cropped
+                } catch (t: Throwable) {
+                    Log.w(TAG, "crop failed", t)
+                }
+            }
+
             val ok = try {
-                if (strength > 0f) enhanceInPlace(bmp, strength)
-                else if (colorBoost > 0f) colorBoostInPlace(bmp, adaptiveBoost(colorBoost, colorBoostExtra, srcExif))
+                if (strength > 0f) enhanceInPlace(work, strength)
+                else if (colorBoost > 0f) colorBoostInPlace(work, adaptiveBoost(colorBoost, colorBoostExtra, srcExif))
                 true
             } catch (t: Throwable) {
                 Log.w(TAG, "enhance failed", t)
                 false
             }
             if (!ok) {
-                bmp.recycle()
+                work.recycle()
                 return saveRaw(context, jpegBytes, name)
             }
 
-            val uri = createPendingUri(context, name) ?: run { bmp.recycle(); return null }
+            val uri = createPendingUri(context, name) ?: run { work.recycle(); return null }
             try {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
+                    work.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "compress failed", t)
-                bmp.recycle()
+                work.recycle()
                 try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 return saveRaw(context, jpegBytes, name)
             }
-            bmp.recycle()
+            work.recycle()
             writeExif(context, uri, srcExif, fallbackRotationDeg, mirrorHorizontal)
             publish(context, uri)
             return uri

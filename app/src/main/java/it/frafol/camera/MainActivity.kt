@@ -806,11 +806,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return low.coerceAtLeast(0.1f) to high.coerceAtLeast(low.coerceAtLeast(0.1f))
     }
 
+    /**
+     * Digital zoom (>= 1) to add on top of the camera's own zoom: a lens whose hardware zoom range stops short
+     * (the Poco X7 Pro ultra-wide reports 1.0x..1.0x) would otherwise sit frozen until the next lens takes over.
+     * It is applied only up to the zoom where the next lens takes over, never beyond.
+     */
+    fun softwareZoomFor(factor: Float, wantedRatio: Float, hwRatio: Float): Float {
+        if (hwRatio <= 0f || wantedRatio <= hwRatio * 1.001f) return 1f
+        val next = cameraPlan.lenses.firstOrNull { it.zoomFactor > factor + 0.01f } ?: return 1f
+        val cap = next.zoomFactor / factor
+        return (wantedRatio.coerceAtMost(cap) / hwRatio).coerceAtLeast(1f)
+    }
+
     fun applyDisplayZoom(displayZoom: Float, publishToUi: Boolean = true) {
         val factor = lensFactor()
         val logical = isFrontCamera || isLogicalCameraMode()
-        val ratio = (if (logical) displayToHal(displayZoom) else displayZoom / factor).coerceIn(minZoomRatio, maxZoomRatio)
-        val shown = if (logical) halToDisplay(ratio) else ratio * factor
+        val wantedRatio = if (logical) displayToHal(displayZoom) else displayZoom / factor
+        val ratio = wantedRatio.coerceIn(minZoomRatio, maxZoomRatio)
+        val swZoom = if (!logical && camera2Active) softwareZoomFor(factor, wantedRatio, ratio) else 1f
+        val shown = if (logical) halToDisplay(ratio) else ratio * swZoom * factor
         zoomTargetRef[0] = shown
         appliedZoomRef[0] = shown
         if (publishToUi) zoomDisplayState.floatValue = shown
@@ -818,6 +832,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             if (camera2Active) {
                 camera2Engine.setCameraMag(ratio * factor)
                 camera2Engine.setZoom(ratio)
+                camera2Engine.setSoftwareZoom(swZoom)
             } else {
                 currentCamera?.cameraControl?.setZoomRatio(ratio)
                 if (TransitionTuning.subFrameZoomInterp && springLoopActive) {
@@ -864,9 +879,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
-            val ratio = (startDisplayZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
+            val wantedRatio = startDisplayZoom / factor
+            val ratio = wantedRatio.coerceIn(cfg.zoomMin, cfg.zoomMax)
+            val swNew = softwareZoomFor(factor, wantedRatio, ratio)
             val magOld = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
-            val magNew = factor * ratio
+            val magHw = factor * ratio
+            val magNew = magHw * swNew
+            camera2Engine.setSoftwareZoom(swNew)
             zoomTargetRef[0] = startDisplayZoom
             zoomDisplayState.floatValue = startDisplayZoom
             isSwitchingLens = true
@@ -874,7 +893,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             scope.launch {
                 var switched = false
                 try {
-                    if (camera2Engine.switchCamera(id, cfg, ratio, magOld, magNew)) {
+                    if (camera2Engine.switchCamera(id, cfg, ratio, magOld, magNew, magHw)) {
                         switched = true
                         selectedLens = targetLens
                         selectedLensId = id
@@ -2204,6 +2223,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             scope.launch {
                 try {
+                    val swCrop = camera2Engine.softwareZoom
                     val frames = ArrayList<NightProcessor.Frame>()
                     repeat(multi) {
                         val shot = camera2Engine.capturePhoto(
@@ -2235,10 +2255,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 mirrorHorizontal = false,
                                 strength = strength,
                                 jpegQuality = quality,
-                                displayNamePrefix = "${prefix}_$fileName"
+                                displayNamePrefix = "${prefix}_$fileName",
+                                cropZoom = swCrop
                             )
                         }
-                    } else if (boostBase > 0f) {
+                    } else if (boostBase > 0f || swCrop > 1.01f) {
                         withContext(Dispatchers.Default) {
                             PhotoEnhancer.processAndSave(
                                 context = context,
@@ -2249,7 +2270,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 jpegQuality = quality,
                                 displayNamePrefix = "${prefix}_$fileName",
                                 colorBoost = boostBase,
-                                colorBoostExtra = lensExtra
+                                colorBoostExtra = lensExtra,
+                                cropZoom = swCrop
                             )
                         }
                     } else {

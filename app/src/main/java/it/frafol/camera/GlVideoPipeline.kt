@@ -91,6 +91,12 @@ class GlVideoPipeline {
     private var ratioNew = 1f
     @Volatile private var trackMag = 1f
     @Volatile private var camMag = 1f
+    /**
+     * Digital zoom applied by the GL pass on top of the camera's own zoom, for lenses whose hardware zoom range
+     * is too small to reach the next lens (e.g. an ultra-wide that reports 1.0x..1.0x). >= 1. Applies to the
+     * preview and the recorded video alike.
+     */
+    @Volatile private var swZoom = 1f
     @Volatile private var smoothRenderMag = 1f
     private var lastSubFrameTickNs = 0L
     @Volatile private var zoomSubFrameRunning = false
@@ -232,6 +238,9 @@ class GlVideoPipeline {
             handler.post(zoomSubFrameTicker)
         }
     }
+
+    fun setSoftwareZoom(z: Float) { swZoom = z.coerceIn(1f, 4f) }
+    val softwareZoom: Float get() = swZoom
 
     fun setCameraMag(m: Float) {
         camMag = m.coerceAtLeast(0.05f)
@@ -666,10 +675,11 @@ class GlVideoPipeline {
         val rot = liveRotation()
         when (mode) {
             Mode.NORMAL -> {
+                val sw = swZoom
                 val residualScale = if (TransitionTuning.subFrameZoomInterp && isPreview) {
-                    (smoothRenderMag / camMag.coerceAtLeast(0.05f)).coerceIn(0.82f, 1.28f)
+                    (smoothRenderMag / (camMag.coerceAtLeast(0.05f) * sw)).coerceIn(0.82f, 1.28f)
                 } else 1f
-                drawLive(rot, residualScale, 1f)
+                drawLive(rot, residualScale * sw, 1f)
             }
             Mode.GAP -> drawHold(0, curHold * (if (isPreview) curResidual else 1f), 1f)
             Mode.REVEAL -> {
@@ -678,7 +688,7 @@ class GlVideoPipeline {
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 gainOn = true
-                drawLive(rot, curSNew * pr, curAlpha)
+                drawLive(rot, curSNew * pr * swZoom, curAlpha)
                 gainOn = false
                 GLES20.glDisable(GLES20.GL_BLEND)
             }
