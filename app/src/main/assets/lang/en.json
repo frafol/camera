@@ -318,5 +318,13 @@
   "Copy": "Copy",
   "Share": "Share",
   "Copied": "Copied",
-  "No app can open this": "No app can open this"
+  "No app can open this": "No app can open this",
+  "Device default": "Device default",
+  "Video-style preview": "Video-style preview",
+  "Uses the same camera pipeline as video for the viewfinder in photo modes: richer colors and a sharper image, closer to the stock app.": "Uses the same camera pipeline as video for the viewfinder in photo modes: richer colors and a sharper image, closer to the stock app.",
+  "Available modes": "Available modes",
+  "disabled for this phone": "disabled for this phone",
+  "no macro lens detected": "no macro lens detected",
+  "exposure range too small": "exposure range too small",
+  "not supported": "not supported"
 }

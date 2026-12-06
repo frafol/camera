@@ -55,6 +55,8 @@ enum class LongExposureLength(private val labelKey: String, val frames: Int) {
 }
 
 enum class EdgeEnhanceMode(private val labelKey: String, val camera2Mode: Int) {
+    /** Do not set anything: the phone's own tuned pipeline decides (this is what keeps the stock colors). */
+    DEVICE_DEFAULT("Device default", -1),
     OFF("Off", CaptureRequest.EDGE_MODE_OFF),
     NATURAL("Natural", CaptureRequest.EDGE_MODE_FAST),
     HIGH_QUALITY("High Quality", CaptureRequest.EDGE_MODE_HIGH_QUALITY);
@@ -62,6 +64,8 @@ enum class EdgeEnhanceMode(private val labelKey: String, val camera2Mode: Int) {
 }
 
 enum class NoiseReductionSetting(private val labelKey: String, val camera2Mode: Int) {
+    /** Do not set anything: the phone's own tuned pipeline decides. */
+    DEVICE_DEFAULT("Device default", -1),
     OFF("Off", CaptureRequest.NOISE_REDUCTION_MODE_OFF),
     MINIMAL("Minimal", CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL),
     FAST("Fast", CaptureRequest.NOISE_REDUCTION_MODE_FAST),
@@ -198,8 +202,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var lastFps by mutableStateOf(enumPref("lastFps", TargetFps.AUTO))
     var jpegQuality by mutableIntStateOf(prefs.getInt("jpegQuality", profile.defInt("jpegQuality", 100)).coerceIn(70, 100))
     var photoPriority by mutableStateOf(enumPref("photoPriority", PhotoCapturePriority.MAX_QUALITY))
-    var edgeMode by mutableStateOf(enumPref("edgeMode", EdgeEnhanceMode.HIGH_QUALITY))
-    var noiseReduction by mutableStateOf(enumPref("noiseReduction", NoiseReductionSetting.HIGH_QUALITY))
+    var edgeMode by mutableStateOf(enumPref("edgeModeV2", EdgeEnhanceMode.DEVICE_DEFAULT))
+    var noiseReduction by mutableStateOf(enumPref("noiseReductionV2", NoiseReductionSetting.DEVICE_DEFAULT))
     var distortionCorrection by mutableStateOf(prefs.getBoolean("distortionCorrection", profile.defBool("distortionCorrection", true)))
     var shadingCorrection by mutableStateOf(prefs.getBoolean("shadingCorrection", profile.defBool("shadingCorrection", true)))
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
@@ -233,8 +237,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var colorProfile by mutableStateOf(enumPref("colorProfile", ColorProfileSetting.NATURAL))
     var showEvHud by mutableStateOf(prefs.getBoolean("showEvHud", true))
     var qrScan by mutableStateOf(prefs.getBoolean("qrScan", true))
-    var colorBoost by mutableStateOf(enumPref("colorBoost", ColorBoost.NATURAL))
-    var multiFrameStills by mutableStateOf(prefs.getBoolean("multiFrameStills", true))
+    var colorBoost by mutableStateOf(enumPref("colorBoostV2", ColorBoost.OFF))
+    var videoStylePreview by mutableStateOf(prefs.getBoolean("videoStylePreview", true))
+    var multiFrameStills by mutableStateOf(prefs.getBoolean("multiFrameStillsV2", false))
     var burstLength by mutableStateOf(enumPref("burstLength", BurstLength.TEN))
     var longExposureStyle by mutableStateOf(enumPref("longExposureStyle", LongExposureStyle.SMOOTH))
     var longExposureLength by mutableStateOf(enumPref("longExposureLength", LongExposureLength.MEDIUM))
@@ -280,8 +285,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("lastFps", lastFps.ordinal)
             .putInt("jpegQuality", jpegQuality)
             .putInt("photoPriority", photoPriority.ordinal)
-            .putInt("edgeMode", edgeMode.ordinal)
-            .putInt("noiseReduction", noiseReduction.ordinal)
+            .putInt("edgeModeV2", edgeMode.ordinal)
+            .putInt("noiseReductionV2", noiseReduction.ordinal)
             .putBoolean("distortionCorrection", distortionCorrection)
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
@@ -312,8 +317,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("showEvHud", showEvHud)
             .putBoolean("liquidGlass", liquidGlass)
             .putBoolean("qrScan", qrScan)
-            .putInt("colorBoost", colorBoost.ordinal)
-            .putBoolean("multiFrameStills", multiFrameStills)
+            .putInt("colorBoostV2", colorBoost.ordinal)
+            .putBoolean("videoStylePreview", videoStylePreview)
+            .putBoolean("multiFrameStillsV2", multiFrameStills)
             .putInt("burstLength", burstLength.ordinal)
             .putInt("longExposureStyle", longExposureStyle.ordinal)
             .putInt("longExposureLength", longExposureLength.ordinal)
@@ -337,8 +343,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         lastFps = TargetFps.AUTO
         jpegQuality = profile.defInt("jpegQuality", 100).coerceIn(70, 100)
         photoPriority = PhotoCapturePriority.entries[profile.defEnumOrdinal("photoPriority", PhotoCapturePriority.entries, PhotoCapturePriority.MAX_QUALITY)]
-        edgeMode = EdgeEnhanceMode.entries[profile.defEnumOrdinal("edgeMode", EdgeEnhanceMode.entries, EdgeEnhanceMode.HIGH_QUALITY)]
-        noiseReduction = NoiseReductionSetting.entries[profile.defEnumOrdinal("noiseReduction", NoiseReductionSetting.entries, NoiseReductionSetting.HIGH_QUALITY)]
+        edgeMode = EdgeEnhanceMode.DEVICE_DEFAULT
+        noiseReduction = NoiseReductionSetting.DEVICE_DEFAULT
         distortionCorrection = profile.defBool("distortionCorrection", true)
         shadingCorrection = profile.defBool("shadingCorrection", true)
         ultraHdr = profile.defBool("ultraHdr", true)
@@ -369,8 +375,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         showEvHud = true
         liquidGlass = false
         qrScan = true
-        colorBoost = ColorBoost.NATURAL
-        multiFrameStills = true
+        colorBoost = ColorBoost.OFF
+        videoStylePreview = true
+        multiFrameStills = false
         burstLength = BurstLength.TEN
         longExposureStyle = LongExposureStyle.SMOOTH
         longExposureLength = LongExposureLength.MEDIUM

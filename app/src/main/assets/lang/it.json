@@ -319,5 +319,13 @@
   "Copy": "Copia",
   "Share": "Condividi",
   "Copied": "Copiato",
-  "No app can open this": "Nessuna app può aprirlo"
+  "No app can open this": "Nessuna app può aprirlo",
+  "Device default": "Predefinito del telefono",
+  "Video-style preview": "Anteprima stile video",
+  "Uses the same camera pipeline as video for the viewfinder in photo modes: richer colors and a sharper image, closer to the stock app.": "Usa per il mirino delle modalità foto la stessa pipeline della camera del video: colori più ricchi e immagine più nitida, più vicini all'app di sistema.",
+  "Available modes": "Modalità disponibili",
+  "disabled for this phone": "disattivata per questo telefono",
+  "no macro lens detected": "nessuna lente macro rilevata",
+  "exposure range too small": "intervallo di esposizione troppo ridotto",
+  "not supported": "non supportata"
 }

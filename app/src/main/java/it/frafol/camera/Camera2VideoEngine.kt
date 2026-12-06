@@ -92,6 +92,8 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var stillNoiseMode: Int? = null
     @Volatile var stillEdgeMode: Int? = null
     @Volatile var stillShadingHq: Boolean = true
+    /** Photo-mode viewfinder uses the video (RECORD) template: the phone applies its tuned video color/sharpness pipeline. */
+    @Volatile var photoPreviewVideoStyle: Boolean = true
     @Volatile var stillDistortionHq: Boolean = true
     /** Per physical camera ID tuning from the device profile. */
     @Volatile var lensStill: Map<String, StillLensTuning> = emptyMap()
@@ -369,34 +371,12 @@ class Camera2VideoEngine(private val context: Context) {
             if (edge != null && edge in avail(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)) {
                 b.set(CaptureRequest.EDGE_MODE, edge)
             }
-            if (CaptureRequest.TONEMAP_MODE_HIGH_QUALITY in avail(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)) {
-                b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
-            }
-            if (CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in
-                avail(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
-            ) {
-                b.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
-            }
-            if (CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY in avail(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES)) {
-                b.set(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
-            }
-            val shading = if (stillShadingHq) CaptureRequest.SHADING_MODE_HIGH_QUALITY else CaptureRequest.SHADING_MODE_OFF
-            if (shading in avail(CameraCharacteristics.SHADING_AVAILABLE_MODES)) {
-                b.set(CaptureRequest.SHADING_MODE, shading)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val dist = if (stillDistortionHq) CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
-                else CaptureRequest.DISTORTION_CORRECTION_MODE_OFF
-                if (dist in avail(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)) {
-                    b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, dist)
-                }
-            }
         } catch (_: Exception) {}
     }
 
     private fun buildRequest(dev: CameraDevice): CaptureRequest.Builder {
         val b = dev.createCaptureRequest(
-            if (stillCaptureEnabled) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
+            if (stillCaptureEnabled && !photoPreviewVideoStyle) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
         )
         // The JPEG reader is a session output, not a repeating target. Adding it here would
         // continuously fill ImageReader and stall the preview pipeline.

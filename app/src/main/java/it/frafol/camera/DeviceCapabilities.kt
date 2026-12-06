@@ -45,8 +45,8 @@ data class DeviceCapabilities(
         }
     }
 
-    fun supportsEdge(mode: EdgeEnhanceMode) = mode.camera2Mode in edgeModes
-    fun supportsNoise(mode: NoiseReductionSetting) = mode.camera2Mode in noiseModes
+    fun supportsEdge(mode: EdgeEnhanceMode) = mode.camera2Mode < 0 || mode.camera2Mode in edgeModes
+    fun supportsNoise(mode: NoiseReductionSetting) = mode.camera2Mode < 0 || mode.camera2Mode in noiseModes
     fun supportsAwb(preset: AwbPreset) = preset.mode in awbModes
 
     fun supportsColorProfile(profile: ColorProfileSetting): Boolean = when (profile) {

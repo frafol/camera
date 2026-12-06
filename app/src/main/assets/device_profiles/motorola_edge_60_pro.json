@@ -51,15 +51,5 @@
   },
   "ui": {
     "disabledModes": []
-  },
-  "lensTuning": {
-    "ULTRAWIDE": {
-      "stillMaxMegapixels": 13,
-      "noiseReduction": "FAST",
-      "edgeMode": "HIGH_QUALITY",
-      "multiFrame": 3,
-      "postSharpen": 0.55,
-      "colorBoostExtra": 0.3
-    }
   }
 }

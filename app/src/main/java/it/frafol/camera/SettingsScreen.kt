@@ -314,6 +314,30 @@ fun FullProSettingsScreen(
                                 onCheckedChange = { settings.qrScan = it; settings.save() }
                             )
 
+                            ProSwitchRow(
+                                title = tr("Video-style preview"),
+                                subtitle = tr("Uses the same camera pipeline as video for the viewfinder in photo modes: richer colors and a sharper image, closer to the stock app."),
+                                checked = settings.videoStylePreview,
+                                onCheckedChange = { settings.videoStylePreview = it; settings.save(); onProParametersChanged() }
+                            )
+
+                            SettingsGroupLabel(tr("Available modes"))
+                            val shownModes = CaptureMode.entries.filter { caps.isModeAvailable(it, profile) }
+                            val hiddenModes = CaptureMode.entries.filter { !caps.isModeAvailable(it, profile) }
+                            Text(
+                                text = shownModes.joinToString(" · ") { it.label } +
+                                    if (hiddenModes.isEmpty()) "" else "\n" + tr("Hidden") + ": " + hiddenModes.joinToString(", ") {
+                                        it.label + " (" + when {
+                                            !profile.isModeEnabled(it) -> tr("disabled for this phone")
+                                            it == CaptureMode.MACRO -> tr("no macro lens detected")
+                                            it == CaptureMode.HDR -> tr("exposure range too small")
+                                            else -> tr("not supported")
+                                        } + ")"
+                                    },
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp
+                            )
+
                             SettingsGroupLabel(tr("Color boost (turns off Ultra HDR)"))
                             SegmentedOptionsRow(
                                 options = ColorBoost.entries.map { it.label },

@@ -152,6 +152,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.isActive
 import androidx.compose.material.icons.rounded.BurstMode
@@ -1146,12 +1150,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val extender = Camera2Interop.Extender(builder)
 
             val edgeModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
-            if (edgeModes?.contains(settings.edgeMode.camera2Mode) == true) {
+            if (settings.edgeMode.camera2Mode >= 0 && edgeModes?.contains(settings.edgeMode.camera2Mode) == true) {
                 extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, settings.edgeMode.camera2Mode)
             }
 
             val noiseModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-            if (noiseModes?.contains(settings.noiseReduction.camera2Mode) == true) {
+            if (settings.noiseReduction.camera2Mode >= 0 && noiseModes?.contains(settings.noiseReduction.camera2Mode) == true) {
                 extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, settings.noiseReduction.camera2Mode)
             }
 
@@ -1170,23 +1174,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
 
-            // Best-quality ISP processing for stills (only where the phone advertises it)
-            val toneModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-            if (toneModes?.contains(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY) == true) {
-                extender.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
-            }
-            val aberrationModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
-            if (aberrationModes?.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) == true) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-                )
-            }
-            val hotPixelModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES)
-            if (hotPixelModes?.contains(CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY) == true) {
-                extender.setCaptureRequestOption(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
-            }
-
             if (captureMode == CaptureMode.MACRO) {
                 val afModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                 if (afModes?.contains(CaptureRequest.CONTROL_AF_MODE_MACRO) == true) {
@@ -1203,15 +1190,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         try {
             val camera2Info = Camera2CameraInfo.from(cameraInfo)
             val extender = Camera2Interop.Extender(builder)
-            val toneModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-            if (toneModes?.contains(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY) == true) {
-                extender.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
-            }
-            val aberrationModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
-            if (aberrationModes?.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) == true) {
+            // Same intent as video: the phone then applies its tuned video color/sharpness pipeline to the
+            // viewfinder. Nothing else is forced here (forcing tone map / fringe modes replaced that tuning).
+            if (settings.videoStylePreview && captureMode != CaptureMode.VIDEO) {
                 extender.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                    CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
                 )
             }
             // Same distortion-correction mode as the still capture: it changes the field of view
@@ -2057,8 +2041,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Still-photo quality for the direct Camera2 path: settings + per-lens device profile tuning
     SideEffect {
-        camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode
-        camera2Engine.stillEdgeMode = settings.edgeMode.camera2Mode
+        camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode.takeIf { it >= 0 }
+        camera2Engine.stillEdgeMode = settings.edgeMode.camera2Mode.takeIf { it >= 0 }
+        camera2Engine.photoPreviewVideoStyle = settings.videoStylePreview
         camera2Engine.stillShadingHq = settings.shadingCorrection
         camera2Engine.stillDistortionHq = settings.distortionCorrection
         camera2Engine.lensStill = profile.lensTuning
@@ -4312,76 +4297,76 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
         border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
     ) {
         Box(modifier = Modifier.padding(4.dp)) {
-        if (slideEnabled && indicatorReady) {
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
-                    .width(with(density) { indicatorW.value.coerceAtLeast(0f).toDp() })
-                    .height(40.dp)
-                    .liquidGlass(RoundedCornerShape(50), 2.2f)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            inline.forEach { mode ->
-                ModeOption(
-                    label = mode.label,
-                    icon = mode.icon(),
-                    selected = selectedMode == mode,
-                    onClick = { onModeSelected(mode) },
-                    modifier = Modifier.onGloballyPositioned { c ->
-                        val v = c.positionInParent().x to c.size.width.toFloat()
-                        if (optionBounds[mode.name] != v) optionBounds[mode.name] = v
-                    }
+            if (slideEnabled && indicatorReady) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
+                        .width(with(density) { indicatorW.value.coerceAtLeast(0f).toDp() })
+                        .height(40.dp)
+                        .liquidGlass(RoundedCornerShape(50), 2.2f)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
                 )
             }
-            if (overflow.isNotEmpty()) {
-                val overflowSelected = selectedMode in overflow
-                Box(modifier = Modifier.onGloballyPositioned { c ->
-                    val v = c.positionInParent().x to c.size.width.toFloat()
-                    if (optionBounds["more"] != v) optionBounds["more"] = v
-                }) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                inline.forEach { mode ->
                     ModeOption(
-                        label = if (overflowSelected) selectedMode.label else tr("More"),
-                        icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
-                        selected = overflowSelected,
-                        onClick = { menuOpen = true }
+                        label = mode.label,
+                        icon = mode.icon(),
+                        selected = selectedMode == mode,
+                        onClick = { onModeSelected(mode) },
+                        modifier = Modifier.onGloballyPositioned { c ->
+                            val v = c.positionInParent().x to c.size.width.toFloat()
+                            if (optionBounds[mode.name] != v) optionBounds[mode.name] = v
+                        }
                     )
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        modifier = Modifier.background(Color(0xFF1B1B22))
-                    ) {
-                        overflow.forEach { mode ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        mode.label,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (mode == selectedMode) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        mode.icon(),
-                                        contentDescription = null,
-                                        tint = if (mode == selectedMode) MaterialTheme.colorScheme.primary else Color.White
-                                    )
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onModeSelected(mode)
-                                }
-                            )
+                }
+                if (overflow.isNotEmpty()) {
+                    val overflowSelected = selectedMode in overflow
+                    Box(modifier = Modifier.onGloballyPositioned { c ->
+                        val v = c.positionInParent().x to c.size.width.toFloat()
+                        if (optionBounds["more"] != v) optionBounds["more"] = v
+                    }) {
+                        ModeOption(
+                            label = if (overflowSelected) selectedMode.label else tr("More"),
+                            icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
+                            selected = overflowSelected,
+                            onClick = { menuOpen = true }
+                        )
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            modifier = Modifier.background(Color(0xFF1B1B22))
+                        ) {
+                            overflow.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            mode.label,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (mode == selectedMode) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            mode.icon(),
+                                            contentDescription = null,
+                                            tint = if (mode == selectedMode) MaterialTheme.colorScheme.primary else Color.White
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onModeSelected(mode)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 }
