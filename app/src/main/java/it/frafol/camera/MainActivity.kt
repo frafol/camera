@@ -660,6 +660,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(1f) }
 
+    // Logical cameras whose HAL does not crop the ultra-wide between its minimum zoom and 1.0x (the viewfinder
+    // freezes, then jumps to the main lens at 1.0x). Learned from the viewfinder; see SubOneZoomGuard.
+    val subOneGuard = remember(cameraPlan.logicalId) {
+        SubOneZoomGuard(
+            context.getSharedPreferences("sub_one_zoom", Context.MODE_PRIVATE),
+            "${Build.MANUFACTURER}_${Build.MODEL}_${cameraPlan.logicalId}"
+        )
+    }
+    val subOneWantedRef = remember { floatArrayOf(0f) }
+    val subOneCropFrac = remember { floatArrayOf(1f) }
+    val subOneCropRect = remember { arrayOfNulls<android.graphics.Rect>(1) }
+
     // ---- 120 HZ PHYSICS ZOOM ENGINE (ZERO ROOT RECOMPOSITIONS, ZERO MICRO-STUTTER) ----
     val zoomDisplayState = remember { mutableFloatStateOf(1f) }
     val visualBridgeScaleState = remember { mutableFloatStateOf(1f) }
@@ -818,10 +830,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return (wantedRatio.coerceAtMost(cap) / hwRatio).coerceAtLeast(1f)
     }
 
+    /**
+     * Centre crop (fraction of the active array, 1 = no crop) sent as SCALER_CROP_REGION. Used only when the HAL
+     * was found to ignore the zoom ratio below 1.0x: the ratio is then pinned to the minimum and this crop makes
+     * the ultra-wide zoom for real (preview, video and photos alike).
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun applySubOneCrop(frac: Float) {
+        val cam = currentCamera ?: return
+        if (abs(frac - subOneCropFrac[0]) < 0.003f) return
+        try {
+            val active = Camera2CameraInfo.from(cam.cameraInfo)
+                .getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+            val f = frac.coerceIn(0.3f, 1f)
+            val w = ((active.width() * f).toInt() / 2) * 2
+            val h = ((active.height() * f).toInt() / 2) * 2
+            val left = active.left + (active.width() - w) / 2
+            val top = active.top + (active.height() - h) / 2
+            val rect = android.graphics.Rect(left, top, left + w, top + h)
+            val opts = CaptureRequestOptions.Builder()
+            opts.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, rect)
+            Camera2CameraControl.from(cam.cameraControl).addCaptureRequestOptions(opts.build())
+            subOneCropFrac[0] = f
+            subOneCropRect[0] = if (f >= 0.999f) null else rect
+        } catch (_: Exception) {}
+    }
+
     fun applyDisplayZoom(displayZoom: Float, publishToUi: Boolean = true) {
         val factor = lensFactor()
         val logical = isFrontCamera || isLogicalCameraMode()
         val wantedRatio = if (logical) displayToHal(displayZoom) else displayZoom / factor
+        if (logical && !isFrontCamera) subOneWantedRef[0] = wantedRatio
         val ratio = wantedRatio.coerceIn(minZoomRatio, maxZoomRatio)
         val swZoom = if (!logical && camera2Active) softwareZoomFor(factor, wantedRatio, ratio) else 1f
         val shown = if (logical) halToDisplay(ratio) else ratio * swZoom * factor
@@ -834,7 +873,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Engine.setZoom(ratio)
                 camera2Engine.setSoftwareZoom(swZoom)
             } else {
-                currentCamera?.cameraControl?.setZoomRatio(ratio)
+                val lo = minZoomRatio
+                if (logical && !isFrontCamera && subOneGuard.compensating && lo < 0.9f && wantedRatio < 0.999f) {
+                    // HAL ignores the zoom ratio below 1.0x: keep the full ultra-wide frame and crop it ourselves
+                    val w = wantedRatio.coerceAtLeast(lo)
+                    currentCamera?.cameraControl?.setZoomRatio(lo)
+                    applySubOneCrop(lo / w)
+                } else {
+                    currentCamera?.cameraControl?.setZoomRatio(ratio)
+                    if (subOneCropFrac[0] < 0.999f) applySubOneCrop(1f)
+                }
                 if (TransitionTuning.subFrameZoomInterp && springLoopActive) {
                     val targetMag = exp(springTargetLog[0])
                     val bridge = (targetMag / shown.coerceAtLeast(0.05f)).coerceIn(1f, 1.10f)
@@ -1118,8 +1166,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } else if (captureMode == CaptureMode.MACRO) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
             }
+            // setCaptureRequestOptions replaces every option: keep the sub-1.0x crop if it is active
+            subOneCropRect[0]?.let { opts.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, it) }
             c2Ctrl.setCaptureRequestOptions(opts.build())
         } catch (_: Exception) {}
+    }
+
+    // Learns (once per phone) whether the HAL really zooms the ultra-wide below 1.0x; see SubOneZoomGuard.
+    LaunchedEffect(logicalMode, cameraBindGeneration, subOneGuard) {
+        if (!logicalMode || isFrontCamera || subOneGuard.finished) return@LaunchedEffect
+        var lastR = -1f
+        var stableMs = 0L
+        var sampled = false
+        while (isActive && !subOneGuard.finished) {
+            delay(120)
+            val r = subOneWantedRef[0]
+            val lo = minZoomRatio
+            if (isSwitchingLens || currentCamera == null || lo >= 0.9f || r < lo * 0.999f || r >= 0.97f) {
+                lastR = -1f; stableMs = 0L; sampled = false
+                continue
+            }
+            if (abs(r - lastR) < 0.004f) stableMs += 120L else { lastR = r; stableMs = 0L; sampled = false }
+            if (sampled || stableMs < 420L) continue
+            sampled = true
+            try {
+                val full = previewView.bitmap ?: continue
+                val w = 48
+                val h = (w * full.height / full.width.toFloat()).roundToInt().coerceIn(48, 96)
+                val small = Bitmap.createScaledBitmap(full, w, h, true)
+                if (small !== full) full.recycle()
+                val px = IntArray(w * h)
+                small.getPixels(px, 0, w, 0, 0, w, h)
+                small.recycle()
+                val luma = IntArray(w * h) {
+                    val c = px[it]
+                    (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                }
+                subOneGuard.addSample(r, w, h, luma)
+            } catch (_: Throwable) {}
+        }
     }
 
     // ---- EXPOSURE BY FINGER (drag up/down after focusing) ----
@@ -1468,6 +1553,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun onCameraBound(camera: Camera, startZoom: Float, fpsRange: Range<Int>?) {
         currentCamera = camera
+        // A new camera session starts without our crop override
+        subOneCropFrac[0] = 1f
+        subOneCropRect[0] = null
         observedZoom?.removeObserver(zoomObserver)
         val zoomLiveData = camera.cameraInfo.zoomState
         val initialZoomState = zoomLiveData.value
