@@ -34,6 +34,16 @@ import kotlin.math.roundToInt
  */
 object PortraitBokehProcessor {
 
+    /**
+     * Aperture -> blur radius, as a fraction of the long side. Steep on purpose: f/1.4 must look clearly
+     * different from f/2, f/2.8, f/4, f/5.6 and f/8 (the old curve only changed the radius by ~35% per stop).
+     * f/1.4 = 1.00, f/2 = 0.66, f/2.8 = 0.45, f/4 = 0.30, f/5.6 = 0.20, f/8 = 0.13 of the widest blur.
+     */
+    fun apertureRadiusFraction(aperture: Float, blurStrength: Float): Float {
+        val factor = (1.4f / aperture.coerceIn(1.4f, 16f)).toDouble().pow(1.15).toFloat()
+        return 0.055f * factor * blurStrength.coerceIn(0f, 1f)
+    }
+
     fun processAndSave(
         context: Context,
         imageProxy: ImageProxy,
@@ -129,9 +139,8 @@ object PortraitBokehProcessor {
         val h = source.height
 
         // Aperture -> blur radius (fraction of the long side). f/1.4 = widest, f/8 = subtle.
-        val apertureFactor = (1.4f / aperture.coerceIn(1.4f, 16f)).toDouble().pow(0.75).toFloat()
         val longWork = 1280f
-        val maxRadius = longWork * 0.04f * apertureFactor * blurStrength.coerceIn(0f, 1f)
+        val maxRadius = longWork * apertureRadiusFraction(aperture, blurStrength)
 
         val out: Bitmap = if (maxRadius >= 1.5f) {
             val scale = min(1f, longWork / max(w, h))

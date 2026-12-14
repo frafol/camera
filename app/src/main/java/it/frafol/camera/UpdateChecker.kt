@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -32,11 +33,30 @@ object UpdateChecker {
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    /** Returns an updated APK file, or null if there is no newer stable build for this package. */
-    suspend fun checkAndDownload(context: Context): File? = withContext(Dispatchers.IO) {
+    /** A newer stable release for this package, ready to be downloaded (nothing is downloaded yet). */
+    data class UpdateInfo(
+        val tag: String,
+        val variant: String,
+        val url: String,
+        val size: Long,
+        val notes: String
+    )
+
+    sealed interface CheckResult {
+        data object UpToDate : CheckResult
+        data class Available(val info: UpdateInfo) : CheckResult
+        data class Failed(val reason: String) : CheckResult
+    }
+
+    /**
+     * Looks for a newer stable release. Nothing is downloaded or installed here: the UI first tells the person
+     * that an update exists. [manual] = the person pressed "Check for updates", so it also works when the
+     * automatic check at startup is switched off.
+     */
+    suspend fun check(context: Context, manual: Boolean): CheckResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        if (!isEnabled(app)) return@withContext null
-        val variant = variantForPackage(app.packageName) ?: return@withContext null
+        if (!manual && !isEnabled(app)) return@withContext CheckResult.UpToDate
+        val variant = variantForPackage(app.packageName) ?: return@withContext CheckResult.UpToDate
 
         var connection: HttpURLConnection? = null
         try {
@@ -49,18 +69,22 @@ object UpdateChecker {
                 setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                 setRequestProperty("User-Agent", "Camera-Android-UpdateChecker")
             }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                return@withContext CheckResult.Failed("HTTP ${connection.responseCode}")
+            }
 
             val release = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            if (release.optBoolean("draft", false) || release.optBoolean("prerelease", true)) return@withContext null
+            if (release.optBoolean("draft", false) || release.optBoolean("prerelease", true)) {
+                return@withContext CheckResult.UpToDate
+            }
 
             val tag = release.optString("tag_name").trim()
-            val remoteVersion = parseVersion(tag) ?: return@withContext null
-            val localVersion = parseVersion(BuildConfig.VERSION_NAME) ?: return@withContext null
-            if (compareVersions(remoteVersion, localVersion) <= 0) return@withContext null
+            val remoteVersion = parseVersion(tag) ?: return@withContext CheckResult.UpToDate
+            val localVersion = parseVersion(BuildConfig.VERSION_NAME) ?: return@withContext CheckResult.UpToDate
+            if (compareVersions(remoteVersion, localVersion) <= 0) return@withContext CheckResult.UpToDate
 
             val assetName = "Camera-$variant.apk"
-            val assets = release.optJSONArray("assets") ?: return@withContext null
+            val assets = release.optJSONArray("assets") ?: return@withContext CheckResult.UpToDate
             var asset: JSONObject? = null
             for (i in 0 until assets.length()) {
                 val candidate = assets.optJSONObject(i) ?: continue
@@ -70,16 +94,41 @@ object UpdateChecker {
                 }
             }
             val downloadUrl = asset?.optString("browser_download_url")?.takeIf { it.startsWith("https://") }
-                ?: return@withContext null
+                ?: return@withContext CheckResult.UpToDate
             val expectedSize = asset?.optLong("size", -1L) ?: -1L
-            if (expectedSize > MAX_APK_BYTES) return@withContext null
+            if (expectedSize > MAX_APK_BYTES) return@withContext CheckResult.UpToDate
 
+            CheckResult.Available(
+                UpdateInfo(
+                    tag = tag,
+                    variant = variant,
+                    url = downloadUrl,
+                    size = expectedSize,
+                    notes = release.optString("body").trim().take(700)
+                )
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Update check failed", e)
+            CheckResult.Failed(e.message ?: e.javaClass.simpleName)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /**
+     * Downloads [info]'s APK (reporting 0..1 through [onProgress]) and verifies it. Cancelling the calling
+     * coroutine aborts the download and removes the partial file. Throws on any failure.
+     */
+    suspend fun download(context: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File =
+        withContext(Dispatchers.IO) {
+            val app = context.applicationContext
             val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
-            val safeTag = tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val apkFile = File(updatesDir, "$safeTag-$variant.apk")
-            if (!apkFile.isFile || apkFile.length() <= 0L || expectedSize > 0L && apkFile.length() != expectedSize) {
-                downloadApk(downloadUrl, apkFile, expectedSize)
+            val safeTag = info.tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val apkFile = File(updatesDir, "$safeTag-${info.variant}.apk")
+            if (!apkFile.isFile || apkFile.length() <= 0L || info.size > 0L && apkFile.length() != info.size) {
+                downloadApk(info.url, apkFile, info.size, onProgress)
             }
+            onProgress(1f)
 
             // Validate that the downloaded package is actually the matching variant and is newer.
             val archiveInfo = app.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
@@ -89,16 +138,10 @@ object UpdateChecker {
             }
             if (archiveInfo.longVersionCode <= installedVersionCode(app)) {
                 apkFile.delete()
-                return@withContext null
+                throw IllegalStateException("The downloaded APK is not newer than the installed app")
             }
             apkFile
-        } catch (e: Exception) {
-            Log.w(TAG, "Update check failed", e)
-            null
-        } finally {
-            connection?.disconnect()
         }
-    }
 
     /** Complete a deferred install after the user enables "Install unknown apps" for this app. */
     fun installPendingIfAllowed(context: Context) {
@@ -146,7 +189,7 @@ object UpdateChecker {
     private fun canInstallPackages(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
-    private fun downloadApk(url: String, destination: File, expectedSize: Long) {
+    private suspend fun downloadApk(url: String, destination: File, expectedSize: Long, onProgress: (Float) -> Unit) {
         var connection: HttpURLConnection? = null
         val temp = File(destination.parentFile, destination.name + ".download")
         try {
@@ -160,6 +203,7 @@ object UpdateChecker {
                 throw IllegalStateException("APK download returned HTTP ${connection.responseCode}")
             }
             val contentLength = connection.contentLengthLong
+            val totalForProgress = if (expectedSize > 0L) expectedSize else contentLength
             if (contentLength > MAX_APK_BYTES || expectedSize > 0L && contentLength > 0L && contentLength != expectedSize) {
                 throw IllegalStateException("Unexpected APK size")
             }
@@ -167,10 +211,16 @@ object UpdateChecker {
                 temp.outputStream().use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                     var total = 0L
+                    var lastPublished = 0L
                     while (true) {
+                        kotlin.coroutines.coroutineContext.ensureActive() // "Cancel" aborts right here
                         val count = input.read(buffer)
                         if (count < 0) break
                         total += count
+                        if (totalForProgress > 0L && total - lastPublished > 128 * 1024) {
+                            lastPublished = total
+                            onProgress((total.toFloat() / totalForProgress).coerceIn(0f, 0.99f))
+                        }
                         if (total > MAX_APK_BYTES || expectedSize > 0L && total > expectedSize) {
                             throw IllegalStateException("APK exceeds expected size")
                         }

@@ -184,12 +184,11 @@ private suspend fun runLiveBokeh(
         }
 
         try {
-            val apFactor = (1.4f / aperture().coerceIn(1.4f, 16f)).toDouble().pow(0.75).toFloat()
             val liveLong = 384f
             val sc = min(1f, liveLong / max(frame.width, frame.height))
             val lw = max(32, (frame.width * sc).roundToInt())
             val lh = max(32, (frame.height * sc).roundToInt())
-            val maxRadius = max(lw, lh) * 0.04f * apFactor * strength().coerceIn(0f, 1f)
+            val maxRadius = max(lw, lh) * PortraitBokehProcessor.apertureRadiusFraction(aperture(), strength())
 
             val small = Bitmap.createScaledBitmap(frame, lw, lh, true)
             if (small !== frame) frame.recycle()

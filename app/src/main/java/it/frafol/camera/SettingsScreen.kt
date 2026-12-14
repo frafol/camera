@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -276,7 +277,13 @@ fun FullProSettingsScreen(
                                 checked = settings.photoEnhance,
                                 onCheckedChange = { settings.photoEnhance = it; settings.save(); onProParametersChanged() }
                             )
-                            if (settings.photoEnhance) {
+                            ProSwitchRow(
+                                title = tr("Smart noise reduction"),
+                                subtitle = tr("Removes colour blotches and grain from noisy photos (high ISO, night, dim light) while keeping edges and texture. Clean low-ISO photos are left untouched. Replaces Ultra HDR on noisy shots."),
+                                checked = settings.smartDenoise,
+                                onCheckedChange = { settings.smartDenoise = it; settings.save(); onProParametersChanged() }
+                            )
+                            if (settings.photoEnhance || settings.smartDenoise) {
                                 SettingsGroupLabel(tr("Enhancement strength"))
                                 SegmentedOptionsRow(
                                     options = EnhanceStrength.entries.map { it.label },
@@ -577,13 +584,12 @@ fun FullProSettingsScreen(
 
                             SettingsGroupLabel(tr("Frame Rate (FPS)"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf(TargetFps.FPS_30, TargetFps.FPS_60, TargetFps.AUTO).filter {
+                                listOf(TargetFps.FPS_30, TargetFps.FPS_60).filter {
                                     (it != TargetFps.FPS_60 || caps.supports60fps) && (it != TargetFps.FPS_30 || caps.supports30fps)
                                 }.forEach { fps ->
-                                    val enabled = !recordingActive && (
-                                        captureMode != CaptureMode.VIDEO || fps == TargetFps.FPS_60 ||
-                                            fps.value == null || onSupportsFps(fps.value)
-                                        )
+                                    // 30 and 60 are always selectable: the supported ranges shown are those of the CURRENT session
+                                    // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.
+                                    val enabled = !recordingActive
                                     ProChoiceChip(
                                         label = fps.label,
                                         selected = selectedFps == fps,
@@ -1364,12 +1370,21 @@ private fun UpdateCheckerCard() {
     SettingsGroupCard(tr("APP UPDATES")) {
         ProSwitchRow(
             title = tr("Automatic updates"),
-            subtitle = tr("Check for updates at startup. Stable releases only; Android asks before installing."),
+            subtitle = tr("Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only."),
             checked = enabled,
             onCheckedChange = {
                 enabled = it
                 UpdateChecker.setEnabled(context, it)
             }
+        )
+        // Manual check: works even with automatic updates off, and always tells the person the outcome
+        val scope = rememberCoroutineScope()
+        ProChoiceChip(
+            label = if (UpdateUi.checking) tr("Checking…") else tr("Check for updates") + " (v${BuildConfig.VERSION_NAME})",
+            selected = false,
+            enabled = !UpdateUi.checking && UpdateUi.phase == UpdateUi.Phase.IDLE,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { UpdateUi.check(context, scope, manual = true) }
         )
     }
 }

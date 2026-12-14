@@ -59,6 +59,12 @@ object PhotoEnhancer {
         try {
             val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
             val name = displayNamePrefix + ".jpg"
+            val denoiseIso = try { srcExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0 } catch (_: Throwable) { 0 }
+            val denoiseExpo = try { srcExif?.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0) ?: 0.0 } catch (_: Throwable) { 0.0 }
+            val denoiseSigma = if (PhotoDenoise.level > 0f) PhotoDenoise.sigmaFor(denoiseIso, denoiseExpo) else 0f
+            // Nothing to do (clean low-ISO shot, no enhancement, no crop): keep the original file untouched
+            if (strength <= 0f && colorBoost <= 0f && cropZoom <= 1.01f && !mirrorHorizontal &&
+                denoiseSigma < PhotoDenoise.MIN_SIGMA) return saveRaw(context, jpegBytes, name)
 
             val bmp: Bitmap? = try {
                 val opts = BitmapFactory.Options().apply {
@@ -88,6 +94,20 @@ object PhotoEnhancer {
                     work = cropped
                 } catch (t: Throwable) {
                     Log.w(TAG, "crop failed", t)
+                }
+            }
+
+            // Smart noise reduction (before any enhancement, so tone mapping never amplifies grain)
+            if (denoiseSigma >= PhotoDenoise.MIN_SIGMA) {
+                try {
+                    val bw = work.width
+                    PhotoDenoise.denoiseRows(
+                        bw, work.height, denoiseSigma, PhotoDenoise.level,
+                        read = { buf, y0, rows -> work.getPixels(buf, 0, bw, 0, y0, bw, rows) },
+                        write = { buf, y0, rows -> work.setPixels(buf, 0, bw, 0, y0, bw, rows) }
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "denoise failed", t)
                 }
             }
 

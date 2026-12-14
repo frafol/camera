@@ -133,6 +133,7 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Portrait
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -185,6 +186,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -267,6 +269,7 @@ enum class TargetFps(private val labelKey: String, val value: Int?) {
 enum class CaptureMode(private val labelKey: String, val priority: Int) {
     PHOTO("Photo", 0),
     PORTRAIT("Portrait", 1),
+    PRO("Pro", 10),
     NIGHT("Night", 3),
     MACRO("Macro", 4),
     VIDEO("Video", 2),
@@ -378,7 +381,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         requestHighRefreshRate()
-        UpdateChecker.installPendingIfAllowed(this)
     }
 
     /**
@@ -430,14 +432,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (UpdateChecker.isEnabled(this)) {
-            lifecycleScope.launch {
-                val apk = UpdateChecker.checkAndDownload(this@MainActivity)
-                if (apk != null && !isFinishing && UpdateChecker.isEnabled(this@MainActivity)) {
-                    UpdateChecker.install(this@MainActivity, apk)
-                }
-            }
-        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateChecker.installPendingIfAllowed(this)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -456,6 +455,9 @@ fun AppRoot(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
     var setupDone by remember { mutableStateOf(I18n.isSetupDone(context)) }
     val darkTheme = isSystemInDarkTheme()
     val view = LocalView.current
+    // Update check at startup: it only shows the "update available" screen, it never installs by itself
+    val updateScope = rememberCoroutineScope()
+    LaunchedEffect(setupDone) { if (setupDone) UpdateUi.autoCheck(context, updateScope) }
     SideEffect {
         val window = (context as? android.app.Activity)?.window ?: return@SideEffect
         // Setup follows the phone's light/dark theme, so status bar icons must follow it too.
@@ -472,7 +474,10 @@ fun AppRoot(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
         if (!done) {
             SetupScreen(onFinished = { I18n.setSetupDone(context, true); setupDone = true })
         } else {
-            CameraOverlayTheme { CameraScreen(registerVolumeHandler = registerVolumeHandler) }
+            CameraOverlayTheme {
+                CameraScreen(registerVolumeHandler = registerVolumeHandler)
+                UpdateDialogHost()
+            }
         }
     }
 }
@@ -583,6 +588,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var negotiatedVideoRes by remember { mutableStateOf<VideoRes?>(null) }
     var selectedFps by remember { mutableStateOf(settings.lastFps) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
+    var frontFlashActive by remember { mutableStateOf(false) }
 
     // Dedicated Portrait & Macro states
     var activePortraitAperture by remember { mutableFloatStateOf(settings.portraitAperture) }
@@ -668,6 +674,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val logicalMode = isLogicalCameraMode()
     var isFlashOn by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showModesPage by remember { mutableStateOf(false) }
+    val pro = remember { ProControls(context) }
+    var proRanges by remember { mutableStateOf(ProRanges.DEFAULT) }
     var isSwitchingLens by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var supportedFpsRanges by remember { mutableStateOf<Set<Range<Int>>>(emptySet()) }
@@ -1195,6 +1204,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, targetDiopters)
             } else if (captureMode == CaptureMode.MACRO) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
+            }
+            if (captureMode == CaptureMode.PRO) {
+                if (pro.manualExposure && proRanges.manualSensor) {
+                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                    opts.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, pro.iso.coerceIn(proRanges.isoMin, proRanges.isoMax))
+                    opts.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, pro.exposureNs.coerceIn(proRanges.exposureMinNs, proRanges.exposureMaxNs))
+                }
+                if (pro.manualFocus && proRanges.minFocusDiopters > 0f) {
+                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                    opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, pro.focusRatio.coerceIn(0f, 1f) * proRanges.minFocusDiopters)
+                }
             }
             // setCaptureRequestOptions replaces every option: keep the sub-1.0x crop if it is active
             subOneCropRect[0]?.let { opts.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, it) }
@@ -2178,6 +2198,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Still-photo quality for the direct Camera2 path: settings + per-lens device profile tuning
     SideEffect {
+        PhotoDenoise.level = if (settings.smartDenoise) settings.photoEnhanceStrength.factor else 0f
         camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode.takeIf { it >= 0 }
         camera2Engine.stillEdgeMode = settings.edgeMode.camera2Mode.takeIf { it >= 0 }
         camera2Engine.photoPreviewVideoStyle = settings.videoStylePreview
@@ -2307,7 +2328,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    fun executePhotoOrPortraitShutter() {
+    fun executePhotoOrPortraitShutterNow() {
         // Independent camera IDs are opened directly through Camera2 in Photo mode.
         // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
         // would either fail to select the auxiliary ID or silently capture from the wide camera.
@@ -2377,7 +2398,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 cropZoom = swCrop
                             )
                         }
-                    } else if (boostBase > 0f || swCrop > 1.01f) {
+                    } else if (boostBase > 0f || swCrop > 1.01f || PhotoDenoise.level > 0f) {
                         withContext(Dispatchers.Default) {
                             PhotoEnhancer.processAndSave(
                                 context = context,
@@ -2601,7 +2622,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // so Ultra HDR is not used while the color boost is on.
         val boostOn = settings.colorBoost != ColorBoost.OFF && !settings.photoEnhance && !lastBindUsedUltraHdr &&
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
-        if (settings.photoEnhance || boostOn) {
+        val denoiseOn = PhotoDenoise.level > 0f &&
+            (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
+        if (settings.photoEnhance || boostOn || denoiseOn) {
             // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
             // enhance on a background thread and save. Several quick shots queue up safely.
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
@@ -2692,6 +2715,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         )
+    }
+
+    // Front camera "screen flash": the whole screen turns bright white (and at max brightness) around the shot
+    fun executePhotoOrPortraitShutter() {
+        val screenFlash = isFrontCamera && isFlashOn && !frontFlashActive &&
+            (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.PORTRAIT || captureMode == CaptureMode.PRO)
+        if (!screenFlash) {
+            executePhotoOrPortraitShutterNow()
+            return
+        }
+        scope.launch {
+            val window = (context as? Activity)?.window
+            frontFlashActive = true
+            try {
+                window?.let { w -> val lp = w.attributes; lp.screenBrightness = 1.0f; w.attributes = lp }
+                delay(320L) // let the sensor's auto exposure adapt to the lit face
+                executePhotoOrPortraitShutterNow()
+                delay(650L) // keep the light on until the frame has really been taken
+            } finally {
+                frontFlashActive = false
+                window?.let { w ->
+                    val lp = w.attributes
+                    lp.screenBrightness = if (settings.maxScreenBrightness) 1.0f else -1.0f
+                    w.attributes = lp
+                }
+            }
+        }
     }
 
     fun triggerShutterWithOptionalTimer() {
@@ -2794,7 +2844,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
             }
-            CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO,
+            CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO, CaptureMode.PRO,
             CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
                 if (isFrontCamera) {
                     targetLens = LensType.WIDE
@@ -3029,6 +3079,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
     val glassPhaseFn: () -> Float = remember { { glassPhaseState.floatValue } }
+
+    // ---- PRO MODE: hardware limits, live look on the preview, manual controls, look baked into saved photos ----
+    LaunchedEffect(currentCamera, captureMode) {
+        if (captureMode == CaptureMode.PRO) proRanges = ProRanges.from(currentCamera)
+    }
+    LaunchedEffect(captureMode, cameraBindGeneration, proRanges) {
+        if (captureMode == CaptureMode.PRO) {
+            delay(350)
+            applyProParametersToActiveCamera()
+        }
+    }
+    LaunchedEffect(captureMode) {
+        if (captureMode != CaptureMode.PRO) {
+            applyLiveLook(null, previewView, camera2ViewHolder[0])
+            return@LaunchedEffect
+        }
+        snapshotFlow { pro.lookKey() }.collect {
+            applyLiveLook(pro, previewView, camera2ViewHolder[0])
+        }
+    }
+    LaunchedEffect(capturedMedia) {
+        val media = capturedMedia ?: return@LaunchedEffect
+        val uri = media.uri
+        if (captureMode == CaptureMode.PRO && !media.isVideo && uri != null && pro.bakeLook && pro.lookActive) {
+            withContext(Dispatchers.IO) { ProLookBaker.bake(context, uri, pro, settings.jpegQuality) }
+        }
+    }
     val glassTiltFn: () -> Float = remember { { rollDegrees } }
     CompositionLocalProvider(
         LocalLiquidGlass provides settings.liquidGlass,
@@ -3095,6 +3172,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             QrActionsDialog(text = text, onDismiss = { qrDialogText = null; qrHit = null })
         }
 
+        // PRO mode: histogram / zebra / focus peaking and a live vignette preview
+        if (captureMode == CaptureMode.PRO) {
+            ProAnalysisOverlay(
+                previewView = previewView,
+                camera2View = { camera2ViewHolder[0] },
+                origin = previewOrigin,
+                pro = pro
+            )
+            if (pro.vignette > 0.001f) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val r = sqrt(size.width * size.width + size.height * size.height) / 2f
+                    drawRect(
+                        Brush.radialGradient(
+                            0f to Color.Transparent,
+                            0.45f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = (pro.vignette * 0.85f).coerceIn(0f, 1f)),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = r
+                        )
+                    )
+                }
+            }
+        }
+
         // Real-time Focus Peaking overlay (Macro mode)
         if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking && peakingPoints.isNotEmpty()) {
             val peakCol = Color(settings.macroPeakingColor.argb).copy(alpha = 0.78f)
@@ -3157,7 +3258,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Composition grid
-        CompositionGridOverlay(gridStyle = settings.gridStyle)
+        CompositionGridOverlay(gridStyle = settings.gridStyle, previewAspect = previewAspect)
 
         // Gyroscope horizon level
         if (settings.horizonLevelEnabled) {
@@ -3342,6 +3443,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.PORTRAIT -> String.format(Locale.US, "%s • f/%.1f • %s", tr("PORTRAIT"), activePortraitAperture, settings.portraitLighting.label)
                             CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
                             CaptureMode.NIGHT -> "${tr("NIGHT")} • ${nightSource?.label ?: tr("Auto")}"
+                            CaptureMode.PRO -> "${tr("PRO")} • ${if (pro.manualExposure) "ISO ${pro.iso}" else tr("Auto")} • ${settings.photoAspectRatio.label}"
                             CaptureMode.PHOTO -> "${tr("PHOTO")} • ${settings.photoAspectRatio.label} • JPEG ${settings.jpegQuality}%"
                             CaptureMode.SQUARE -> "${tr("SQUARE")} • 1:1 • JPEG ${settings.jpegQuality}%"
                             CaptureMode.HDR -> "${tr("HDR")} • 3 ${tr("exposures")}"
@@ -3380,13 +3482,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (caps.hasFlash) RoundIconButton(
+                if (caps.hasFlash || isFrontCamera) RoundIconButton(
                     icon = if (isFlashOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                     description = if (isFlashOn) tr("Turn flash off") else tr("Turn flash on"),
                     selected = isFlashOn,
                     onClick = {
                         if (isFrontCamera) {
-                            Toast.makeText(context, tr("Flash not available on the front camera"), Toast.LENGTH_SHORT).show()
+                            // Front camera: artificial flash made by the screen, photos only
+                            if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO) {
+                                Toast.makeText(context, tr("Flash not available on the front camera"), Toast.LENGTH_SHORT).show()
+                            } else {
+                                isFlashOn = !isFlashOn
+                                vibrate(14)
+                            }
                         } else {
                             isFlashOn = !isFlashOn
                             if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO) {
@@ -3509,6 +3617,22 @@ AnimatedVisibility(
                 )
             }
 
+            // Dedicated PRO mode controls
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.PRO,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                ProHudControls(
+                    pro = pro,
+                    ranges = proRanges,
+                    settings = settings,
+                    onManualChanged = { applyProParametersToActiveCamera() },
+                    onFormatChanged = { scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) } },
+                    onHaptic = { vibrate(10) }
+                )
+            }
+
             // Dedicated MACRO mode controls
 AnimatedVisibility(
                 visible = captureMode == CaptureMode.MACRO,
@@ -3578,7 +3702,8 @@ AnimatedVisibility(
             ModeSelector(
                 modes = availableModes,
                 selectedMode = captureMode,
-                onModeSelected = { changeCaptureMode(it) }
+                onModeSelected = { changeCaptureMode(it) },
+                onOpenModes = { showModesPage = true }
             )
 
             // Dock: gallery (left) | shutter / REC button (center) | front-rear switch (right)
@@ -3749,6 +3874,26 @@ AnimatedVisibility(
                     Text(cameraError ?: "", color = Color.White.copy(alpha = 0.70f), fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
             }
+        }
+
+        // Modes page (all capture modes as scrollable cards)
+        androidx.activity.compose.BackHandler(enabled = showModesPage) { showModesPage = false }
+        AnimatedVisibility(
+            visible = showModesPage,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(220)) { it / 6 }
+        ) {
+            ModesPage(
+                modes = availableModes,
+                selected = captureMode,
+                onSelect = { showModesPage = false; changeCaptureMode(it) },
+                onDismiss = { showModesPage = false }
+            )
+        }
+
+        // Front camera screen flash: full-screen warm white light, above every control
+        if (frontFlashActive) {
+            Box(Modifier.fillMaxSize().background(Color(0xFFFFF8EE)))
         }
 
         // Pro Settings screen
@@ -4151,37 +4296,31 @@ private fun PortraitLiveOverlay(
 }
 
 @Composable
-private fun CompositionGridOverlay(gridStyle: GridStyle) {
+private fun CompositionGridOverlay(gridStyle: GridStyle, previewAspect: Float) {
     if (gridStyle == GridStyle.NONE) return
     Canvas(Modifier.fillMaxSize()) {
+        // The grid lives ONLY inside the preview box (same letterboxing as the preview), not on the whole screen
+        val boxW = if (size.width / size.height > previewAspect) size.height * previewAspect else size.width
+        val boxH = if (size.width / size.height > previewAspect) size.height else size.width / previewAspect
+        val ox = (size.width - boxW) / 2f
+        val oy = (size.height - boxH) / 2f
         val line = Color.White.copy(alpha = 0.34f)
         val stroke = 1.dp.toPx()
+        fun vLine(f: Float) = drawLine(line, Offset(ox + boxW * f, oy), Offset(ox + boxW * f, oy + boxH), stroke)
+        fun hLine(f: Float) = drawLine(line, Offset(ox, oy + boxH * f), Offset(ox + boxW, oy + boxH * f), stroke)
         when (gridStyle) {
             GridStyle.THIRDS -> {
-                drawLine(line, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), stroke)
-                drawLine(line, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), stroke)
-                drawLine(line, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), stroke)
-                drawLine(line, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), stroke)
+                vLine(1f / 3f); vLine(2f / 3f); hLine(1f / 3f); hLine(2f / 3f)
             }
             GridStyle.FOUR_BY_FOUR -> {
-                for (i in 1..3) {
-                    val x = size.width * i / 4f
-                    val y = size.height * i / 4f
-                    drawLine(line, Offset(x, 0f), Offset(x, size.height), stroke)
-                    drawLine(line, Offset(0f, y), Offset(size.width, y), stroke)
-                }
+                for (i in 1..3) { vLine(i / 4f); hLine(i / 4f) }
             }
             GridStyle.GOLDEN -> {
-                val phi1 = 0.382f
-                val phi2 = 0.618f
-                drawLine(line, Offset(size.width * phi1, 0f), Offset(size.width * phi1, size.height), stroke)
-                drawLine(line, Offset(size.width * phi2, 0f), Offset(size.width * phi2, size.height), stroke)
-                drawLine(line, Offset(0f, size.height * phi1), Offset(size.width, size.height * phi1), stroke)
-                drawLine(line, Offset(0f, size.height * phi2), Offset(size.width, size.height * phi2), stroke)
+                vLine(0.382f); vLine(0.618f); hLine(0.382f); hLine(0.618f)
             }
             GridStyle.DIAGONALS -> {
-                drawLine(line, Offset(0f, 0f), Offset(size.width, size.height), stroke)
-                drawLine(line, Offset(size.width, 0f), Offset(0f, size.height), stroke)
+                drawLine(line, Offset(ox, oy), Offset(ox + boxW, oy + boxH), stroke)
+                drawLine(line, Offset(ox + boxW, oy), Offset(ox, oy + boxH), stroke)
             }
             GridStyle.NONE -> Unit
         }
@@ -4400,7 +4539,7 @@ private fun RoundIconButton(
     }
 }
 
-private fun CaptureMode.icon(): ImageVector = when (this) {
+internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.PHOTO -> Icons.Rounded.PhotoCamera
     CaptureMode.PORTRAIT -> Icons.Rounded.Portrait
     CaptureMode.NIGHT -> Icons.Rounded.NightsStay
@@ -4411,6 +4550,7 @@ private fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.BURST -> Icons.Rounded.BurstMode
     CaptureMode.LONG_EXPOSURE -> Icons.Rounded.Timelapse
     CaptureMode.DOCUMENT -> Icons.Rounded.DocumentScanner
+    CaptureMode.PRO -> Icons.Rounded.Tune
 }
 
 /**
@@ -4419,7 +4559,7 @@ private fun CaptureMode.icon(): ImageVector = when (this) {
  * If the active mode lives in that menu, the button shows its icon and name, highlighted.
  */
 @Composable
-private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, onModeSelected: (CaptureMode) -> Unit) {
+private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, onModeSelected: (CaptureMode) -> Unit, onOpenModes: () -> Unit) {
     val inlineSet = if (modes.size > MAX_INLINE_MODES) {
         modes.sortedBy { it.priority }.take(MAX_INLINE_MODES).toSet()
     } else {
@@ -4465,7 +4605,7 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                             label = if (overflowSelected) selectedMode.label else tr("More"),
                             icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
                             selected = overflowSelected,
-                            onClick = { menuOpen = true }
+                            onClick = onOpenModes
                         )
                         DropdownMenu(
                             expanded = menuOpen,

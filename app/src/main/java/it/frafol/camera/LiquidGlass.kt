@@ -36,6 +36,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -92,17 +94,26 @@ fun Modifier.liquidGlass(shape: Shape, strength: Float = 1f): Modifier {
                 center = Offset.Zero,
                 radius = spotRadius
             )
-            val half = (size.width + size.height) / 2f
             val c = Offset(size.width / 2f, size.height / 2f)
-            val rimBrush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.80f),
-                    Color.White.copy(alpha = 0.08f),
-                    Color.White.copy(alpha = 0.45f)
+            // Sweep (conic) gradient centred on the shape: its bright side sits at angle 0 and fades around.
+            // Only the SHADER is rotated per frame, the outline stays where it is, so the bright side
+            // travels along the rounded border instead of the whole rectangle being rotated (that drew
+            // straight diagonal lines across the control).
+            val sweep = android.graphics.SweepGradient(
+                c.x, c.y,
+                intArrayOf(
+                    Color.White.copy(alpha = 0.85f).toArgb(),
+                    Color.White.copy(alpha = 0.10f).toArgb(),
+                    Color.White.copy(alpha = 0.10f).toArgb(),
+                    Color.White.copy(alpha = 0.50f).toArgb(),
+                    Color.White.copy(alpha = 0.85f).toArgb()
                 ),
-                start = Offset(c.x - half, c.y),
-                end = Offset(c.x + half, c.y)
+                floatArrayOf(0f, 0.28f, 0.62f, 0.82f, 1f)
             )
+            val rimMatrix = android.graphics.Matrix()
+            val rimBrush = object : ShaderBrush() {
+                override fun createShader(size: androidx.compose.ui.geometry.Size): androidx.compose.ui.graphics.Shader = sweep
+            }
             onDrawWithContent {
                 val p = if (motion) phase() else 0f
                 val roll = if (motion) (tilt() / 45f).coerceIn(-1f, 1f) else 0f
@@ -116,11 +127,11 @@ fun Modifier.liquidGlass(shape: Shape, strength: Float = 1f): Modifier {
 
                 drawContent()
 
-                // Rim with a bright side that travels around the edge
+                // Rim with a bright side that travels around the edge (only the gradient rotates)
                 val angleDeg = (twoPi * p + 0.785f + roll * 0.6f) * (180f / PI.toFloat())
-                rotate(angleDeg, pivot = c) {
-                    drawOutline(outline = outline, brush = rimBrush, style = Stroke(strokeWidth))
-                }
+                rimMatrix.setRotate(angleDeg, c.x, c.y)
+                sweep.setLocalMatrix(rimMatrix)
+                drawOutline(outline = outline, brush = rimBrush, style = Stroke(strokeWidth))
             }
         }
 }

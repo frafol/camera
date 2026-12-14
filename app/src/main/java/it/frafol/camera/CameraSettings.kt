@@ -199,7 +199,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var videoAspectRatio by mutableStateOf(enumPref("videoAspectRatio", VideoAspectRatio.RATIO_16_9))
     // Last used video choices (restored on next launch)
     var lastVideoRes by mutableStateOf(enumPref("lastVideoRes", VideoRes.FHD_1080))
-    var lastFps by mutableStateOf(enumPref("lastFps", TargetFps.AUTO))
+    // "Auto" was removed from the UI (it did nothing different from 30 FPS): old saved Auto becomes 30 FPS
+    var lastFps by mutableStateOf(enumPref("lastFps", TargetFps.FPS_30).let { if (it == TargetFps.AUTO) TargetFps.FPS_30 else it })
     var jpegQuality by mutableIntStateOf(prefs.getInt("jpegQuality", profile.defInt("jpegQuality", 100)).coerceIn(70, 100))
     var photoPriority by mutableStateOf(enumPref("photoPriority", PhotoCapturePriority.MAX_QUALITY))
     var edgeMode by mutableStateOf(enumPref("edgeModeV2", EdgeEnhanceMode.DEVICE_DEFAULT))
@@ -218,6 +219,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var mirrorFrontPhoto by mutableStateOf(prefs.getBoolean("mirrorFrontPhoto", true))
     var photoEnhance by mutableStateOf(prefs.getBoolean("photoEnhance", profile.defBool("photoEnhance", false)))
     var photoEnhanceStrength by mutableStateOf(enumPref("photoEnhanceStrength", EnhanceStrength.MEDIUM))
+    var smartDenoise by mutableStateOf(prefs.getBoolean("smartDenoise", true))
 
     // ---- VIDEO SECTION ----
     var videoCodec by mutableStateOf(enumPref("videoCodec", VideoCodecSetting.H264))
@@ -303,6 +305,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("mirrorFrontPhoto", mirrorFrontPhoto)
             .putBoolean("photoEnhance", photoEnhance)
             .putInt("photoEnhanceStrength", photoEnhanceStrength.ordinal)
+            .putBoolean("smartDenoise", smartDenoise)
             .putBoolean("videoDenoise", videoDenoise)
             .putInt("videoDenoiseStrength", videoDenoiseStrength.ordinal)
             .putInt("videoCodec", videoCodec.ordinal)
@@ -343,7 +346,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         photoAspectRatio = PhotoAspectRatio.entries[profile.defEnumOrdinal("photoAspectRatio", PhotoAspectRatio.entries, PhotoAspectRatio.RATIO_4_3)]
         videoAspectRatio = VideoAspectRatio.RATIO_16_9
         lastVideoRes = VideoRes.FHD_1080
-        lastFps = TargetFps.AUTO
+        lastFps = TargetFps.FPS_30
         jpegQuality = profile.defInt("jpegQuality", 100).coerceIn(70, 100)
         photoPriority = PhotoCapturePriority.entries[profile.defEnumOrdinal("photoPriority", PhotoCapturePriority.entries, PhotoCapturePriority.MAX_QUALITY)]
         edgeMode = EdgeEnhanceMode.DEVICE_DEFAULT
@@ -362,6 +365,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         mirrorFrontPhoto = true
         photoEnhance = profile.defBool("photoEnhance", false)
         photoEnhanceStrength = EnhanceStrength.MEDIUM
+        smartDenoise = true
         videoDenoise = profile.defBool("videoDenoise", false)
         videoDenoiseStrength = EnhanceStrength.MEDIUM
         videoCodec = VideoCodecSetting.entries[profile.defEnumOrdinal("videoCodec", VideoCodecSetting.entries, VideoCodecSetting.H264)]
