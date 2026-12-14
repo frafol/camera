@@ -5,37 +5,80 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Camera — Download Center</title>
 
-  <!-- Google Fonts: Plus Jakarta Sans & JetBrains Mono + Material Symbols Rounded -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0" rel="stylesheet" />
-
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-
-  <!-- QRCode.js for instant mobile APK scanning -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- Applied before first paint: theme/palette (no light->dark flash, no startup transitions) + performance hints -->
+  <script>
+    (function () {
+      var h = document.documentElement;
+      try {
+        var t = localStorage.getItem('frafol_camera_theme');
+        var p = localStorage.getItem('frafol_camera_palette');
+        if (!t) t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        h.setAttribute('data-theme', t);
+        h.setAttribute('data-palette', p || 'ocean');
+      } catch (e) {}
+      // Weak / battery-saving devices get a lighter rendering path (no backdrop blur, slower background animation)
+      try {
+        var nav = navigator, lite = false;
+        if (nav.deviceMemory && nav.deviceMemory <= 4) lite = true;
+        if (nav.hardwareConcurrency && nav.hardwareConcurrency <= 4) lite = true;
+        if (nav.connection && nav.connection.saveData) lite = true;
+        if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) lite = true;
+        if (lite) h.classList.add('perf-lite');
+      } catch (e) {}
+    })();
+  </script>
 
   <script>
-    tailwind.config = {
-      darkMode: ['class', '[data-theme="dark"]'],
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'monospace'],
-          },
-          borderRadius: {
-            'm3-sm': '12px',
-            'm3-md': '16px',
-            'm3-lg': '24px',
-            'm3-xl': '32px',
-            'm3-full': '9999px',
-          }
-        }
+    // Start the GitHub requests immediately (in parallel with HTML/CSS parsing) unless fresh data is already cached.
+    (function () {
+      try {
+        var c = JSON.parse(localStorage.getItem('frafol_gh_cache_v2') || 'null');
+        if (c && c.t && c.releases && Date.now() - c.t < 300000) return;
+        var B = 'https://api.github.com/repos/frafol/camera';
+        var e = window.__ghEarly = {
+          releases: fetch(B + '/releases?per_page=50'),
+          repo: fetch(B),
+          readme: fetch(B + '/readme')
+        };
+        for (var k in e) e[k].catch(function () {});
+      } catch (err) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://api.github.com" crossorigin />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
+  <!--
+    Fonts never block the first paint:
+     - text fonts: one request, variable weights, swap
+     - icons: Material Symbols subset (only the icons used here, FILL 0..1 at wght 500 / opsz 24) instead of the full multi-MB font
+       (hidden until loaded so you never see icon names as text; falls back to the full font if the subset request fails)
+  -->
+  <link id="font-text-css" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400..600&family=Plus+Jakarta+Sans:wght@400..800&display=swap" media="print" onload="this.media='all'" />
+  <link id="font-icon-css" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0&icon_names=android,article,auto_awesome,biotech,bolt,build,check,check_circle,close,cloud_off,dark_mode,description,download,extension,favorite,flash_auto,flip_camera_android,history,info,keyboard_arrow_down,light_mode,lock_open,notes,open_in_new,palette,photo_camera,photo_library,qr_code_2,science,search,shield,smartphone,star,support_agent,swap_horiz,sync,translate,tune,update,verified_user,warning&display=block" media="print" />
+  <noscript>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400..600&family=Plus+Jakarta+Sans:wght@400..800&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0&icon_names=android,article,auto_awesome,biotech,bolt,build,check,check_circle,close,cloud_off,dark_mode,description,download,extension,favorite,flash_auto,flip_camera_android,history,info,keyboard_arrow_down,light_mode,lock_open,notes,open_in_new,palette,photo_camera,photo_library,qr_code_2,science,search,shield,smartphone,star,support_agent,swap_horiz,sync,translate,tune,update,verified_user,warning&display=block" />
+  </noscript>
+  <script>
+    (function () {
+      var d = document, h = d.documentElement, l = d.getElementById('font-icon-css'), done = false, fell = false;
+      function ready() { if (!done) { done = true; h.classList.add('icons-ok'); } }
+      function loaded() {
+        l.media = 'all';
+        if (d.fonts && d.fonts.load) d.fonts.load('500 24px "Material Symbols Rounded"', 'check').then(ready, ready); else ready();
       }
-    };
+      function fallback() {
+        if (fell) return; fell = true;
+        l.removeEventListener('load', loaded);
+        l.addEventListener('load', loaded);
+        l.href = 'https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0';
+      }
+      l.addEventListener('load', loaded);
+      l.addEventListener('error', fallback);
+      if (l.sheet) loaded();
+      setTimeout(ready, 3500);
+    })();
   </script>
 
   <style>
@@ -314,6 +357,15 @@
     .material-symbols-rounded.filled {
       font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
     }
+    /* Icons stay invisible until the icon font is there (no flash of ligature names) */
+    html:not(.icons-ok) .material-symbols-rounded { color: transparent !important; }
+
+    /* Lighter rendering on weak devices: backdrop blur over an animated canvas is very expensive */
+    html.perf-lite .m3-glass {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background-color: color-mix(in srgb, var(--md-sys-color-surface-container) 94%, transparent);
+    }
 
     /* Interactive Canvas Background */
     #m3-bg-canvas {
@@ -502,6 +554,198 @@
       border-radius: 32%;
     }
 
+    /* ---- Smooth anchors + active navigation pill ---- */
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    #hero-section, #device-section, #prerelease-section, #readme-section { scroll-margin-top: 92px; }
+    .nav-pill {
+      color: var(--md-sys-color-on-surface-variant);
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+    .nav-pill:hover { background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+    .nav-pill.is-active {
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+
+    /* ---- Release notes: readable typography, quotes, rows (replaces raw markdown tables) ---- */
+    .release-notes { font-size: 0.9rem; }
+    .release-notes > :first-child { margin-top: 0; }
+    .release-notes p { margin: 0 0 0.65rem; line-height: 1.65; }
+    .release-notes h1 { font-size: 1.12rem; }
+    .release-notes h2 { font-size: 1.04rem; }
+    .release-notes h3 { font-size: 0.95rem; }
+    .release-notes strong { color: var(--md-sys-color-on-surface); font-weight: 700; }
+    .release-notes blockquote {
+      margin: 0.7rem 0; padding: 0.65rem 1rem;
+      border-inline-start: 3px solid var(--md-sys-color-primary);
+      border-radius: 4px 14px 14px 4px;
+      background: color-mix(in srgb, var(--md-sys-color-primary-container) 45%, transparent);
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .release-notes blockquote p:last-child { margin-bottom: 0; }
+    .release-notes hr { border: 0; border-top: 1px solid var(--md-sys-color-outline-variant); margin: 1rem 0; }
+    .release-notes pre {
+      margin: 0.7rem 0; padding: 0.8rem 1rem; overflow-x: auto; border-radius: 14px;
+      background: var(--md-sys-color-surface-container-highest); font-size: 0.8rem;
+    }
+    .release-notes pre code { background: none; padding: 0; }
+    .md-rows { display: flex; flex-direction: column; gap: 0.6rem; margin: 0.75rem 0; }
+    .md-row {
+      border-radius: 16px; padding: 0.85rem 1rem;
+      background: var(--md-sys-color-surface-container-high);
+      border: 1px solid var(--md-sys-color-outline-variant);
+    }
+    .md-row-title {
+      font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 0.85rem;
+      word-break: break-all; color: var(--md-sys-color-on-surface);
+    }
+    .md-row-cell { margin-top: 0.5rem; font-size: 0.85rem; line-height: 1.55; }
+    .md-row-label {
+      display: block; margin-bottom: 0.1rem; font-size: 0.65rem; font-weight: 800;
+      letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.65;
+    }
+
+    /* ---- APK cards inside the download modal ---- */
+    .apk-chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.35rem; }
+    .apk-pkg {
+      display: inline-block; padding: 0.12rem 0.5rem; border-radius: 8px;
+      font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; font-weight: 600;
+      background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant);
+    }
+    .apk-for {
+      display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.12rem 0.55rem; border-radius: 9999px;
+      font-size: 0.7rem; font-weight: 700;
+      background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+    }
+    .apk-desc {
+      margin-top: 0.55rem; padding-inline-start: 0.75rem; font-size: 0.82rem; line-height: 1.55;
+      border-inline-start: 2px solid color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent);
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    /* ---- README cards: slightly roomier text ---- */
+    #readme-cards-container li > span.text-sm { font-size: 0.9rem; line-height: 1.55; }
+    #readme-cards-container h3 { letter-spacing: -0.01em; }
+
+    /* ---- Device finder ---- */
+    .dev-head { display: flex; align-items: flex-start; gap: 1rem; margin-bottom: 1.5rem; }
+    .dev-head-icon {
+      width: 3.25rem; height: 3.25rem; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+      background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+    }
+    .dev-eyebrow {
+      display: inline-block; margin-bottom: 0.35rem; font-size: 0.7rem; font-weight: 800;
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--md-sys-color-primary);
+    }
+    .dev-title { font-size: 1.6rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; color: var(--md-sys-color-on-surface); }
+    @media (min-width: 640px) { .dev-title { font-size: 2rem; } }
+    .dev-desc { margin-top: 0.4rem; font-size: 0.95rem; line-height: 1.55; color: var(--md-sys-color-on-surface-variant); max-width: 42rem; }
+    .dev-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+    @media (min-width: 1024px) { .dev-layout { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.75rem; } }
+    .dev-panel {
+      padding: 1.1rem; border-radius: 28px;
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 85%, transparent);
+      border: 1px solid var(--md-sys-color-outline-variant);
+    }
+    .dev-chips { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.9rem; }
+    .dev-chip {
+      padding: 0.4rem 0.85rem; border-radius: 9999px; font-size: 0.8rem; font-weight: 700;
+      border: 1px solid var(--md-sys-color-outline-variant); background: transparent;
+      color: var(--md-sys-color-on-surface-variant); transition: background-color 0.2s ease, color 0.2s ease;
+    }
+    .dev-chip:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 7%, transparent); }
+    .dev-chip[aria-pressed="true"] {
+      background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); border-color: transparent;
+    }
+    .dev-search-wrap { position: relative; margin-bottom: 0.75rem; }
+    .dev-search-icon { position: absolute; inset-inline-start: 1rem; top: 50%; transform: translateY(-50%); opacity: 0.6; pointer-events: none; }
+    .dev-search {
+      width: 100%; padding: 0.7rem 1rem 0.7rem 2.9rem; border-radius: 9999px; font-size: 0.9rem; outline: none;
+      border: 1px solid var(--md-sys-color-outline-variant);
+      background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    [dir="rtl"] .dev-search { padding: 0.7rem 2.9rem 0.7rem 1rem; }
+    .dev-search:focus {
+      border-color: var(--md-sys-color-primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+    }
+    .dev-list { max-height: 24rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.2rem; padding-inline-end: 0.25rem; }
+    .dev-group-title {
+      padding: 0.7rem 0.6rem 0.25rem; font-size: 0.68rem; font-weight: 800;
+      letter-spacing: 0.09em; text-transform: uppercase; color: var(--md-sys-color-primary);
+    }
+    .dev-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; width: 100%;
+      padding: 0.62rem 0.9rem; border-radius: 16px; text-align: start; font-size: 0.9rem; font-weight: 600;
+      background: transparent; color: var(--md-sys-color-on-surface); transition: background-color 0.2s ease;
+    }
+    .dev-item:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 7%, transparent); }
+    .dev-item[aria-selected="true"] { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+    .dev-item-apk { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; font-weight: 600; opacity: 0.65; flex-shrink: 0; }
+    .dev-none { padding: 1.25rem 0.5rem; text-align: center; font-size: 0.88rem; color: var(--md-sys-color-on-surface-variant); }
+    .dev-result { display: flex; flex-direction: column; gap: 0.9rem; min-width: 0; }
+    .dev-empty {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.5rem;
+      min-height: 15rem; padding: 1.5rem; text-align: center; border-radius: 28px;
+      border: 2px dashed var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface-variant);
+    }
+    .dev-empty h3 { font-size: 1.1rem; font-weight: 800; color: var(--md-sys-color-on-surface); }
+    .dev-empty p { font-size: 0.9rem; }
+    .dev-device-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+    .dev-device-brand {
+      padding: 0.2rem 0.7rem; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;
+      letter-spacing: 0.06em; text-transform: uppercase;
+      background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+    }
+    .dev-device-name { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.01em; color: var(--md-sys-color-on-surface); }
+    .dev-apk-main {
+      padding: 1.25rem 1.35rem; border-radius: 28px;
+      background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+    }
+    .dev-kicker { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; opacity: 0.8; }
+    .dev-apk-name { margin-top: 0.3rem; font-family: 'JetBrains Mono', monospace; font-size: 1.2rem; font-weight: 800; word-break: break-all; }
+    .dev-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.55rem; font-size: 0.78rem; font-weight: 600; }
+    .dev-pkg {
+      padding: 0.15rem 0.55rem; border-radius: 8px; font-family: 'JetBrains Mono', monospace; font-size: 0.72rem;
+      background: color-mix(in srgb, var(--md-sys-color-on-primary-container) 12%, transparent);
+    }
+    .dev-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; }
+    .dev-btn {
+      position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 0.45rem;
+      padding: 0.7rem 1.2rem; border-radius: 9999px; font-size: 0.85rem; font-weight: 700; cursor: pointer;
+      transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .dev-btn:hover { transform: scale(1.04); }
+    .dev-btn-primary { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+    .dev-btn-tonal { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+    .dev-info {
+      display: flex; align-items: flex-start; gap: 0.7rem; padding: 0.9rem 1.1rem; border-radius: 20px;
+      font-size: 0.88rem; line-height: 1.55;
+      background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);
+    }
+    .dev-info .material-symbols-rounded { flex-shrink: 0; margin-top: 0.05rem; color: var(--md-sys-color-primary); }
+    .dev-info strong { display: block; color: var(--md-sys-color-on-surface); font-size: 0.78rem; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 0.15rem; }
+    .dev-info.is-warn { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
+    .dev-info.is-warn .material-symbols-rounded { color: var(--md-sys-color-tertiary); }
+    .dev-info.is-warn strong { color: var(--md-sys-color-on-tertiary-container); }
+    .dev-alt-links { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.45rem; }
+    .dev-alt-link {
+      display: inline-flex; align-items: center; gap: 0.4rem; width: fit-content; max-width: 100%;
+      padding: 0.4rem 0.8rem; border-radius: 9999px; font-size: 0.8rem; font-weight: 700;
+      border: 1px solid var(--md-sys-color-outline-variant); color: var(--md-sys-color-primary);
+    }
+    .dev-alt-link:hover { background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent); }
+    .dev-alt-link span:last-child { font-family: 'JetBrains Mono', monospace; word-break: break-all; }
+    .dev-fallback {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem;
+      padding: 1rem 1.15rem; border-radius: 22px; border: 1px dashed var(--md-sys-color-outline);
+    }
+    .dev-fallback strong { display: block; font-size: 0.92rem; color: var(--md-sys-color-on-surface); }
+    .dev-fallback p { margin-top: 0.2rem; font-size: 0.82rem; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); max-width: 34rem; }
+    .dev-disclaimer { font-size: 0.75rem; line-height: 1.5; opacity: 0.75; }
+
     /* Pulse indicator */
     @keyframes soft-pulse {
       0%, 100% { transform: scale(1); opacity: 1; }
@@ -511,6 +755,9 @@
       animation: soft-pulse 2.2s infinite ease-in-out;
     }
   </style>
+
+  <!-- Tailwind CSS, pre-compiled (replaces the cdn.tailwindcss.com runtime compiler; same config, only the classes this page uses) -->
+  <style>*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:Plus Jakarta Sans,system-ui,sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:JetBrains Mono,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.visible{visibility:visible}.invisible{visibility:hidden}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0}.-right-10{right:-2.5rem}.-top-10{top:-2.5rem}.left-0{left:0}.left-3\.5{left:.875rem}.right-0{right:0}.top-0{top:0}.top-1\/2{top:50%}.z-10{z-index:10}.z-30{z-index:30}.z-40{z-index:40}.z-50{z-index:50}.col-span-full{grid-column:1/-1}.mx-auto{margin-left:auto;margin-right:auto}.my-auto{margin-top:auto;margin-bottom:auto}.mb-0\.5{margin-bottom:.125rem}.mb-1{margin-bottom:.25rem}.mb-1\.5{margin-bottom:.375rem}.mb-10{margin-bottom:2.5rem}.mb-2{margin-bottom:.5rem}.mb-2\.5{margin-bottom:.625rem}.mb-3{margin-bottom:.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.mb-6{margin-bottom:1.5rem}.mb-7{margin-bottom:1.75rem}.mt-0\.5{margin-top:.125rem}.mt-1{margin-top:.25rem}.mt-1\.5{margin-top:.375rem}.mt-12{margin-top:3rem}.mt-14{margin-top:3.5rem}.mt-2{margin-top:.5rem}.mt-3{margin-top:.75rem}.mt-4{margin-top:1rem}.mt-5{margin-top:1.25rem}.mt-auto{margin-top:auto}.line-clamp-1{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.aspect-\[9\/16\]{aspect-ratio:9/16}.h-10{height:2.5rem}.h-12{height:3rem}.h-14{height:3.5rem}.h-2{height:.5rem}.h-24{height:6rem}.h-32{height:8rem}.h-36{height:9rem}.h-4{height:1rem}.h-6{height:1.5rem}.h-8{height:2rem}.h-9{height:2.25rem}.h-\[64px\]{height:64px}.h-full{height:100%}.max-h-72{max-height:18rem}.max-h-\[90vh\]{max-height:90vh}.min-h-screen{min-height:100vh}.w-10{width:2.5rem}.w-12{width:3rem}.w-14{width:3.5rem}.w-2{width:.5rem}.w-24{width:6rem}.w-32{width:8rem}.w-36{width:9rem}.w-4{width:1rem}.w-56{width:14rem}.w-6{width:1.5rem}.w-8{width:2rem}.w-9{width:2.25rem}.w-full{width:100%}.min-w-0{min-width:0}.max-w-2xl{max-width:42rem}.max-w-6xl{max-width:72rem}.max-w-\[310px\]{max-width:310px}.max-w-lg{max-width:32rem}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-y-1\/2{--tw-translate-y:-50%}.-translate-y-1\/2,.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.animate-\[spin_28s_linear_infinite\]{animation:spin 28s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}.animate-spin{animation:spin 1s linear infinite}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.resize{resize:both}.grid-cols-1{grid-template-columns:repeat(1,minmax(0,1fr))}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:.25rem}.gap-1\.5{gap:.375rem}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-3\.5{gap:.875rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.gap-8{gap:2rem}.gap-x-4{-moz-column-gap:1rem;column-gap:1rem}.gap-y-2{row-gap:.5rem}.space-y-1\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.375rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.375rem*var(--tw-space-y-reverse))}.space-y-2\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.625rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.625rem*var(--tw-space-y-reverse))}.space-y-5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem*var(--tw-space-y-reverse))}.self-start{align-self:flex-start}.self-end{align-self:flex-end}.overflow-hidden{overflow:hidden}.overflow-visible{overflow:visible}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.break-all{word-break:break-all}.rounded-\[28px\]{border-radius:28px}.rounded-\[38px\]{border-radius:38px}.rounded-full,.rounded-m3-full{border-radius:9999px}.rounded-m3-lg{border-radius:24px}.rounded-m3-md{border-radius:16px}.rounded-m3-xl{border-radius:32px}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.bg-black\/50{background-color:rgba(0,0,0,.5)}.bg-black\/55{background-color:rgba(0,0,0,.55)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.fill-current{fill:currentColor}.p-1{padding:.25rem}.p-2{padding:.5rem}.p-2\.5{padding:.625rem}.p-3{padding:.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-8{padding:2rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-3\.5{padding-left:.875rem;padding-right:.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-2\.5{padding-top:.625rem;padding-bottom:.625rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.pb-16{padding-bottom:4rem}.pb-2{padding-bottom:.5rem}.pb-3{padding-bottom:.75rem}.pb-4{padding-bottom:1rem}.pb-6{padding-bottom:1.5rem}.pb-8{padding-bottom:2rem}.pl-10{padding-left:2.5rem}.pr-1{padding-right:.25rem}.pr-4{padding-right:1rem}.pt-2{padding-top:.5rem}.pt-3{padding-top:.75rem}.pt-4{padding-top:1rem}.pt-6{padding-top:1.5rem}.text-center{text-align:center}.text-start{text-align:start}.font-mono{font-family:JetBrains Mono,monospace}.font-sans{font-family:Plus Jakarta Sans,system-ui,sans-serif}.text-2xl{font-size:1.5rem;line-height:2rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[15px\]{font-size:15px}.text-\[16px\]{font-size:16px}.text-\[17px\]{font-size:17px}.text-\[18px\]{font-size:18px}.text-\[19px\]{font-size:19px}.text-\[20px\]{font-size:20px}.text-\[21px\]{font-size:21px}.text-\[22px\]{font-size:22px}.text-\[24px\]{font-size:24px}.text-\[26px\]{font-size:26px}.text-\[28px\]{font-size:28px}.text-\[42px\]{font-size:42px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-\[1\.08\]{line-height:1.08}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.leading-snug{line-height:1.375}.leading-tight{line-height:1.25}.tracking-tight{letter-spacing:-.025em}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-40{opacity:.4}.opacity-60{opacity:.6}.opacity-70{opacity:.7}.opacity-75{opacity:.75}.opacity-80{opacity:.8}.opacity-90{opacity:.9}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-2xl,.shadow-inner{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgba(0,0,0,.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-md{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgba(0,0,0,.1),0 2px 4px -2px rgba(0,0,0,.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color),0 2px 4px -2px var(--tw-shadow-color)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgba(0,0,0,.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color)}.shadow-sm,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline-none{outline:2px solid transparent;outline-offset:2px}.blur{--tw-blur:blur(8px)}.blur,.drop-shadow{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow{--tw-drop-shadow:drop-shadow(0 1px 2px rgba(0,0,0,.1)) drop-shadow(0 1px 1px rgba(0,0,0,.06))}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px)}.backdrop-blur-sm,.backdrop-filter{-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-colors{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.duration-300{transition-duration:.3s}.duration-500{transition-duration:.5s}.selection\:bg-\[var\(--md-sys-color-primary-container\)\] ::-moz-selection{background-color:var(--md-sys-color-primary-container)}.selection\:bg-\[var\(--md-sys-color-primary-container\)\] ::selection{background-color:var(--md-sys-color-primary-container)}.selection\:text-\[var\(--md-sys-color-on-primary-container\)\] ::-moz-selection{color:var(--md-sys-color-on-primary-container)}.selection\:text-\[var\(--md-sys-color-on-primary-container\)\] ::selection{color:var(--md-sys-color-on-primary-container)}.selection\:bg-\[var\(--md-sys-color-primary-container\)\]::-moz-selection{background-color:var(--md-sys-color-primary-container)}.selection\:bg-\[var\(--md-sys-color-primary-container\)\]::selection{background-color:var(--md-sys-color-primary-container)}.selection\:text-\[var\(--md-sys-color-on-primary-container\)\]::-moz-selection{color:var(--md-sys-color-on-primary-container)}.selection\:text-\[var\(--md-sys-color-on-primary-container\)\]::selection{color:var(--md-sys-color-on-primary-container)}.hover\:scale-105:hover{--tw-scale-x:1.05;--tw-scale-y:1.05}.hover\:scale-105:hover,.hover\:scale-110:hover{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:scale-110:hover{--tw-scale-x:1.1;--tw-scale-y:1.1}.hover\:scale-\[1\.02\]:hover{--tw-scale-x:1.02;--tw-scale-y:1.02;transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:bg-black\/10:hover{background-color:rgba(0,0,0,.1)}.hover\:bg-black\/5:hover{background-color:rgba(0,0,0,.05)}.hover\:underline:hover{text-decoration-line:underline}.hover\:opacity-80:hover{opacity:.8}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.active\:scale-90:active{--tw-scale-x:.9;--tw-scale-y:.9}.active\:scale-90:active,.group:hover .group-hover\:rotate-12{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.group:hover .group-hover\:rotate-12{--tw-rotate:12deg}.group:hover .group-hover\:scale-105{--tw-scale-x:1.05;--tw-scale-y:1.05;transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.dark\:hover\:bg-white\/10:hover:is([data-theme=dark] *){background-color:hsla(0,0%,100%,.1)}.dark\:hover\:bg-white\/5:hover:is([data-theme=dark] *){background-color:hsla(0,0%,100%,.05)}@media (min-width:640px){.sm\:inline{display:inline}.sm\:inline-flex{display:inline-flex}.sm\:h-14{height:3.5rem}.sm\:w-14{width:3.5rem}.sm\:w-\[440px\]{width:440px}.sm\:w-auto{width:auto}.sm\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:gap-2{gap:.5rem}.sm\:self-center{align-self:center}.sm\:p-10{padding:2.5rem}.sm\:p-7{padding:1.75rem}.sm\:p-8{padding:2rem}.sm\:px-5{padding-left:1.25rem;padding-right:1.25rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:px-8{padding-left:2rem;padding-right:2rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-4xl{font-size:2.25rem;line-height:2.5rem}.sm\:text-5xl{font-size:3rem;line-height:1}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:.875rem;line-height:1.25rem}}@media (min-width:768px){.md\:col-span-2{grid-column:span 2/span 2}.md\:block{display:block}.md\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.md\:flex-row{flex-direction:row}.md\:items-center{align-items:center}.md\:self-center{align-self:center}}@media (min-width:1024px){.lg\:col-span-5{grid-column:span 5/span 5}.lg\:col-span-7{grid-column:span 7/span 7}.lg\:flex{display:flex}.lg\:grid-cols-12{grid-template-columns:repeat(12,minmax(0,1fr))}.lg\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.lg\:gap-10{gap:2.5rem}.lg\:p-10{padding:2.5rem}.lg\:p-12{padding:3rem}.lg\:text-\[56px\]{font-size:56px}}</style>
 </head>
 <body class="font-sans antialiased selection:bg-[var(--md-sys-color-primary-container)] selection:text-[var(--md-sys-color-on-primary-container)]">
 
@@ -545,15 +792,10 @@
 
         <!-- Center Navigation Pills (Desktop) -->
         <div class="hidden lg:flex items-center gap-1 p-1 rounded-full" style="background-color: var(--md-sys-color-surface-container-low);">
-          <a href="#stable-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:opacity-80"
-             style="background-color: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);"
-             data-i18n="navStable">Stable</a>
-          <a href="#prerelease-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:bg-black/5 dark:hover:bg-white/5"
-             style="color: var(--md-sys-color-on-surface-variant);"
-             data-i18n="navPreRelease">Pre-Releases</a>
-          <a href="#readme-section" class="px-4 py-1.5 rounded-full text-sm font-semibold transition-all hover:bg-black/5 dark:hover:bg-white/5"
-             style="color: var(--md-sys-color-on-surface-variant);"
-             data-i18n="navAbout">About</a>
+          <a href="#hero-section" class="nav-pill is-active px-4 py-1.5 rounded-full text-sm font-semibold" aria-current="true" data-i18n="navStable">Stable</a>
+          <a href="#device-section" class="nav-pill px-4 py-1.5 rounded-full text-sm font-semibold" data-i18n="navDevices">Devices</a>
+          <a href="#prerelease-section" class="nav-pill px-4 py-1.5 rounded-full text-sm font-semibold" data-i18n="navPreRelease">Pre-Releases</a>
+          <a href="#readme-section" class="nav-pill px-4 py-1.5 rounded-full text-sm font-semibold" data-i18n="navAbout">About</a>
         </div>
 
         <!-- Right Controls: Palette Picker, Language Picker, Light/Dark Toggle, GitHub -->
@@ -661,7 +903,7 @@
         </div>
 
         <!-- Hero Card Container -->
-        <section class="m3-glass rounded-m3-xl p-6 sm:p-10 lg:p-12 shadow-sm relative overflow-visible">
+        <section id="hero-section" class="m3-glass rounded-m3-xl p-6 sm:p-10 lg:p-12 shadow-sm relative overflow-visible">
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
 
             <!-- Left Column: App Info & Split Download Action -->
@@ -852,6 +1094,36 @@
               </div>
             </div>
 
+          </div>
+        </section>
+
+        <!-- ====================================================================
+             DEVICE FINDER: pick a phone, get the right APK
+             ==================================================================== -->
+        <section id="device-section" class="mt-12 reveal-item">
+          <div class="m3-glass rounded-m3-xl p-6 sm:p-8 lg:p-10 shadow-sm">
+            <div class="dev-head">
+              <div class="dev-head-icon m3-squircle">
+                <span class="material-symbols-rounded filled" style="font-size: 28px;">smartphone</span>
+              </div>
+              <div>
+                <span class="dev-eyebrow" data-i18n="devEyebrow">Find your APK</span>
+                <h2 class="dev-title" data-i18n="devTitle">Which APK is right for your phone?</h2>
+                <p class="dev-desc" data-i18n="devDesc">Pick your device and we'll tell you which build to download.</p>
+              </div>
+            </div>
+
+            <div class="dev-layout">
+              <div class="dev-panel">
+                <div id="dev-chips" class="dev-chips" role="group"></div>
+                <div class="dev-search-wrap">
+                  <span class="material-symbols-rounded dev-search-icon">search</span>
+                  <input id="dev-search" class="dev-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search your model..." />
+                </div>
+                <div id="dev-list" class="dev-list" role="listbox"></div>
+              </div>
+              <div id="dev-result" class="dev-result" aria-live="polite"></div>
+            </div>
           </div>
         </section>
 
@@ -1115,6 +1387,36 @@
          1. MULTILINGUAL DICTIONARY + AUTOMATIC TRANSLATION ENGINE
          ---------------------------------------------------------------------- */
       const BASE_ENGLISH = {
+        navDevices: "Devices",
+        devEyebrow: "Find your APK",
+        devTitle: "Which APK is right for your phone?",
+        devDesc: "Pick your device and we'll tell you which build to download. Only models backed by community reports are listed.",
+        devSearchPlaceholder: "Search your model...",
+        devAllBrands: "All",
+        devNoResults: "No model found. Start with the generic build instead.",
+        devPickTitle: "Select your device",
+        devPickText: "The recommended APK will appear here.",
+        devRecommended: "Recommended APK",
+        devWhyLabel: "Why this one",
+        devAltLabel: "If lenses are still missing, try",
+        devDownload: "Download",
+        devQr: "QR code",
+        devFallbackTitle: "Phone not listed?",
+        devFallbackText: "Start with the generic build. If extra lenses don't appear, open Settings → Advanced → Sensor hardware diagnostics to inspect the camera IDs, then try another variant.",
+        devFallbackBtn: "Download generic",
+        devDisclaimer: "Based on cross-checked community reports (GCam/LMC ports) and Android documentation. Lens access still depends on model, firmware and region, so this is not a guarantee.",
+        devWhySamsung: "Samsung's camera HAL only shows the extra lenses to apps using a Samsung package name. This build uses the Samsung 3D Scanner package (scan3d).",
+        devWhyAweme: "OnePlus and realme firmware lets the TikTok/Aweme package open every lens, so this build uses that package name to reach the ultrawide and telephoto cameras.",
+        devWhySnapcam: "On this OnePlus Nord model the Snapdragon \"Snap Camera\" package is the one the camera HAL accepts for the extra lenses.",
+        devWhyMotorola: "Motorola exposes the physical lenses to its own camera package (com.motorola.camera3), so this build uses that name.",
+        devWhyPixel: "Pixel phones expose their lenses to every app through Android's standard multi-camera API, so no special package is needed.",
+        devNoteMotorola: "This build is for Motorola phones on Android 14 or newer. If your phone runs Android 13 or lower, use the Snapcam build instead.",
+        devOtherMotorola: "Other Motorola models",
+        devOtherXiaomi: "Other Xiaomi / Redmi / POCO models",
+        devWhySnapXiaomi: "On this Redmi the Snapdragon \"Snap Camera\" package is the one the camera HAL accepts for the extra lenses.",
+        devWhyAwemeXiaomi: "On this Xiaomi the TikTok/Aweme package is the one the camera HAL accepts for the extra lenses.",
+        devWhyXiaomiGeneric: "Xiaomi, Redmi and POCO phones vary a lot by model. Aweme and Snapcam are the two packages to try: start with Aweme, then Snapcam if lenses are missing.",
+        devNoteRealme: "realme and OPPO firmware is the most restrictive of all brands, so results can vary from model to model.",
         navStable: "Stable",
         navPreRelease: "Pre-Releases",
         navAbout: "About",
@@ -1164,6 +1466,36 @@
       const BUILTIN_TRANSLATIONS = {
         en: BASE_ENGLISH,
         it: {
+          navDevices: "Dispositivi",
+          devEyebrow: "Trova il tuo APK",
+          devTitle: "Quale APK serve al tuo telefono?",
+          devDesc: "Scegli il tuo dispositivo e ti diciamo quale build scaricare. Sono elencati solo i modelli confermati da segnalazioni della community.",
+          devSearchPlaceholder: "Cerca il tuo modello...",
+          devAllBrands: "Tutti",
+          devNoResults: "Nessun modello trovato. Parti dalla build generic.",
+          devPickTitle: "Seleziona il tuo dispositivo",
+          devPickText: "Qui comparirà l'APK consigliato.",
+          devRecommended: "APK consigliato",
+          devWhyLabel: "Perché questo",
+          devAltLabel: "Se mancano ancora delle lenti, prova",
+          devDownload: "Scarica",
+          devQr: "Codice QR",
+          devFallbackTitle: "Il tuo telefono non è in elenco?",
+          devFallbackText: "Parti dalla build generic. Se le lenti extra non compaiono, apri Impostazioni → Avanzate → Diagnostica hardware sensori per controllare gli ID delle fotocamere, poi prova un'altra variante.",
+          devFallbackBtn: "Scarica generic",
+          devDisclaimer: "Basato su segnalazioni incrociate della community (port GCam/LMC) e sulla documentazione Android. L'accesso alle lenti dipende comunque da modello, firmware e regione: non è una garanzia.",
+          devWhySamsung: "L'HAL della fotocamera Samsung mostra le lenti extra solo alle app con un nome pacchetto Samsung. Questa build usa il pacchetto di Samsung 3D Scanner (scan3d).",
+          devWhyAweme: "Il firmware di OnePlus e realme permette al pacchetto TikTok/Aweme di aprire ogni lente: questa build usa quel nome per raggiungere ultra-grandangolo e teleobiettivo.",
+          devWhySnapcam: "Su questo OnePlus Nord il pacchetto Snapdragon \"Snap Camera\" è quello che l'HAL accetta per le lenti extra.",
+          devWhyMotorola: "Motorola espone le lenti fisiche al proprio pacchetto fotocamera (com.motorola.camera3), quindi questa build usa quel nome.",
+          devWhyPixel: "I Pixel espongono le lenti a tutte le app tramite la standard multi-camera API di Android, quindi non serve alcun pacchetto speciale.",
+          devNoteMotorola: "Questa build è per i Motorola con Android 14 o successivo. Se il telefono ha Android 13 o inferiore, usa invece la build Snapcam.",
+          devOtherMotorola: "Altri modelli Motorola",
+          devOtherXiaomi: "Altri modelli Xiaomi / Redmi / POCO",
+          devWhySnapXiaomi: "Su questo Redmi il pacchetto Snapdragon \"Snap Camera\" è quello che l'HAL accetta per le lenti extra.",
+          devWhyAwemeXiaomi: "Su questo Xiaomi il pacchetto TikTok/Aweme è quello che l'HAL accetta per le lenti extra.",
+          devWhyXiaomiGeneric: "I telefoni Xiaomi, Redmi e POCO cambiano molto da modello a modello. Aweme e Snapcam sono i due pacchetti da provare: parti da Aweme, poi Snapcam se mancano lenti.",
+          devNoteRealme: "Il firmware di realme e OPPO è il più restrittivo tra tutte le marche, quindi i risultati possono cambiare da modello a modello.",
           navStable: "Stabile",
           navPreRelease: "Pre-Release",
           navAbout: "Informazioni",
@@ -1407,28 +1739,97 @@
       let rawReadmeSections = [];
       let activeModalRelease = null;
 
-      async function translateDynamicText(text, targetLang) {
-        if (!text || !targetLang || targetLang === 'en') return text;
-        const hash = text.slice(0, 40) + '_' + text.length;
-        const cacheKey = `frafol_dyn_${targetLang}_${hash}`;
-        try {
-          const cached = localStorage.getItem(cacheKey);
-          if (cached) return cached;
-        } catch (e) {}
+      /* Small concurrency limiter: weak phones choke on dozens of simultaneous requests */
+      function makeLimiter(max) {
+        let active = 0;
+        const queue = [];
+        const next = () => { active--; const n = queue.shift(); if (n) n(); };
+        return (task) => new Promise((resolve) => {
+          const run = () => {
+            active++;
+            let p;
+            try { p = Promise.resolve(task()); } catch (e) { p = Promise.reject(e); }
+            p.then(resolve, () => resolve(null)).then(next);
+          };
+          if (active < max) run(); else queue.push(run);
+        });
+      }
+      const netLimit = makeLimiter(6);
 
+      const dynMem = new Map();
+      const dynInflight = new Map();
+
+      function dynKey(text, lang) {
+        return `frafol_dyn_${lang}_${text.slice(0, 40)}_${text.length}`;
+      }
+
+      /* Instant lookup: returns the cached translation, or null when it is not cached yet */
+      function getTranslatedSync(text, lang) {
+        if (!text || !lang || lang === 'en') return text;
+        const k = dynKey(text, lang);
+        if (dynMem.has(k)) return dynMem.get(k);
         try {
-          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+          const c = localStorage.getItem(k);
+          if (c) { dynMem.set(k, c); return c; }
+        } catch (e) {}
+        return null;
+      }
+
+      async function fetchTranslation(chunk, targetLang) {
+        try {
+          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(chunk)}`;
           const res = await fetch(url);
           if (res.ok) {
             const data = await res.json();
-            if (Array.isArray(data) && Array.isArray(data[0])) {
-              const out = data[0].map(c => c[0]).join('');
-              try { localStorage.setItem(cacheKey, out); } catch (e) {}
-              return out;
-            }
+            if (Array.isArray(data) && Array.isArray(data[0])) return data[0].map(c => c[0]).join('');
           }
         } catch (e) {}
-        return text;
+        return null;
+      }
+
+      function splitForTranslation(text, max = 1800) {
+        if (text.length <= max) return [text];
+        const chunks = [];
+        let cur = '';
+        for (const line of text.split('\n')) {
+          if (cur && (cur.length + line.length + 1) > max) { chunks.push(cur); cur = line; }
+          else cur = cur ? cur + '\n' + line : line;
+        }
+        if (cur) chunks.push(cur);
+        return chunks;
+      }
+
+      async function translateDynamicText(text, targetLang) {
+        if (!text || !targetLang || targetLang === 'en') return text;
+        const hit = getTranslatedSync(text, targetLang);
+        if (hit !== null) return hit;
+        const k = dynKey(text, targetLang);
+        if (dynInflight.has(k)) return dynInflight.get(k);
+        const job = (async () => {
+          const parts = await Promise.all(splitForTranslation(text).map(c => netLimit(() => fetchTranslation(c, targetLang))));
+          if (parts.some(p => p === null || p === undefined)) return text; // never cache partial results
+          const out = parts.join('\n');
+          dynMem.set(k, out);
+          try { localStorage.setItem(k, out); } catch (e) {}
+          return out;
+        })().finally(() => dynInflight.delete(k));
+        dynInflight.set(k, job);
+        return job;
+      }
+
+      /* Hero description: show the text right away, swap in the translation when it arrives */
+      function setHeroDescription() {
+        const el = document.getElementById('hero-description');
+        if (!el || !rawRepoDescription) return;
+        const lang = currentLang;
+        const raw = rawRepoDescription;
+        const cached = getTranslatedSync(raw, lang);
+        el.textContent = cached !== null ? cached : raw;
+        if (cached === null) {
+          translateDynamicText(raw, lang).then((t) => {
+            if (lang === currentLang && raw === rawRepoDescription) el.textContent = t;
+          });
+        }
       }
 
       async function applyTranslationsToDOM(dict) {
@@ -1440,15 +1841,12 @@
           }
         });
 
-        // Re-render dynamic GitHub sections in chosen language
-        if (rawRepoDescription) {
-          const translatedDesc = await translateDynamicText(rawRepoDescription, currentLang);
-          const heroDescEl = document.getElementById('hero-description');
-          if (heroDescEl) heroDescEl.textContent = translatedDesc;
-        }
+        // Re-render dynamic GitHub sections in chosen language (instant: untranslated text is shown first)
+        setHeroDescription();
+        if (window.__renderDeviceUI) window.__renderDeviceUI();
 
         if (rawReadmeSections.length > 0) {
-          await renderReadmeSections(rawReadmeSections);
+          renderReadmeSections(rawReadmeSections);
         }
 
         if (window.__releasesState) {
@@ -1478,7 +1876,7 @@
         const translatedDict = {};
 
         // Batch translate strings using Google Translate public gtx endpoint with MyMemory fallback
-        await Promise.all(keys.map(async (key) => {
+        await Promise.all(keys.map((key) => netLimit(async () => {
           const sourceText = BASE_ENGLISH[key];
           try {
             const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(sourceText)}`;
@@ -1503,7 +1901,7 @@
             } catch (e2) {}
           }
           translatedDict[key] = sourceText;
-        }));
+        })));
 
         try {
           localStorage.setItem(cacheKey, JSON.stringify(translatedDict));
@@ -1571,22 +1969,88 @@
 
       function simpleMarkdownToHtml(md) {
         if (!md) return '<p class="opacity-75">No release notes provided on GitHub.</p>';
-        let escaped = md
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-
-        escaped = escaped
-          .replace(/^### (.*$)/gim, '<h3>$1</h3>')
-          .replace(/^## (.*$)/gim, '<h2>$1</h2>')
-          .replace(/^# (.*$)/gim, '<h1>$1</h1>')
-          .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const inline = (s) => esc(s)
           .replace(/`([^`]+)`/g, '<code>$1</code>')
-          .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-          .replace(/^\s*[-*]\s+(.*)$/gim, '<li>$1</li>');
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+          .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>')
+          .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        const cleanCell = (c) => c.replace(/^[\s*_]+|[\s*_]+$/g, '').trim();
+        const splitRow = (l) => l.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim());
 
-        escaped = escaped.replace(/(<li>.*<\/li>)/gms, '<ul>$1</ul>');
-        return escaped.replace(/\n/g, '<br>');
+        const lines = md.replace(/\r/g, '').split('\n');
+        const out = [];
+        let i = 0;
+        const isBlockStart = (l) => /^\s*(#{1,6}\s|>|```|\|)/.test(l) || /^\s*([-*•]|\d+[.)])\s+/.test(l) || /^\s*([-*_])\1{2,}\s*$/.test(l);
+
+        while (i < lines.length) {
+          const line = lines[i];
+          if (!line.trim()) { i++; continue; }
+
+          // fenced code
+          if (/^\s*```/.test(line)) {
+            const buf = []; i++;
+            while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+            i++;
+            out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
+            continue;
+          }
+          // heading
+          let m = line.match(/^\s*(#{1,6})\s+(.*)$/);
+          if (m) {
+            const lvl = m[1].length === 1 ? 1 : (m[1].length === 2 ? 2 : 3);
+            out.push(`<h${lvl}>${inline(m[2])}</h${lvl}>`);
+            i++; continue;
+          }
+          // horizontal rule
+          if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+          // table -> readable rows (first cell is the title, other cells are labelled with the header)
+          if (/^\s*\|/.test(line)) {
+            const rows = [];
+            while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(lines[i]); i++; }
+            let header = null; const data = [];
+            rows.forEach((r, idx) => {
+              if (/^[\s:|\-]+$/.test(r)) { if (idx === 1 && data.length === 1) { header = data.pop(); } return; }
+              const cells = splitRow(r).map(cleanCell).filter((c) => c && c !== '•');
+              if (cells.length) data.push(cells);
+            });
+            const html = data.map((cells) => {
+              const rest = cells.slice(1).map((c, k) => {
+                const label = header && header[k + 1] ? `<span class="md-row-label">${esc(header[k + 1])}</span>` : '';
+                return `<div class="md-row-cell">${label}${inline(c)}</div>`;
+              }).join('');
+              return `<div class="md-row"><div class="md-row-title">${inline(cells[0])}</div>${rest}</div>`;
+            }).join('');
+            if (html) out.push(`<div class="md-rows">${html}</div>`);
+            continue;
+          }
+          // blockquote
+          if (/^\s*>/.test(line)) {
+            const buf = [];
+            while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+            out.push('<blockquote><p>' + inline(buf.join(' ')) + '</p></blockquote>');
+            continue;
+          }
+          // lists
+          if (/^\s*([-*•])\s+/.test(line)) {
+            const items = [];
+            while (i < lines.length && /^\s*([-*•])\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*•])\s+/, ''));
+            out.push('<ul>' + items.map((t) => `<li>${inline(t)}</li>`).join('') + '</ul>');
+            continue;
+          }
+          if (/^\s*\d+[.)]\s+/.test(line)) {
+            const items = [];
+            while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*\d+[.)]\s+/, ''));
+            out.push('<ol style="list-style:decimal;padding-inline-start:1.25rem;margin-bottom:.5rem">' + items.map((t) => `<li>${inline(t)}</li>`).join('') + '</ol>');
+            continue;
+          }
+          // paragraph
+          const buf = [];
+          while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) buf.push(lines[i++].trim());
+          if (!buf.length) { buf.push(lines[i++].trim()); }
+          out.push('<p>' + inline(buf.join(' ')) + '</p>');
+        }
+        return out.join('');
       }
 
       /**
@@ -1694,10 +2158,21 @@
         return ['photo_camera', 'tune', 'auto_awesome', 'bolt', 'extension', 'palette'][idx % 6];
       }
 
-      async function renderReadmeSections(sections) {
+      let readmeRenderToken = 0;
+      function renderReadmeSections(sections, isRetry) {
         const container = document.getElementById('readme-cards-container');
         if (!container) return;
         container.innerHTML = '';
+
+        // Cached translation if we have it, otherwise the original text (translated in the background below)
+        const token = ++readmeRenderToken;
+        const missing = new Set();
+        const T = (txt) => {
+          if (!txt) return '';
+          const v = getTranslatedSync(txt, currentLang);
+          if (v === null) { missing.add(txt); return txt; }
+          return v;
+        };
 
         if (!sections || sections.length === 0) {
           container.innerHTML = `
@@ -1719,7 +2194,7 @@
         for (let i = 0; i < sections.length; i++) {
           const sec = sections[i];
           const [bg, fg, accent] = tones[i % tones.length];
-          const translatedTitle = escapeHtml(await translateDynamicText(sec.title, currentLang));
+          const translatedTitle = escapeHtml(T(sec.title));
           const iconName = pickIconForSection(sec, i);
           const hasBullets = sec.bullets.length > 0;
 
@@ -1730,15 +2205,15 @@
           let bodyHtml = '';
           if (sec.paragraphs.length > 0) {
             const rawJoined = sec.paragraphs.slice(0, 3).join(' ');
-            const translatedPara = escapeHtml(await translateDynamicText(rawJoined, currentLang));
+            const translatedPara = escapeHtml(T(rawJoined));
             bodyHtml += `<p class="text-sm leading-relaxed ${hasBullets ? 'mb-4' : ''}" style="color: var(--md-sys-color-on-surface-variant);">${translatedPara}</p>`;
           }
 
           if (hasBullets) {
-            const items = await Promise.all(sec.bullets.slice(0, 10).map(async (b) => ({
-              label: b.label ? escapeHtml(await translateDynamicText(b.label, currentLang)) : '',
-              text: b.text ? escapeHtml(await translateDynamicText(b.text, currentLang)) : ''
-            })));
+            const items = sec.bullets.slice(0, 10).map((b) => ({
+              label: b.label ? escapeHtml(T(b.label)) : '',
+              text: b.text ? escapeHtml(T(b.text)) : ''
+            }));
             const twoCols = items.length > 5;
             bodyHtml += `<ul class="grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}">
               ${items.map(it => `
@@ -1770,6 +2245,13 @@
           `;
           container.appendChild(card);
         }
+
+        if (missing.size > 0 && !isRetry) {
+          const lang = currentLang;
+          Promise.all([...missing].map(t => translateDynamicText(t, lang))).then(() => {
+            if (token === readmeRenderToken && lang === currentLang) renderReadmeSections(sections, true);
+          });
+        }
       }
 
       /**
@@ -1779,8 +2261,24 @@
       function extractApkDescriptionFromRelease(assetName, releaseBody) {
         const lowerName = assetName.toLowerCase();
         const extractedLines = [];
+        let tableHit = null;
 
+        // Release notes list each APK in a markdown table: | file | package | description |
         if (releaseBody) {
+          for (const raw of releaseBody.split(/\r?\n/)) {
+            if (!/^\s*\|/.test(raw)) continue;
+            const cells = raw.trim().replace(/^\|/, '').replace(/\|\s*$/, '').split('|')
+              .map(c => c.replace(/[`*_]/g, '').trim());
+            const idx = cells.findIndex(c => c.toLowerCase() === lowerName);
+            if (idx !== -1) {
+              tableHit = { pkg: cells[idx + 1] || '', desc: (cells[idx + 2] || '').replace(/^•$/, '') };
+              break;
+            }
+          }
+          if (tableHit && tableHit.desc) extractedLines.push(tableHit.desc);
+        }
+
+        if (releaseBody && !tableHit) {
           const lines = releaseBody.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
           // Tokenize distinctive parts of the apk name (excluding common words like app, release, camera, apk, version numbers)
           const tokens = lowerName
@@ -1820,84 +2318,153 @@
 
         return {
           releaseNoteMatch: extractedLines.slice(0, 2).join(' • '),
+          pkg: tableHit ? tableHit.pkg : '',
           variantTags: tags
         };
+      }
+
+      const GH_API = 'https://api.github.com/repos/frafol/camera';
+      const GH_CACHE_KEY = 'frafol_gh_cache_v2';
+      const GH_TTL = 5 * 60 * 1000; // data younger than this is shown without touching the network
+
+      function ghCacheRead() {
+        try {
+          const raw = localStorage.getItem(GH_CACHE_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (e) { return null; }
+      }
+      function ghCacheWrite(c) {
+        try { localStorage.setItem(GH_CACHE_KEY, JSON.stringify(c)); } catch (e) {}
+      }
+
+      /* Keep only what the page uses: much smaller to parse, store and re-render */
+      function slimRelease(r) {
+        return {
+          tag_name: r.tag_name,
+          name: r.name,
+          prerelease: !!r.prerelease,
+          published_at: r.published_at,
+          html_url: r.html_url,
+          body: r.body || '',
+          assets: (r.assets || []).map(a => ({
+            name: a.name,
+            size: a.size,
+            download_count: a.download_count,
+            browser_download_url: a.browser_download_url
+          }))
+        };
+      }
+      function slimRepo(r) {
+        return {
+          stargazers_count: r.stargazers_count,
+          license: r.license ? { spdx_id: r.license.spdx_id } : null,
+          pushed_at: r.pushed_at,
+          topics: r.topics,
+          description: r.description
+        };
+      }
+
+      async function ghJson(src) {
+        const res = await (typeof src === 'string' ? fetch(src) : src);
+        if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+        return res.json();
+      }
+
+      function applyRepoData(repoData) {
+        if (!repoData) return;
+        if (typeof repoData.stargazers_count === 'number') {
+          document.getElementById('repo-stars-count').textContent = repoData.stargazers_count;
+        }
+        if (repoData.license && repoData.license.spdx_id && repoData.license.spdx_id !== 'NOASSERTION') {
+          document.getElementById('repo-license-wrapper').classList.remove('hidden');
+          document.getElementById('repo-license-text').textContent = `${repoData.license.spdx_id} License`;
+        }
+        if (repoData.pushed_at) {
+          document.getElementById('repo-updated-pill').classList.remove('hidden');
+          document.getElementById('repo-updated-text').textContent = formatDate(repoData.pushed_at);
+        }
+        if (Array.isArray(repoData.topics) && repoData.topics.length > 0) {
+          const topicsContainer = document.getElementById('repo-topics-container');
+          topicsContainer.innerHTML = repoData.topics.map(topic => `
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold"
+                  style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);">
+              #${escapeHtml(topic)}
+            </span>
+          `).join('');
+        }
+        if (repoData.description) {
+          rawRepoDescription = repoData.description;
+          setHeroDescription();
+        }
+      }
+
+      function applyReadme(md) {
+        if (!md) return;
+        const parsed = parseReadmeMarkdown(md);
+        if (!rawRepoDescription && parsed.introParagraphs.length > 0) {
+          rawRepoDescription = parsed.introParagraphs[0];
+          setHeroDescription();
+        }
+        rawReadmeSections = parsed.sections;
+        renderReadmeSections(rawReadmeSections);
+      }
+
+      function applyReleases(list) {
+        const stable = list.filter(r => !r.prerelease);
+        const preReleases = list.filter(r => r.prerelease);
+        window.__releasesState = { stable, preReleases };
+        renderReleasesUI(stable, preReleases);
+        if (window.__renderDeviceResult) window.__renderDeviceResult();
       }
 
       async function fetchGitHubData() {
         const errorBanner = document.getElementById('github-error-banner');
         errorBanner.classList.add('hidden');
 
-        try {
-          const [repoRes, releasesRes, readmeRes] = await Promise.all([
-            fetch('https://api.github.com/repos/frafol/camera'),
-            fetch('https://api.github.com/repos/frafol/camera/releases?per_page=50'),
-            fetch('https://api.github.com/repos/frafol/camera/readme')
-          ]);
+        // 1. Cached data first: the page is complete immediately on every visit after the first
+        const cache = ghCacheRead() || {};
+        if (cache.releases) applyReleases(cache.releases);
+        if (cache.repo) applyRepoData(cache.repo);
+        if (cache.readme) applyReadme(cache.readme);
+        if (cache.t && cache.releases && Date.now() - cache.t < GH_TTL) return;
 
-          if (!repoRes.ok && !releasesRes.ok) {
-            throw new Error(`GitHub API HTTP ${repoRes.status}`);
-          }
+        // 2. Refresh in the background. Releases are the priority and never wait for the README / translations.
+        const early = window.__ghEarly || {};
+        window.__ghEarly = null;
+        const next = Object.assign({}, cache);
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-          // 1. Repository Metadata
-          if (repoRes.ok) {
-            const repoData = await repoRes.json();
-            if (typeof repoData.stargazers_count === 'number') {
-              document.getElementById('repo-stars-count').textContent = repoData.stargazers_count;
-            }
-            if (repoData.license && repoData.license.spdx_id && repoData.license.spdx_id !== 'NOASSERTION') {
-              document.getElementById('repo-license-wrapper').classList.remove('hidden');
-              document.getElementById('repo-license-text').textContent = `${repoData.license.spdx_id} License`;
-            }
-            if (repoData.pushed_at) {
-              document.getElementById('repo-updated-pill').classList.remove('hidden');
-              document.getElementById('repo-updated-text').textContent = formatDate(repoData.pushed_at);
-            }
-            if (Array.isArray(repoData.topics) && repoData.topics.length > 0) {
-              const topicsContainer = document.getElementById('repo-topics-container');
-              topicsContainer.innerHTML = repoData.topics.map(topic => `
-                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold"
-                      style="background-color: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);">
-                  #${topic}
-                </span>
-              `).join('');
-            }
-            if (repoData.description) {
-              rawRepoDescription = repoData.description;
-              document.getElementById('hero-description').textContent = await translateDynamicText(rawRepoDescription, currentLang);
-            }
-          }
+        const jobs = [
+          ghJson(early.releases || `${GH_API}/releases?per_page=50`).then((raw) => {
+            const list = Array.isArray(raw) ? raw.filter(r => !r.draft).map(slimRelease) : [];
+            const changed = !same(cache.releases, list);
+            next.releases = list;
+            if (changed) applyReleases(list);
+          }),
+          ghJson(early.repo || GH_API).then((raw) => {
+            const slim = slimRepo(raw);
+            const changed = !same(cache.repo, slim);
+            next.repo = slim;
+            if (changed) applyRepoData(slim);
+          }),
+          ghJson(early.readme || `${GH_API}/readme`).then((raw) => {
+            if (!raw || !raw.content) return;
+            const md = decodeBase64Utf8(raw.content);
+            const changed = cache.readme !== md;
+            next.readme = md;
+            if (changed) applyReadme(md);
+          })
+        ];
 
-          // 2. README.md Real Content
-          if (readmeRes.ok) {
-            const readmeJson = await readmeRes.json();
-            if (readmeJson.content) {
-              const decodedMd = decodeBase64Utf8(readmeJson.content);
-              const parsed = parseReadmeMarkdown(decodedMd);
-              if (!rawRepoDescription && parsed.introParagraphs.length > 0) {
-                rawRepoDescription = parsed.introParagraphs[0];
-                document.getElementById('hero-description').textContent = await translateDynamicText(rawRepoDescription, currentLang);
-              }
-              rawReadmeSections = parsed.sections;
-              await renderReadmeSections(rawReadmeSections);
-            }
-          }
+        const results = await Promise.allSettled(jobs);
+        if (results.some(r => r.status === 'fulfilled')) {
+          next.t = Date.now();
+          ghCacheWrite(next);
+        }
 
-          // 3. Real Releases & Pre-releases
-          let releases = [];
-          if (releasesRes.ok) {
-            const rawReleases = await releasesRes.json();
-            releases = Array.isArray(rawReleases) ? rawReleases.filter(r => !r.draft) : [];
-          }
-
-          const stable = releases.filter(r => !r.prerelease);
-          const preReleases = releases.filter(r => r.prerelease);
-
-          window.__releasesState = { stable, preReleases };
-          renderReleasesUI(stable, preReleases);
-
-        } catch (err) {
-          console.error('GitHub API error:', err);
+        // Only complain when there is nothing at all to show
+        if (results[0].status === 'rejected' && results[1].status === 'rejected' && !cache.releases) {
+          console.error('GitHub API error:', results[0].reason);
           errorBanner.classList.remove('hidden');
           document.getElementById('repo-stars-count').textContent = '—';
           document.getElementById('primary-stable-meta').textContent = 'github.com/frafol/camera';
@@ -2052,6 +2619,286 @@
       }
 
       /* ----------------------------------------------------------------------
+         4b. NAVIGATION HIGHLIGHT (active pill follows clicks and scrolling)
+         ---------------------------------------------------------------------- */
+      function initNavSpy() {
+        const links = Array.from(document.querySelectorAll('.nav-pill'));
+        if (!links.length) return;
+        const targets = links.map((a) => document.querySelector(a.getAttribute('href')));
+        let lockUntil = 0;
+        let ticking = false;
+
+        function setActive(idx) {
+          links.forEach((a, j) => {
+            const on = j === idx;
+            a.classList.toggle('is-active', on);
+            if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+          });
+        }
+        function update() {
+          ticking = false;
+          if (Date.now() < lockUntil) return;
+          const probe = window.scrollY + 150;
+          let idx = 0;
+          targets.forEach((t, i) => {
+            if (t && t.getBoundingClientRect().top + window.scrollY <= probe) idx = i;
+          });
+          if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 6) idx = links.length - 1;
+          setActive(idx);
+        }
+        function schedule() {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(update);
+        }
+        links.forEach((a, i) => {
+          a.addEventListener('click', () => {
+            setActive(i);
+            lockUntil = Date.now() + 900;
+            setTimeout(update, 950);
+          });
+        });
+        window.addEventListener('scroll', schedule, { passive: true });
+        window.addEventListener('resize', schedule);
+        update();
+      }
+
+      /* ----------------------------------------------------------------------
+         4c. DEVICE FINDER: pick a phone -> which APK to download
+         Only models backed by independent community reports (GCam/LMC port notes,
+         Android multi-camera docs) are listed. The README wording is not trusted.
+         ---------------------------------------------------------------------- */
+      const APKS = {
+        generic:  { file: 'Camera-generic.apk',       pkg: 'it.frafol.camera',             short: 'generic' },
+        aweme:    { file: 'Camera-aweme.apk',         pkg: 'com.ss.android.ugc.aweme',     short: 'aweme' },
+        snapcam:  { file: 'Camera-snapcam.apk',       pkg: 'org.codeaurora.snapcam',       short: 'snapcam' },
+        motorola: { file: 'Camera-motorola.apk',      pkg: 'com.motorola.camera3',         short: 'motorola' },
+        samsung:  { file: 'Camera-samsung.apk',       pkg: 'com.samsung.android.scan3d',   short: 'scan3d' },
+        ruler:    { file: 'Camera-samsung-ruler.apk', pkg: 'com.samsung.android.ruler',    short: 'ruler' }
+      };
+      const APK_GROUP = {
+        generic: 'Google Pixel', aweme: 'OnePlus · realme', snapcam: 'Snapdragon',
+        motorola: 'Motorola', samsung: 'Samsung Galaxy', ruler: 'Samsung Galaxy'
+      };
+      const APK_BY_FILE = {};
+      Object.keys(APKS).forEach((k) => { APK_BY_FILE[APKS[k].file.toLowerCase()] = Object.assign({ id: k, group: APK_GROUP[k] }, APKS[k]); });
+
+      const DEVICE_BRANDS = [
+        { id: 'samsung',  name: 'Samsung' },
+        { id: 'oneplus',  name: 'OnePlus' },
+        { id: 'realme',   name: 'realme' },
+        { id: 'xiaomi',   name: 'Xiaomi' },
+        { id: 'motorola', name: 'Motorola' },
+        { id: 'google',   name: 'Google Pixel' }
+      ];
+      const DEVICES = [];
+      function addDevices(brand, names, cfg) {
+        names.forEach((n) => DEVICES.push(Object.assign({ brand: brand, name: n }, cfg)));
+      }
+      addDevices('samsung', [
+        'Galaxy S21 Ultra', 'Galaxy S22', 'Galaxy S22+', 'Galaxy S22 Ultra',
+        'Galaxy S23', 'Galaxy S23+', 'Galaxy S23 Ultra', 'Galaxy S24', 'Galaxy S24+', 'Galaxy S24 Ultra',
+        'Galaxy Z Flip', 'Galaxy Z Flip3', 'Galaxy Z Flip4', 'Galaxy Z Fold2', 'Galaxy Z Fold3', 'Galaxy Z Fold4',
+        'Galaxy A23', 'Galaxy A52 / A52 5G', 'Galaxy A80'
+      ], { apk: 'samsung', alt: ['ruler'], why: 'devWhySamsung' });
+      addDevices('oneplus', ['OnePlus Open', 'OnePlus 11', 'OnePlus 12', 'OnePlus 13R'],
+        { apk: 'aweme', alt: [], why: 'devWhyAweme' });
+      addDevices('oneplus', ['OnePlus 12R'], { apk: 'aweme', alt: ['snapcam'], why: 'devWhyAweme' });
+      addDevices('oneplus', ['OnePlus Nord N10 5G', 'OnePlus Nord N100'], { apk: 'snapcam', alt: [], why: 'devWhySnapcam' });
+      addDevices('realme', ['realme GT 6', 'realme GT Neo 2', 'realme GT Neo 3T', 'realme GT Master Edition', 'realme 9 Pro'],
+        { apk: 'aweme', alt: [], why: 'devWhyAweme', note: 'devNoteRealme' });
+      addDevices('xiaomi', ['Redmi Note 11 Pro 4G'], { apk: 'snapcam', alt: [], why: 'devWhySnapXiaomi' });
+      addDevices('xiaomi', ['Xiaomi 17T'], { apk: 'aweme', alt: [], why: 'devWhyAwemeXiaomi' });
+      addDevices('xiaomi', ['Xiaomi Redmi POCO other'], { nameKey: 'devOtherXiaomi', apk: 'aweme', alt: ['snapcam'], why: 'devWhyXiaomiGeneric' });
+      addDevices('motorola', ['Motorola other'], { nameKey: 'devOtherMotorola', apk: 'motorola', alt: ['snapcam'], why: 'devWhyMotorola', note: 'devNoteMotorola' });
+      addDevices('motorola', ['Motorola Edge 60 Pro', 'Moto G62 5G'],
+        { apk: 'motorola', alt: ['snapcam'], why: 'devWhyMotorola', note: 'devNoteMotorola' });
+      addDevices('google', [
+        'Pixel 6', 'Pixel 6 Pro', 'Pixel 7', 'Pixel 7 Pro', 'Pixel 8', 'Pixel 8 Pro',
+        'Pixel 9', 'Pixel 9 Pro', 'Pixel 9 Pro XL', 'Pixel 10', 'Pixel 10 Pro', 'Pixel 10 Pro XL'
+      ], { apk: 'generic', alt: [], why: 'devWhyPixel' });
+
+      let devBrand = 'all';
+      let devQuery = '';
+      let devSelected = null;
+
+      const devName = (d) => (d.nameKey && activeDictionary[d.nameKey]) || d.name;
+      const devNorm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9+]/g, '');
+
+      function resolveApk(id) {
+        const apk = APKS[id];
+        const rel = window.__releasesState && window.__releasesState.stable && window.__releasesState.stable[0];
+        const asset = rel && (rel.assets || []).find((a) => a.name === apk.file);
+        return {
+          file: apk.file,
+          pkg: apk.pkg,
+          url: asset ? asset.browser_download_url : `https://github.com/frafol/camera/releases/latest/download/${apk.file}`,
+          size: asset ? asset.size : 0,
+          tag: rel ? rel.tag_name : ''
+        };
+      }
+
+      function renderDeviceChips() {
+        const box = document.getElementById('dev-chips');
+        if (!box) return;
+        const D = activeDictionary;
+        const all = [{ id: 'all', name: D.devAllBrands }].concat(DEVICE_BRANDS);
+        box.innerHTML = '';
+        all.forEach((b) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dev-chip';
+          btn.textContent = b.name;
+          btn.setAttribute('aria-pressed', b.id === devBrand ? 'true' : 'false');
+          btn.addEventListener('click', () => { devBrand = b.id; renderDeviceChips(); renderDeviceList(); });
+          box.appendChild(btn);
+        });
+      }
+
+      function renderDeviceList() {
+        const list = document.getElementById('dev-list');
+        if (!list) return;
+        const D = activeDictionary;
+        const q = devNorm(devQuery);
+        const items = DEVICES.filter((d) => (devBrand === 'all' || d.brand === devBrand) && (!q || devNorm(d.name).includes(q)));
+        list.innerHTML = '';
+        if (!items.length) {
+          const none = document.createElement('div');
+          none.className = 'dev-none';
+          none.textContent = D.devNoResults;
+          list.appendChild(none);
+          return;
+        }
+        let lastBrand = '';
+        items.forEach((d) => {
+          if (devBrand === 'all' && d.brand !== lastBrand) {
+            lastBrand = d.brand;
+            const t = document.createElement('div');
+            t.className = 'dev-group-title';
+            t.textContent = DEVICE_BRANDS.find((b) => b.id === d.brand).name;
+            list.appendChild(t);
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dev-item';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', devSelected === d ? 'true' : 'false');
+          btn.innerHTML = `<span>${escapeHtml(devName(d))}</span><span class="dev-item-apk">${APKS[d.apk].short}</span>`;
+          btn.addEventListener('click', () => {
+            devSelected = d;
+            renderDeviceList();
+            renderDeviceResult();
+            if (window.matchMedia && matchMedia('(max-width: 1023px)').matches) {
+              document.getElementById('dev-result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          });
+          list.appendChild(btn);
+        });
+      }
+
+      function renderDeviceResult() {
+        const box = document.getElementById('dev-result');
+        if (!box) return;
+        const D = activeDictionary;
+        let html = '';
+
+        if (!devSelected) {
+          html += `
+            <div class="dev-empty">
+              <span class="material-symbols-rounded filled" style="font-size:44px;color:var(--md-sys-color-primary);">smartphone</span>
+              <h3>${escapeHtml(D.devPickTitle)}</h3>
+              <p>${escapeHtml(D.devPickText)}</p>
+            </div>`;
+        } else {
+          const d = devSelected;
+          const main = resolveApk(d.apk);
+          const meta = [main.tag, main.size ? formatBytes(main.size) : ''].filter(Boolean).join(' • ');
+          const brandName = DEVICE_BRANDS.find((b) => b.id === d.brand).name;
+          html += `
+            <div class="dev-device-head">
+              <span class="dev-device-brand">${escapeHtml(brandName)}</span>
+              <h3 class="dev-device-name">${escapeHtml(devName(d))}</h3>
+            </div>
+            <div class="dev-apk-main">
+              <span class="dev-kicker">${escapeHtml(D.devRecommended)}</span>
+              <div class="dev-apk-name">${main.file}</div>
+              <div class="dev-meta">
+                <code class="dev-pkg">${main.pkg}</code>
+                ${meta ? `<span>${escapeHtml(meta)}</span>` : ''}
+              </div>
+              <div class="dev-actions">
+                <a class="dev-btn dev-btn-primary m3-ripple" href="${main.url}" target="_blank" rel="noopener noreferrer">
+                  <span class="material-symbols-rounded" style="font-size:19px;">download</span>${escapeHtml(D.devDownload)}
+                </a>
+                <button type="button" class="dev-btn dev-btn-tonal m3-ripple" data-dev-qr="${main.url}" data-dev-qr-label="${escapeHtml(devName(d))} — ${main.file}">
+                  <span class="material-symbols-rounded" style="font-size:19px;">qr_code_2</span>${escapeHtml(D.devQr)}
+                </button>
+              </div>
+            </div>
+            <div class="dev-info">
+              <span class="material-symbols-rounded">info</span>
+              <div><strong>${escapeHtml(D.devWhyLabel)}</strong>${escapeHtml(D[d.why])}</div>
+            </div>`;
+          if (d.note) {
+            html += `
+            <div class="dev-info is-warn">
+              <span class="material-symbols-rounded">warning</span>
+              <div>${escapeHtml(D[d.note])}</div>
+            </div>`;
+          }
+          if (d.alt && d.alt.length) {
+            html += `
+            <div class="dev-info">
+              <span class="material-symbols-rounded">swap_horiz</span>
+              <div><strong>${escapeHtml(D.devAltLabel)}</strong>
+                <div class="dev-alt-links">
+                  ${d.alt.map((id) => { const a = resolveApk(id); return `
+                  <a class="dev-alt-link" href="${a.url}" target="_blank" rel="noopener noreferrer">
+                    <span class="material-symbols-rounded" style="font-size:17px;">download</span><span>${a.file}</span>
+                  </a>`; }).join('')}
+                </div>
+              </div>
+            </div>`;
+          }
+        }
+
+        const gen = resolveApk('generic');
+        html += `
+          <div class="dev-fallback">
+            <div>
+              <strong>${escapeHtml(D.devFallbackTitle)}</strong>
+              <p>${escapeHtml(D.devFallbackText)}</p>
+            </div>
+            <a class="dev-btn dev-btn-tonal m3-ripple" href="${gen.url}" target="_blank" rel="noopener noreferrer">
+              <span class="material-symbols-rounded" style="font-size:19px;">download</span>${escapeHtml(D.devFallbackBtn)}
+            </a>
+          </div>
+          <p class="dev-disclaimer">${escapeHtml(D.devDisclaimer)}</p>`;
+
+        box.innerHTML = html;
+        box.querySelectorAll('[data-dev-qr]').forEach((b) => {
+          b.addEventListener('click', () => openQrModal(b.getAttribute('data-dev-qr'), b.getAttribute('data-dev-qr-label')));
+        });
+      }
+
+      function renderDeviceUI() {
+        const input = document.getElementById('dev-search');
+        if (input) input.placeholder = activeDictionary.devSearchPlaceholder;
+        renderDeviceChips();
+        renderDeviceList();
+        renderDeviceResult();
+      }
+      window.__renderDeviceUI = renderDeviceUI;
+      window.__renderDeviceResult = renderDeviceResult;
+
+      function initDeviceSection() {
+        const input = document.getElementById('dev-search');
+        if (!input) return;
+        input.addEventListener('input', (e) => { devQuery = e.target.value; renderDeviceList(); });
+        renderDeviceUI();
+      }
+
+      /* ----------------------------------------------------------------------
          5. APK VARIANT SELECTION MODAL & QR CODE DIALOG
          ---------------------------------------------------------------------- */
       async function openApkSelectorModal(release) {
@@ -2088,9 +2935,9 @@
         } else {
           for (const asset of displayAssets) {
             const info = extractApkDescriptionFromRelease(asset.name, release.body);
-            const translatedNoteMatch = info.releaseNoteMatch
-              ? await translateDynamicText(info.releaseNoteMatch, currentLang)
-              : '';
+            const noteRaw = info.releaseNoteMatch || '';
+            const noteCached = noteRaw ? getTranslatedSync(noteRaw, currentLang) : '';
+            const translatedNoteMatch = noteRaw ? (noteCached !== null ? noteCached : noteRaw) : '';
 
             const tagsHtml = info.variantTags.map(t => `
               <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold"
@@ -2100,8 +2947,16 @@
             `).join('');
 
             const noteHtml = translatedNoteMatch
-              ? `<p class="text-xs mt-1.5 leading-relaxed" style="color: var(--md-sys-color-on-surface-variant);">${translatedNoteMatch}</p>`
+              ? `<p class="apk-note apk-desc">${escapeHtml(translatedNoteMatch)}</p>`
               : '';
+
+            const known = APK_BY_FILE[asset.name.toLowerCase()];
+            const pkgName = info.pkg || (known ? known.pkg : '');
+            const chipsHtml = (pkgName || known) ? `
+              <div class="apk-chip-row">
+                ${known ? `<span class="apk-for"><span class="material-symbols-rounded" style="font-size:14px;">smartphone</span>${known.group}</span>` : ''}
+                ${pkgName ? `<code class="apk-pkg">${escapeHtml(pkgName)}</code>` : ''}
+              </div>` : '';
 
             const card = document.createElement('div');
             card.className = 'p-4 rounded-m3-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors';
@@ -2118,6 +2973,7 @@
                   ${typeof asset.download_count === 'number' ? `<span class="text-xs opacity-70">• ${asset.download_count.toLocaleString()} downloads</span>` : ''}
                   ${tagsHtml}
                 </div>
+                ${chipsHtml}
                 ${noteHtml}
               </div>
 
@@ -2140,13 +2996,28 @@
             });
 
             apkListEl.appendChild(card);
+
+            if (noteRaw && noteCached === null) {
+              const lang = currentLang;
+              translateDynamicText(noteRaw, lang).then((t) => {
+                const el = card.querySelector('.apk-note');
+                if (el && activeModalRelease === release && lang === currentLang) el.textContent = t;
+              });
+            }
           }
         }
 
         // Render Full Release Notes (translated if language != en)
+        const bodyEl = document.getElementById('modal-release-body');
         const rawBody = release.body || '';
-        const translatedBody = rawBody ? await translateDynamicText(rawBody, currentLang) : '';
-        document.getElementById('modal-release-body').innerHTML = simpleMarkdownToHtml(translatedBody);
+        const bodyCached = rawBody ? getTranslatedSync(rawBody, currentLang) : '';
+        bodyEl.innerHTML = simpleMarkdownToHtml(bodyCached !== null ? bodyCached : rawBody);
+        if (rawBody && bodyCached === null) {
+          const lang = currentLang;
+          translateDynamicText(rawBody, lang).then((t) => {
+            if (activeModalRelease === release && lang === currentLang) bodyEl.innerHTML = simpleMarkdownToHtml(t);
+          });
+        }
       }
 
       function closeApkModal() {
@@ -2156,10 +3027,33 @@
         modal.classList.remove('flex');
       }
 
+      let qrLibPromise = null;
+      function loadQrLib() {
+        if (typeof QRCode !== 'undefined') return Promise.resolve();
+        if (!qrLibPromise) {
+          qrLibPromise = new Promise((resolve, reject) => {
+            const sc = document.createElement('script');
+            sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+            sc.async = true;
+            sc.onload = resolve;
+            sc.onerror = () => { qrLibPromise = null; reject(new Error('QR library failed to load')); };
+            document.head.appendChild(sc);
+          });
+        }
+        return qrLibPromise;
+      }
+
       function openQrModal(url, label) {
         const qrContainer = document.getElementById('qrcode-container');
         qrContainer.innerHTML = '';
-        if (typeof QRCode !== 'undefined') {
+        document.getElementById('qr-version-label').textContent = label;
+        const modal = document.getElementById('qr-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+
+        loadQrLib().then(() => {
+          if (modal.classList.contains('hidden')) return;
+          qrContainer.innerHTML = '';
           new QRCode(qrContainer, {
             text: url,
             width: 180,
@@ -2168,11 +3062,7 @@
             colorLight: "#ffffff",
             correctLevel: QRCode.CorrectLevel.M
           });
-        }
-        document.getElementById('qr-version-label').textContent = label;
-        const modal = document.getElementById('qr-modal');
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
+        }).catch(() => {});
       }
 
       function closeQrModal() {
@@ -2409,20 +3299,24 @@
         const canvas = document.getElementById('m3-bg-canvas');
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
-        let width = (canvas.width = window.innerWidth);
-        let height = (canvas.height = window.innerHeight);
+        const root = document.documentElement;
+        const lite = root.classList.contains('perf-lite');
+        const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
-        const mouse = { x: width * 0.5, y: height * 0.4, tx: width * 0.5, ty: height * 0.4 };
+        // The orbs are very soft gradients: a small buffer stretched by CSS looks the same
+        // but is 10-20x cheaper to paint and to composite than a full-resolution canvas.
+        const SCALE = lite ? 0.12 : 0.2;
+        const FRAME_GAP = lite ? 66 : 33; // ~15 fps on weak devices, ~30 fps otherwise (it is a slow ambient animation)
 
-        window.addEventListener('resize', () => {
-          width = canvas.width = window.innerWidth;
-          height = canvas.height = window.innerHeight;
-        });
+        let width = 0;
+        let height = 0;
+        function resize() {
+          width = canvas.width = Math.max(48, Math.round(window.innerWidth * SCALE));
+          height = canvas.height = Math.max(48, Math.round(window.innerHeight * SCALE));
+          draw(lastTime);
+        }
 
-        window.addEventListener('pointermove', (e) => {
-          mouse.tx = e.clientX;
-          mouse.ty = e.clientY;
-        }, { passive: true });
+        const mouse = { x: 0.5, y: 0.4, tx: 0.5, ty: 0.4 }; // normalised 0..1
 
         const orbs = [
           { rx: 0.22, ry: 0.26, radius: 0.36, speed: 0.0007, phase: 0, parallax: 0.08, cssVar: '--blob-1' },
@@ -2430,27 +3324,31 @@
           { rx: 0.52, ry: 0.80, radius: 0.38, speed: 0.00062, phase: 4.2, parallax: 0.05, cssVar: '--blob-3' }
         ];
 
-        function animate(time) {
-          mouse.x += (mouse.tx - mouse.x) * 0.055;
-          mouse.y += (mouse.ty - mouse.y) * 0.055;
+        // Colours are read only when theme / palette change, not on every frame
+        let colors = [];
+        function readColors() {
+          const styles = getComputedStyle(root);
+          colors = orbs.map(o => styles.getPropertyValue(o.cssVar).trim() || 'rgba(0, 97, 164, 0.14)');
+        }
 
+        let lastTime = 0;
+        function draw(time) {
+          lastTime = time;
           ctx.clearRect(0, 0, width, height);
-          const styles = getComputedStyle(document.documentElement);
           const baseDim = Math.max(width, height);
 
-          orbs.forEach((orb) => {
-            const color = styles.getPropertyValue(orb.cssVar).trim() || 'rgba(0, 97, 164, 0.14)';
+          orbs.forEach((orb, i) => {
             const offsetX = Math.cos(time * orb.speed + orb.phase) * (width * 0.06);
             const offsetY = Math.sin(time * orb.speed * 1.15 + orb.phase) * (height * 0.06);
-            const px = (mouse.x - width * 0.5) * orb.parallax;
-            const py = (mouse.y - height * 0.5) * orb.parallax;
+            const px = (mouse.x - 0.5) * width * orb.parallax;
+            const py = (mouse.y - 0.5) * height * orb.parallax;
 
             const cx = width * orb.rx + offsetX + px;
             const cy = height * orb.ry + offsetY + py;
             const r = baseDim * orb.radius;
 
             const grad = ctx.createRadialGradient(cx, cy, r * 0.05, cx, cy, r);
-            grad.addColorStop(0, color);
+            grad.addColorStop(0, colors[i]);
             grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
             ctx.fillStyle = grad;
@@ -2458,11 +3356,52 @@
             ctx.arc(cx, cy, r, 0, Math.PI * 2);
             ctx.fill();
           });
-
-          requestAnimationFrame(animate);
         }
 
-        requestAnimationFrame(animate);
+        let running = false;
+        let raf = 0;
+        let lastFrame = 0;
+        function loop(now) {
+          if (!running) return;
+          raf = requestAnimationFrame(loop);
+          const dt = now - lastFrame;
+          if (dt < FRAME_GAP) return;
+          lastFrame = now;
+          const k = 1 - Math.pow(1 - 0.055, dt / 16.67); // same easing speed whatever the frame rate
+          mouse.x += (mouse.tx - mouse.x) * k;
+          mouse.y += (mouse.ty - mouse.y) * k;
+          draw(now);
+        }
+        function start() {
+          if (running || reduceMotion || document.hidden) return;
+          running = true;
+          lastFrame = 0;
+          raf = requestAnimationFrame(loop);
+        }
+        function stop() {
+          running = false;
+          cancelAnimationFrame(raf);
+        }
+
+        let resizeTimer = 0;
+        window.addEventListener('resize', () => {
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(resize, 150);
+        });
+        if (!reduceMotion) {
+          window.addEventListener('pointermove', (e) => {
+            mouse.tx = e.clientX / Math.max(1, window.innerWidth);
+            mouse.ty = e.clientY / Math.max(1, window.innerHeight);
+          }, { passive: true });
+        }
+        // Nothing to animate while the tab is in the background
+        document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
+        new MutationObserver(() => { readColors(); if (!running) draw(lastTime); })
+          .observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
+
+        readColors();
+        resize();
+        start();
       }
 
       /* ----------------------------------------------------------------------
@@ -2470,8 +3409,9 @@
          ---------------------------------------------------------------------- */
       window.addEventListener('DOMContentLoaded', () => {
         initThemeAndPalette();
-        initInteractiveCanvas();
         setupInteractions();
+        initNavSpy();
+        initDeviceSection();
 
         // Detect saved or browser language (defaulting to English)
         const savedLang = localStorage.getItem('frafol_camera_lang');
@@ -2479,8 +3419,18 @@
         const initialLang = savedLang || (SUPPORTED_LANGUAGES.some(l => l.code === browserLang) ? browserLang : 'en');
         setLanguage(initialLang);
 
-        // Fetch live releases from GitHub
+        // Fetch live releases from GitHub (cached data is painted instantly)
         fetchGitHubData();
+
+        // Decorative background starts after the first paint, so it never delays the content
+        requestAnimationFrame(() => setTimeout(initInteractiveCanvas, 0));
+
+        // Pre-load the QR library when the browser is idle (only on capable connections)
+        const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 2500));
+        const sd = navigator.connection && navigator.connection.saveData;
+        if (!sd && !document.documentElement.classList.contains('perf-lite')) {
+          idle(() => { loadQrLib().catch(() => {}); });
+        }
       });
     })();
   </script>
