@@ -378,6 +378,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         requestHighRefreshRate()
+        UpdateChecker.installPendingIfAllowed(this)
     }
 
     /**
@@ -437,11 +438,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        UpdateChecker.installPendingIfAllowed(this)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
