@@ -381,6 +381,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         requestHighRefreshRate()
+        UpdateChecker.installPendingIfAllowed(this)
     }
 
     /**
@@ -432,13 +433,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    }
-
-    override fun onResume() {
-        super.onResume()
-        UpdateChecker.installPendingIfAllowed(this)
-    }
-
+    }\n
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             val handled = onVolumeKeyAction?.invoke(keyCode == KeyEvent.KEYCODE_VOLUME_UP) ?: false
