@@ -32,7 +32,9 @@ import kotlin.math.roundToInt
  *  - Long exposure: frames are accumulated as they arrive. SMOOTH averages them (silky water, ghosting
  *    crowds, less noise); TRAILS keeps the brightest value per pixel (light trails, star trails).
  *  - Document: removes uneven lighting by dividing by the estimated paper brightness, then applies a
- *    contrast curve: white paper, dark text, grayscale.
+ *    contrast curve: white paper, dark text, grayscale. With the "Color document mode" setting the same
+ *    flattening is used, but the paper tint is neutralised and real colors (pen ink, stamps, highlights,
+ *    logos) are kept instead of being turned into gray.
  *
  * Frames are not aligned: HDR and Long exposure need a steady phone or a tripod.
  */
@@ -167,7 +169,8 @@ object ExtraModes {
         frame: NightProcessor.Frame,
         mirror: Boolean,
         quality: Int,
-        prefix: String
+        prefix: String,
+        color: Boolean = false
     ): Uri? {
         gate.acquireUninterruptibly()
         try {
@@ -175,7 +178,7 @@ object ExtraModes {
             val src = decode(frame.jpeg, FULL_MAX_PIXELS) ?: return PhotoEnhancer.saveRaw(context, frame.jpeg, name)
             val out: Bitmap? = try {
                 val dst = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-                scanFilter(src, dst)
+                if (color) colorScanFilter(src, dst) else scanFilter(src, dst)
                 dst
             } catch (t: Throwable) {
                 Log.w(TAG, "document filter failed", t)
@@ -220,29 +223,92 @@ object ExtraModes {
         return dst
     }
 
-    /** Divides by the estimated paper brightness (flattens shadows and uneven light), then boosts contrast. */
-    private fun scanFilter(src: Bitmap, dst: Bitmap) {
+    private fun smooth(e0: Float, e1: Float, x: Float): Float {
+        val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /**
+     * Coarse map of the paper brightness ([grid], one value per [cell] x [cell] block) plus the colour
+     * of the paper itself ([tint], per channel, normalised so that its luma is 1: a yellowish lamp gives
+     * something like 1.08 / 1.02 / 0.84).
+     */
+    private class PaperMap(
+        val grid: FloatArray,
+        val gw: Int,
+        val gh: Int,
+        val cell: Int,
+        val tint: FloatArray
+    )
+
+    private fun buildPaperMap(src: Bitmap): PaperMap {
         val w = src.width
         val h = src.height
         val cell = max(8, max(w, h) / 64)
         val gw = (w + cell - 1) / cell
         val gh = (h + cell - 1) / cell
-        val sum = FloatArray(gw * gh)
-        val cnt = IntArray(gw * gh)
+        val n = gw * gh
+        val sum = FloatArray(n)
+        val sumR = FloatArray(n)
+        val sumG = FloatArray(n)
+        val sumB = FloatArray(n)
+        val cnt = IntArray(n)
         val row = IntArray(w)
         for (y in 0 until h) {
             src.getPixels(row, 0, w, 0, y, w, 1)
             val base = (y / cell) * gw
             for (x in 0 until w) {
                 val k = base + x / cell
-                sum[k] += luma(row[x]).toFloat()
+                val p = row[x]
+                sum[k] += luma(p).toFloat()
+                sumR[k] += ((p shr 16) and 0xFF).toFloat()
+                sumG[k] += ((p shr 8) and 0xFF).toFloat()
+                sumB[k] += (p and 0xFF).toFloat()
                 cnt[k]++
             }
         }
-        var grid = FloatArray(gw * gh) { i -> if (cnt[i] > 0) sum[i] / cnt[i] else 255f }
+        val raw = FloatArray(n) { i -> if (cnt[i] > 0) sum[i] / cnt[i] else 255f }
+
+        // Paper colour: average colour of the brightest blocks (the top ~15%), which on a page photo are paper.
+        val sorted = raw.copyOf().also { it.sort() }
+        val threshold = sorted[(n * 0.85f).toInt().coerceIn(0, n - 1)]
+        var ar = 0f
+        var ag = 0f
+        var ab = 0f
+        var an = 0
+        for (i in 0 until n) {
+            if (cnt[i] > 0 && raw[i] >= threshold) {
+                ar += sumR[i] / cnt[i]
+                ag += sumG[i] / cnt[i]
+                ab += sumB[i] / cnt[i]
+                an++
+            }
+        }
+        val tint = floatArrayOf(1f, 1f, 1f)
+        if (an > 0) {
+            ar /= an; ag /= an; ab /= an
+            val l = (0.299f * ar + 0.587f * ag + 0.114f * ab).coerceAtLeast(1f)
+            tint[0] = (ar / l).coerceIn(0.75f, 1.35f)
+            tint[1] = (ag / l).coerceIn(0.75f, 1.35f)
+            tint[2] = (ab / l).coerceIn(0.75f, 1.35f)
+        }
+
         // Ink pulls the block average down: take the brightest neighbour (the paper), then smooth.
-        grid = maxFilter3(grid, gw, gh)
+        var grid = maxFilter3(raw, gw, gh)
         grid = meanFilter3(grid, gw, gh)
+        return PaperMap(grid, gw, gh, cell, tint)
+    }
+
+    /** Divides by the estimated paper brightness (flattens shadows and uneven light), then boosts contrast. */
+    private fun scanFilter(src: Bitmap, dst: Bitmap) {
+        val w = src.width
+        val h = src.height
+        val map = buildPaperMap(src)
+        val cell = map.cell
+        val gw = map.gw
+        val gh = map.gh
+        val grid = map.grid
+        val row = IntArray(w)
 
         val x0s = IntArray(w)
         val x1s = IntArray(w)
@@ -270,6 +336,78 @@ object ExtraModes {
                 v = v * v * (3f - 2f * v)
                 val g = (v * 255f).toInt()
                 row[x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+            }
+            dst.setPixels(row, 0, w, 0, y, w, 1)
+        }
+    }
+
+    /**
+     * Colour version of [scanFilter]. Same idea (paper = reference white, shadows flattened) but:
+     *  1. the paper colour is measured and removed, so a warm lamp does not leave a yellow page;
+     *  2. the luminance goes through a slightly gentler contrast curve than the black & white one;
+     *  3. only pixels that really are coloured (ink, stamps, highlighters, logos, photos on the page) keep
+     *     their hue and get a small saturation boost and a lightness floor so they do not turn black;
+     *     everything that is nearly neutral (paper, black text, shadows) is forced to pure gray, which is
+     *     what makes it a scan and not just a normal photo.
+     */
+    private fun colorScanFilter(src: Bitmap, dst: Bitmap) {
+        val w = src.width
+        val h = src.height
+        val map = buildPaperMap(src)
+        val cell = map.cell
+        val gw = map.gw
+        val gh = map.gh
+        val grid = map.grid
+        val invTintR = 1f / map.tint[0]
+        val invTintG = 1f / map.tint[1]
+        val invTintB = 1f / map.tint[2]
+        val row = IntArray(w)
+
+        val x0s = IntArray(w)
+        val x1s = IntArray(w)
+        val fxs = FloatArray(w)
+        for (x in 0 until w) {
+            val gxf = ((x + 0.5f) / cell - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+            val x0 = gxf.toInt()
+            x0s[x] = x0
+            x1s[x] = min(x0 + 1, gw - 1)
+            fxs[x] = gxf - x0
+        }
+        for (y in 0 until h) {
+            src.getPixels(row, 0, w, 0, y, w, 1)
+            val gyf = ((y + 0.5f) / cell - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+            val y0 = gyf.toInt()
+            val y1 = min(y0 + 1, gh - 1)
+            val fy = gyf - y0
+            for (x in 0 until w) {
+                val fx = fxs[x]
+                val top = grid[y0 * gw + x0s[x]] * (1f - fx) + grid[y0 * gw + x1s[x]] * fx
+                val bot = grid[y1 * gw + x0s[x]] * (1f - fx) + grid[y1 * gw + x1s[x]] * fx
+                val bg = max(top * (1f - fy) + bot * fy, 24f)
+                val inv = 1f / bg
+                val p = row[x]
+                // Colour relative to the local paper (1.0 = paper), tint removed.
+                val rr = (((p shr 16) and 0xFF) * inv * invTintR).coerceAtMost(1.25f)
+                val gg = (((p shr 8) and 0xFF) * inv * invTintG).coerceAtMost(1.25f)
+                val bb = ((p and 0xFF) * inv * invTintB).coerceAtMost(1.25f)
+                val lr = 0.299f * rr + 0.587f * gg + 0.114f * bb
+
+                // Lightness: same contrast idea as the B/W scan, a bit softer so mid colours survive.
+                val t = smooth(0.32f, 0.88f, lr)
+                // Colourfulness (absolute, so noise on dark/neutral pixels does not count).
+                val d = max(rr, max(gg, bb)) - min(rr, min(gg, bb))
+                val k = smooth(0.07f, 0.22f, d) * smooth(0.04f, 0.14f, lr)
+                // Coloured pixels keep (a bit more than) their own lightness instead of being pushed to black.
+                val tl = t + (min(1f, lr * 1.12f) - t) * k
+                val gain = (tl / max(lr, 0.02f)).coerceAtMost(6f)
+                val sat = 1f + 0.2f * k
+                val r = (tl + (rr * gain - tl) * k * sat).coerceIn(0f, 1f)
+                val g = (tl + (gg * gain - tl) * k * sat).coerceIn(0f, 1f)
+                val b = (tl + (bb * gain - tl) * k * sat).coerceIn(0f, 1f)
+                row[x] = (0xFF shl 24) or
+                    ((r * 255f + 0.5f).toInt() shl 16) or
+                    ((g * 255f + 0.5f).toInt() shl 8) or
+                    (b * 255f + 0.5f).toInt()
             }
             dst.setPixels(row, 0, w, 0, y, w, 1)
         }

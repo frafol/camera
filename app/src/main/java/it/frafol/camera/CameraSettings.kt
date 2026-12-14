@@ -243,6 +243,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var burstLength by mutableStateOf(enumPref("burstLength", BurstLength.TEN))
     var longExposureStyle by mutableStateOf(enumPref("longExposureStyle", LongExposureStyle.SMOOTH))
     var longExposureLength by mutableStateOf(enumPref("longExposureLength", LongExposureLength.MEDIUM))
+    /** Document mode: false = black & white scan (default), true = colour scan (keeps ink colours). */
+    var documentColor by mutableStateOf(prefs.getBoolean("documentColor", false))
     var liquidGlass by mutableStateOf(prefs.getBoolean("liquidGlass", false))
     var liquidGlassMotion by mutableStateOf(prefs.getBoolean("liquidGlassMotion", true))
 
@@ -323,6 +325,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("burstLength", burstLength.ordinal)
             .putInt("longExposureStyle", longExposureStyle.ordinal)
             .putInt("longExposureLength", longExposureLength.ordinal)
+            .putBoolean("documentColor", documentColor)
             .putBoolean("liquidGlassMotion", liquidGlassMotion)
             .putInt("gridStyle", gridStyle.ordinal)
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
@@ -381,6 +384,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         burstLength = BurstLength.TEN
         longExposureStyle = LongExposureStyle.SMOOTH
         longExposureLength = LongExposureLength.MEDIUM
+        documentColor = false
         liquidGlassMotion = true
         gridStyle = GridStyle.NONE
         horizonLevelEnabled = true

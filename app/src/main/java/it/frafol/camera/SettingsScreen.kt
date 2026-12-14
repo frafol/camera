@@ -378,6 +378,13 @@ fun FullProSettingsScreen(
                                 onSelect = { settings.longExposureLength = LongExposureLength.entries[it]; settings.save() }
                             )
 
+                            ProSwitchRow(
+                                title = tr("Color document mode"),
+                                subtitle = tr("Document mode keeps the colors of pen ink, stamps and highlights (paper still turns white and shadows are removed). Off: black & white scan."),
+                                checked = settings.documentColor,
+                                onCheckedChange = { settings.documentColor = it; settings.save() }
+                            )
+
                             SettingsGroupLabel(tr("Self-Timer"))
                             val timers = listOf(0, 3, 5, 10)
                             SegmentedOptionsRow(

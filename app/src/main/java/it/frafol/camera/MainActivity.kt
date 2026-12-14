@@ -2189,7 +2189,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             nightProcessing = true
                             savedUri = withContext(Dispatchers.Default) {
                                 if (mode == CaptureMode.SQUARE) ExtraModes.squareAndSave(context, frame, mirror, quality, prefix, enhance)
-                                else ExtraModes.documentAndSave(context, frame, mirror, quality, prefix)
+                                else ExtraModes.documentAndSave(context, frame, mirror, quality, prefix, settings.documentColor)
                             }
                             savedLabel = if (mode == CaptureMode.SQUARE) tr("Square photo saved to Gallery") else tr("Document saved to Gallery")
                         }
@@ -3309,7 +3309,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.HDR -> "${tr("HDR")} • 3 ${tr("exposures")}"
                             CaptureMode.BURST -> "${tr("BURST")} • ${settings.burstLength.count} ${tr("photos")}"
                             CaptureMode.LONG_EXPOSURE -> "${tr("LONG EXPOSURE")} • ${settings.longExposureStyle.label} • ${settings.longExposureLength.frames} ${tr("frames")}"
-                            CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${tr("Black & white scan")}"
+                            CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
