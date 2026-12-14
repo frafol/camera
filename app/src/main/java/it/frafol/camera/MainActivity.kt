@@ -375,6 +375,39 @@ private suspend fun awaitPreviewState(
 class MainActivity : ComponentActivity() {
     var onVolumeKeyAction: ((Boolean) -> Boolean)? = null
 
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    /**
+     * Asks the system for the panel's highest refresh rate at the current resolution (e.g. 120 Hz). Without a
+     * request Android may drop to 60 Hz (or lower) whenever the content looks "low rate", which is what happened
+     * in Settings with a 30/60 fps camera preview running underneath.
+     */
+    private fun requestHighRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+            if (d != null) {
+                val cur = d.mode
+                val best = d.supportedModes
+                    .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                    .maxByOrNull { it.refreshRate }
+                if (best != null) {
+                    val lp = window.attributes
+                    lp.preferredDisplayModeId = best.modeId
+                    lp.preferredRefreshRate = best.refreshRate
+                    window.attributes = lp
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 35) {
+                window.decorView.requestedFrameRate = android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -388,6 +421,7 @@ class MainActivity : ComponentActivity() {
         }
 
         I18n.init(this)
+        requestHighRefreshRate()
 
         setContent {
             CameraTheme {
@@ -2982,15 +3016,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     val glassMotion = settings.liquidGlass && settings.liquidGlassMotion
-    val glassPhaseState = if (glassMotion) {
-        rememberInfiniteTransition(label = "glassPhase").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Restart),
-            label = "glassPhaseValue"
-        )
-    } else null
-    val glassPhaseFn: () -> Float = remember(glassPhaseState) { { glassPhaseState?.value ?: 0f } }
+    // Looping glass phase on the frame clock. It pauses while the full-screen Settings are open: nothing
+    // behind them is visible, and redrawing every glass surface each frame there was stealing frames from scrolling.
+    val glassPhaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(glassMotion, showSettings) {
+        if (!glassMotion || showSettings) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                if (last != 0L) {
+                    val dt = ((ns - last) / 1e9f).coerceIn(0f, 0.05f)
+                    glassPhaseState.floatValue = (glassPhaseState.floatValue + dt / 11f) % 1f
+                }
+                last = ns
+            }
+        }
+    }
+    val glassPhaseFn: () -> Float = remember { { glassPhaseState.floatValue } }
     val glassTiltFn: () -> Float = remember { { rollDegrees } }
     CompositionLocalProvider(
         LocalLiquidGlass provides settings.liquidGlass,
@@ -3792,41 +3834,54 @@ private fun LensButtonsRow(
     val z = zoomState.floatValue.coerceAtLeast(0.1f)
     val activeLens = lenses.minByOrNull { abs(ln(z) - ln(it.zoomFactor.coerceAtLeast(0.1f))) }
 
-    Row(
+    val glass = LocalLiquidGlass.current
+    val slideEnabled = glass && LocalGlassMotion.current
+    val tracker = rememberGlassPillTracker(activeLens?.id?.toString() ?: "", slideEnabled)
+
+    Box(
         modifier = Modifier
             .glassOr(RoundedCornerShape(50), Color(0xA51B1B22), Color.White.copy(alpha = 0.13f))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(4.dp)
     ) {
-        lenses.forEach { lens ->
-            val selected = activeLens?.id == lens.id
-            val scale by animateFloatAsState(
-                targetValue = if (selected) 1.05f else 1f,
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = 400f),
-                label = "lensScale"
-            )
-            val lensBg by animateColorAsState(
-                if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                tween(240), label = "lensBg"
-            )
-            val lensFg by animateColorAsState(
-                if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                tween(240), label = "lensFg"
-            )
-            val lensInteraction = remember { MutableInteractionSource() }
-            val lensPressed by lensInteraction.collectIsPressedAsState()
-            Surface(
-                modifier = Modifier
-                    .size(width = 54.dp, height = 36.dp)
-                    .scale(scale)
-                    .glassJelly(lensPressed)
-                    .clip(RoundedCornerShape(50))
-                    .clickable(interactionSource = lensInteraction, indication = LocalIndication.current) { onLensClick(lens) },
-                color = lensBg,
-                shape = RoundedCornerShape(50)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+        if (slideEnabled) {
+            GlassPillIndicator(tracker, 36.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            lenses.forEach { lens ->
+                val selected = activeLens?.id == lens.id
+                val scale = animateFloatAsState(
+                    targetValue = if (selected) 1.05f else 1f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 400f),
+                    label = "lensScale"
+                )
+                val lensFg by animateColorAsState(
+                    if (selected) (if (glass) Color.White else MaterialTheme.colorScheme.onPrimaryContainer) else Color.White,
+                    tween(240), label = "lensFg"
+                )
+                val lensInteraction = remember { MutableInteractionSource() }
+                val lensPressed by lensInteraction.collectIsPressedAsState()
+                val shape = RoundedCornerShape(50)
+                Box(
+                    modifier = with(tracker) { Modifier.trackPill(lens.id.toString()) }
+                        .size(width = 54.dp, height = 36.dp)
+                        .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+                        .glassJelly(lensPressed)
+                        .then(
+                            when {
+                                !glass -> Modifier.clip(shape).background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                                )
+                                slideEnabled -> Modifier.liquidGlass(shape, 0.55f)   // each button is glass; the lens slides on top
+                                else -> Modifier.glassChip(shape, selected, MaterialTheme.colorScheme.primary, Color.Transparent)
+                            }
+                        )
+                        .clip(shape)
+                        .clickable(interactionSource = lensInteraction, indication = LocalIndication.current) { onLensClick(lens) },
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
                         lens.label,
                         color = lensFg,
@@ -3914,17 +3969,17 @@ private fun PortraitHudControls(
                 }
                 focals.forEach { (zVal, title) ->
                     val sel = abs(currentZoom - zVal) < 0.35f
-                    Surface(
+                    val chipGlass = LocalLiquidGlass.current
+                    Box(
                         modifier = Modifier
+                            .glassChip(RoundedCornerShape(50), sel, Color(0xFFFFD54F), Color(0xFF2B2B35))
                             .clip(RoundedCornerShape(50))
-                            .clickable { onSelectFocalZoom(zVal) },
-                        color = if (sel) Color(0xFFFFD54F) else Color(0xFF2B2B35),
-                        shape = RoundedCornerShape(50)
+                            .clickable { onSelectFocalZoom(zVal) }
                     ) {
                         Text(
                             title,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            color = if (sel) Color.Black else Color.White,
+                            color = if (sel && !chipGlass) Color.Black else Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -3941,17 +3996,17 @@ private fun PortraitHudControls(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 apertures.forEach { fVal ->
                     val sel = abs(aperture - fVal) < 0.15f
-                    Surface(
+                    val chipGlass = LocalLiquidGlass.current
+                    Box(
                         modifier = Modifier
+                            .glassChip(RoundedCornerShape(8.dp), sel, Color(0xFFFFD54F), Color(0xFF2B2B35))
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectAperture(fVal) },
-                        color = if (sel) Color(0xFFFFD54F) else Color(0xFF2B2B35),
-                        shape = RoundedCornerShape(8.dp)
+                            .clickable { onSelectAperture(fVal) }
                     ) {
                         Text(
                             String.format(Locale.US, "f/%.1f", fVal),
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                            color = if (sel) Color.Black else Color.White.copy(alpha = 0.85f),
+                            color = if (sel && !chipGlass) Color.Black else Color.White.copy(alpha = 0.85f),
                             fontSize = 10.sp,
                             fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
                         )
@@ -4381,24 +4436,8 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
     val glass = LocalLiquidGlass.current
     // Sliding glass "lens" behind the selected mode (only with Liquid Glass + motion)
     val slideEnabled = glass && LocalGlassMotion.current
-    val optionBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
     val selectedKey = if (selectedMode in inlineSet) selectedMode.name else "more"
-    val targetBounds = optionBounds[selectedKey]
-    val indicatorX = remember { Animatable(0f) }
-    val indicatorW = remember { Animatable(0f) }
-    var indicatorReady by remember { mutableStateOf(false) }
-    LaunchedEffect(targetBounds) {
-        val b = targetBounds ?: return@LaunchedEffect
-        if (!indicatorReady) {
-            indicatorX.snapTo(b.first)
-            indicatorW.snapTo(b.second)
-            indicatorReady = true
-        } else {
-            launch { indicatorX.animateTo(b.first, spring(dampingRatio = 0.5f, stiffness = 380f)) }
-            launch { indicatorW.animateTo(b.second, spring(dampingRatio = 0.5f, stiffness = 380f)) }
-        }
-    }
-    val density = LocalDensity.current
+    val tracker = rememberGlassPillTracker(selectedKey, slideEnabled)
 
     Surface(
         modifier = if (glass) Modifier.liquidGlass(RoundedCornerShape(50)) else Modifier,
@@ -4407,15 +4446,8 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
         border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
     ) {
         Box(modifier = Modifier.padding(4.dp)) {
-            if (slideEnabled && indicatorReady) {
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(indicatorX.value.roundToInt(), 0) }
-                        .width(with(density) { indicatorW.value.coerceAtLeast(0f).toDp() })
-                        .height(40.dp)
-                        .liquidGlass(RoundedCornerShape(50), 2.2f)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
-                )
+            if (slideEnabled) {
+                GlassPillIndicator(tracker, 40.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f))
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -4427,18 +4459,12 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                         icon = mode.icon(),
                         selected = selectedMode == mode,
                         onClick = { onModeSelected(mode) },
-                        modifier = Modifier.onGloballyPositioned { c ->
-                            val v = c.positionInParent().x to c.size.width.toFloat()
-                            if (optionBounds[mode.name] != v) optionBounds[mode.name] = v
-                        }
+                        modifier = with(tracker) { Modifier.trackPill(mode.name) }
                     )
                 }
                 if (overflow.isNotEmpty()) {
                     val overflowSelected = selectedMode in overflow
-                    Box(modifier = Modifier.onGloballyPositioned { c ->
-                        val v = c.positionInParent().x to c.size.width.toFloat()
-                        if (optionBounds["more"] != v) optionBounds["more"] = v
-                    }) {
+                    Box(modifier = with(tracker) { Modifier.trackPill("more") }) {
                         ModeOption(
                             label = if (overflowSelected) selectedMode.label else tr("More"),
                             icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
@@ -4515,16 +4541,17 @@ private fun ModeOption(
             modifier = Modifier
                 .height(40.dp)
                 .defaultMinSize(minWidth = 40.dp)
-                .padding(horizontal = 11.dp)
-                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
+                .padding(horizontal = 11.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, null, tint = content, modifier = Modifier.size(18.dp))
             AnimatedVisibility(
                 visible = selected,
-                enter = fadeIn(tween(220)) + expandHorizontally(tween(280, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(120)) + shrinkHorizontally(tween(220))
+                // Same duration/easing on enter and exit: the old label collapses exactly as the new one opens,
+                // so the bar keeps a steady width and the lens glides without jumps
+                enter = fadeIn(tween(240, delayMillis = 40)) + expandHorizontally(tween(300, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(tween(300, easing = FastOutSlowInEasing))
             ) {
                 Text(
                     label,
