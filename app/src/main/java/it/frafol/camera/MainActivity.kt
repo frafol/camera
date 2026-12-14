@@ -433,7 +433,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    }\n
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             val handled = onVolumeKeyAction?.invoke(keyCode == KeyEvent.KEYCODE_VOLUME_UP) ?: false
