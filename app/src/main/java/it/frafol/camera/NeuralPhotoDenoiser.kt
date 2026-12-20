@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,12 +36,11 @@ object NeuralPhotoDenoiser {
     private const val TILE = 768
     private const val OVERLAP = 64
     private const val CORE = TILE - OVERLAP * 2
-    private const val MAX_NEURAL_TILES = 16
+    private const val MAX_NEURAL_TILES = 40
     // Keep CPU-only inference bounded on phones without a working NNAPI delegate.
     private const val MAX_CPU_TILES = 8
-    // The full-resolution NAFNet path is intentionally capped. High resolution photos use the
-    // regular edge-aware filter so an optional AI feature cannot exhaust phone memory or stall.
-    private const val MAX_PIXELS = 12_500_000L
+    private const val MAX_PIXELS = 13_500_000L
+    private const val MAX_INFERENCE_MS = 30_000L
 
     /** -1 idle/ready, 0..99 downloading, 100 ready, 101 failed. */
     var downloadProgress by mutableIntStateOf(-1)
@@ -166,6 +166,7 @@ object NeuralPhotoDenoiser {
         }
         var resultBitmap: Bitmap? = null
         try {
+            val startedAtMs = SystemClock.elapsedRealtime()
             // Write all output to a temporary bitmap; only copy it back after every inference succeeds.
             val outputBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             resultBitmap = outputBitmap
@@ -182,6 +183,10 @@ object NeuralPhotoDenoiser {
                 val tileY = coreY - OVERLAP
                 val coreH = min(CORE, h - coreY)
                 for (coreX in 0 until w step CORE) {
+                    if (SystemClock.elapsedRealtime() - startedAtMs > MAX_INFERENCE_MS) {
+                        Log.i(TAG, "AI time budget reached; standard denoise will be used")
+                        return false
+                    }
                     val tileX = coreX - OVERLAP
                     val coreW = min(CORE, w - coreX)
                     val validLeft = max(0, tileX)
@@ -220,6 +225,10 @@ object NeuralPhotoDenoiser {
                         outputPixels = runTile(session, inputName, outputName, input)
                     }
                     if (outputPixels == null) return false
+                    if (SystemClock.elapsedRealtime() - startedAtMs > MAX_INFERENCE_MS) {
+                        Log.i(TAG, "AI time budget reached; standard denoise will be used")
+                        return false
+                    }
                     for (dy in 0 until coreH) {
                         val imageY = coreY + dy
                         val modelY = dy + OVERLAP

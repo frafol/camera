@@ -55,14 +55,26 @@ object PhotoEnhancer {
         colorBoost: Float = 0f,
         colorBoostExtra: Float = 0f,
         cropZoom: Float = 1f,
-        neuralDenoise: Boolean = false
+        neuralDenoise: Boolean = false,
+        fallbackSensorIso: Int = 0,
+        fallbackExposureSeconds: Double = 0.0
     ): Uri? {
         gate.acquireUninterruptibly()
         try {
             val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
             val name = displayNamePrefix + ".jpg"
-            val denoiseIso = try { srcExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0 } catch (_: Throwable) { 0 }
-            val denoiseExpo = try { srcExif?.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0) ?: 0.0 } catch (_: Throwable) { 0.0 }
+            val photoSensitivity = try {
+                srcExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0
+            } catch (_: Throwable) { 0 }
+            val legacySensitivity = try {
+                srcExif?.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0) ?: 0
+            } catch (_: Throwable) { 0 }
+            val denoiseIso = photoSensitivity.takeIf { it > 0 }
+                ?: legacySensitivity.takeIf { it > 0 }
+                ?: fallbackSensorIso.coerceAtLeast(0)
+            val photoExposure = try { srcExif?.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0) ?: 0.0 }
+                catch (_: Throwable) { 0.0 }
+            val denoiseExpo = photoExposure.takeIf { it > 0.0 } ?: fallbackExposureSeconds.coerceAtLeast(0.0)
             val denoiseSigma = if (PhotoDenoise.level > 0f) PhotoDenoise.sigmaFor(denoiseIso, denoiseExpo) else 0f
             // Nothing to do (clean low-ISO shot, no enhancement, no crop): keep the original file untouched
             if (strength <= 0f && colorBoost <= 0f && cropZoom <= 1.01f && !mirrorHorizontal &&

@@ -100,6 +100,10 @@ class Camera2VideoEngine(private val context: Context) {
     val activeCameraId: String? get() = cameraId
     @Volatile private var zoomRatio = 1f
     private var torchOn = false
+    @Volatile private var latestSensorIso = 100
+    @Volatile private var latestSensorExposureNs = 33_333_333L
+    val recentSensorIso: Int get() = latestSensorIso
+    val recentExposureSeconds: Double get() = latestSensorExposureNs / 1_000_000_000.0
 
     // Coalescing zoom queue: avoids queuing 120 setRepeatingRequest/s on the HAL
     private val latestPendingZoom = AtomicReference(1f)
@@ -373,8 +377,13 @@ class Camera2VideoEngine(private val context: Context) {
             val t = lensStill[id]
             fun avail(key: CameraCharacteristics.Key<IntArray>): Set<Int> = c.get(key)?.toSet().orEmpty()
 
-            val nr = t?.noiseReductionMode ?: stillNoiseMode
-            if (nr != null && nr in avail(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)) {
+            val lowLight = latestSensorIso >= 800 || latestSensorExposureNs >= 125_000_000L
+            val availableNr = avail(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+            // Preserve detail in daylight, but do not carry the preview's coarse grain into a dark still.
+            val nr = if (lowLight && CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY in availableNr) {
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            } else t?.noiseReductionMode ?: stillNoiseMode
+            if (nr != null && nr in availableNr) {
                 b.set(CaptureRequest.NOISE_REDUCTION_MODE, nr)
             }
             val edge = t?.edgeMode ?: stillEdgeMode
@@ -480,7 +489,13 @@ class Camera2VideoEngine(private val context: Context) {
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
         ) {
-            result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { gl.setSensorIso(it) }
+            result.get(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 }?.let {
+                latestSensorIso = it
+                gl.setSensorIso(it)
+            }
+            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
+                latestSensorExposureNs = it
+            }
         }
     }
 
@@ -679,6 +694,19 @@ class Camera2VideoEngine(private val context: Context) {
                         applyStillQualityOptions(this, characteristics, activeId)
                     }
                     s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult
+                        ) {
+                            result.get(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 }?.let {
+                                latestSensorIso = it
+                            }
+                            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
+                                latestSensorExposureNs = it
+                            }
+                        }
+
                         override fun onCaptureFailed(
                             session: CameraCaptureSession,
                             request: CaptureRequest,

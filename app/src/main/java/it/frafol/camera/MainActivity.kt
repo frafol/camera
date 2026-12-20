@@ -2362,6 +2362,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try {
                     val swCrop = camera2Engine.softwareZoom
                     val frames = ArrayList<NightProcessor.Frame>()
+                    var capturedSensorIso = camera2Engine.recentSensorIso
+                    var capturedExposureSeconds = camera2Engine.recentExposureSeconds
                     repeat(multi) {
                         val shot = camera2Engine.capturePhoto(
                             jpegQuality = quality,
@@ -2369,6 +2371,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             jpegOrientation = shotOrientation
                         )
                         if (shot != null) {
+                            capturedSensorIso = camera2Engine.recentSensorIso
+                            capturedExposureSeconds = camera2Engine.recentExposureSeconds
                             frames.add(NightProcessor.Frame(shot, 0))
                             if (multi > 1) nightShot = frames.size
                         }
@@ -2397,6 +2401,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 jpegQuality = quality,
                                 displayNamePrefix = "${prefix}_$fileName",
                                 neuralDenoise = settings.neuralDenoise,
+                                fallbackSensorIso = capturedSensorIso,
+                                fallbackExposureSeconds = capturedExposureSeconds,
                                 cropZoom = swCrop
                             )
                         }
@@ -2413,6 +2419,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 colorBoost = boostBase,
                                 colorBoostExtra = lensExtra,
                                 neuralDenoise = settings.neuralDenoise,
+                                fallbackSensorIso = capturedSensorIso,
+                                fallbackExposureSeconds = capturedExposureSeconds,
                                 cropZoom = swCrop
                             )
                         }
