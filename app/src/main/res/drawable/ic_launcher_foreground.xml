@@ -3,8 +3,9 @@
   Camera lens icon. Used both as the adaptive icon foreground and as the monochrome layer for
   Android 13+ themed icons (the system tints it; only the shape/alpha matters there).
   The disc is drawn as a shape with holes (ring + highlight), so the background shows through them.
-  To make the icon bigger/smaller change scaleX/scaleY: 0.1346 = disc of 56dp in the 108dp canvas
-  (the launcher mask shows 72dp, the safe zone is 66dp).
+  To make the icon bigger/smaller change scaleX/scaleY: 0.12 = disc of 50dp in the 108dp canvas
+  (the launcher mask shows 72dp, the safe zone is 66dp). The 50dp mark matches the visual scale
+  of neighboring launcher glyphs without filling most of the icon tile.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -14,8 +15,8 @@
     <group
         android:pivotX="256"
         android:pivotY="256"
-        android:scaleX="0.1346"
-        android:scaleY="0.1346"
+        android:scaleX="0.12"
+        android:scaleY="0.12"
         android:translateX="-202"
         android:translateY="-202">
         <path

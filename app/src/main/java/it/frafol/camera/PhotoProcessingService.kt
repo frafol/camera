@@ -299,12 +299,19 @@ class PhotoProcessingService : Service() {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
+            .setRequestPromotedOngoing(true)
             .setOnlyAlertOnce(true)
+        val liveProgress = NotificationCompat.ProgressStyle()
         if (snapshot.totalUnits > 0) {
+            val percent = (snapshot.completedUnits.toFloat() * 100f / snapshot.totalUnits).toInt().coerceIn(0, 100)
             builder.setProgress(snapshot.totalUnits, snapshot.completedUnits.coerceAtMost(snapshot.totalUnits), false)
+            builder.setShortCriticalText("$percent%")
+            liveProgress.setProgress(percent)
         } else {
             builder.setProgress(0, 0, true)
+            liveProgress.setProgressIndeterminate(true)
         }
+        builder.setStyle(liveProgress)
         return builder.build()
     }
 

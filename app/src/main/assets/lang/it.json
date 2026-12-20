@@ -414,5 +414,8 @@
   "Standard noise reduction": "Riduzione rumore standard",
   "Saving photo": "Salvataggio foto",
   "Tile {0}/{1}": "Tessera {0}/{1}",
-  "Photos waiting: {0}": "Foto in attesa: {0}"
+  "Photos waiting: {0}": "Foto in attesa: {0}",
+  "Allow camera and microphone access. Notifications show when photo processing continues in the background.": "Consenti l’accesso a fotocamera e microfono. Le notifiche indicano quando l’elaborazione continua in background.",
+  "Unable to open the selected lens for photo capture": "Impossibile aprire l’obiettivo selezionato per scattare.",
+  "auxiliary sensor (depth/mono), ignored": "sensore ausiliario (profondità/monocromatico), ignorato"
 }
