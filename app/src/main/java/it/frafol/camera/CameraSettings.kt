@@ -219,7 +219,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var mirrorFrontPhoto by mutableStateOf(prefs.getBoolean("mirrorFrontPhoto", true))
     var photoEnhance by mutableStateOf(prefs.getBoolean("photoEnhance", profile.defBool("photoEnhance", false)))
     var photoEnhanceStrength by mutableStateOf(enumPref("photoEnhanceStrength", EnhanceStrength.MEDIUM))
-    var smartDenoise by mutableStateOf(prefs.getBoolean("smartDenoise", true))
+    var smartDenoise by mutableStateOf(prefs.getBoolean("smartDenoise", profile.defBool("smartDenoise", true)))
     var neuralDenoise by mutableStateOf(prefs.getBoolean("neuralDenoise", false))
 
     // ---- VIDEO SECTION ----
@@ -367,7 +367,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         mirrorFrontPhoto = true
         photoEnhance = profile.defBool("photoEnhance", false)
         photoEnhanceStrength = EnhanceStrength.MEDIUM
-        smartDenoise = true
+        smartDenoise = profile.defBool("smartDenoise", true)
         neuralDenoise = false
         videoDenoise = profile.defBool("videoDenoise", false)
         videoDenoiseStrength = EnhanceStrength.MEDIUM

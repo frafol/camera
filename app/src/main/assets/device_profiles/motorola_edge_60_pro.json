@@ -39,15 +39,29 @@
   "defaults": {
     "jpegQuality": 100,
     "photoPriority": "MAX_QUALITY",
-    "edgeMode": "HIGH_QUALITY",
-    "noiseReduction": "HIGH_QUALITY",
+    "smartDenoise": false,
+    "edgeMode": "DEVICE_DEFAULT",
+    "noiseReduction": "DEVICE_DEFAULT",
     "distortionCorrection": true,
     "shadingCorrection": true,
     "videoCodec": "H264",
     "videoBitrateMode": "AUTO",
     "videoStabilization": "AUTO",
     "macroDefaultZoom": 1.5,
-    "portraitAperture": 2.0
+    "portraitAperture": 2.0,
+    "ultraHdr": false
+  },
+  "lensTuning": {
+    "ULTRAWIDE": {
+      "stillMaxMegapixels": 13,
+      "noiseReduction": "MINIMAL",
+      "edgeMode": "NATURAL"
+    },
+    "WIDE": {
+      "stillMaxMegapixels": 13,
+      "noiseReduction": "MINIMAL",
+      "edgeMode": "NATURAL"
+    }
   },
   "ui": {
     "disabledModes": []

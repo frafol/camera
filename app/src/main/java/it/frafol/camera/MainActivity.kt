@@ -949,7 +949,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = selectedFps.value ?: 30
 			val cfg = if (photoSession) {
-				camera2Engine.negotiateForPhoto(id)
+				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
 			} else {
 				camera2Engine.negotiateAny(
 					id = id,
@@ -1642,9 +1642,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val reqFps = if (photoSession) 30 else (selectedFps.value ?: 30)
         val cfg = (if (photoSession) {
-            // The GL preview does not need the selected video resolution. FHD keeps the
-            // Preview + JPEG ImageReader stream combination within a wider range of camera HAL limits.
-            camera2Engine.negotiateForPhoto(id)
+            // Match the live stream to the selected still aspect while staying in a safe preview size range.
+            camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
         } else {
             camera2Engine.negotiateAny(
                 id = id,

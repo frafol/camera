@@ -171,7 +171,7 @@ class Camera2VideoEngine(private val context: Context) {
      * plus a JPEG ImageReader. Do not require MediaRecorder output sizes or 60 FPS support;
      * auxiliary cameras commonly expose still JPEGs while advertising fewer video modes.
      */
-    fun negotiateForPhoto(id: String): VideoConfig? {
+    fun negotiateForPhoto(id: String, preferredAspectRatio: Float = 16f / 9f): VideoConfig? {
         return try {
             val characteristics = manager.getCameraCharacteristics(id)
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
@@ -179,14 +179,20 @@ class Camera2VideoEngine(private val context: Context) {
                 ?.toList().orEmpty()
             if (previewSizes.isEmpty() || map.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty()) return null
 
-            // Use a supported 16:9 preview size up to Full HD where possible. If the HAL
-            // exposes another aspect/size combination only, use its largest safe preview output.
-            val matching = previewSizes.filter {
-                it.width * 9 == it.height * 16 && it.width <= 1920 && it.height <= 1080
-            }
-            val chosen = (matching.ifEmpty {
-                previewSizes.filter { it.width <= 1920 && it.height <= 1080 }.ifEmpty { previewSizes }
-            }).maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+            // Keep the live stream in the selected photo aspect. A 16:9 stream in a 4:3
+            // viewfinder loses a large part of the sensor image and looks visibly softer.
+            // Cap the preview to a stable 1080-class stream so it can share a session with JPEG.
+            val wantedAspect = preferredAspectRatio.coerceIn(1f, 2.2f)
+            val safeSizes = previewSizes.filter { it.width <= 1920 && it.height <= 1440 }
+            fun Size.matchesAspect(): Boolean =
+                kotlin.math.abs(width.toFloat() / height.toFloat() - wantedAspect) <= 0.025f
+            val matchingAspect = previewSizes.filter { it.matchesAspect() }
+            val chosen = safeSizes.filter { it.matchesAspect() }
+                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: matchingAspect.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: safeSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: previewSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: return null
 
             val fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.toList().orEmpty()
@@ -397,7 +403,33 @@ class Camera2VideoEngine(private val context: Context) {
         }
         if (torchOn) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         applyProOptionsToBuilder(b)
+        applyPhotoPreviewQualityOptions(b)
         return b
+    }
+
+    /** Keep the repeating photo preview detailed; the still JPEG gets its own quality settings. */
+    private fun applyPhotoPreviewQualityOptions(b: CaptureRequest.Builder) {
+        if (!stillCaptureEnabled) return
+        val id = cameraId ?: return
+        try {
+            val c = manager.getCameraCharacteristics(id)
+            val nrModes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+                ?.toSet().orEmpty()
+            val edgeModes = c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+                ?.toSet().orEmpty()
+            val previewNr = when {
+                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL in nrModes -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+                CaptureRequest.NOISE_REDUCTION_MODE_FAST in nrModes -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                else -> null
+            }
+            val previewEdge = when {
+                CaptureRequest.EDGE_MODE_FAST in edgeModes -> CaptureRequest.EDGE_MODE_FAST
+                CaptureRequest.EDGE_MODE_OFF in edgeModes -> CaptureRequest.EDGE_MODE_OFF
+                else -> null
+            }
+            if (previewNr != null) b.set(CaptureRequest.NOISE_REDUCTION_MODE, previewNr)
+            if (previewEdge != null) b.set(CaptureRequest.EDGE_MODE, previewEdge)
+        } catch (_: Exception) {}
     }
 
     private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface, stillReader?.surface)
