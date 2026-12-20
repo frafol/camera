@@ -223,7 +223,7 @@ object NeuralPhotoDenoiser {
             } else {
                 // CPU runs on the reduced image and returns only a low-frequency correction;
                 // blend it strongly enough to make denoising visible while retaining full-res detail.
-                (0.50f + 0.28f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.60f, 0.82f)
+                (0.48f + 0.22f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.55f, 0.76f)
             }
 
             var completedTiles = 0
@@ -377,10 +377,60 @@ object NeuralPhotoDenoiser {
         val fullHeight = original.height
         val lowWidth = lowResolution.width
         val lowHeight = lowResolution.height
-        val sourceTop = IntArray(lowWidth)
-        val sourceBottom = IntArray(lowWidth)
-        val denoisedTop = IntArray(lowWidth)
-        val denoisedBottom = IntArray(lowWidth)
+        val pixelCount = lowWidth * lowHeight
+        val correction = IntArray(pixelCount)
+        val horizontal = IntArray(pixelCount)
+        val sourceRow = IntArray(lowWidth)
+        val denoisedRow = IntArray(lowWidth)
+
+        // Bound and smooth the correction before scaling it up. This suppresses isolated model
+        // speckles and tile seams that otherwise become rectangular patches in dark regions.
+        for (y in 0 until lowHeight) {
+            lowResolution.getPixels(sourceRow, 0, lowWidth, 0, y, lowWidth, 1)
+            denoised.getPixels(denoisedRow, 0, lowWidth, 0, y, lowWidth, 1)
+            val rowBase = y * lowWidth
+            for (x in 0 until lowWidth) {
+                val src = sourceRow[x]
+                val clean = denoisedRow[x]
+                val r = ((((clean shr 16) and 255) - ((src shr 16) and 255)).coerceIn(-20, 20) + 128)
+                val g = ((((clean shr 8) and 255) - ((src shr 8) and 255)).coerceIn(-20, 20) + 128)
+                val b = (((clean and 255) - (src and 255)).coerceIn(-20, 20) + 128)
+                correction[rowBase + x] = (r shl 16) or (g shl 8) or b
+            }
+        }
+        for (y in 0 until lowHeight) {
+            val rowBase = y * lowWidth
+            for (x in 0 until lowWidth) {
+                val left = rowBase + max(0, x - 1)
+                val center = rowBase + x
+                val right = rowBase + min(lowWidth - 1, x + 1)
+                val leftPixel = correction[left]
+                val centerPixel = correction[center]
+                val rightPixel = correction[right]
+                val r = ((((leftPixel shr 16) and 255) + 2 * ((centerPixel shr 16) and 255) + ((rightPixel shr 16) and 255) + 2) / 4)
+                val g = ((((leftPixel shr 8) and 255) + 2 * ((centerPixel shr 8) and 255) + ((rightPixel shr 8) and 255) + 2) / 4)
+                val b = (((leftPixel and 255) + 2 * (centerPixel and 255) + (rightPixel and 255) + 2) / 4)
+                horizontal[rowBase + x] = (r shl 16) or (g shl 8) or b
+            }
+        }
+        // Reuse the first buffer for the vertical pass to keep peak memory bounded.
+        for (y in 0 until lowHeight) {
+            val rowBase = y * lowWidth
+            val above = max(0, y - 1) * lowWidth
+            val below = min(lowHeight - 1, y + 1) * lowWidth
+            for (x in 0 until lowWidth) {
+                val top = horizontal[above + x]
+                val center = horizontal[rowBase + x]
+                val bottom = horizontal[below + x]
+                val r = ((((top shr 16) and 255) + 2 * ((center shr 16) and 255) + ((bottom shr 16) and 255) + 2) / 4)
+                val g = ((((top shr 8) and 255) + 2 * ((center shr 8) and 255) + ((bottom shr 8) and 255) + 2) / 4)
+                val b = (((top and 255) + 2 * (center and 255) + (bottom and 255) + 2) / 4)
+                correction[rowBase + x] = (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        val correctionTop = IntArray(lowWidth)
+        val correctionBottom = IntArray(lowWidth)
         val originalRow = IntArray(fullWidth)
         val resultRow = IntArray(fullWidth)
 
@@ -389,10 +439,8 @@ object NeuralPhotoDenoiser {
             val y0 = sourceY.toInt()
             val y1 = min(y0 + 1, lowHeight - 1)
             val fy = sourceY - y0
-            lowResolution.getPixels(sourceTop, 0, lowWidth, 0, y0, lowWidth, 1)
-            lowResolution.getPixels(sourceBottom, 0, lowWidth, 0, y1, lowWidth, 1)
-            denoised.getPixels(denoisedTop, 0, lowWidth, 0, y0, lowWidth, 1)
-            denoised.getPixels(denoisedBottom, 0, lowWidth, 0, y1, lowWidth, 1)
+            System.arraycopy(correction, y0 * lowWidth, correctionTop, 0, lowWidth)
+            System.arraycopy(correction, y1 * lowWidth, correctionBottom, 0, lowWidth)
             original.getPixels(originalRow, 0, fullWidth, 0, y, fullWidth, 1)
             for (x in 0 until fullWidth) {
                 val sourceX = (((x + 0.5f) * lowWidth / fullWidth) - 0.5f).coerceIn(0f, (lowWidth - 1).toFloat())
@@ -400,17 +448,9 @@ object NeuralPhotoDenoiser {
                 val x1 = min(x0 + 1, lowWidth - 1)
                 val fx = sourceX - x0
                 val p = originalRow[x]
-                val sourceR = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 16)
-                val sourceG = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 8)
-                val sourceB = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 0)
-                val cleanR = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 16)
-                val cleanG = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 8)
-                val cleanB = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 0)
-                // A few very noisy model pixels can have a large chroma correction. Limit the
-                // per-channel change to prevent a local AI artefact from becoming a visible patch.
-                val r = (((p shr 16) and 255) + (cleanR - sourceR).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
-                val g = (((p shr 8) and 255) + (cleanG - sourceG).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
-                val b = ((p and 255) + (cleanB - sourceB).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
+                val r = (((p shr 16) and 255) + sampleBilinear(correctionTop, correctionBottom, x0, x1, fx, fy, 16) - 128f).roundToInt().coerceIn(0, 255)
+                val g = (((p shr 8) and 255) + sampleBilinear(correctionTop, correctionBottom, x0, x1, fx, fy, 8) - 128f).roundToInt().coerceIn(0, 255)
+                val b = ((p and 255) + sampleBilinear(correctionTop, correctionBottom, x0, x1, fx, fy, 0) - 128f).roundToInt().coerceIn(0, 255)
                 resultRow[x] = (p and -0x1000000) or (r shl 16) or (g shl 8) or b
             }
             original.setPixels(resultRow, 0, fullWidth, 0, y, fullWidth, 1)

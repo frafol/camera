@@ -634,7 +634,8 @@ fun FullProSettingsScreen(
                             SettingsGroupLabel(tr("Frame Rate (FPS)"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(TargetFps.FPS_30, TargetFps.FPS_60).filter {
-                                    (it != TargetFps.FPS_60 || caps.supports60fps) && (it != TargetFps.FPS_30 || caps.supports30fps)
+                                    (it != TargetFps.FPS_60 || caps.supports60fps || onSupportsFps(60)) &&
+                                        (it != TargetFps.FPS_30 || caps.supports30fps || onSupportsFps(30))
                                 }.forEach { fps ->
                                     // 30 and 60 are always selectable: the supported ranges shown are those of the CURRENT session
                                     // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.

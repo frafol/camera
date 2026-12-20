@@ -1,0 +1,333 @@
+package it.frafol.camera
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import it.frafol.camera.AppLog as Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class PhotoProcessingRequest(
+    val jpegBytes: ByteArray,
+    val fallbackRotationDeg: Int,
+    val mirrorHorizontal: Boolean,
+    val strength: Float,
+    val jpegQuality: Int,
+    val displayNamePrefix: String,
+    val colorBoost: Float = 0f,
+    val colorBoostExtra: Float = 0f,
+    val cropZoom: Float = 1f,
+    val neuralDenoise: Boolean = false,
+    val fallbackSensorIso: Int = 0,
+    val fallbackExposureSeconds: Double = 0.0,
+    val resultLabel: String = "Photo saved to Gallery"
+)
+
+data class PhotoProcessingResult(val uri: Uri, val label: String)
+
+/** Durable, app-private input queue plus a service that survives the camera Activity closing. */
+object PhotoProcessingQueue {
+    private const val TAG = "PhotoProcessingQueue"
+    private const val DIR_NAME = "photo-processing-queue"
+    private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _completed = MutableSharedFlow<PhotoProcessingResult>(extraBufferCapacity = 8)
+    val completed = _completed.asSharedFlow()
+
+    private fun directory(context: Context): File = File(context.applicationContext.filesDir, DIR_NAME)
+
+    fun enqueue(context: Context, request: PhotoProcessingRequest): String? {
+        val app = context.applicationContext
+        val dir = directory(app)
+        val id = UUID.randomUUID().toString()
+        val metadata = File(dir, "$id.json")
+        val jpeg = File(dir, "$id.jpg")
+        val temp = File(dir, "$id.jpg.tmp")
+        try {
+            if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Cannot create photo queue")
+            val json = JSONObject()
+                .put("id", id)
+                .put("rotation", request.fallbackRotationDeg)
+                .put("mirror", request.mirrorHorizontal)
+                .put("strength", request.strength.toDouble())
+                .put("quality", request.jpegQuality)
+                .put("prefix", request.displayNamePrefix)
+                .put("colorBoost", request.colorBoost.toDouble())
+                .put("colorBoostExtra", request.colorBoostExtra.toDouble())
+                .put("cropZoom", request.cropZoom.toDouble())
+                .put("neural", request.neuralDenoise)
+                .put("iso", request.fallbackSensorIso)
+                .put("exposureSeconds", request.fallbackExposureSeconds)
+                .put("resultLabel", request.resultLabel)
+            FileOutputStream(metadata).use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+
+            // Start the foreground service while the shutter interaction still has the app in front.
+            ContextCompat.startForegroundService(app, Intent(app, PhotoProcessingService::class.java))
+            writerScope.launch {
+                try {
+                    FileOutputStream(temp).use { out ->
+                        out.write(request.jpegBytes)
+                        out.fd.sync()
+                    }
+                    if (!temp.renameTo(jpeg)) throw IllegalStateException("Cannot commit queued JPEG")
+                    Log.i(TAG, "queued photo id=$id bytes=${request.jpegBytes.size} neural=${request.neuralDenoise}")
+                } catch (error: Throwable) {
+                    Log.e(TAG, "could not persist queued photo id=$id", error)
+                    metadata.delete()
+                    temp.delete()
+                }
+            }
+            return id
+        } catch (error: Throwable) {
+            Log.e(TAG, "could not queue post-processing", error)
+            metadata.delete()
+            temp.delete()
+            jpeg.delete()
+            return null
+        }
+    }
+
+    /** Called only while the Activity is visible, to resume work left by a process restart. */
+    fun resumePending(context: Context) {
+        val app = context.applicationContext
+        val pending = directory(app).listFiles()?.any { it.extension == "json" } == true
+        if (!pending) return
+        try {
+            ContextCompat.startForegroundService(app, Intent(app, PhotoProcessingService::class.java))
+            Log.i(TAG, "resuming persisted photo queue")
+        } catch (error: Throwable) {
+            Log.e(TAG, "could not resume persisted photo queue", error)
+        }
+    }
+
+    internal fun jobs(context: Context): List<File> = directory(context).listFiles()
+        ?.filter { it.isFile && it.extension == "json" }
+        ?.sortedBy { it.name }
+        .orEmpty()
+
+    internal fun read(file: File): JSONObject? = try {
+        JSONObject(file.readText(Charsets.UTF_8))
+    } catch (error: Throwable) {
+        Log.e(TAG, "invalid queue item ${file.name}", error)
+        null
+    }
+
+    internal fun completed(uri: Uri, label: String) {
+        _completed.tryEmit(PhotoProcessingResult(uri, label))
+    }
+}
+
+class PhotoProcessingService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val drainMutex = Mutex()
+    private var progressJob: Job? = null
+    private var foreground = false
+    private var notificationManager: NotificationManager? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager?.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, tr("Photo processing"), NotificationManager.IMPORTANCE_LOW).apply {
+                    description = tr("Photos waiting: {0}", 1)
+                    setShowBadge(false)
+                }
+            )
+        }
+        progressJob = serviceScope.launch {
+            PhotoProcessingMonitor.snapshot.collect { updateNotification(it) }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            val type = if (Build.VERSION.SDK_INT >= 35) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(PhotoProcessingSnapshot()), type)
+            foreground = true
+        } catch (error: Throwable) {
+            Log.e(TAG, "foreground notification could not be started", error)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        serviceScope.launch {
+            val retryOnNextLaunch = drainMutex.withLock { processPendingJobs() }
+            if (retryOnNextLaunch || PhotoProcessingQueue.jobs(this@PhotoProcessingService).isEmpty()) {
+                if (stopSelfResult(startId)) {
+                    foreground = false
+                    ServiceCompat.stopForeground(this@PhotoProcessingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    /** Returns true when a failed item was preserved for a retry on the next app launch. */
+    private suspend fun processPendingJobs(): Boolean {
+        while (true) {
+            val manifest = PhotoProcessingQueue.jobs(this).firstOrNull() ?: return false
+            val json = PhotoProcessingQueue.read(manifest)
+            if (json == null) {
+                manifest.delete()
+                continue
+            }
+            val id = json.optString("id", manifest.nameWithoutExtension)
+            val jpeg = File(manifest.parentFile, "$id.jpg")
+            val ready = withTimeoutOrNull(INPUT_READY_TIMEOUT_MS) {
+                while (!jpeg.isFile) delay(200L)
+                true
+            } == true
+            if (!ready) {
+                Log.e(TAG, "queued JPEG did not become ready id=$id")
+                manifest.delete()
+                continue
+            }
+
+            try {
+                val bytes = withContext(Dispatchers.IO) { jpeg.readBytes() }
+                val request = PhotoProcessingRequest(
+                    jpegBytes = bytes,
+                    fallbackRotationDeg = json.optInt("rotation", 0),
+                    mirrorHorizontal = json.optBoolean("mirror", false),
+                    strength = json.optDouble("strength", 0.0).toFloat(),
+                    jpegQuality = json.optInt("quality", 95),
+                    displayNamePrefix = json.optString("prefix", "Camera"),
+                    colorBoost = json.optDouble("colorBoost", 0.0).toFloat(),
+                    colorBoostExtra = json.optDouble("colorBoostExtra", 0.0).toFloat(),
+                    cropZoom = json.optDouble("cropZoom", 1.0).toFloat(),
+                    neuralDenoise = json.optBoolean("neural", false),
+                    fallbackSensorIso = json.optInt("iso", 0),
+                    fallbackExposureSeconds = json.optDouble("exposureSeconds", 0.0),
+                    resultLabel = json.optString("resultLabel", "Photo saved to Gallery")
+                )
+                Log.i(TAG, "processing persisted photo id=$id neural=${request.neuralDenoise}")
+                val uri = withContext(Dispatchers.IO) {
+                    PhotoEnhancer.processAndSave(
+                        context = this@PhotoProcessingService,
+                        jpegBytes = request.jpegBytes,
+                        fallbackRotationDeg = request.fallbackRotationDeg,
+                        mirrorHorizontal = request.mirrorHorizontal,
+                        strength = request.strength,
+                        jpegQuality = request.jpegQuality,
+                        displayNamePrefix = request.displayNamePrefix,
+                        colorBoost = request.colorBoost,
+                        colorBoostExtra = request.colorBoostExtra,
+                        cropZoom = request.cropZoom,
+                        neuralDenoise = request.neuralDenoise,
+                        fallbackSensorIso = request.fallbackSensorIso,
+                        fallbackExposureSeconds = request.fallbackExposureSeconds
+                    ) ?: PhotoEnhancer.saveRaw(
+                        this@PhotoProcessingService,
+                        request.jpegBytes,
+                        request.displayNamePrefix + ".jpg"
+                    )
+                }
+                if (uri != null) {
+                    PhotoProcessingQueue.completed(uri, request.resultLabel)
+                    jpeg.delete()
+                    manifest.delete()
+                    Log.i(TAG, "background post-processing finished id=$id uri=$uri")
+                } else {
+                    // Retain the source and manifest so a later app launch can retry after storage recovers.
+                    Log.e(TAG, "could not save queued photo id=$id; leaving it for retry")
+                    return true
+                }
+            } catch (error: Throwable) {
+                Log.e(TAG, "background post-processing failed id=$id", error)
+                return true
+            }
+        }
+    }
+
+    private fun updateNotification(snapshot: PhotoProcessingSnapshot) {
+        if (!foreground) return
+        notificationManager?.notify(NOTIFICATION_ID, buildNotification(snapshot))
+    }
+
+    private fun buildNotification(snapshot: PhotoProcessingSnapshot): Notification {
+        val pending = PhotoProcessingQueue.jobs(this).size
+        val title = tr("Photo processing")
+        val text = when {
+            snapshot.active && snapshot.totalUnits > 0 ->
+                "${tr(snapshot.stage)}: ${snapshot.completedUnits}/${snapshot.totalUnits}"
+            snapshot.active -> tr(snapshot.stage.ifBlank { "Photo processing" })
+            pending > 0 -> tr("Photos waiting: {0}", pending)
+            else -> tr("Photo processing")
+        }
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+        if (snapshot.totalUnits > 0) {
+            builder.setProgress(snapshot.totalUnits, snapshot.completedUnits.coerceAtMost(snapshot.totalUnits), false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.e(TAG, "media processing foreground service timed out")
+        serviceScope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        foreground = false
+        progressJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "PhotoProcessingService"
+        private const val CHANNEL_ID = "photo_processing"
+        private const val NOTIFICATION_ID = 4082
+        private val INPUT_READY_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3)
+    }
+}

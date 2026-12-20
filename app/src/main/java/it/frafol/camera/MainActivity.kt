@@ -486,6 +486,9 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
         buildList {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
                 add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
@@ -516,7 +519,7 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
                 Icon(Icons.Rounded.CameraAlt, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(54.dp))
                 Text(tr("Camera"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    tr("To use the app, allow access to the camera. The microphone is only used to record video with audio."),
+                    tr("Allow camera and microphone access. Notifications show when photo processing continues in the background."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium
                 )
                 Button(onClick = { permissionsState.launchMultiplePermissionRequest() }) {
@@ -582,6 +585,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var flipTurns by remember { mutableIntStateOf(0) }
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    LaunchedEffect(Unit) {
+        PhotoProcessingQueue.resumePending(context)
+        PhotoProcessingQueue.completed.collect { result ->
+            capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
+        }
+    }
     LaunchedEffect(capturedMedia) { capturedMedia?.let { lastMedia = it } }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
@@ -1588,9 +1597,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (selectedFps == TargetFps.FPS_60) {
-            activeSessionFpsRange = if (fps60FeatureActive) Range(60, 60) else null
+            val fixed60 = range?.takeIf { it.lower == 60 && it.upper == 60 }
+            activeSessionFpsRange = if (fps60FeatureActive) Range(60, 60) else fixed60
             activeFpsLabel = when {
-                fps60FeatureActive -> "60 FPS"
+                fps60FeatureActive || fixed60 != null -> "60 FPS"
                 fps60SelectionResolved -> "Auto"
                 else -> "60 FPS…"
             }
@@ -1877,8 +1887,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                         if (!requestFps60Feature) {
+                            // CameraX feature groups are preferred, but some camera providers
+                            // expose fixed 60 FPS only through the session frame-rate range.
+                            val fixed60 = chooseFpsRange(compatibleRanges, 60)
+                            if (fixed60 != null) {
+                                val candidate = try { makeSessionConfig(useCases, fixed60) } catch (_: Exception) { null }
+                                val supported = try {
+                                    candidate != null && selectedInfo?.isSessionConfigSupported(candidate) == true
+                                } catch (_: Exception) { false }
+                                if (supported && candidate != null) {
+                                    sessionToBind = candidate
+                                    selectedRange = fixed60
+                                    AppLog.i("CameraFps", "Using explicit CameraX range $fixed60 for 60 FPS recording")
+                                }
+                            }
                             fps60SelectionResolved = true
-                            fps60FeatureActive = false
+                            fps60FeatureActive = selectedRange?.let { it.lower == 60 && it.upper == 60 } == true
                         }
                     }
                     TargetFps.FPS_30 -> {
@@ -1979,6 +2003,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
+                    }
+                    if (selectedFps == TargetFps.FPS_60) {
                         fps60SelectionResolved = true
                         fps60FeatureActive = false
                     }
@@ -1986,15 +2012,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     lastAttemptCamera = null
                     delay(100)
                     val autoUseCases = makeUseCases(selectedInfo)
-                    val autoSession = makeSessionConfig(autoUseCases)
+                    // If the grouped CameraX 60 FPS session could not bind, retry with a plain
+                    // session and a fixed 60 FPS range before settling for automatic frame rate.
+                    val retry60Range = if (requestFps60Feature && selectedFps == TargetFps.FPS_60)
+                        chooseFpsRange(compatibleRanges, 60) else null
+                    val retry60Session = retry60Range?.let { makeSessionConfig(autoUseCases, it) }
+                    val retry60Supported = try {
+                        retry60Session != null && selectedInfo?.isSessionConfigSupported(retry60Session) == true
+                    } catch (_: Exception) { false }
+                    val effectiveRetryRange = retry60Range.takeIf { retry60Supported }
+                    val retrySession = if (effectiveRetryRange != null) retry60Session!! else makeSessionConfig(autoUseCases)
                     try {
-                        boundCamera = bindAndVerifyPreview(selector, selectedInfo, autoSession, autoUseCases)
-                        boundFpsRange = null
+                        boundCamera = bindAndVerifyPreview(
+                            selector, selectedInfo, retrySession, autoUseCases,
+                            preserveSessionConfig = effectiveRetryRange != null
+                        )
+                        boundFpsRange = effectiveRetryRange
                         if (selectedFps == TargetFps.FPS_60) {
                             fps60SelectionResolved = true
-                            fps60FeatureActive = false
+                            fps60FeatureActive = effectiveRetryRange != null
                         }
-                        updateFpsLabel(null)
+                        updateFpsLabel(effectiveRetryRange)
                     } catch (_: Exception) {
                         boundCamera = null
                     }
@@ -2397,33 +2435,35 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             )
                         }
                     }
-                    val savedUri = if (stackedUri != null) stackedUri else if (jpeg == null) null else if (enhance) {
-                        withContext(Dispatchers.Default) {
+                    var queuedForBackground = false
+                    val needsPostProcessing = enhance || boostBase > 0f || swCrop > 1.01f || PhotoDenoise.level > 0f
+                    val savedUri = if (stackedUri != null) stackedUri else if (jpeg == null) null else if (needsPostProcessing) {
+                        val request = PhotoProcessingRequest(
+                            jpegBytes = jpeg,
+                            fallbackRotationDeg = 0,
+                            mirrorHorizontal = false,
+                            strength = if (enhance) strength else 0f,
+                            jpegQuality = quality,
+                            displayNamePrefix = "${prefix}_$fileName",
+                            colorBoost = if (enhance) 0f else boostBase,
+                            colorBoostExtra = lensExtra,
+                            neuralDenoise = settings.neuralDenoise,
+                            fallbackSensorIso = capturedSensorIso,
+                            fallbackExposureSeconds = capturedExposureSeconds,
+                            cropZoom = swCrop,
+                            resultLabel = tr("Photo saved to Gallery")
+                        )
+                        queuedForBackground = PhotoProcessingQueue.enqueue(context, request) != null
+                        if (queuedForBackground) null else withContext(Dispatchers.Default) {
                             PhotoEnhancer.processAndSave(
                                 context = context,
                                 jpegBytes = jpeg,
                                 fallbackRotationDeg = 0,
                                 mirrorHorizontal = false,
-                                strength = strength,
+                                strength = request.strength,
                                 jpegQuality = quality,
                                 displayNamePrefix = "${prefix}_$fileName",
-                                neuralDenoise = settings.neuralDenoise,
-                                fallbackSensorIso = capturedSensorIso,
-                                fallbackExposureSeconds = capturedExposureSeconds,
-                                cropZoom = swCrop
-                            )
-                        }
-                    } else if (boostBase > 0f || swCrop > 1.01f || PhotoDenoise.level > 0f) {
-                        withContext(Dispatchers.Default) {
-                            PhotoEnhancer.processAndSave(
-                                context = context,
-                                jpegBytes = jpeg,
-                                fallbackRotationDeg = 0,
-                                mirrorHorizontal = false,
-                                strength = 0f,
-                                jpegQuality = quality,
-                                displayNamePrefix = "${prefix}_$fileName",
-                                colorBoost = boostBase,
+                                colorBoost = request.colorBoost,
                                 colorBoostExtra = lensExtra,
                                 neuralDenoise = settings.neuralDenoise,
                                 fallbackSensorIso = capturedSensorIso,
@@ -2457,6 +2497,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                     }
+                    if (queuedForBackground) return@launch
                     if (savedUri != null) {
                         capturedMedia = CapturedMedia(savedUri, false, tr("Photo saved to Gallery"))
                     } else {
@@ -2672,7 +2713,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             image.close()
                         }
                         scope.launch {
-                            val savedUri = withContext(Dispatchers.Default) {
+                            val request = PhotoProcessingRequest(
+                                jpegBytes = bytes,
+                                fallbackRotationDeg = rotation,
+                                mirrorHorizontal = mirror,
+                                strength = strength,
+                                jpegQuality = quality,
+                                displayNamePrefix = "${prefix}_$fileName",
+                                colorBoost = boostAmount,
+                                colorBoostExtra = boostLensExtra,
+                                neuralDenoise = settings.neuralDenoise,
+                                resultLabel = savedLabel
+                            )
+                            val queued = PhotoProcessingQueue.enqueue(context, request) != null
+                            val savedUri = if (queued) null else withContext(Dispatchers.Default) {
                                 PhotoEnhancer.processAndSave(
                                     context = context,
                                     jpegBytes = bytes,
@@ -2686,6 +2740,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     neuralDenoise = settings.neuralDenoise
                                 )
                             }
+                            if (queued) return@launch
                             if (savedUri != null) {
                                 capturedMedia = CapturedMedia(savedUri, false, savedLabel)
                             } else {
