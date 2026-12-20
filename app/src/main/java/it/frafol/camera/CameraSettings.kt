@@ -220,6 +220,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var photoEnhance by mutableStateOf(prefs.getBoolean("photoEnhance", profile.defBool("photoEnhance", false)))
     var photoEnhanceStrength by mutableStateOf(enumPref("photoEnhanceStrength", EnhanceStrength.MEDIUM))
     var smartDenoise by mutableStateOf(prefs.getBoolean("smartDenoise", true))
+    var neuralDenoise by mutableStateOf(prefs.getBoolean("neuralDenoise", false))
 
     // ---- VIDEO SECTION ----
     var videoCodec by mutableStateOf(enumPref("videoCodec", VideoCodecSetting.H264))
@@ -306,6 +307,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("photoEnhance", photoEnhance)
             .putInt("photoEnhanceStrength", photoEnhanceStrength.ordinal)
             .putBoolean("smartDenoise", smartDenoise)
+            .putBoolean("neuralDenoise", neuralDenoise)
             .putBoolean("videoDenoise", videoDenoise)
             .putInt("videoDenoiseStrength", videoDenoiseStrength.ordinal)
             .putInt("videoCodec", videoCodec.ordinal)
@@ -366,6 +368,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         photoEnhance = profile.defBool("photoEnhance", false)
         photoEnhanceStrength = EnhanceStrength.MEDIUM
         smartDenoise = true
+        neuralDenoise = false
         videoDenoise = profile.defBool("videoDenoise", false)
         videoDenoiseStrength = EnhanceStrength.MEDIUM
         videoCodec = VideoCodecSetting.entries[profile.defEnumOrdinal("videoCodec", VideoCodecSetting.entries, VideoCodecSetting.H264)]

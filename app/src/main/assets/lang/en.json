@@ -329,5 +329,12 @@
   "disabled for this phone": "disabled for this phone",
   "no macro lens detected": "no macro lens detected",
   "exposure range too small": "exposure range too small",
-  "not supported": "not supported"
+  "not supported": "not supported",
+  "Neural noise reduction": "Neural noise reduction",
+  "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.": "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.",
+  "Neural denoiser ready on this device.": "Neural denoiser ready on this device.",
+  "Downloading AI model: {0}%": "Downloading AI model: {0}%",
+  "AI model download failed. Smart noise reduction is still available.": "AI model download failed. Smart noise reduction is still available.",
+  "AI model will download once (about 54 MB). Processing may take longer.": "AI model will download once (about 54 MB). Processing may take longer.",
+  "Retry AI model download": "Retry AI model download"
 }

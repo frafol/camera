@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.PointF
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -53,7 +54,8 @@ object PhotoEnhancer {
         displayNamePrefix: String,
         colorBoost: Float = 0f,
         colorBoostExtra: Float = 0f,
-        cropZoom: Float = 1f
+        cropZoom: Float = 1f,
+        neuralDenoise: Boolean = false
     ): Uri? {
         gate.acquireUninterruptibly()
         try {
@@ -97,17 +99,43 @@ object PhotoEnhancer {
                 }
             }
 
-            // Smart noise reduction (before any enhancement, so tone mapping never amplifies grain)
-            if (denoiseSigma >= PhotoDenoise.MIN_SIGMA) {
+            // AI subject segmentation is used only as a gentle protection mask for the main subject.
+            // The portrait segmentation model is not a denoiser; the edge-aware filter remains responsible
+            // for removing noise, and still works unchanged if the model cannot run on this device.
+            val subjectMask = if (denoiseSigma >= PhotoDenoise.MIN_SIGMA) {
                 try {
-                    val bw = work.width
-                    PhotoDenoise.denoiseRows(
-                        bw, work.height, denoiseSigma, PhotoDenoise.level,
-                        read = { buf, y0, rows -> work.getPixels(buf, 0, bw, 0, y0, bw, rows) },
-                        write = { buf, y0, rows -> work.setPixels(buf, 0, bw, 0, y0, bw, rows) }
-                    )
+                    BokehModels.segment(context, work, 320, 320, PointF(0.5f, 0.42f), highQuality = false)
                 } catch (t: Throwable) {
-                    Log.w(TAG, "denoise failed", t)
+                    Log.i(TAG, "AI subject mask unavailable; using standard denoise", t)
+                    null
+                }
+            } else null
+
+            // The optional neural model replaces the spatial denoiser when it completes successfully.
+            // Missing, unsupported, oversized, or failed model runs fall back to the existing filter.
+            if (denoiseSigma >= PhotoDenoise.MIN_SIGMA) {
+                val bw = work.width
+                val neuralApplied = if (neuralDenoise) {
+                    try {
+                        NeuralPhotoDenoiser.denoiseInPlace(context, work, PhotoDenoise.level, subjectMask)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "AI denoise failed; using standard filter", t)
+                        false
+                    }
+                } else false
+                if (!neuralApplied) {
+                    try {
+                        PhotoDenoise.denoiseRows(
+                            bw, work.height, denoiseSigma, PhotoDenoise.level,
+                            subjectMask = subjectMask,
+                            subjectMaskWidth = if (subjectMask != null) 320 else 0,
+                            subjectMaskHeight = if (subjectMask != null) 320 else 0,
+                            read = { buf, y0, rows -> work.getPixels(buf, 0, bw, 0, y0, bw, rows) },
+                            write = { buf, y0, rows -> work.setPixels(buf, 0, bw, 0, y0, bw, rows) }
+                        )
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "denoise failed", t)
+                    }
                 }
             }
 
@@ -483,10 +511,11 @@ object PhotoEnhancer {
         }
         meanAfterLevels /= total.toDouble()
 
-        val target = 0.46
+        // Keep the midtones natural: phone ISPs already lift them before delivering a JPEG.
+        val target = 0.43
         val rawGamma = if (meanAfterLevels in 0.02..0.98) (ln(target) / ln(meanAfterLevels)).toFloat() else 1f
-        val gamma = if (look.autoExposure) 1f + (rawGamma.coerceIn(0.80f, 1.12f) - 1f) * min(1f, 0.85f * s) else look.fixedGamma
-        val contrast = (0.32f * s * look.contrastScale).coerceAtMost(0.55f)
+        val gamma = if (look.autoExposure) 1f + (rawGamma.coerceIn(0.86f, 1.10f) - 1f) * min(1f, 0.85f * s) else look.fixedGamma
+        val contrast = (0.22f * s * look.contrastScale).coerceAtMost(0.42f)
 
         // ---- 2. Global tone: ratio output/input luma, per 8-bit luma value ----
         val ratioLut = FloatArray(256)
@@ -527,8 +556,8 @@ object PhotoEnhancer {
         }
 
         // Local gain as function of local brightness (256 entries)
-        val shadowAmt = 0.42f * s * look.shadowScale
-        val highlightAmt = 0.10f * s
+        val shadowAmt = 0.30f * s * look.shadowScale
+        val highlightAmt = 0.16f * s
         val localLut = FloatArray(256)
         for (i in 0 until 256) {
             val b = i / 255f
@@ -543,9 +572,9 @@ object PhotoEnhancer {
             }
             localLut[i] = g
         }
-        val clarity = 0.24f * s * look.clarityScale
-        val vibrance = 0.34f * s * look.vibranceScale
-        val baseSat = 0.04f * s + look.extraSat
+        val clarity = 0.16f * s * look.clarityScale
+        val vibrance = 0.22f * s * look.vibranceScale
+        val baseSat = 0.02f * s + look.extraSat
         val warmScale = look.warmScale
 
         // x interpolation tables (shared by all threads)

@@ -391,5 +391,13 @@
   "Could not check for updates": "Impossibile controllare gli aggiornamenti",
   "Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only.": "Controlla gli aggiornamenti all’avvio e mostra una schermata di aggiornamento. Nulla viene installato senza la tua conferma. Solo versioni stabili.",
   "Smart noise reduction": "Riduzione rumore intelligente",
+  "Uses ISO-aware, edge-preserving denoise for noisy photos. On-device AI protects the main subject's texture when available; the standard filter takes over if AI is unavailable. Clean low-ISO photos are left untouched.": "Riduce il rumore in base agli ISO preservando i bordi. Quando disponibile, l’IA sul dispositivo protegge la texture del soggetto principale; in caso contrario interviene il filtro standard. Le foto pulite a ISO bassi restano inalterate.",
+  "Neural noise reduction": "Riduzione rumore neurale",
+  "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.": "Denoiser NAFNet opzionale per le foto rumorose. Scarica il modello da 54 MB solo se attivato ed elabora le immagini sul dispositivo; può richiedere più tempo. Gli scatti ad alta risoluzione o senza AI disponibile usano il filtro standard che preserva i bordi.",
+  "Neural denoiser ready on this device.": "Denoiser neurale disponibile sul dispositivo.",
+  "Downloading AI model: {0}%": "Download modello IA: {0}%",
+  "AI model download failed. Smart noise reduction is still available.": "Download del modello IA non riuscito. La riduzione rumore intelligente resta disponibile.",
+  "AI model will download once (about 54 MB). Processing may take longer.": "Il modello IA verrà scaricato una volta (circa 54 MB). L’elaborazione può richiedere più tempo.",
+  "Retry AI model download": "Riprova il download del modello IA",
   "Removes colour blotches and grain from noisy photos (high ISO, night, dim light) while keeping edges and texture. Clean low-ISO photos are left untouched. Replaces Ultra HDR on noisy shots.": "Elimina macchie di colore e grana dalle foto rumorose (ISO alti, notte, poca luce) mantenendo bordi e texture. Le foto pulite a ISO bassi non vengono toccate. Sostituisce Ultra HDR sugli scatti rumorosi."
 }

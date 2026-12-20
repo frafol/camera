@@ -157,6 +157,9 @@ object PhotoDenoise {
      */
     fun denoiseRows(
         w: Int, h: Int, sigma: Float, strength: Float,
+        subjectMask: FloatArray? = null,
+        subjectMaskWidth: Int = 0,
+        subjectMaskHeight: Int = 0,
         read: (IntArray, Int, Int) -> Unit,
         write: (IntArray, Int, Int) -> Unit
     ) {
@@ -177,10 +180,34 @@ object PhotoDenoise {
             if (t != null) System.arraycopy(t, 0, buf, 0, w * (y0 - top))
             val tStart = max(y0, y1 - halo)
             tail = IntArray(w * (y1 - tStart)).also { System.arraycopy(buf, (tStart - top) * w, it, 0, it.size) }
-            denoiseBand(buf, w, rows, sigma, strength, longSide)
+            // Keep the unfiltered core so an AI subject mask can preserve a little more texture
+            // on the main subject while the background receives the full denoise strength.
             val coreRows = y1 - y0
+            val coreOffset = (y0 - top) * w
+            val originalCore = if (subjectMask != null && subjectMaskWidth > 0 && subjectMaskHeight > 0) {
+                IntArray(w * coreRows).also { System.arraycopy(buf, coreOffset, it, 0, it.size) }
+            } else null
+            denoiseBand(buf, w, rows, sigma, strength, longSide)
+            if (originalCore != null) {
+                for (ry in 0 until coreRows) {
+                    val imageY = y0 + ry
+                    val my = ((imageY.toLong() * subjectMaskHeight) / h).toInt().coerceIn(0, subjectMaskHeight - 1)
+                    for (x in 0 until w) {
+                        val mx = ((x.toLong() * subjectMaskWidth) / w).toInt().coerceIn(0, subjectMaskWidth - 1)
+                        val protect = (subjectMask!![my * subjectMaskWidth + mx].coerceIn(0f, 1f) * 0.32f)
+                        if (protect <= 0.001f) continue
+                        val i = coreOffset + ry * w + x
+                        val before = originalCore[ry * w + x]
+                        val after = buf[i]
+                        val r = ((((after shr 16) and 255) * (1f - protect) + ((before shr 16) and 255) * protect) + 0.5f).toInt()
+                        val g = ((((after shr 8) and 255) * (1f - protect) + ((before shr 8) and 255) * protect) + 0.5f).toInt()
+                        val b = (((after and 255) * (1f - protect) + (before and 255) * protect) + 0.5f).toInt()
+                        buf[i] = (after and -0x1000000) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }
             val out = IntArray(w * coreRows)
-            System.arraycopy(buf, (y0 - top) * w, out, 0, out.size)
+            System.arraycopy(buf, coreOffset, out, 0, out.size)
             write(out, y0, coreRows)
             y0 = y1
         }

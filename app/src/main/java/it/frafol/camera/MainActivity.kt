@@ -2194,7 +2194,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Still-photo quality for the direct Camera2 path: settings + per-lens device profile tuning
     SideEffect {
-        PhotoDenoise.level = if (settings.smartDenoise) settings.photoEnhanceStrength.factor else 0f
+        PhotoDenoise.level = if (settings.smartDenoise || settings.neuralDenoise) settings.photoEnhanceStrength.factor else 0f
         camera2Engine.stillNoiseMode = settings.noiseReduction.camera2Mode.takeIf { it >= 0 }
         camera2Engine.stillEdgeMode = settings.edgeMode.camera2Mode.takeIf { it >= 0 }
         camera2Engine.photoPreviewVideoStyle = settings.videoStylePreview
@@ -2391,6 +2391,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 strength = strength,
                                 jpegQuality = quality,
                                 displayNamePrefix = "${prefix}_$fileName",
+                                neuralDenoise = settings.neuralDenoise,
                                 cropZoom = swCrop
                             )
                         }
@@ -2406,6 +2407,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 displayNamePrefix = "${prefix}_$fileName",
                                 colorBoost = boostBase,
                                 colorBoostExtra = lensExtra,
+                                neuralDenoise = settings.neuralDenoise,
                                 cropZoom = swCrop
                             )
                         }
@@ -2658,7 +2660,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     jpegQuality = quality,
                                     displayNamePrefix = "${prefix}_$fileName",
                                     colorBoost = boostAmount,
-                                    colorBoostExtra = boostLensExtra
+                                    colorBoostExtra = boostLensExtra,
+                                    neuralDenoise = settings.neuralDenoise
                                 )
                             }
                             if (savedUri != null) {

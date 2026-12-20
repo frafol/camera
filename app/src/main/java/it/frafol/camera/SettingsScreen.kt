@@ -50,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,6 +106,9 @@ fun FullProSettingsScreen(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    LaunchedEffect(settings.neuralDenoise) {
+        if (settings.neuralDenoise) NeuralPhotoDenoiser.startDownloadIfNeeded(context)
+    }
     val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
     val hostView = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(darkTheme) {
@@ -279,11 +283,41 @@ fun FullProSettingsScreen(
                             )
                             ProSwitchRow(
                                 title = tr("Smart noise reduction"),
-                                subtitle = tr("Removes colour blotches and grain from noisy photos (high ISO, night, dim light) while keeping edges and texture. Clean low-ISO photos are left untouched. Replaces Ultra HDR on noisy shots."),
+                                subtitle = tr("Uses ISO-aware, edge-preserving denoise for noisy photos. On-device AI protects the main subject's texture when available; the standard filter takes over if AI is unavailable. Clean low-ISO photos are left untouched."),
                                 checked = settings.smartDenoise,
                                 onCheckedChange = { settings.smartDenoise = it; settings.save(); onProParametersChanged() }
                             )
-                            if (settings.photoEnhance || settings.smartDenoise) {
+                            ProSwitchRow(
+                                title = tr("Neural noise reduction"),
+                                subtitle = tr("Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter."),
+                                checked = settings.neuralDenoise,
+                                onCheckedChange = {
+                                    settings.neuralDenoise = it
+                                    settings.save()
+                                    if (it) NeuralPhotoDenoiser.startDownloadIfNeeded(context)
+                                }
+                            )
+                            if (settings.neuralDenoise) {
+                                val progress = NeuralPhotoDenoiser.downloadProgress
+                                val status = when {
+                                    NeuralPhotoDenoiser.isReady(context) -> tr("Neural denoiser ready on this device.")
+                                    progress in 0..99 -> tr("Downloading AI model: {0}%", progress)
+                                    progress == 101 -> tr("AI model download failed. Smart noise reduction is still available.")
+                                    else -> tr("AI model will download once (about 54 MB). Processing may take longer.")
+                                }
+                                Text(
+                                    status,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)
+                                )
+                                if (progress == 101) {
+                                    TextButton(onClick = { NeuralPhotoDenoiser.startDownloadIfNeeded(context) }) {
+                                        Text(tr("Retry AI model download"))
+                                    }
+                                }
+                            }
+                            if (settings.photoEnhance || settings.smartDenoise || settings.neuralDenoise) {
                                 SettingsGroupLabel(tr("Enhancement strength"))
                                 SegmentedOptionsRow(
                                     options = EnhanceStrength.entries.map { it.label },
