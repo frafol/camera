@@ -173,7 +173,26 @@ class PhotoProcessingService : Service() {
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(PhotoProcessingSnapshot()), type)
+            try {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(PhotoProcessingSnapshot()),
+                    type
+                )
+            } catch (error: android.app.InvalidForegroundServiceTypeException) {
+                // Some vendor Android builds reject the newer mediaProcessing type even
+                // when it is declared in the manifest. Fall back to the already-declared
+                // dataSync type so queued photos are not stranded.
+                if (type != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING) throw error
+                Log.w(TAG, "mediaProcessing foreground type rejected; retrying with dataSync", error)
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(PhotoProcessingSnapshot()),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            }
             foreground = true
         } catch (error: Throwable) {
             Log.e(TAG, "foreground notification could not be started", error)
