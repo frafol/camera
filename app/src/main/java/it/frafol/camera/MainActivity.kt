@@ -596,8 +596,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Gyroscope / Horizon level
     var rollDegrees by remember { mutableFloatStateOf(0f) }
-    DisposableEffect(settings.horizonLevelEnabled) {
-        if (!settings.horizonLevelEnabled) return@DisposableEffect onDispose {}
+    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion) {
+        val glassNeedsTilt = settings.liquidGlass && settings.liquidGlassMotion
+        if (!settings.horizonLevelEnabled && !glassNeedsTilt) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val listener = object : SensorEventListener {
@@ -3101,6 +3102,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             withContext(Dispatchers.IO) { ProLookBaker.bake(context, uri, pro, settings.jpegQuality) }
         }
     }
+    DisposableEffect(isRecording) {
+        val window = (context as? Activity)?.window
+        if (isRecording) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
     val glassTiltFn: () -> Float = remember { { rollDegrees } }
     CompositionLocalProvider(
         LocalLiquidGlass provides settings.liquidGlass,

@@ -196,9 +196,13 @@ private fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
 private fun openInGallery(context: Context, media: CapturedMedia) {
     val uri = media.uri ?: return
     try {
+        // The resolver's concrete MIME type lets Android use the user's saved default app
+        // for JPEG/MP4 instead of resolving a broad image/* or video/* intent each time.
+        val mimeType = context.contentResolver.getType(uri)
+            ?: if (media.isVideo) "video/mp4" else "image/jpeg"
         context.startActivity(
             Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, if (media.isVideo) "video/*" else "image/*")
+                .setDataAndType(uri, mimeType)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } catch (_: Exception) {}
