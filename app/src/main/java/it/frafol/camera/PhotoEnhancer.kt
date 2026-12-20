@@ -13,6 +13,7 @@ import it.frafol.camera.AppLog as Log
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.ln
@@ -37,6 +38,7 @@ import kotlin.math.sqrt
  */
 object PhotoEnhancer {
     private const val TAG = "PhotoEnhancer"
+    private const val MAX_QUEUE_WAIT_MS = 60_000L
 
     /** Only one photo at a time is processed: bursts queue instead of exhausting memory. */
     private val gate = Semaphore(1)
@@ -62,12 +64,22 @@ object PhotoEnhancer {
     ): Uri? {
         val queuedAtMs = SystemClock.elapsedRealtime()
         Log.i(TAG, "postprocess queued bytes=${jpegBytes.size} neural=$neuralDenoise enhancement=$strength colorBoost=$colorBoost")
-        gate.acquireUninterruptibly()
+        val name = displayNamePrefix + ".jpg"
+        val acquired = try {
+            gate.tryAcquire(MAX_QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (t: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "postprocess interrupted while waiting for queue; saving original", t)
+            false
+        }
+        if (!acquired) {
+            Log.e(TAG, "postprocess queue wait exceeded ${MAX_QUEUE_WAIT_MS}ms; saving original without processing")
+            return saveRaw(context, jpegBytes, name)
+        }
         val startedAtMs = SystemClock.elapsedRealtime()
         Log.i(TAG, "postprocess started after ${startedAtMs - queuedAtMs} ms in queue")
         try {
             val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
-            val name = displayNamePrefix + ".jpg"
             val photoSensitivity = try {
                 srcExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0
             } catch (_: Throwable) { 0 }

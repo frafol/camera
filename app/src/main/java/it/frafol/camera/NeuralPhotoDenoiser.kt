@@ -20,6 +20,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.FloatBuffer
 import java.security.MessageDigest
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.zip.ZipInputStream
 import kotlin.math.max
 import kotlin.math.min
@@ -41,16 +45,22 @@ object NeuralPhotoDenoiser {
     private const val MAX_CPU_TILES = 8
     private const val MAX_PIXELS = 13_500_000L
     private const val MAX_INFERENCE_MS = 30_000L
+    private const val MAX_SESSION_INIT_MS = 20_000L
+    private const val MAX_TILE_INFERENCE_MS = 15_000L
 
     /** -1 idle/ready, 0..99 downloading, 100 ready, 101 failed. */
     var downloadProgress by mutableIntStateOf(-1)
         private set
 
     private val lock = Any()
+    private val inferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "nafnet-inference").apply { isDaemon = true }
+    }
     @Volatile private var downloading = false
     @Volatile private var activeSession: OrtSession? = null
     @Volatile private var activeSessionUsesNnapi = false
     @Volatile private var forceCpu = false
+    @Volatile private var inferenceDisabledForProcess = false
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
     private fun modelFile(context: Context) = File(context.applicationContext.filesDir, "photo_ai/nafnet.onnx")
@@ -151,6 +161,10 @@ object NeuralPhotoDenoiser {
         val startedAtMs = SystemClock.elapsedRealtime()
         val w = bitmap.width
         val h = bitmap.height
+        if (inferenceDisabledForProcess) {
+            Log.w(TAG, "AI unavailable for this app process after an inference timeout; standard denoise will be used")
+            return false
+        }
         val totalPixels = w.toLong() * h
         if (totalPixels > MAX_PIXELS) {
             Log.i(TAG, "AI skipped: photo has $totalPixels pixels; limit=$MAX_PIXELS")
@@ -223,8 +237,13 @@ object NeuralPhotoDenoiser {
 
                     val tileStartedAtMs = SystemClock.elapsedRealtime()
                     Log.d(TAG, "tile ${completedTiles + 1}/$tileCount inference started")
-                    var outputPixels = runTile(session, inputName, outputName, input)
+                    var outputPixels = runBoundedNativeCall("tile ${completedTiles + 1}/$tileCount inference", MAX_TILE_INFERENCE_MS) {
+                        runTile(session, inputName, outputName, input)
+                    }
                     if (outputPixels == null && activeSessionUsesNnapi) {
+                        // A timed-out driver call may still be running in native code. Do not
+                        // close that session or queue a CPU retry behind it; return to the safe filter.
+                        if (inferenceDisabledForProcess) return false
                         if (tileCount > MAX_CPU_TILES) {
                             Log.w(TAG, "NNAPI inference failed; photo is too large for bounded CPU fallback")
                             return false
@@ -232,8 +251,11 @@ object NeuralPhotoDenoiser {
                         // Some vendor NNAPI drivers reject otherwise valid model operators at runtime.
                         // Retry this tile on CPU and keep that CPU session for later photos.
                         session = getCpuFallbackSession(context) ?: return false
-                        outputPixels = runTile(session, inputName, outputName, input)
+                        outputPixels = runBoundedNativeCall("CPU tile ${completedTiles + 1}/$tileCount inference", MAX_TILE_INFERENCE_MS) {
+                            runTile(session, inputName, outputName, input)
+                        }
                     }
+                    if (outputPixels == null && inferenceDisabledForProcess) return false
                     if (outputPixels == null) return false
                     completedTiles++
                     Log.d(TAG, "tile $completedTiles/$tileCount inference finished in ${SystemClock.elapsedRealtime() - tileStartedAtMs} ms")
@@ -326,8 +348,9 @@ object NeuralPhotoDenoiser {
     }
 
     private fun createSession(file: File, useNnapi: Boolean): OrtSession? {
-        return try {
-            Log.i(TAG, "initializing NAFNet provider=${if (useNnapi) "NNAPI" else "CPU"}")
+        val provider = if (useNnapi) "NNAPI" else "CPU"
+        Log.i(TAG, "initializing NAFNet provider=$provider")
+        return runBoundedNativeCall("NAFNet $provider session initialization", MAX_SESSION_INIT_MS) {
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
@@ -336,13 +359,42 @@ object NeuralPhotoDenoiser {
             }
             try {
                 env.createSession(file.absolutePath, options).also {
-                    Log.i(TAG, "NAFNet session ready provider=${if (useNnapi) "NNAPI" else "CPU"}")
+                    Log.i(TAG, "NAFNet session ready provider=$provider")
                 }
             } finally {
                 options.close()
             }
+        }
+    }
+
+    /** Bounds native ONNX calls: Future.cancel cannot stop every vendor driver, so after a
+     * timeout neural inference is disabled for this process and the standard denoiser takes over. */
+    private fun <T> runBoundedNativeCall(label: String, timeoutMs: Long, call: () -> T): T? {
+        if (inferenceDisabledForProcess) return null
+        val future = try {
+            inferenceExecutor.submit<T> { call() }
         } catch (t: Throwable) {
-            Log.w(TAG, if (useNnapi) "Could not initialize NAFNet with NNAPI; CPU fallback will be used" else "Could not initialize NAFNet", t)
+            Log.w(TAG, "$label could not be queued", t)
+            return null
+        }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (t: TimeoutException) {
+            inferenceDisabledForProcess = true
+            future.cancel(true)
+            Log.e(TAG, "$label timed out after ${timeoutMs}ms; neural inference disabled until app restart", t)
+            null
+        } catch (t: InterruptedException) {
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "$label was interrupted", t)
+            null
+        } catch (t: ExecutionException) {
+            Log.w(TAG, "$label failed", t.cause ?: t)
+            null
+        } catch (t: Throwable) {
+            future.cancel(true)
+            Log.w(TAG, "$label failed", t)
             null
         }
     }
