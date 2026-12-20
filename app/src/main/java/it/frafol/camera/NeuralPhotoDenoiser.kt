@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +35,9 @@ object NeuralPhotoDenoiser {
     private const val TILE = 768
     private const val OVERLAP = 64
     private const val CORE = TILE - OVERLAP * 2
+    private const val MAX_NEURAL_TILES = 16
+    // Keep CPU-only inference bounded on phones without a working NNAPI delegate.
+    private const val MAX_CPU_TILES = 8
     // The full-resolution NAFNet path is intentionally capped. High resolution photos use the
     // regular edge-aware filter so an optional AI feature cannot exhaust phone memory or stall.
     private const val MAX_PIXELS = 12_500_000L
@@ -45,6 +49,8 @@ object NeuralPhotoDenoiser {
     private val lock = Any()
     @Volatile private var downloading = false
     @Volatile private var activeSession: OrtSession? = null
+    @Volatile private var activeSessionUsesNnapi = false
+    @Volatile private var forceCpu = false
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
     private fun modelFile(context: Context) = File(context.applicationContext.filesDir, "photo_ai/nafnet.onnx")
@@ -148,7 +154,16 @@ object NeuralPhotoDenoiser {
             if (!isReady(context)) startDownloadIfNeeded(context)
             return false
         }
-        val session = getSession(context) ?: return false
+        val tileCount = ((w + CORE - 1) / CORE) * ((h + CORE - 1) / CORE)
+        if (tileCount > MAX_NEURAL_TILES) {
+            Log.i(TAG, "Skipping AI for $tileCount tiles; standard denoise will be used")
+            return false
+        }
+        var session = getSession(context) ?: return false
+        if (!activeSessionUsesNnapi && tileCount > MAX_CPU_TILES) {
+            Log.i(TAG, "Skipping CPU-only AI for $tileCount tiles; standard denoise will be used")
+            return false
+        }
         var resultBitmap: Bitmap? = null
         try {
             // Write all output to a temporary bitmap; only copy it back after every inference succeeds.
@@ -193,7 +208,18 @@ object NeuralPhotoDenoiser {
                         }
                     }
 
-                    val outputPixels = runTile(session, inputName, outputName, input) ?: return false
+                    var outputPixels = runTile(session, inputName, outputName, input)
+                    if (outputPixels == null && activeSessionUsesNnapi) {
+                        if (tileCount > MAX_CPU_TILES) {
+                            Log.w(TAG, "NNAPI inference failed; photo is too large for bounded CPU fallback")
+                            return false
+                        }
+                        // Some vendor NNAPI drivers reject otherwise valid model operators at runtime.
+                        // Retry this tile on CPU and keep that CPU session for later photos.
+                        session = getCpuFallbackSession(context) ?: return false
+                        outputPixels = runTile(session, inputName, outputName, input)
+                    }
+                    if (outputPixels == null) return false
                     for (dy in 0 until coreH) {
                         val imageY = coreY + dy
                         val modelY = dy + OVERLAP
@@ -251,19 +277,47 @@ object NeuralPhotoDenoiser {
         activeSession?.let { return it }
         val file = modelFile(context)
         if (!isReady(context)) return null
-        try {
+        if (!forceCpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            createSession(file, useNnapi = true)?.let {
+                activeSession = it
+                activeSessionUsesNnapi = true
+                return it
+            }
+        }
+        createSession(file, useNnapi = false)?.let {
+            activeSession = it
+            activeSessionUsesNnapi = false
+            return it
+        }
+        null
+    }
+
+    private fun getCpuFallbackSession(context: Context): OrtSession? = synchronized(lock) {
+        if (!activeSessionUsesNnapi) return activeSession
+        try { activeSession?.close() } catch (_: Throwable) {}
+        activeSession = null
+        activeSessionUsesNnapi = false
+        forceCpu = true
+        val file = modelFile(context)
+        if (!isReady(context)) return null
+        createSession(file, useNnapi = false)?.also { activeSession = it }
+    }
+
+    private fun createSession(file: File, useNnapi: Boolean): OrtSession? {
+        return try {
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                if (useNnapi) addNnapi()
             }
             try {
-                env.createSession(file.absolutePath, options).also { activeSession = it }
+                env.createSession(file.absolutePath, options)
             } finally {
                 options.close()
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "Could not initialize NAFNet", t)
+            Log.w(TAG, if (useNnapi) "Could not initialize NAFNet with NNAPI; CPU fallback will be used" else "Could not initialize NAFNet", t)
             null
         }
     }

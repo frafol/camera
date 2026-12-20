@@ -99,10 +99,9 @@ object PhotoEnhancer {
                 }
             }
 
-            // AI subject segmentation is used only as a gentle protection mask for the main subject.
-            // The portrait segmentation model is not a denoiser; the edge-aware filter remains responsible
-            // for removing noise, and still works unchanged if the model cannot run on this device.
-            val subjectMask = if (denoiseSigma >= PhotoDenoise.MIN_SIGMA) {
+            // The portrait segmentation network is useful for the spatial filter, but adds a second
+            // neural inference to the optional NAFNet path without helping its denoising result.
+            val subjectMask = if (denoiseSigma >= PhotoDenoise.MIN_SIGMA && !neuralDenoise) {
                 try {
                     BokehModels.segment(context, work, 320, 320, PointF(0.5f, 0.42f), highQuality = false)
                 } catch (t: Throwable) {

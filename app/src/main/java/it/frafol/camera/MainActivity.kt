@@ -568,6 +568,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var nightShot by remember { mutableIntStateOf(0) }
     var nightTotal by remember { mutableIntStateOf(0) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
+    var camera2CaptureGeneration by remember { mutableIntStateOf(0) }
     var shutterTick by remember { mutableIntStateOf(0) }
     var rippleTick by remember { mutableIntStateOf(0) }
     var shutterPressed by remember { mutableStateOf(false) }
@@ -2330,6 +2331,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // would either fail to select the auxiliary ID or silently capture from the wide camera.
         if (captureMode == CaptureMode.PHOTO && camera2Active) {
             if (isProcessingCamera2Photo) return
+            camera2CaptureGeneration += 1
+            val captureGeneration = camera2CaptureGeneration
             shutterTick++
             rippleTick++
             if (settings.shutterSound) {
@@ -2371,6 +2374,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             if (multi > 1) nightShot = frames.size
                         }
                     }
+                    // The camera is free as soon as the JPEG(s) are in memory. Post-processing
+                    // continues on the background dispatcher and must not block another exposure.
+                    if (camera2CaptureGeneration == captureGeneration) isProcessingCamera2Photo = false
                     val jpeg: ByteArray? = frames.firstOrNull()?.jpeg
                     var stackedUri: Uri? = null
                     if (frames.size >= 2) {
@@ -2445,8 +2451,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } catch (error: Exception) {
                     Toast.makeText(context, tr("Photo error: {0}", error.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
                 } finally {
-                    isProcessingCamera2Photo = false
-                    if (multi > 1) {
+                    if (camera2CaptureGeneration == captureGeneration) {
+                        isProcessingCamera2Photo = false
+                    }
+                    if (multi > 1 && camera2CaptureGeneration == captureGeneration) {
                         nightProcessing = false
                         isProcessingNight = false
                         nightShot = 0
