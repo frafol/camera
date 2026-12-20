@@ -405,5 +405,14 @@
   "Records app events and errors for this session. The previous log is cleared when the app is opened. Photo contents are not logged.": "Registra messaggi ed errori generati dall’app per questa sessione. Il log precedente viene cancellato all’apertura. Non include i log di Android o del produttore della fotocamera né le foto.",
   "Save latest session log": "Salva log ultima sessione",
   "Diagnostic log saved.": "Log diagnostico salvato.",
-  "Could not save diagnostic log.": "Impossibile salvare il log diagnostico."
+  "Could not save diagnostic log.": "Impossibile salvare il log diagnostico.",
+  "Photo processing": "Elaborazione foto",
+  "Photo queued": "Foto in coda",
+  "Preparing photo": "Preparazione foto",
+  "Starting AI denoiser": "Avvio denoiser AI",
+  "AI denoising": "Riduzione rumore AI",
+  "Standard noise reduction": "Riduzione rumore standard",
+  "Saving photo": "Salvataggio foto",
+  "Tile {0}/{1}": "Tessera {0}/{1}",
+  "Photos waiting: {0}": "Foto in attesa: {0}"
 }

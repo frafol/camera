@@ -38,7 +38,7 @@ import kotlin.math.sqrt
  */
 object PhotoEnhancer {
     private const val TAG = "PhotoEnhancer"
-    private const val MAX_QUEUE_WAIT_MS = 60_000L
+    private const val MAX_QUEUE_WAIT_MS = 300_000L
 
     /** Only one photo at a time is processed: bursts queue instead of exhausting memory. */
     private val gate = Semaphore(1)
@@ -64,6 +64,7 @@ object PhotoEnhancer {
     ): Uri? {
         val queuedAtMs = SystemClock.elapsedRealtime()
         Log.i(TAG, "postprocess queued bytes=${jpegBytes.size} neural=$neuralDenoise enhancement=$strength colorBoost=$colorBoost")
+        PhotoProcessingMonitor.queued(neuralDenoise)
         val name = displayNamePrefix + ".jpg"
         val acquired = try {
             gate.tryAcquire(MAX_QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
@@ -74,11 +75,13 @@ object PhotoEnhancer {
         }
         if (!acquired) {
             Log.e(TAG, "postprocess queue wait exceeded ${MAX_QUEUE_WAIT_MS}ms; saving original without processing")
-            return saveRaw(context, jpegBytes, name)
+            return try { saveRaw(context, jpegBytes, name) } finally { PhotoProcessingMonitor.finishQueued() }
         }
         val startedAtMs = SystemClock.elapsedRealtime()
         Log.i(TAG, "postprocess started after ${startedAtMs - queuedAtMs} ms in queue")
+        PhotoProcessingMonitor.started(neuralDenoise)
         try {
+            PhotoProcessingMonitor.stage("Preparing photo")
             val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
             val photoSensitivity = try {
                 srcExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0) ?: 0
@@ -98,9 +101,11 @@ object PhotoEnhancer {
             if (strength <= 0f && colorBoost <= 0f && cropZoom <= 1.01f && !mirrorHorizontal &&
                 denoiseSigma < PhotoDenoise.MIN_SIGMA) {
                 Log.i(TAG, "postprocess skipped: clean low-ISO shot")
+                PhotoProcessingMonitor.stage("Saving photo")
                 return saveRaw(context, jpegBytes, name)
             }
 
+            PhotoProcessingMonitor.stage("Preparing photo")
             val bmp: Bitmap? = try {
                 val opts = BitmapFactory.Options().apply {
                     inMutable = true
@@ -111,7 +116,10 @@ object PhotoEnhancer {
                 Log.w(TAG, "decode failed", t)
                 null
             }
-            if (bmp == null) return saveRaw(context, jpegBytes, name)
+            if (bmp == null) {
+                PhotoProcessingMonitor.stage("Saving photo")
+                return saveRaw(context, jpegBytes, name)
+            }
             Log.i(TAG, "decoded photo ${bmp.width}x${bmp.height}")
 
             // Digital zoom between a lens and the next one: same center crop as the viewfinder shows
@@ -151,6 +159,7 @@ object PhotoEnhancer {
                 val neuralApplied = if (neuralDenoise) {
                     try {
                         Log.i(TAG, "neural denoise requested size=${work.width}x${work.height}")
+                        PhotoProcessingMonitor.stage("Starting AI denoiser")
                         NeuralPhotoDenoiser.denoiseInPlace(context, work, PhotoDenoise.level, subjectMask)
                     } catch (t: Throwable) {
                         Log.w(TAG, "AI denoise failed; using standard filter", t)
@@ -159,6 +168,7 @@ object PhotoEnhancer {
                 } else false
                 if (!neuralApplied) {
                     Log.i(TAG, "using standard edge-aware denoise")
+                    PhotoProcessingMonitor.stage("Standard noise reduction")
                     try {
                         PhotoDenoise.denoiseRows(
                             bw, work.height, denoiseSigma, PhotoDenoise.level,
@@ -166,7 +176,8 @@ object PhotoEnhancer {
                             subjectMaskWidth = if (subjectMask != null) 320 else 0,
                             subjectMaskHeight = if (subjectMask != null) 320 else 0,
                             read = { buf, y0, rows -> work.getPixels(buf, 0, bw, 0, y0, bw, rows) },
-                            write = { buf, y0, rows -> work.setPixels(buf, 0, bw, 0, y0, bw, rows) }
+                            write = { buf, y0, rows -> work.setPixels(buf, 0, bw, 0, y0, bw, rows) },
+                            progress = { completed, total -> PhotoProcessingMonitor.progress("Standard noise reduction", completed, total) }
                         )
                     } catch (t: Throwable) {
                         Log.w(TAG, "denoise failed", t)
@@ -184,9 +195,11 @@ object PhotoEnhancer {
             }
             if (!ok) {
                 work.recycle()
+                PhotoProcessingMonitor.stage("Saving photo")
                 return saveRaw(context, jpegBytes, name)
             }
 
+            PhotoProcessingMonitor.stage("Saving photo")
             val uri = createPendingUri(context, name) ?: run { work.recycle(); return null }
             try {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -205,6 +218,7 @@ object PhotoEnhancer {
             return uri
         } finally {
             gate.release()
+            PhotoProcessingMonitor.finishActive()
             Log.i(TAG, "postprocess released queue after ${SystemClock.elapsedRealtime() - startedAtMs} ms")
         }
     }

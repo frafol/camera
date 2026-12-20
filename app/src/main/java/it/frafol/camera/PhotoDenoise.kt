@@ -161,12 +161,14 @@ object PhotoDenoise {
         subjectMaskWidth: Int = 0,
         subjectMaskHeight: Int = 0,
         read: (IntArray, Int, Int) -> Unit,
-        write: (IntArray, Int, Int) -> Unit
+        write: (IntArray, Int, Int) -> Unit,
+        progress: ((completed: Int, total: Int) -> Unit)? = null
     ) {
         if (sigma < MIN_SIGMA || strength <= 0f) return
         val longSide = max(w, h)
         val halo = haloFor(w, h)
         val core = max(160, halo * 2)
+        val totalBands = (h + core - 1) / core
         var tail: IntArray? = null // original rows [b0 - halo, b0) of the next band
         var y0 = 0
         while (y0 < h) {
@@ -209,6 +211,7 @@ object PhotoDenoise {
             val out = IntArray(w * coreRows)
             System.arraycopy(buf, coreOffset, out, 0, out.size)
             write(out, y0, coreRows)
+            progress?.invoke((y0 / core) + 1, totalBands)
             y0 = y1
         }
     }

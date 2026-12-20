@@ -43,7 +43,7 @@ object NeuralPhotoDenoiser {
     private const val MAX_NEURAL_TILES = 40
     // Keep CPU-only inference bounded. Larger originals are denoised at lower resolution,
     // then the low-frequency correction is applied back over the full-resolution detail.
-    private const val MAX_CPU_TILES = 12
+    private const val MAX_CPU_TILES = 8
     private const val MAX_PIXELS = 13_500_000L
     private const val MAX_INFERENCE_MS = 30_000L
     private const val MAX_SESSION_INIT_MS = 20_000L
@@ -207,6 +207,7 @@ object NeuralPhotoDenoiser {
             val inferenceBudgetMs = if (providerUsesNnapi) MAX_INFERENCE_MS else MAX_CPU_INFERENCE_MS
             val tileBudgetMs = if (providerUsesNnapi) MAX_TILE_INFERENCE_MS else MAX_CPU_TILE_INFERENCE_MS
             Log.i(TAG, "AI denoise started size=${w}x$h original=${fullWidth}x${fullHeight} tiles=$tileCount provider=${if (providerUsesNnapi) "NNAPI" else "CPU"}")
+            PhotoProcessingMonitor.tileProgress(0, tileCount)
             // Write all output to a temporary bitmap; only copy it back after every inference succeeds.
             val outputBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             resultBitmap = outputBitmap
@@ -217,7 +218,13 @@ object NeuralPhotoDenoiser {
             val row = IntArray(TILE)
             val blendRow = IntArray(CORE)
             val originalRow = IntArray(CORE)
-            val baseBlend = (0.30f + 0.25f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.35f, 0.72f)
+            val baseBlend = if (providerUsesNnapi) {
+                (0.30f + 0.25f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.35f, 0.72f)
+            } else {
+                // CPU runs on the reduced image and returns only a low-frequency correction;
+                // blend it strongly enough to make denoising visible while retaining full-res detail.
+                (0.50f + 0.28f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.60f, 0.82f)
+            }
 
             var completedTiles = 0
             for (coreY in 0 until h step CORE) {
@@ -277,6 +284,7 @@ object NeuralPhotoDenoiser {
                     if (outputPixels == null && inferenceDisabledForProcess) return false
                     if (outputPixels == null) return false
                     completedTiles++
+                    PhotoProcessingMonitor.tileProgress(completedTiles, tileCount)
                     Log.d(TAG, "tile $completedTiles/$tileCount inference finished in ${SystemClock.elapsedRealtime() - tileStartedAtMs} ms")
                     if (SystemClock.elapsedRealtime() - startedAtMs > inferenceBudgetMs) {
                         Log.i(TAG, "AI time budget reached; standard denoise will be used")
@@ -398,9 +406,11 @@ object NeuralPhotoDenoiser {
                 val cleanR = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 16)
                 val cleanG = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 8)
                 val cleanB = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 0)
-                val r = (((p shr 16) and 255) + cleanR - sourceR).roundToInt().coerceIn(0, 255)
-                val g = (((p shr 8) and 255) + cleanG - sourceG).roundToInt().coerceIn(0, 255)
-                val b = ((p and 255) + cleanB - sourceB).roundToInt().coerceIn(0, 255)
+                // A few very noisy model pixels can have a large chroma correction. Limit the
+                // per-channel change to prevent a local AI artefact from becoming a visible patch.
+                val r = (((p shr 16) and 255) + (cleanR - sourceR).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
+                val g = (((p shr 8) and 255) + (cleanG - sourceG).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
+                val b = ((p and 255) + (cleanB - sourceB).coerceIn(-32f, 32f)).roundToInt().coerceIn(0, 255)
                 resultRow[x] = (p and -0x1000000) or (r shl 16) or (g shl 8) or b
             }
             original.setPixels(resultRow, 0, fullWidth, 0, y, fullWidth, 1)

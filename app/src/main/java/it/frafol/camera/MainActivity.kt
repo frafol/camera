@@ -139,6 +139,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.Button
@@ -568,6 +570,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var nightShot by remember { mutableIntStateOf(0) }
     var nightTotal by remember { mutableIntStateOf(0) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
+    val photoProcessing by PhotoProcessingMonitor.snapshot.collectAsState()
+    var showPhotoProcessingDetails by remember { mutableStateOf(false) }
+    LaunchedEffect(photoProcessing.pendingPhotos) {
+        if (photoProcessing.pendingPhotos == 0) showPhotoProcessingDetails = false
+    }
     var camera2CaptureGeneration by remember { mutableIntStateOf(0) }
     var shutterTick by remember { mutableIntStateOf(0) }
     var rippleTick by remember { mutableIntStateOf(0) }
@@ -3534,6 +3541,67 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     onClick = { showSettings = true; vibrate(12) }
                 )
             }
+        }
+
+        if (photoProcessing.pendingPhotos > 0 && !showSettings) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
+                    .clickable { showPhotoProcessingDetails = true },
+                color = Color(0xD91B1B22),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val progress = photoProcessing.progress
+                    if (progress != null) {
+                        CircularProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                    Text(
+                        text = tr(if (photoProcessing.active) "Photo processing" else "Photo queued") +
+                            if (photoProcessing.pendingPhotos > 1) " · ${photoProcessing.pendingPhotos}" else "",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (showPhotoProcessingDetails) {
+            AlertDialog(
+                onDismissRequest = { showPhotoProcessingDetails = false },
+                title = { Text(tr("Photo processing")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(tr(photoProcessing.stage.ifBlank { "Preparing photo" }))
+                        val progress = photoProcessing.progress
+                        if (progress != null) {
+                            Text(tr("Tile {0}/{1}", photoProcessing.completedUnits, photoProcessing.totalUnits))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        val waiting = (photoProcessing.pendingPhotos - if (photoProcessing.active) 1 else 0).coerceAtLeast(0)
+                        if (waiting > 0) Text(tr("Photos waiting: {0}", waiting))
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showPhotoProcessingDetails = false }) { Text(tr("Close")) }
+                }
+            )
         }
 
         // Blinking REC badge
