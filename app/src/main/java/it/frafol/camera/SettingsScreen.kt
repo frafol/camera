@@ -1,8 +1,11 @@
 package it.frafol.camera
 
+import android.widget.Toast
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.util.Range
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -106,6 +109,18 @@ fun FullProSettingsScreen(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val exportDiagnosticsLog = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val saved = AppLog.exportTo(context, uri)
+            Toast.makeText(
+                context,
+                tr(if (saved) "Diagnostic log saved." else "Could not save diagnostic log."),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
     LaunchedEffect(settings.neuralDenoise) {
         if (settings.neuralDenoise) NeuralPhotoDenoiser.startDownloadIfNeeded(context)
     }
@@ -1058,6 +1073,25 @@ fun FullProSettingsScreen(
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
                             )
+                        }
+
+                        SettingsGroupCard(tr("APP SESSION LOG")) {
+                            ProSwitchRow(
+                                title = tr("Record app diagnostics"),
+                                subtitle = tr("Records app events and errors for this session. The previous log is cleared when the app is opened. Photo contents are not logged."),
+                                checked = settings.appDiagnosticsEnabled,
+                                onCheckedChange = {
+                                    settings.appDiagnosticsEnabled = it
+                                    settings.save()
+                                    AppLog.setEnabled(it)
+                                }
+                            )
+                            TextButton(
+                                onClick = { exportDiagnosticsLog.launch("camera-session-log.txt") },
+                                enabled = AppLog.hasSessionLog(context)
+                            ) {
+                                Text(tr("Save latest session log"))
+                            }
                         }
                     }
 

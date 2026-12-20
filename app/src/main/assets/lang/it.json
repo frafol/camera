@@ -399,5 +399,11 @@
   "AI model download failed. Smart noise reduction is still available.": "Download del modello IA non riuscito. La riduzione rumore intelligente resta disponibile.",
   "AI model will download once (about 54 MB). Processing may take longer.": "Il modello IA verrà scaricato una volta (circa 54 MB). L’elaborazione può richiedere più tempo.",
   "Retry AI model download": "Riprova il download del modello IA",
-  "Removes colour blotches and grain from noisy photos (high ISO, night, dim light) while keeping edges and texture. Clean low-ISO photos are left untouched. Replaces Ultra HDR on noisy shots.": "Elimina macchie di colore e grana dalle foto rumorose (ISO alti, notte, poca luce) mantenendo bordi e texture. Le foto pulite a ISO bassi non vengono toccate. Sostituisce Ultra HDR sugli scatti rumorosi."
+  "Removes colour blotches and grain from noisy photos (high ISO, night, dim light) while keeping edges and texture. Clean low-ISO photos are left untouched. Replaces Ultra HDR on noisy shots.": "Elimina macchie di colore e grana dalle foto rumorose (ISO alti, notte, poca luce) mantenendo bordi e texture. Le foto pulite a ISO bassi non vengono toccate. Sostituisce Ultra HDR sugli scatti rumorosi.",
+  "APP SESSION LOG": "LOG SESSIONE APP",
+  "Record app diagnostics": "Registra diagnostica app",
+  "Records app events and errors for this session. The previous log is cleared when the app is opened. Photo contents are not logged.": "Registra messaggi ed errori generati dall’app per questa sessione. Il log precedente viene cancellato all’apertura. Non include i log di Android o del produttore della fotocamera né le foto.",
+  "Save latest session log": "Salva log ultima sessione",
+  "Diagnostic log saved.": "Log diagnostico salvato.",
+  "Could not save diagnostic log.": "Impossibile salvare il log diagnostico."
 }

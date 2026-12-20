@@ -256,6 +256,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var horizonLevelEnabled by mutableStateOf(prefs.getBoolean("horizonLevelEnabled", true))
     var zoomBadgeMode by mutableStateOf(enumPref("zoomBadgeMode", ZoomBadgeMode.ALWAYS))
     var maxScreenBrightness by mutableStateOf(prefs.getBoolean("maxScreenBrightness", false))
+    var appDiagnosticsEnabled by mutableStateOf(prefs.getBoolean("appDiagnosticsEnabled", false))
     var hapticIntensity by mutableStateOf(enumPref("hapticIntensity", HapticIntensity.MEDIUM))
     var shutterSound by mutableStateOf(prefs.getBoolean("shutterSound", false))
     var volumeKeyAction by mutableStateOf(enumPref("volumeKeyAction", VolumeKeyAction.SHUTTER))
@@ -336,6 +337,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
+            .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
             .putInt("hapticIntensity", hapticIntensity.ordinal)
             .putBoolean("shutterSound", shutterSound)
             .putInt("volumeKeyAction", volumeKeyAction.ordinal)
@@ -397,6 +399,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         horizonLevelEnabled = true
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
+        appDiagnosticsEnabled = false
+        AppLog.setEnabled(false)
         hapticIntensity = HapticIntensity.MEDIUM
         shutterSound = false
         volumeKeyAction = VolumeKeyAction.SHUTTER

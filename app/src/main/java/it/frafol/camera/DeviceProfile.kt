@@ -3,7 +3,7 @@ package it.frafol.camera
 import android.content.Context
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale

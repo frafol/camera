@@ -1,7 +1,7 @@
 package it.frafol.camera
 
 import android.content.SharedPreferences
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import kotlin.math.abs
 import kotlin.math.sqrt
 

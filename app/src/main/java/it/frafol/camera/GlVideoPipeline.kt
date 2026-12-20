@@ -14,7 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

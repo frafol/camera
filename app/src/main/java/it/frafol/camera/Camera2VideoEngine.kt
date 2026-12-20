@@ -20,7 +20,7 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -621,7 +621,9 @@ class Camera2VideoEngine(private val context: Context) {
         val reader = stillReader ?: return null
         if (!stillCaptureEnabled || !isOpen) return null
 
-        return withTimeoutOrNull(8_000L) {
+        val captureStartedAtMs = SystemClock.elapsedRealtime()
+        Log.i(tag, "still capture started camera=$cameraId jpegQuality=$jpegQuality flash=$flash")
+        val jpeg = withTimeoutOrNull(8_000L) {
             suspendCancellableCoroutine { continuation ->
                 val delivered = AtomicBoolean(false)
                 reader.setOnImageAvailableListener({ source ->
@@ -738,6 +740,12 @@ class Camera2VideoEngine(private val context: Context) {
                 }
             }
         }
+        if (jpeg == null) {
+            Log.w(tag, "still capture returned no JPEG after ${SystemClock.elapsedRealtime() - captureStartedAtMs} ms camera=$cameraId")
+        } else {
+            Log.i(tag, "still JPEG received bytes=${jpeg.size} elapsed=${SystemClock.elapsedRealtime() - captureStartedAtMs} ms iso=$latestSensorIso exposureMs=${recentExposureSeconds.times(1000.0).toInt()}")
+        }
+        return jpeg
     }
 
     fun jpegOrientation(displayRotation: Int): Int {

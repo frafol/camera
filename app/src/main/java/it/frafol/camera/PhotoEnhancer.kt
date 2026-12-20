@@ -7,8 +7,9 @@ import android.graphics.BitmapFactory
 import android.graphics.PointF
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Semaphore
@@ -59,7 +60,11 @@ object PhotoEnhancer {
         fallbackSensorIso: Int = 0,
         fallbackExposureSeconds: Double = 0.0
     ): Uri? {
+        val queuedAtMs = SystemClock.elapsedRealtime()
+        Log.i(TAG, "postprocess queued bytes=${jpegBytes.size} neural=$neuralDenoise enhancement=$strength colorBoost=$colorBoost")
         gate.acquireUninterruptibly()
+        val startedAtMs = SystemClock.elapsedRealtime()
+        Log.i(TAG, "postprocess started after ${startedAtMs - queuedAtMs} ms in queue")
         try {
             val srcExif = try { ExifInterface(ByteArrayInputStream(jpegBytes)) } catch (_: Exception) { null }
             val name = displayNamePrefix + ".jpg"
@@ -76,9 +81,13 @@ object PhotoEnhancer {
                 catch (_: Throwable) { 0.0 }
             val denoiseExpo = photoExposure.takeIf { it > 0.0 } ?: fallbackExposureSeconds.coerceAtLeast(0.0)
             val denoiseSigma = if (PhotoDenoise.level > 0f) PhotoDenoise.sigmaFor(denoiseIso, denoiseExpo) else 0f
+            Log.i(TAG, "noise estimate iso=$denoiseIso exposureMs=${(denoiseExpo * 1000.0).toInt()} sigma=$denoiseSigma level=${PhotoDenoise.level}")
             // Nothing to do (clean low-ISO shot, no enhancement, no crop): keep the original file untouched
             if (strength <= 0f && colorBoost <= 0f && cropZoom <= 1.01f && !mirrorHorizontal &&
-                denoiseSigma < PhotoDenoise.MIN_SIGMA) return saveRaw(context, jpegBytes, name)
+                denoiseSigma < PhotoDenoise.MIN_SIGMA) {
+                Log.i(TAG, "postprocess skipped: clean low-ISO shot")
+                return saveRaw(context, jpegBytes, name)
+            }
 
             val bmp: Bitmap? = try {
                 val opts = BitmapFactory.Options().apply {
@@ -91,6 +100,7 @@ object PhotoEnhancer {
                 null
             }
             if (bmp == null) return saveRaw(context, jpegBytes, name)
+            Log.i(TAG, "decoded photo ${bmp.width}x${bmp.height}")
 
             // Digital zoom between a lens and the next one: same center crop as the viewfinder shows
             var work: Bitmap = bmp
@@ -128,6 +138,7 @@ object PhotoEnhancer {
                 val bw = work.width
                 val neuralApplied = if (neuralDenoise) {
                     try {
+                        Log.i(TAG, "neural denoise requested size=${work.width}x${work.height}")
                         NeuralPhotoDenoiser.denoiseInPlace(context, work, PhotoDenoise.level, subjectMask)
                     } catch (t: Throwable) {
                         Log.w(TAG, "AI denoise failed; using standard filter", t)
@@ -135,6 +146,7 @@ object PhotoEnhancer {
                     }
                 } else false
                 if (!neuralApplied) {
+                    Log.i(TAG, "using standard edge-aware denoise")
                     try {
                         PhotoDenoise.denoiseRows(
                             bw, work.height, denoiseSigma, PhotoDenoise.level,
@@ -177,9 +189,11 @@ object PhotoEnhancer {
             work.recycle()
             writeExif(context, uri, srcExif, fallbackRotationDeg, mirrorHorizontal)
             publish(context, uri)
+            Log.i(TAG, "postprocess saved elapsed=${SystemClock.elapsedRealtime() - startedAtMs} ms")
             return uri
         } finally {
             gate.release()
+            Log.i(TAG, "postprocess released queue after ${SystemClock.elapsedRealtime() - startedAtMs} ms")
         }
     }
 

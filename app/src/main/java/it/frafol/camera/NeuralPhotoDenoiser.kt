@@ -8,7 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -148,10 +148,17 @@ object NeuralPhotoDenoiser {
 
     /** Returns true only after every tile has been denoised successfully. [bitmap] stays intact on failure. */
     fun denoiseInPlace(context: Context, bitmap: Bitmap, strength: Float, subjectMask: FloatArray?): Boolean {
+        val startedAtMs = SystemClock.elapsedRealtime()
         val w = bitmap.width
         val h = bitmap.height
-        if (w.toLong() * h > MAX_PIXELS || !isReady(context)) {
-            if (!isReady(context)) startDownloadIfNeeded(context)
+        val totalPixels = w.toLong() * h
+        if (totalPixels > MAX_PIXELS) {
+            Log.i(TAG, "AI skipped: photo has $totalPixels pixels; limit=$MAX_PIXELS")
+            return false
+        }
+        if (!isReady(context)) {
+            Log.i(TAG, "AI model is not ready; standard denoise will be used while download starts")
+            startDownloadIfNeeded(context)
             return false
         }
         val tileCount = ((w + CORE - 1) / CORE) * ((h + CORE - 1) / CORE)
@@ -164,9 +171,9 @@ object NeuralPhotoDenoiser {
             Log.i(TAG, "Skipping CPU-only AI for $tileCount tiles; standard denoise will be used")
             return false
         }
+        Log.i(TAG, "AI denoise started size=${w}x$h tiles=$tileCount provider=${if (activeSessionUsesNnapi) "NNAPI" else "CPU"}")
         var resultBitmap: Bitmap? = null
         try {
-            val startedAtMs = SystemClock.elapsedRealtime()
             // Write all output to a temporary bitmap; only copy it back after every inference succeeds.
             val outputBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             resultBitmap = outputBitmap
@@ -179,6 +186,7 @@ object NeuralPhotoDenoiser {
             val originalRow = IntArray(CORE)
             val baseBlend = (0.30f + 0.25f * strength.coerceIn(0.2f, 1.8f)).coerceIn(0.35f, 0.72f)
 
+            var completedTiles = 0
             for (coreY in 0 until h step CORE) {
                 val tileY = coreY - OVERLAP
                 val coreH = min(CORE, h - coreY)
@@ -213,6 +221,8 @@ object NeuralPhotoDenoiser {
                         }
                     }
 
+                    val tileStartedAtMs = SystemClock.elapsedRealtime()
+                    Log.d(TAG, "tile ${completedTiles + 1}/$tileCount inference started")
                     var outputPixels = runTile(session, inputName, outputName, input)
                     if (outputPixels == null && activeSessionUsesNnapi) {
                         if (tileCount > MAX_CPU_TILES) {
@@ -225,6 +235,8 @@ object NeuralPhotoDenoiser {
                         outputPixels = runTile(session, inputName, outputName, input)
                     }
                     if (outputPixels == null) return false
+                    completedTiles++
+                    Log.d(TAG, "tile $completedTiles/$tileCount inference finished in ${SystemClock.elapsedRealtime() - tileStartedAtMs} ms")
                     if (SystemClock.elapsedRealtime() - startedAtMs > MAX_INFERENCE_MS) {
                         Log.i(TAG, "AI time budget reached; standard denoise will be used")
                         return false
@@ -254,6 +266,7 @@ object NeuralPhotoDenoiser {
                 }
             }
             Canvas(bitmap).drawBitmap(outputBitmap, 0f, 0f, null)
+            Log.i(TAG, "AI denoise completed tiles=$completedTiles elapsed=${SystemClock.elapsedRealtime() - startedAtMs} ms")
             return true
         } catch (t: Throwable) {
             Log.w(TAG, "AI denoise failed; standard filter will be used", t)
@@ -314,6 +327,7 @@ object NeuralPhotoDenoiser {
 
     private fun createSession(file: File, useNnapi: Boolean): OrtSession? {
         return try {
+            Log.i(TAG, "initializing NAFNet provider=${if (useNnapi) "NNAPI" else "CPU"}")
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
@@ -321,7 +335,9 @@ object NeuralPhotoDenoiser {
                 if (useNnapi) addNnapi()
             }
             try {
-                env.createSession(file.absolutePath, options)
+                env.createSession(file.absolutePath, options).also {
+                    Log.i(TAG, "NAFNet session ready provider=${if (useNnapi) "NNAPI" else "CPU"}")
+                }
             } finally {
                 options.close()
             }

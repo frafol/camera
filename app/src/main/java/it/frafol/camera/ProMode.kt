@@ -13,7 +13,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.hardware.camera2.CameraCharacteristics
 import android.net.Uri
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup

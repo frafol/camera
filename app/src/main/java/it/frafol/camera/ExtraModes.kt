@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 import androidx.camera.core.Camera
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface

@@ -7,7 +7,7 @@ import android.hardware.camera2.CaptureRequest
 import android.media.AudioManager
 import android.media.MediaCodecList
 import android.media.MediaRecorder
-import android.util.Log
+import it.frafol.camera.AppLog as Log
 
 /**
  * What the hardware really EXPOSES (Camera2): the UI shows only the buttons and the
