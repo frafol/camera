@@ -331,7 +331,7 @@
   "exposure range too small": "exposure range too small",
   "not supported": "not supported",
   "Neural noise reduction": "Neural noise reduction",
-  "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.": "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.",
+  "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. High-resolution shots, or unavailable AI, use the standard edge-preserving filter.": "Optional NAFNet AI denoiser for noisy photos. Downloads its 54 MB model only when enabled and processes on-device; it can take longer. If the device's AI runtime does not respond, the standard edge-preserving filter takes over.",
   "Neural denoiser ready on this device.": "Neural denoiser ready on this device.",
   "Downloading AI model: {0}%": "Downloading AI model: {0}%",
   "AI model download failed. Smart noise reduction is still available.": "AI model download failed. Smart noise reduction is still available.",

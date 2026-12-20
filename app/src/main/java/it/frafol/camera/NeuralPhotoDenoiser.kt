@@ -41,12 +41,16 @@ object NeuralPhotoDenoiser {
     private const val OVERLAP = 64
     private const val CORE = TILE - OVERLAP * 2
     private const val MAX_NEURAL_TILES = 40
-    // Keep CPU-only inference bounded on phones without a working NNAPI delegate.
-    private const val MAX_CPU_TILES = 8
+    // Keep CPU-only inference bounded. Larger originals are denoised at lower resolution,
+    // then the low-frequency correction is applied back over the full-resolution detail.
+    private const val MAX_CPU_TILES = 12
     private const val MAX_PIXELS = 13_500_000L
     private const val MAX_INFERENCE_MS = 30_000L
     private const val MAX_SESSION_INIT_MS = 20_000L
     private const val MAX_TILE_INFERENCE_MS = 15_000L
+    private const val MAX_CPU_INFERENCE_MS = 180_000L
+    private const val MAX_CPU_SESSION_INIT_MS = 45_000L
+    private const val MAX_CPU_TILE_INFERENCE_MS = 30_000L
 
     /** -1 idle/ready, 0..99 downloading, 100 ready, 101 failed. */
     var downloadProgress by mutableIntStateOf(-1)
@@ -159,13 +163,13 @@ object NeuralPhotoDenoiser {
     /** Returns true only after every tile has been denoised successfully. [bitmap] stays intact on failure. */
     fun denoiseInPlace(context: Context, bitmap: Bitmap, strength: Float, subjectMask: FloatArray?): Boolean {
         val startedAtMs = SystemClock.elapsedRealtime()
-        val w = bitmap.width
-        val h = bitmap.height
+        val fullWidth = bitmap.width
+        val fullHeight = bitmap.height
         if (inferenceDisabledForProcess) {
             Log.w(TAG, "AI unavailable for this app process after an inference timeout; standard denoise will be used")
             return false
         }
-        val totalPixels = w.toLong() * h
+        val totalPixels = fullWidth.toLong() * fullHeight
         if (totalPixels > MAX_PIXELS) {
             Log.i(TAG, "AI skipped: photo has $totalPixels pixels; limit=$MAX_PIXELS")
             return false
@@ -175,19 +179,34 @@ object NeuralPhotoDenoiser {
             startDownloadIfNeeded(context)
             return false
         }
-        val tileCount = ((w + CORE - 1) / CORE) * ((h + CORE - 1) / CORE)
-        if (tileCount > MAX_NEURAL_TILES) {
-            Log.i(TAG, "Skipping AI for $tileCount tiles; standard denoise will be used")
+        val fullTileCount = tileCount(fullWidth, fullHeight)
+        if (fullTileCount > MAX_NEURAL_TILES) {
+            Log.i(TAG, "Skipping AI for $fullTileCount tiles; standard denoise will be used")
             return false
         }
         var session = getSession(context) ?: return false
-        if (!activeSessionUsesNnapi && tileCount > MAX_CPU_TILES) {
-            Log.i(TAG, "Skipping CPU-only AI for $tileCount tiles; standard denoise will be used")
-            return false
-        }
-        Log.i(TAG, "AI denoise started size=${w}x$h tiles=$tileCount provider=${if (activeSessionUsesNnapi) "NNAPI" else "CPU"}")
+        val providerUsesNnapi = activeSessionUsesNnapi
+        var workingBitmap = bitmap
         var resultBitmap: Bitmap? = null
         try {
+            if (!providerUsesNnapi && fullTileCount > MAX_CPU_TILES) {
+                workingBitmap = createCpuWorkingBitmap(bitmap)
+                    ?: run {
+                        Log.w(TAG, "Could not create bounded CPU input; standard denoise will be used")
+                        return false
+                    }
+                Log.i(TAG, "CPU AI input scaled ${fullWidth}x${fullHeight} -> ${workingBitmap.width}x${workingBitmap.height} to bound inference")
+            }
+            val w = workingBitmap.width
+            val h = workingBitmap.height
+            val tileCount = tileCount(w, h)
+            if (!providerUsesNnapi && tileCount > MAX_CPU_TILES) {
+                Log.i(TAG, "Skipping CPU AI for $tileCount tiles; standard denoise will be used")
+                return false
+            }
+            val inferenceBudgetMs = if (providerUsesNnapi) MAX_INFERENCE_MS else MAX_CPU_INFERENCE_MS
+            val tileBudgetMs = if (providerUsesNnapi) MAX_TILE_INFERENCE_MS else MAX_CPU_TILE_INFERENCE_MS
+            Log.i(TAG, "AI denoise started size=${w}x$h original=${fullWidth}x${fullHeight} tiles=$tileCount provider=${if (providerUsesNnapi) "NNAPI" else "CPU"}")
             // Write all output to a temporary bitmap; only copy it back after every inference succeeds.
             val outputBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             resultBitmap = outputBitmap
@@ -205,7 +224,7 @@ object NeuralPhotoDenoiser {
                 val tileY = coreY - OVERLAP
                 val coreH = min(CORE, h - coreY)
                 for (coreX in 0 until w step CORE) {
-                    if (SystemClock.elapsedRealtime() - startedAtMs > MAX_INFERENCE_MS) {
+                    if (SystemClock.elapsedRealtime() - startedAtMs > inferenceBudgetMs) {
                         Log.i(TAG, "AI time budget reached; standard denoise will be used")
                         return false
                     }
@@ -219,11 +238,11 @@ object NeuralPhotoDenoiser {
                     for (ty in 0 until TILE) {
                         val imageY = (tileY + ty).coerceIn(0, h - 1)
                         if (validWidth > 0) {
-                            bitmap.getPixels(row, leftPad, TILE, validLeft, imageY, validWidth, 1)
+                            workingBitmap.getPixels(row, leftPad, TILE, validLeft, imageY, validWidth, 1)
                             for (x in 0 until leftPad) row[x] = row[leftPad]
                             for (x in rightPadStart until TILE) row[x] = row[rightPadStart - 1]
                         } else {
-                            bitmap.getPixels(row, 0, TILE, (tileX).coerceIn(0, w - 1), imageY, 1, 1)
+                            workingBitmap.getPixels(row, 0, TILE, (tileX).coerceIn(0, w - 1), imageY, 1, 1)
                             for (x in 1 until TILE) row[x] = row[0]
                         }
                         val base = ty * TILE
@@ -237,7 +256,7 @@ object NeuralPhotoDenoiser {
 
                     val tileStartedAtMs = SystemClock.elapsedRealtime()
                     Log.d(TAG, "tile ${completedTiles + 1}/$tileCount inference started")
-                    var outputPixels = runBoundedNativeCall("tile ${completedTiles + 1}/$tileCount inference", MAX_TILE_INFERENCE_MS) {
+                    var outputPixels = runBoundedNativeCall("tile ${completedTiles + 1}/$tileCount inference", tileBudgetMs) {
                         runTile(session, inputName, outputName, input)
                     }
                     if (outputPixels == null && activeSessionUsesNnapi) {
@@ -251,7 +270,7 @@ object NeuralPhotoDenoiser {
                         // Some vendor NNAPI drivers reject otherwise valid model operators at runtime.
                         // Retry this tile on CPU and keep that CPU session for later photos.
                         session = getCpuFallbackSession(context) ?: return false
-                        outputPixels = runBoundedNativeCall("CPU tile ${completedTiles + 1}/$tileCount inference", MAX_TILE_INFERENCE_MS) {
+                        outputPixels = runBoundedNativeCall("CPU tile ${completedTiles + 1}/$tileCount inference", MAX_CPU_TILE_INFERENCE_MS) {
                             runTile(session, inputName, outputName, input)
                         }
                     }
@@ -259,14 +278,14 @@ object NeuralPhotoDenoiser {
                     if (outputPixels == null) return false
                     completedTiles++
                     Log.d(TAG, "tile $completedTiles/$tileCount inference finished in ${SystemClock.elapsedRealtime() - tileStartedAtMs} ms")
-                    if (SystemClock.elapsedRealtime() - startedAtMs > MAX_INFERENCE_MS) {
+                    if (SystemClock.elapsedRealtime() - startedAtMs > inferenceBudgetMs) {
                         Log.i(TAG, "AI time budget reached; standard denoise will be used")
                         return false
                     }
                     for (dy in 0 until coreH) {
                         val imageY = coreY + dy
                         val modelY = dy + OVERLAP
-                        bitmap.getPixels(originalRow, 0, coreW, coreX, imageY, coreW, 1)
+                        workingBitmap.getPixels(originalRow, 0, coreW, coreX, imageY, coreW, 1)
                         for (dx in 0 until coreW) {
                             val imageX = coreX + dx
                             val modelX = dx + OVERLAP
@@ -287,7 +306,12 @@ object NeuralPhotoDenoiser {
                     }
                 }
             }
-            Canvas(bitmap).drawBitmap(outputBitmap, 0f, 0f, null)
+            if (workingBitmap === bitmap) {
+                Canvas(bitmap).drawBitmap(outputBitmap, 0f, 0f, null)
+            } else {
+                applyLowResolutionCorrection(bitmap, workingBitmap, outputBitmap)
+                Log.i(TAG, "CPU AI low-frequency correction applied at original ${fullWidth}x${fullHeight} resolution")
+            }
             Log.i(TAG, "AI denoise completed tiles=$completedTiles elapsed=${SystemClock.elapsedRealtime() - startedAtMs} ms")
             return true
         } catch (t: Throwable) {
@@ -295,6 +319,7 @@ object NeuralPhotoDenoiser {
             return false
         } finally {
             resultBitmap?.recycle()
+            if (workingBitmap !== bitmap) workingBitmap.recycle()
         }
     }
 
@@ -317,11 +342,94 @@ object NeuralPhotoDenoiser {
         }
     }
 
+    private fun tileCount(width: Int, height: Int): Int =
+        ((width + CORE - 1) / CORE) * ((height + CORE - 1) / CORE)
+
+    private fun createCpuWorkingBitmap(source: Bitmap): Bitmap? {
+        var scale = 1.0
+        var width = source.width
+        var height = source.height
+        while (tileCount(width, height) > MAX_CPU_TILES && scale > 0.15) {
+            scale *= 0.9
+            width = (source.width * scale).roundToInt().coerceAtLeast(1)
+            height = (source.height * scale).roundToInt().coerceAtLeast(1)
+        }
+        if (tileCount(width, height) > MAX_CPU_TILES) return null
+        return try {
+            Bitmap.createScaledBitmap(source, width, height, true)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not downscale image for bounded CPU inference", t)
+            null
+        }
+    }
+
+    /** Apply only the AI's low-frequency correction so full-resolution edges and texture remain. */
+    private fun applyLowResolutionCorrection(original: Bitmap, lowResolution: Bitmap, denoised: Bitmap) {
+        val fullWidth = original.width
+        val fullHeight = original.height
+        val lowWidth = lowResolution.width
+        val lowHeight = lowResolution.height
+        val sourceTop = IntArray(lowWidth)
+        val sourceBottom = IntArray(lowWidth)
+        val denoisedTop = IntArray(lowWidth)
+        val denoisedBottom = IntArray(lowWidth)
+        val originalRow = IntArray(fullWidth)
+        val resultRow = IntArray(fullWidth)
+
+        for (y in 0 until fullHeight) {
+            val sourceY = (((y + 0.5f) * lowHeight / fullHeight) - 0.5f).coerceIn(0f, (lowHeight - 1).toFloat())
+            val y0 = sourceY.toInt()
+            val y1 = min(y0 + 1, lowHeight - 1)
+            val fy = sourceY - y0
+            lowResolution.getPixels(sourceTop, 0, lowWidth, 0, y0, lowWidth, 1)
+            lowResolution.getPixels(sourceBottom, 0, lowWidth, 0, y1, lowWidth, 1)
+            denoised.getPixels(denoisedTop, 0, lowWidth, 0, y0, lowWidth, 1)
+            denoised.getPixels(denoisedBottom, 0, lowWidth, 0, y1, lowWidth, 1)
+            original.getPixels(originalRow, 0, fullWidth, 0, y, fullWidth, 1)
+            for (x in 0 until fullWidth) {
+                val sourceX = (((x + 0.5f) * lowWidth / fullWidth) - 0.5f).coerceIn(0f, (lowWidth - 1).toFloat())
+                val x0 = sourceX.toInt()
+                val x1 = min(x0 + 1, lowWidth - 1)
+                val fx = sourceX - x0
+                val p = originalRow[x]
+                val sourceR = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 16)
+                val sourceG = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 8)
+                val sourceB = sampleBilinear(sourceTop, sourceBottom, x0, x1, fx, fy, 0)
+                val cleanR = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 16)
+                val cleanG = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 8)
+                val cleanB = sampleBilinear(denoisedTop, denoisedBottom, x0, x1, fx, fy, 0)
+                val r = (((p shr 16) and 255) + cleanR - sourceR).roundToInt().coerceIn(0, 255)
+                val g = (((p shr 8) and 255) + cleanG - sourceG).roundToInt().coerceIn(0, 255)
+                val b = ((p and 255) + cleanB - sourceB).roundToInt().coerceIn(0, 255)
+                resultRow[x] = (p and -0x1000000) or (r shl 16) or (g shl 8) or b
+            }
+            original.setPixels(resultRow, 0, fullWidth, 0, y, fullWidth, 1)
+        }
+    }
+
+    private fun sampleBilinear(
+        top: IntArray,
+        bottom: IntArray,
+        x0: Int,
+        x1: Int,
+        fx: Float,
+        fy: Float,
+        shift: Int
+    ): Float {
+        val topValue = ((top[x0] shr shift) and 255) * (1f - fx) + ((top[x1] shr shift) and 255) * fx
+        val bottomValue = ((bottom[x0] shr shift) and 255) * (1f - fx) + ((bottom[x1] shr shift) and 255) * fx
+        return topValue * (1f - fy) + bottomValue * fy
+    }
+
     private fun getSession(context: Context): OrtSession? = synchronized(lock) {
         activeSession?.let { return it }
         val file = modelFile(context)
         if (!isReady(context)) return null
-        if (!forceCpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        val knownNnapiHang = isKnownNnapiHangDevice()
+        if (knownNnapiHang) {
+            Log.i(TAG, "Motorola Edge 60 Pro NNAPI inference is unresponsive; using bounded CPU inference")
+        }
+        if (!forceCpu && !knownNnapiHang && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             createSession(file, useNnapi = true)?.let {
                 activeSession = it
                 activeSessionUsesNnapi = true
@@ -335,6 +443,10 @@ object NeuralPhotoDenoiser {
         }
         null
     }
+
+    private fun isKnownNnapiHangDevice(): Boolean =
+        Build.MANUFACTURER.equals("motorola", ignoreCase = true) &&
+            Build.MODEL.contains("edge 60 pro", ignoreCase = true)
 
     private fun getCpuFallbackSession(context: Context): OrtSession? = synchronized(lock) {
         if (!activeSessionUsesNnapi) return activeSession
@@ -350,7 +462,8 @@ object NeuralPhotoDenoiser {
     private fun createSession(file: File, useNnapi: Boolean): OrtSession? {
         val provider = if (useNnapi) "NNAPI" else "CPU"
         Log.i(TAG, "initializing NAFNet provider=$provider")
-        return runBoundedNativeCall("NAFNet $provider session initialization", MAX_SESSION_INIT_MS) {
+        val timeoutMs = if (useNnapi) MAX_SESSION_INIT_MS else MAX_CPU_SESSION_INIT_MS
+        return runBoundedNativeCall("NAFNet $provider session initialization", timeoutMs) {
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
