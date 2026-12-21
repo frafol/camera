@@ -403,5 +403,11 @@
   "Vignette": "Vignette",
   "Warmth": "Warmth",
   "Zebra (blown highlights)": "Zebra (blown highlights)",
-  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored"
+  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored",
+  "Browse and download versions": "Răsfoiește și descarcă versiuni",
+  "Available versions": "Versiuni disponibile",
+  "Loading releases…": "Se încarcă versiunile…",
+  "Could not load releases": "Versiunile nu au putut fi încărcate",
+  "No compatible releases available": "Nu sunt disponibile versiuni compatibile",
+  "Pre-release": "Versiune preliminară"
 }

@@ -426,6 +426,9 @@ class Camera2VideoEngine(private val context: Context) {
         if (!stillCaptureEnabled) return
         val id = cameraId ?: return
         try {
+            // Some auxiliary sensors look noticeably softer with the generic Photo preview overrides.
+            // Their device profile can preserve the same HAL-tuned preview defaults used by Video.
+            if (lensStill[id]?.photoPreviewVideoDefaults == true) return
             val c = manager.getCameraCharacteristics(id)
             val nrModes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
                 ?.toSet().orEmpty()

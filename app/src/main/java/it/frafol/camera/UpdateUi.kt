@@ -47,6 +47,14 @@ object UpdateUi {
     /** True while a (manual or automatic) check is running. */
     var checking by mutableStateOf(false)
         private set
+    var releasePickerVisible by mutableStateOf(false)
+        private set
+    var loadingReleases by mutableStateOf(false)
+        private set
+    var releaseListFailed by mutableStateOf(false)
+        private set
+    var releaseChoices by mutableStateOf<List<UpdateChecker.UpdateInfo>>(emptyList())
+        private set
 
     private var downloadJob: Job? = null
     private var autoChecked = false
@@ -113,6 +121,35 @@ object UpdateUi {
         progress = 0f
     }
 
+    fun openReleasePicker(context: Context, scope: CoroutineScope) {
+        releasePickerVisible = true
+        loadingReleases = true
+        releaseListFailed = false
+        releaseChoices = emptyList()
+        scope.launch {
+            try {
+                releaseChoices = UpdateChecker.availableReleases(context.applicationContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                releaseListFailed = true
+            } finally {
+                loadingReleases = false
+            }
+        }
+    }
+
+    fun selectRelease(release: UpdateChecker.UpdateInfo) {
+        info = release
+        progress = 0f
+        releasePickerVisible = false
+        phase = Phase.AVAILABLE
+    }
+
+    fun closeReleasePicker() {
+        releasePickerVisible = false
+    }
+
     fun dismiss() {
         if (phase == Phase.DOWNLOADING) return
         phase = Phase.IDLE
@@ -126,6 +163,50 @@ private fun formatMb(bytes: Long): String = String.format(Locale.US, "%.1f MB", 
 fun UpdateDialogHost() {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    if (UpdateUi.releasePickerVisible) {
+        AlertDialog(
+            onDismissRequest = { UpdateUi.closeReleasePicker() },
+            title = { Text(tr("Available versions")) },
+            text = {
+                when {
+                    UpdateUi.loadingReleases -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(tr("Loading releases…"), fontSize = 13.sp)
+                    }
+                    UpdateUi.releaseListFailed -> Text(tr("Could not load releases"), fontSize = 13.sp)
+                    UpdateUi.releaseChoices.isEmpty() -> Text(tr("No compatible releases available"), fontSize = 13.sp)
+                    else -> Column(
+                        modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        UpdateUi.releaseChoices.forEach { release ->
+                            TextButton(
+                                onClick = { UpdateUi.selectRelease(release) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        release.tag.removePrefix("v") + if (release.prerelease) " · ${tr("Pre-release")}" else "",
+                                        fontSize = 14.sp
+                                    )
+                                    if (release.size > 0L) {
+                                        Text(formatMb(release.size), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (UpdateUi.releaseListFailed) {
+                    TextButton(onClick = { UpdateUi.openReleasePicker(context, scope) }) { Text(tr("Retry")) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { UpdateUi.closeReleasePicker() }) { Text(tr("Close")) } }
+        )
+        return
+    }
     val phase = UpdateUi.phase
     if (phase == UpdateUi.Phase.IDLE) return
     val info = UpdateUi.info ?: return

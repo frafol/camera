@@ -1455,5 +1455,12 @@ private fun UpdateCheckerCard() {
             modifier = Modifier.fillMaxWidth(),
             onClick = { UpdateUi.check(context, scope, manual = true) }
         )
+        ProChoiceChip(
+            label = tr("Browse and download versions"),
+            selected = false,
+            enabled = !UpdateUi.loadingReleases && UpdateUi.phase == UpdateUi.Phase.IDLE,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { UpdateUi.openReleasePicker(context, scope) }
+        )
     }
 }

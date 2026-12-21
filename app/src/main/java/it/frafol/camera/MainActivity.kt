@@ -100,6 +100,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -3526,10 +3527,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Quick EV slider on the side
         if (settings.showEvHud && caps.evMax > caps.evMin) {
+            val (evLo, evHi) = evBounds()
             QuickEvSideHud(
                 evValue = settings.evCompensation,
+                minEv = evLo,
+                maxEv = evHi,
                 onEvChange = { newEv ->
-                    val (evLo, evHi) = evBounds()
                     settings.evCompensation = newEv.coerceIn(evLo, evHi)
                     applyProParametersToActiveCamera()
                 },
@@ -4584,11 +4587,16 @@ private fun HorizonLevelOverlay(rollDegrees: Float) {
 @Composable
 private fun QuickEvSideHud(
     evValue: Float,
+    minEv: Float,
+    maxEv: Float,
     onEvChange: (Float) -> Unit,
     onEvFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlass.current
+    val density = LocalDensity.current
+    var sliderMode by remember { mutableStateOf(false) }
+    val sliderHeightPx = with(density) { 108.dp.toPx() }
     Surface(
         modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
         color = if (glass) Color.Transparent else Color(0x991B1B22),
@@ -4596,7 +4604,34 @@ private fun QuickEvSideHud(
         border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+                .pointerInput(minEv, maxEv) {
+                    var startEv = 0f
+                    var dragPixels = 0f
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            startEv = evValue.coerceIn(minEv, maxEv)
+                            dragPixels = 0f
+                            sliderMode = true
+                        },
+                        onDrag = { change, amount ->
+                            dragPixels -= amount.y
+                            val next = (startEv + dragPixels / sliderHeightPx * (maxEv - minEv))
+                                .coerceIn(minEv, maxEv)
+                            onEvChange(next)
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            sliderMode = false
+                            onEvFinished()
+                        },
+                        onDragCancel = {
+                            sliderMode = false
+                            onEvFinished()
+                        }
+                    )
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -4607,34 +4642,56 @@ private fun QuickEvSideHud(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(1.5f, 0.7f, 0.0f, -0.7f, -1.5f).forEach { preset ->
-                    val active = abs(evValue - preset) < 0.35f
-                    Box(
-                        modifier = Modifier
-                            .size(width = 28.dp, height = 20.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.12f))
-                            .clickable {
-                                onEvChange(preset)
-                                onEvFinished()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (preset == 0f) "0" else String.format(Locale.US, "%+.0f", preset),
-                            color = if (active) Color.Black else Color.White,
-                            fontSize = 9.sp,
-                            lineHeight = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = androidx.compose.ui.text.TextStyle(
-                                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                                lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-                                    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                                    trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+            if (sliderMode && maxEv > minEv) {
+                Box(
+                    modifier = Modifier.size(width = 38.dp, height = 108.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Slider(
+                        value = evValue.coerceIn(minEv, maxEv),
+                        onValueChange = { onEvChange(it) },
+                        valueRange = minEv..maxEv,
+                        modifier = Modifier.size(width = 108.dp, height = 28.dp).rotate(270f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFFFD54F),
+                            activeTrackColor = Color(0xFFFFD54F),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+                        )
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(1.5f, 0.7f, 0.0f, -0.7f, -1.5f)
+                        .map { it.coerceIn(minEv, maxEv) }
+                        .distinct()
+                        .forEach { actualPreset ->
+                        val active = abs(evValue - actualPreset) < 0.35f
+                        Box(
+                            modifier = Modifier
+                                .size(width = 38.dp, height = 20.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.12f))
+                                .clickable {
+                                    onEvChange(actualPreset)
+                                    onEvFinished()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (actualPreset == 0f) "0" else String.format(Locale.US, "%+.1f", actualPreset),
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 9.sp,
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = androidx.compose.ui.text.TextStyle(
+                                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                                        alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                                        trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+                                    )
                                 )
                             )
-                        )
+                        }
                     }
                 }
             }

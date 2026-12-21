@@ -403,5 +403,11 @@
   "Vignette": "Vignette",
   "Warmth": "Warmth",
   "Zebra (blown highlights)": "Zebra (blown highlights)",
-  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored"
+  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored",
+  "Browse and download versions": "Jelajahi dan unduh versi",
+  "Available versions": "Versi tersedia",
+  "Loading releases…": "Memuat versi…",
+  "Could not load releases": "Versi tidak dapat dimuat",
+  "No compatible releases available": "Tidak ada versi kompatibel yang tersedia",
+  "Pre-release": "Pra-rilis"
 }

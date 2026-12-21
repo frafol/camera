@@ -403,5 +403,11 @@
   "Vignette": "Vignette",
   "Warmth": "Warmth",
   "Zebra (blown highlights)": "Zebra (blown highlights)",
-  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored"
+  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored",
+  "Browse and download versions": "バージョンを表示してダウンロード",
+  "Available versions": "利用可能なバージョン",
+  "Loading releases…": "バージョンを読み込み中…",
+  "Could not load releases": "バージョンを読み込めませんでした",
+  "No compatible releases available": "利用可能な互換バージョンはありません",
+  "Pre-release": "プレリリース"
 }
