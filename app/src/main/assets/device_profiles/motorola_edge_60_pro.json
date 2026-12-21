@@ -55,7 +55,8 @@
     "ULTRAWIDE": {
       "stillMaxMegapixels": 13,
       "noiseReduction": "MINIMAL",
-      "edgeMode": "NATURAL"
+      "edgeMode": "NATURAL",
+      "photoPreviewVideoDefaults": true
     },
     "WIDE": {
       "stillMaxMegapixels": 13,

@@ -417,5 +417,11 @@
   "Photos waiting: {0}": "Foto in attesa: {0}",
   "Allow camera and microphone access. Notifications show when photo processing continues in the background.": "Consenti l’accesso a fotocamera e microfono. Le notifiche indicano quando l’elaborazione continua in background.",
   "Unable to open the selected lens for photo capture": "Impossibile aprire l’obiettivo selezionato per scattare.",
-  "auxiliary sensor (depth/mono), ignored": "sensore ausiliario (profondità/monocromatico), ignorato"
+  "auxiliary sensor (depth/mono), ignored": "sensore ausiliario (profondità/monocromatico), ignorato",
+  "Browse and download versions": "Sfoglia e scarica versioni",
+  "Available versions": "Versioni disponibili",
+  "Loading releases…": "Caricamento delle versioni…",
+  "Could not load releases": "Impossibile caricare le versioni",
+  "No compatible releases available": "Nessuna versione compatibile disponibile",
+  "Pre-release": "Versione preliminare"
 }

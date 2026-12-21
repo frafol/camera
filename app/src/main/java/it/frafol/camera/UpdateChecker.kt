@@ -22,6 +22,7 @@ object UpdateChecker {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_PENDING_APK = "pending_apk"
     private const val RELEASE_URL = "https://api.github.com/repos/frafol/camera/releases/latest"
+    private const val RELEASES_URL = "https://api.github.com/repos/frafol/camera/releases?per_page=100"
     private const val MAX_APK_BYTES = 150L * 1024L * 1024L
 
     fun isEnabled(context: Context): Boolean =
@@ -39,13 +40,81 @@ object UpdateChecker {
         val variant: String,
         val url: String,
         val size: Long,
-        val notes: String
+        val notes: String,
+        val prerelease: Boolean = false
     )
 
     sealed interface CheckResult {
         data object UpToDate : CheckResult
         data class Available(val info: UpdateInfo) : CheckResult
         data class Failed(val reason: String) : CheckResult
+    }
+
+    /** Lists compatible releases whose numeric version is equal to or newer than this app. */
+    suspend fun availableReleases(context: Context): List<UpdateInfo> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val variant = variantForPackage(app.packageName)
+            ?: throw IllegalStateException("No release variant for this app")
+        val localVersion = parseVersion(BuildConfig.VERSION_NAME)
+            ?: throw IllegalStateException("The installed app version is invalid")
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(RELEASES_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 25_000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "Camera-Android-UpdateChecker")
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("HTTP ${connection.responseCode}")
+            }
+
+            val releases = org.json.JSONArray(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            val choices = mutableListOf<Pair<String, UpdateInfo>>()
+            val assetName = "Camera-$variant.apk"
+            for (i in 0 until releases.length()) {
+                val release = releases.optJSONObject(i) ?: continue
+                if (release.optBoolean("draft", false)) continue
+                val tag = release.optString("tag_name").trim()
+                val remoteVersion = parseVersion(tag) ?: continue
+                if (compareVersions(remoteVersion, localVersion) < 0) continue
+                val assets = release.optJSONArray("assets") ?: continue
+                var asset: JSONObject? = null
+                for (j in 0 until assets.length()) {
+                    val candidate = assets.optJSONObject(j) ?: continue
+                    if (candidate.optString("name") == assetName) {
+                        asset = candidate
+                        break
+                    }
+                }
+                val downloadUrl = asset?.optString("browser_download_url")
+                    ?.takeIf { it.startsWith("https://") } ?: continue
+                val expectedSize = asset?.optLong("size", -1L) ?: -1L
+                if (expectedSize > MAX_APK_BYTES) continue
+                choices += release.optString("published_at") to UpdateInfo(
+                    tag = tag,
+                    variant = variant,
+                    url = downloadUrl,
+                    size = expectedSize,
+                    notes = release.optString("body").trim().take(700),
+                    prerelease = release.optBoolean("prerelease", false)
+                )
+            }
+            choices.sortedWith { left, right ->
+                val lv = parseVersion(left.second.tag).orEmpty()
+                val rv = parseVersion(right.second.tag).orEmpty()
+                val versionOrder = compareVersions(rv, lv)
+                if (versionOrder != 0) versionOrder else right.first.compareTo(left.first)
+            }.map { it.second }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not load release list", e)
+            throw e
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     /**
@@ -104,7 +173,8 @@ object UpdateChecker {
                     variant = variant,
                     url = downloadUrl,
                     size = expectedSize,
-                    notes = release.optString("body").trim().take(700)
+                    notes = release.optString("body").trim().take(700),
+                    prerelease = false
                 )
             )
         } catch (e: Exception) {
@@ -145,7 +215,7 @@ object UpdateChecker {
 
     /** Complete a deferred install after the user enables "Install unknown apps" for this app. */
     fun installPendingIfAllowed(context: Context) {
-        if (!isEnabled(context) || !canInstallPackages(context)) return
+        if (!canInstallPackages(context)) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val path = prefs.getString(KEY_PENDING_APK, null) ?: return
         prefs.edit().remove(KEY_PENDING_APK).apply()

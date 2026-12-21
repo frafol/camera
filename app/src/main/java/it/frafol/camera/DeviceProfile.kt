@@ -13,6 +13,7 @@ import java.util.Locale
  * Only affects photos taken through the direct Camera2 path.
  *  - stillMaxMegapixels: caps the JPEG size (e.g. 13 picks the binned 12.5 MP stream instead of a 50 MP one).
  *  - noiseReduction / edgeMode: per-lens override of the ISP modes (OFF, MINIMAL, FAST, HIGH_QUALITY).
+ *  - photoPreviewVideoDefaults: let the HAL keep its tuned video preview defaults in Photo mode.
  *  - multiFrame: number of shots merged into one (1 = single shot).
  *  - postSharpen: sharpening applied after merging (0..1.5).
  *  - colorBoostExtra: extra color boost for this lens.
@@ -23,7 +24,8 @@ data class StillLensTuning(
     val edgeMode: Int? = null,
     val multiFrame: Int = 1,
     val sharpen: Float = 0f,
-    val colorBoostExtra: Float = 0f
+    val colorBoostExtra: Float = 0f,
+    val photoPreviewVideoDefaults: Boolean = false
 )
 
 /**
@@ -191,7 +193,8 @@ object DeviceProfiles {
         },
         multiFrame = o.optInt("multiFrame", 1).coerceIn(1, 6),
         sharpen = o.optDouble("postSharpen", 0.0).toFloat().coerceIn(0f, 1.5f),
-        colorBoostExtra = o.optDouble("colorBoostExtra", 0.0).toFloat().coerceIn(0f, 1f)
+        colorBoostExtra = o.optDouble("colorBoostExtra", 0.0).toFloat().coerceIn(0f, 1f),
+        photoPreviewVideoDefaults = o.optBoolean("photoPreviewVideoDefaults", false)
     )
 
     private fun hardcodedFallback() = DeviceProfile(

@@ -136,7 +136,7 @@ All APKs contain the same app code; only the package name changes. These are int
 1. A matrix job builds all five APK variants in parallel and uploads them as workflow artifacts.
 2. The release job checks whether a stable tag already exists for the current `versionName`.
 3. The **first successful build of a new version** is published as the stable release `v<versionName>` and becomes the latest release.
-4. Further builds with the **same `versionName`** are published as pre-releases named `v<versionName>-build<run number>`. They do not replace the stable release and are ignored by the in-app updater. The workflow also recognizes older `v<versionName>-buildN` tags, so versions that already had builds before this change are treated as existing versions.
+4. Further builds with the **same `versionName`** are published as pre-releases named `v<versionName>-build<run number>`. They do not replace the stable release or appear in automatic update checks; the manual version browser in Settings includes compatible pre-releases at the installed version or newer. The workflow also recognizes older `v<versionName>-buildN` tags, so versions that already had builds before this change are treated as existing versions.
 5. When starting a new app version, increment both `versionCode` and `versionName` in `app/build.gradle`. Its first successful build becomes the next stable release.
 
 The release description lists every APK, package id and intended device class. Keep that table in sync with the workflow matrix whenever a variant is added or removed.

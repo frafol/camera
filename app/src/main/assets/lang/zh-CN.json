@@ -403,5 +403,11 @@
   "Vignette": "Vignette",
   "Warmth": "Warmth",
   "Zebra (blown highlights)": "Zebra (blown highlights)",
-  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored"
+  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored",
+  "Browse and download versions": "浏览并下载版本",
+  "Available versions": "可用版本",
+  "Loading releases…": "正在加载版本…",
+  "Could not load releases": "无法加载版本",
+  "No compatible releases available": "没有可用的兼容版本",
+  "Pre-release": "预发布版本"
 }

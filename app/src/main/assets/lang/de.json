@@ -403,5 +403,11 @@
   "Vignette": "Vignette",
   "Warmth": "Warmth",
   "Zebra (blown highlights)": "Zebra (blown highlights)",
-  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored"
+  "auxiliary sensor (depth/mono), ignored": "auxiliary sensor (depth/mono), ignored",
+  "Browse and download versions": "Versionen anzeigen und herunterladen",
+  "Available versions": "Verfügbare Versionen",
+  "Loading releases…": "Versionen werden geladen…",
+  "Could not load releases": "Versionen konnten nicht geladen werden",
+  "No compatible releases available": "Keine kompatiblen Versionen verfügbar",
+  "Pre-release": "Vorabversion"
 }
