@@ -658,13 +658,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
 
-	fun usesPhysicalSensorsVideo(): Boolean =
-        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
-            (profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
-                cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
-            cameraPlan.logicalId == null
-        )
-
     // A logical camera is only a usable native lens switch when its advertised zoom range reaches
     // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
     // as their minimum, so CameraX silently clamps an ultrawide request back to the main sensor.
@@ -682,6 +675,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val reachesTele = !hasTele || max >= teleFactor * 0.90f
         return (hasUltra || hasTele) && reachesUltra && reachesTele
     }
+
+    // CameraX cannot rebind a physical sensor while VideoCapture is recording. Unsupported logical
+    // cameras use the Camera2/GL path at every frame rate so sensor switches keep the recording open.
+    fun usesPhysicalSensorsVideo(): Boolean =
+        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
+            !supportsNativeLensSwitching() ||
+                (profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
+                    cameraPlan.logicalId != null && cameraPlan.physicalParentId != null)
+            )
 
     // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
@@ -977,7 +979,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
 
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
-        physicalEngineFailed = true
+        if (captureMode == CaptureMode.VIDEO) physicalEngineFailed = true
         selectedLens = targetLens
         selectedLensId = targetId ?: cameraPlan.lensIds[targetLens]
         scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom) }
@@ -989,7 +991,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
-			val reqFps = selectedFps.value ?: 30
+			val reqFps = camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
 			val cfg = if (photoSession) {
 				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
 			} else {
@@ -997,7 +999,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 					id = id,
 					preferred = current?.res ?: selectedRes,
 					targetFps = reqFps,
-					allowFpsFallback = cameraPlan.logicalId == null
+					allowFpsFallback = !supportsNativeLensSwitching()
 				)
 			}
 			if (cfg == null) {
@@ -1745,7 +1747,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = null
             videoCapture = null
         }
-        val reqFps = if (photoSession) 30 else (selectedFps.value ?: 30)
+        val requestedFps = selectedFps.value ?: 30
+        val hasCommon60Fps = photoSession || requestedFps < 60 || cameraPlan.lensIds.values.distinct().all { sensorId ->
+            camera2Engine.negotiateAny(sensorId, selectedRes, targetFps = 60, allowFpsFallback = false) != null
+        }
+        val reqFps = if (!photoSession && requestedFps >= 60 && !hasCommon60Fps) 30 else requestedFps
         val cfg = (if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
             camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
@@ -1754,7 +1760,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 id = id,
                 preferred = selectedRes,
                 targetFps = reqFps,
-                allowFpsFallback = cameraPlan.logicalId == null
+                allowFpsFallback = !supportsNativeLensSwitching()
             )
         }) ?: run {
             if (photoSession && camera2Active) {
@@ -1879,7 +1885,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     // Camera2 could not open this sensor. Let the CameraX route below retry the
                     // requested physical lens, or the native logical camera if it truly supports it.
-                    physicalEngineFailed = true
+                    if (captureMode == CaptureMode.VIDEO) physicalEngineFailed = true
                     currentLogicalMode = isLogicalCameraMode()
                 }
                 camera2Engine.closeAll()
