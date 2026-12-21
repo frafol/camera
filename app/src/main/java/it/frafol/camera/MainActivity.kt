@@ -655,13 +655,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
 
-    // Set when the Camera2 engine could not drive the physical sensors of a logical camera on this phone:
-    // from then on the logical camera (CameraX, HAL zoom) is used instead.
+    // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
 
 	fun usesPhysicalSensorsVideo(): Boolean =
-        !isFrontCamera && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
-            (profile.useCamera2Engine60(cameraPlan) && !physicalEngineFailed && selectedFps == TargetFps.FPS_60 &&
+        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
+            (profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
                 cameraPlan.logicalId != null && cameraPlan.physicalParentId != null) ||
             cameraPlan.logicalId == null
         )
@@ -687,7 +686,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
     fun usesPhysicalSensorsPhoto(): Boolean =
-        !isFrontCamera && captureMode == CaptureMode.PHOTO &&
+        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
             cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
     fun isLogicalCameraMode(): Boolean =
@@ -975,6 +974,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return list.lastOrNull { displayZoom >= it.zoomFactor } ?: list.first()
     }
 
+    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
+
+    fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
+        physicalEngineFailed = true
+        selectedLens = targetLens
+        selectedLensId = targetId ?: cameraPlan.lensIds[targetLens]
+        scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom) }
+    }
+
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
         if (isSwitchingLens) return
         if (camera2Active) {
@@ -993,7 +1001,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 				)
 			}
 			if (cfg == null) {
-                Toast.makeText(context, tr("Sensor {0} does not support this resolution/FPS", targetLens.label), Toast.LENGTH_SHORT).show()
+                android.util.Log.w("CameraRoute", "Camera2 cannot switch to ${targetLens.label}; retrying with CameraX")
+                fallBackToCameraX(targetLens, id, startDisplayZoom)
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
@@ -1010,6 +1019,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             pendingZoomRef[0] = 0f
             scope.launch {
                 var switched = false
+                var switchFailed = false
                 try {
                     if (camera2Engine.switchCamera(id, cfg, ratio, magOld, magNew, magHw)) {
                         switched = true
@@ -1022,9 +1032,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         zoomTargetRef[0] = magNew
                         appliedZoomRef[0] = magNew
                         zoomDisplayState.floatValue = magNew
-                    }
+                    } else switchFailed = true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    switchFailed = true
+                    android.util.Log.w("CameraRoute", "Camera2 lens switch failed for ${targetLens.label}", error)
                 } finally {
                     isSwitchingLens = false
+                }
+                if (!switched && switchFailed) {
+                    android.util.Log.w("CameraRoute", "Camera2 failed to switch to ${targetLens.label}; retrying with CameraX")
+                    fallBackToCameraX(targetLens, id, startDisplayZoom)
+                    return@launch
                 }
                 val pend = pendingZoomRef[0]
                 pendingZoomRef[0] = 0f
@@ -1048,8 +1068,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         zoomTargetRef[0] = startDisplayZoom
         zoomDisplayState.floatValue = startDisplayZoom
     }
-
-    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
         val (low, high) = zoomBounds()
@@ -1396,6 +1414,46 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
+    /** Keep the repeating viewfinder cadence stable in low light. Still captures use their own AE request. */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun configurePreviewFrameRate(builder: Preview.Builder, cameraInfo: CameraInfo?) {
+        if (cameraInfo == null) return
+        try {
+            val camera2Info = Camera2CameraInfo.from(cameraInfo)
+            val ranges = camera2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.toList().orEmpty()
+
+            fun chooseRange(target: Int): Range<Int>? =
+                ranges.firstOrNull { it.lower == target && it.upper == target }
+                    ?: ranges.filter { it.lower >= target && it.upper >= target }
+                        .minWithOrNull(compareBy<Range<Int>> { it.lower - target }.thenBy { it.upper - it.lower })
+                    ?: ranges.filter { it.contains(target) }.maxByOrNull { it.lower }
+
+            val requested = if (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) 60 else 30
+            val range = chooseRange(requested) ?: (if (requested == 60) chooseRange(30) else null)
+            val extender = Camera2Interop.Extender(builder)
+            range?.let { extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+
+            // Keep multi-frame still processing out of the live viewfinder. ImageCapture has its
+            // own request, so the saved photo can still use the configured high-quality NR/edge modes.
+            val noiseModes = camera2Info.getCameraCharacteristic(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+            )?.toSet().orEmpty()
+            val previewNoise = when {
+                CaptureRequest.NOISE_REDUCTION_MODE_FAST in noiseModes -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL in noiseModes -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+                else -> null
+            }
+            previewNoise?.let { extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+
+            val edgeModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+                ?.toSet().orEmpty()
+            if (CaptureRequest.EDGE_MODE_FAST in edgeModes) {
+                extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+            }
+        } catch (_: Exception) {}
+    }
+
     /** True when this camera can save Ultra HDR JPEGs (Android 14+). */
     fun supportsUltraHdr(cameraInfo: CameraInfo?): Boolean {
         if (cameraInfo == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
@@ -1457,6 +1515,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 .build()
         )
         configurePreviewQuality(previewBuilder, cameraInfo)
+        configurePreviewFrameRate(previewBuilder, cameraInfo)
         if (captureMode == CaptureMode.PORTRAIT && NativePortrait.sceneModeActive) NativePortrait.applySceneMode(previewBuilder)
         if (captureMode == CaptureMode.NIGHT && NativeNight.sceneModeActive) NativeNight.applySceneMode(previewBuilder)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
@@ -1818,11 +1877,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (directPhotoRoute) {
                         android.util.Log.w("CameraRoute", "Direct Camera2 photo open failed; retrying with CameraX lens selection")
                     }
-                    if (cameraPlan.logicalId != null) {
-                        // Physical IDs not openable by Camera2 on this phone: use the logical camera instead
-                        physicalEngineFailed = true
-                        currentLogicalMode = isLogicalCameraMode()
-                    }
+                    // Camera2 could not open this sensor. Let the CameraX route below retry the
+                    // requested physical lens, or the native logical camera if it truly supports it.
+                    physicalEngineFailed = true
+                    currentLogicalMode = isLogicalCameraMode()
                 }
                 camera2Engine.closeAll()
                 camera2Active = false
