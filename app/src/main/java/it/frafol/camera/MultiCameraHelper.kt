@@ -39,6 +39,8 @@ data class BackCameraPlan(
     val lensIds: Map<LensType, String>,
     val lensZoomFactors: Map<LensType, Float> = emptyMap(),
     val physicalParentId: String? = null,
+    /** Physical sensor IDs reported as children of the logical camera, usable with CameraX physical selection. */
+    val logicalPhysicalIds: Set<String> = emptySet(),
     val macroLens: LensType = LensType.ULTRAWIDE,
     val macroMinFocusDiopters: Float = 0f,
     /**
@@ -184,7 +186,6 @@ object MultiCameraHelper {
         val logical = backs.filter { info ->
             info.id !in excludedIds &&
                 info.physical.size >= 2 &&
-                info.minZoom < 0.95f &&
                 (cameraXBackIds.isEmpty() || info.id in cameraXBackIds)
         }.maxByOrNull { it.maxZoom / it.minZoom.coerceAtLeast(0.1f) }
 
@@ -361,6 +362,7 @@ object MultiCameraHelper {
             lensIds = lensIds,
             lensZoomFactors = lensZoomFactors,
             physicalParentId = physicalParentId,
+            logicalPhysicalIds = logical?.physical.orEmpty(),
             macroLens = bestMacroLens,
             macroMinFocusDiopters = bestDiopters,
             physicalEngineReady = physicalEngineReady,
