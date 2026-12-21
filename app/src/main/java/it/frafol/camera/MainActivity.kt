@@ -666,14 +666,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             cameraPlan.logicalId == null
         )
 
+    // A logical camera is only a usable native lens switch when its advertised zoom range reaches
+    // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
+    // as their minimum, so CameraX silently clamps an ultrawide request back to the main sensor.
+    fun supportsNativeLensSwitching(): Boolean {
+        if (cameraPlan.logicalId == null || cameraPlan.lensIds.size < 2) return false
+        val min = cameraPlan.logicalMinZoom
+        val max = cameraPlan.logicalMaxZoom
+        if (!min.isFinite() || !max.isFinite() || min <= 0f || max < min) return false
+
+        val ultraFactor = effectiveLensFactor(cameraPlan, LensType.ULTRAWIDE)
+        val teleFactor = effectiveLensFactor(cameraPlan, LensType.TELEPHOTO)
+        val hasUltra = cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE)
+        val hasTele = cameraPlan.lensIds.containsKey(LensType.TELEPHOTO)
+        val reachesUltra = !hasUltra || min <= ultraFactor * 1.10f
+        val reachesTele = !hasTele || max >= teleFactor * 0.90f
+        return (hasUltra || hasTele) && reachesUltra && reachesTele
+    }
+
     // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
     fun usesPhysicalSensorsPhoto(): Boolean =
         !isFrontCamera && captureMode == CaptureMode.PHOTO &&
-            cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2
+            cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
     fun isLogicalCameraMode(): Boolean =
-        isFrontCamera || (cameraPlan.logicalId != null && !usesPhysicalSensorsVideo() && !usesPhysicalSensorsPhoto())
+        isFrontCamera || (supportsNativeLensSwitching() && !usesPhysicalSensorsVideo() && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
         captureMode == CaptureMode.MACRO -> macroLensNow()
@@ -1584,10 +1602,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
-            selectedLensId ?: cameraPlan.lensIds[lens] ?: cameraPlan.lensIds[LensType.WIDE]
+            cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
         )
-        cameraPlan.logicalId != null -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
-        else -> MultiCameraHelper.buildSelectorForLens(selectedLensId ?: cameraPlan.lensIds[lens])
+        isLogicalCameraMode() -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
+        cameraPlan.logicalId != null -> {
+            val sensorId = cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
+            val physicalParent = cameraPlan.physicalParentId?.takeIf {
+                sensorId != null && sensorId in cameraPlan.logicalPhysicalIds
+            }
+            if (physicalParent != null && sensorId != null) {
+                MultiCameraHelper.buildSelectorForLens(physicalParent, sensorId)
+            } else {
+                MultiCameraHelper.buildSelectorForLens(sensorId)
+            }
+        }
+        else -> MultiCameraHelper.buildSelectorForLens(cameraPlan.lensIds[lens] ?: selectedLensId)
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
@@ -1787,9 +1816,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         return@withLock
                     }
                     if (directPhotoRoute) {
-                        cameraError = tr("Unable to open the selected lens for photo capture")
-                        Toast.makeText(context, cameraError, Toast.LENGTH_LONG).show()
-                        return@withLock
+                        android.util.Log.w("CameraRoute", "Direct Camera2 photo open failed; retrying with CameraX lens selection")
                     }
                     if (cameraPlan.logicalId != null) {
                         // Physical IDs not openable by Camera2 on this phone: use the logical camera instead
@@ -2089,6 +2116,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     if (usedFallbackLens) {
                         selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                    } else if (!front && !currentLogicalMode) {
+                        selectedLensId = cameraPlan.lensIds[effectiveLens]
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
                 } else if (cameraError == null) {
