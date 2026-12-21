@@ -200,7 +200,12 @@ class Camera2VideoEngine(private val context: Context) {
 
             val fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.toList().orEmpty()
-            val fpsRange = fpsRanges.minByOrNull { abs(it.upper - 30) } ?: return null
+            // Prefer a fixed 30 FPS repeating preview. A broad [15, 30] range lets the HAL
+            // slow the viewfinder down in low light even though the still JPEG is independent.
+            val fpsRange = fpsRanges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                ?: fpsRanges.filter { it.lower >= 30 && it.upper >= 30 }.minByOrNull { it.lower }
+                ?: fpsRanges.filter { it.contains(30) }.maxByOrNull { it.lower }
+                ?: return null
             val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
             val maxZoom = if (zoom == null)
