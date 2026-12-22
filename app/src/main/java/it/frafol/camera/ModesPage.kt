@@ -70,20 +70,21 @@ private fun groupsFor(modes: List<CaptureMode>): List<ModeGroup> {
 }
 
 /**
- * Full-screen page with every capture mode as a card. Scrolls vertically; tapping a card selects the mode and
- * closes the page. Uses the Liquid Glass look when that setting is on.
+ * Page with every capture mode as a card. Scrolls vertically; tapping a card selects the mode and closes the
+ * page. Uses the Liquid Glass look when that setting is on.
  */
 @Composable
 fun ModesPage(
     modes: List<CaptureMode>,
     selected: CaptureMode,
+    modifier: Modifier = Modifier,
     onSelect: (CaptureMode) -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LocalLiquidGlass.current
     val groups = remember(modes) { groupsFor(modes) }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(Color(0xF2101216))
             .clickable(enabled = false) {}

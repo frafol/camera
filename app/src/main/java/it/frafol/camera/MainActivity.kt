@@ -26,8 +26,6 @@ import android.util.Range
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
-import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -112,6 +110,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -542,9 +541,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     @Suppress("DEPRECATION")
     val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    // Keep the camera controls at the same portrait-sized width in either orientation.
+    val compactUiWidth = minOf(configuration.screenWidthDp, configuration.screenHeightDp).dp
+    val uiSideInset = ((configuration.screenWidthDp - compactUiWidth.value.toInt()) / 2).coerceAtLeast(0).dp
     val uiRotationDegrees = when (displayRotation) {
-        Surface.ROTATION_90 -> 90f
-        Surface.ROTATION_270 -> 270f
+        // The system has already rotated the activity surface; counter-rotate only icon artwork.
+        Surface.ROTATION_90 -> 270f
+        Surface.ROTATION_270 -> 90f
         else -> 0f
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -642,7 +645,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val gx = event.values[0]
                 val gy = event.values[1]
                 val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
-                val displayAdjusted = raw - displayRotation * 90f
+                // Gravity sensor axes stay in the device's natural frame while Compose follows
+                // the display. Map the measured angle into the current screen axes explicitly.
+                val displayOffset = when (displayRotation) {
+                    Surface.ROTATION_90 -> 90f
+                    Surface.ROTATION_180 -> 180f
+                    Surface.ROTATION_270 -> -90f
+                    else -> 0f
+                }
+                val displayAdjusted = raw + displayOffset
                 val deg = ((displayAdjusted + 540f) % 360f) - 180f
                 val delta = ((deg - rollDegrees.floatValue + 540f) % 360f) - 180f
                 rollDegrees.floatValue += delta * 0.22f
@@ -3145,44 +3156,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return@LaunchedEffect
         }
         var lastSeen = 0L
-        var scanBitmap: Bitmap? = null
-        var scanWidth = 0
-        var scanHeight = 0
-        try {
-            while (isActive) {
-                // QR is an optional Photo-only feature. Sampling full-resolution PreviewView.bitmap
-                // several times a second allocates large buffers on the UI thread and causes visible
-                // periodic preview stalls, so reuse a small TextureView bitmap at a lower cadence.
-                delay(1_000)
-                val texture = if (camera2Active) camera2ViewHolder[0] else findTextureView(previewView)
-                val frame: Bitmap? = try {
-                    if (texture != null && texture.isAvailable && texture.width > 0 && texture.height > 0) {
-                        val targetWidth = texture.width.coerceAtMost(640)
-                        val targetHeight = (texture.height.toFloat() * targetWidth / texture.width).toInt().coerceAtLeast(1)
-                        if (scanBitmap == null || scanWidth != targetWidth || scanHeight != targetHeight) {
-                            scanBitmap?.recycle()
-                            scanWidth = targetWidth
-                            scanHeight = targetHeight
-                            scanBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                        }
-                        texture.getBitmap(scanBitmap)
+        while (isActive) {
+            // Sample less often to avoid preview stalls, while using PreviewView.bitmap on the
+            // CameraX path so its crop, mirroring, and display rotation are preserved for ZXing.
+            delay(1_000)
+            val frame: Bitmap? = try {
+                if (camera2Active) {
+                    val tv = camera2ViewHolder[0]
+                    if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                        tv.getBitmap(960, (960f * tv.height / tv.width).toInt().coerceAtLeast(1))
                     } else null
-                } catch (_: Throwable) { null }
-                val found = if (frame != null) {
-                    try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
+                } else if (previewView.width > 0 && previewView.height > 0) {
+                    previewView.bitmap
                 } else null
-                val now = System.currentTimeMillis()
-                if (found != null) {
-                    if (qrHit?.text != found.text) vibrate(10)
-                    qrHit = found
-                    qrShown = found
-                    lastSeen = now
-                } else if (qrHit != null && now - lastSeen > 1500) {
-                    qrHit = null
-                }
+            } catch (_: Throwable) { null }
+            val found = if (frame != null) {
+                try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
+            } else null
+            frame?.recycle()
+            val now = System.currentTimeMillis()
+            if (found != null) {
+                if (qrHit?.text != found.text) vibrate(10)
+                qrHit = found
+                qrShown = found
+                lastSeen = now
+            } else if (qrHit != null && now - lastSeen > 1500) {
+                qrHit = null
             }
-        } finally {
-            scanBitmap?.recycle()
         }
     }
 
@@ -3552,8 +3552,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 },
                 onEvFinished = { settings.save() },
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
+                    .align(Alignment.Center)
+                    .offset(x = compactUiWidth / 2f - 40.dp)
             )
         }
 
@@ -3621,7 +3621,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Material top bar
         Row(
             // Buttons sit in the black band above the preview; the mode info replaces the old "Camera" title
-            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 520.dp).fillMaxWidth()
+            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = compactUiWidth).fillMaxWidth()
                 .statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 0.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -3840,7 +3840,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Bottom panel
         Column(
-            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp).fillMaxWidth()
+            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = compactUiWidth).fillMaxWidth()
                 .navigationBarsPadding()
                 .background(
                     if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
@@ -4121,7 +4121,8 @@ AnimatedVisibility(
         CapturedMediaCard(
             media = capturedMedia,
             onExpired = { id -> if (capturedMedia?.id == id) capturedMedia = null },
-            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 18.dp, top = 76.dp)
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
+                .padding(start = uiSideInset + 18.dp, top = 76.dp)
         )
 
         if (cameraError != null) {
@@ -4144,12 +4145,14 @@ AnimatedVisibility(
         androidx.activity.compose.BackHandler(enabled = showModesPage) { showModesPage = false }
         AnimatedVisibility(
             visible = showModesPage,
+            modifier = Modifier.align(Alignment.Center).widthIn(max = compactUiWidth).fillMaxHeight(),
             enter = fadeIn(tween(200)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 6 },
             exit = fadeOut(tween(160)) + slideOutVertically(tween(220)) { it / 6 }
         ) {
             ModesPage(
                 modes = availableModes,
                 selected = captureMode,
+                modifier = Modifier.fillMaxSize(),
                 onSelect = { showModesPage = false; changeCaptureMode(it) },
                 onDismiss = { showModesPage = false }
             )
@@ -4163,6 +4166,7 @@ AnimatedVisibility(
         // Pro Settings screen
         AnimatedVisibility(
             visible = showSettings,
+            modifier = Modifier.align(Alignment.Center).widthIn(max = compactUiWidth).fillMaxHeight(),
             enter = fadeIn(tween(220)) + slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 8 },
             exit = fadeOut(tween(180)) + slideOutVertically(tween(260)) { it / 8 }
         ) {
@@ -4725,17 +4729,6 @@ private fun QuickEvSideHud(
             }
         }
     }
-}
-
-/** CameraX's COMPATIBLE PreviewView is backed by a TextureView; use its sized bitmap copy for QR scans. */
-private fun findTextureView(view: View): TextureView? {
-    if (view is TextureView) return view
-    if (view is ViewGroup) {
-        for (index in 0 until view.childCount) {
-            findTextureView(view.getChildAt(index))?.let { return it }
-        }
-    }
-    return null
 }
 
 /** Fast in-focus edge detection (Sobel on Y plane) for Macro Focus Peaking. */
