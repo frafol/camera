@@ -409,5 +409,18 @@
   "Loading releases…": "Загрузка версий…",
   "Could not load releases": "Не удалось загрузить версии",
   "No compatible releases available": "Нет доступных совместимых версий",
-  "Pre-release": "Предварительная версия"
+  "Pre-release": "Предварительная версия",
+  "ZOOM AND PREVIEW PERFORMANCE": "ПРОИЗВОДИТЕЛЬНОСТЬ ЗУМА И ПРЕДПРОСМОТРА",
+  "Performance mode": "Режим производительности",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Снижает нагрузку от отрисовки предпросмотра и анимации зума на менее мощных устройствах.",
+  "Sub-frame zoom interpolation": "Интерполяция зума между кадрами",
+  "Smooths zoom between camera frames when performance mode is off.": "Сглаживает зум между кадрами камеры, когда режим производительности выключен.",
+  "Sensor transition calibration": "Калибровка переключения сенсоров",
+  "Aligns the zoom scale with detected optical factors.": "Сопоставляет масштаб зума с обнаруженными оптическими коэффициентами.",
+  "Wide-angle lens factor": "Коэффициент широкоугольного объектива",
+  "Manual zoom factor for the detected wide-angle sensor.": "Ручной коэффициент зума для обнаруженного широкоугольного сенсора.",
+  "Telephoto lens factor": "Коэффициент телеобъектива",
+  "Manual zoom factor for the detected telephoto sensor.": "Ручной коэффициент зума для обнаруженного телеобъектива.",
+  "Stop the video before sharing": "Остановите видео перед отправкой",
+  "Main": "Основная"
 }

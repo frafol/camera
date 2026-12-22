@@ -41,14 +41,13 @@ object NeuralPhotoDenoiser {
     private const val OVERLAP = 64
     private const val CORE = TILE - OVERLAP * 2
     private const val MAX_NEURAL_TILES = 40
-    // Keep CPU-only inference bounded. Larger originals are denoised at lower resolution,
-    // then the low-frequency correction is applied back over the full-resolution detail.
+    // Bound per-provider work; CPU fallback uses fewer tiles and restores only low-frequency
+    // correction over the original full-resolution detail.
     private const val MAX_CPU_TILES = 8
-    private const val MAX_PIXELS = 13_500_000L
-    private const val MAX_INFERENCE_MS = 30_000L
+    private const val MAX_INFERENCE_MS = 90_000L
     private const val MAX_SESSION_INIT_MS = 20_000L
     private const val MAX_TILE_INFERENCE_MS = 15_000L
-    private const val MAX_CPU_INFERENCE_MS = 180_000L
+    private const val MAX_CPU_INFERENCE_MS = 90_000L
     private const val MAX_CPU_SESSION_INIT_MS = 45_000L
     private const val MAX_CPU_TILE_INFERENCE_MS = 30_000L
 
@@ -57,14 +56,21 @@ object NeuralPhotoDenoiser {
         private set
 
     private val lock = Any()
-    private val inferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "nafnet-inference").apply { isDaemon = true }
+    // Keep provider queues independent: some NNAPI drivers never return from a native call,
+    // but that must not prevent a bounded CPU retry from running on its own worker.
+    private val nnapiExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "nafnet-nnapi").apply { isDaemon = true }
+    }
+    private val cpuExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "nafnet-cpu").apply { isDaemon = true }
     }
     @Volatile private var downloading = false
     @Volatile private var activeSession: OrtSession? = null
     @Volatile private var activeSessionUsesNnapi = false
     @Volatile private var forceCpu = false
-    @Volatile private var inferenceDisabledForProcess = false
+    @Volatile private var nnapiDisabledForProcess = false
+    @Volatile private var cpuInferenceDisabledForProcess = false
+    @Volatile private var nnapiCallTimedOut = false
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
     private fun modelFile(context: Context) = File(context.applicationContext.filesDir, "photo_ai/nafnet.onnx")
@@ -165,13 +171,8 @@ object NeuralPhotoDenoiser {
         val startedAtMs = SystemClock.elapsedRealtime()
         val fullWidth = bitmap.width
         val fullHeight = bitmap.height
-        if (inferenceDisabledForProcess) {
-            Log.w(TAG, "AI unavailable for this app process after an inference timeout; standard denoise will be used")
-            return false
-        }
-        val totalPixels = fullWidth.toLong() * fullHeight
-        if (totalPixels > MAX_PIXELS) {
-            Log.i(TAG, "AI skipped: photo has $totalPixels pixels; limit=$MAX_PIXELS")
+        if (nnapiDisabledForProcess && cpuInferenceDisabledForProcess) {
+            Log.w(TAG, "AI unavailable for this app process after provider timeouts; standard denoise will be used")
             return false
         }
         if (!isReady(context)) {
@@ -180,22 +181,19 @@ object NeuralPhotoDenoiser {
             return false
         }
         val fullTileCount = tileCount(fullWidth, fullHeight)
-        if (fullTileCount > MAX_NEURAL_TILES) {
-            Log.i(TAG, "Skipping AI for $fullTileCount tiles; standard denoise will be used")
-            return false
-        }
         var session = getSession(context) ?: return false
         val providerUsesNnapi = activeSessionUsesNnapi
         var workingBitmap = bitmap
         var resultBitmap: Bitmap? = null
         try {
-            if (!providerUsesNnapi && fullTileCount > MAX_CPU_TILES) {
-                workingBitmap = createCpuWorkingBitmap(bitmap)
+            val maxWorkingTiles = if (providerUsesNnapi) MAX_NEURAL_TILES else MAX_CPU_TILES
+            if (fullTileCount > maxWorkingTiles) {
+                workingBitmap = createBoundedWorkingBitmap(bitmap, maxWorkingTiles)
                     ?: run {
-                        Log.w(TAG, "Could not create bounded CPU input; standard denoise will be used")
+                        Log.w(TAG, "Could not create bounded AI input; standard denoise will be used")
                         return false
                     }
-                Log.i(TAG, "CPU AI input scaled ${fullWidth}x${fullHeight} -> ${workingBitmap.width}x${workingBitmap.height} to bound inference")
+                Log.i(TAG, "AI input scaled ${fullWidth}x${fullHeight} -> ${workingBitmap.width}x${workingBitmap.height} to fit the $maxWorkingTiles-tile budget")
             }
             val w = workingBitmap.width
             val h = workingBitmap.height
@@ -263,25 +261,31 @@ object NeuralPhotoDenoiser {
 
                     val tileStartedAtMs = SystemClock.elapsedRealtime()
                     Log.d(TAG, "tile ${completedTiles + 1}/$tileCount inference started")
-                    var outputPixels = runBoundedNativeCall("tile ${completedTiles + 1}/$tileCount inference", tileBudgetMs) {
+                    var outputPixels = runBoundedNativeCall("tile ${completedTiles + 1}/$tileCount inference", tileBudgetMs, providerUsesNnapi) {
                         runTile(session, inputName, outputName, input)
                     }
                     if (outputPixels == null && activeSessionUsesNnapi) {
-                        // A timed-out driver call may still be running in native code. Do not
-                        // close that session or queue a CPU retry behind it; return to the safe filter.
-                        if (inferenceDisabledForProcess) return false
-                        if (tileCount > MAX_CPU_TILES) {
-                            Log.w(TAG, "NNAPI inference failed; photo is too large for bounded CPU fallback")
-                            return false
-                        }
-                        // Some vendor NNAPI drivers reject otherwise valid model operators at runtime.
-                        // Retry this tile on CPU and keep that CPU session for later photos.
+                        // Some vendor drivers reject or stall on valid model operators. CPU has a
+                        // separate worker, so a timed-out NNAPI call cannot starve this retry.
                         session = getCpuFallbackSession(context) ?: return false
-                        outputPixels = runBoundedNativeCall("CPU tile ${completedTiles + 1}/$tileCount inference", MAX_CPU_TILE_INFERENCE_MS) {
+                        if (tileCount > MAX_CPU_TILES) {
+                            // Restart on a smaller CPU input so fallback is possible at any photo size.
+                            val cpuReference = createBoundedWorkingBitmap(bitmap, MAX_CPU_TILES) ?: return false
+                            val cpuInput = try { cpuReference.copy(Bitmap.Config.ARGB_8888, true) } catch (_: Throwable) { null }
+                            if (cpuInput == null) {
+                                cpuReference.recycle()
+                                return false
+                            }
+                            val cpuSucceeded = denoiseInPlace(context, cpuInput, strength, subjectMask)
+                            if (cpuSucceeded) applyLowResolutionCorrection(bitmap, cpuReference, cpuInput)
+                            try { cpuReference.recycle() } catch (_: Throwable) {}
+                            try { cpuInput.recycle() } catch (_: Throwable) {}
+                            return cpuSucceeded
+                        }
+                        outputPixels = runBoundedNativeCall("CPU tile ${completedTiles + 1}/$tileCount inference", MAX_CPU_TILE_INFERENCE_MS, useNnapi = false) {
                             runTile(session, inputName, outputName, input)
                         }
                     }
-                    if (outputPixels == null && inferenceDisabledForProcess) return false
                     if (outputPixels == null) return false
                     completedTiles++
                     PhotoProcessingMonitor.tileProgress(completedTiles, tileCount)
@@ -353,20 +357,20 @@ object NeuralPhotoDenoiser {
     private fun tileCount(width: Int, height: Int): Int =
         ((width + CORE - 1) / CORE) * ((height + CORE - 1) / CORE)
 
-    private fun createCpuWorkingBitmap(source: Bitmap): Bitmap? {
+    private fun createBoundedWorkingBitmap(source: Bitmap, maxTiles: Int): Bitmap? {
         var scale = 1.0
         var width = source.width
         var height = source.height
-        while (tileCount(width, height) > MAX_CPU_TILES && scale > 0.15) {
+        while (tileCount(width, height) > maxTiles && scale > 0.15) {
             scale *= 0.9
             width = (source.width * scale).roundToInt().coerceAtLeast(1)
             height = (source.height * scale).roundToInt().coerceAtLeast(1)
         }
-        if (tileCount(width, height) > MAX_CPU_TILES) return null
+        if (tileCount(width, height) > maxTiles) return null
         return try {
             Bitmap.createScaledBitmap(source, width, height, true)
         } catch (t: Throwable) {
-            Log.w(TAG, "Could not downscale image for bounded CPU inference", t)
+            Log.w(TAG, "Could not downscale image for bounded inference", t)
             null
         }
     }
@@ -479,7 +483,7 @@ object NeuralPhotoDenoiser {
         if (knownNnapiHang) {
             Log.i(TAG, "Motorola Edge 60 Pro NNAPI inference is unresponsive; using bounded CPU inference")
         }
-        if (!forceCpu && !knownNnapiHang && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        if (!forceCpu && !knownNnapiHang && !nnapiDisabledForProcess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             createSession(file, useNnapi = true)?.let {
                 activeSession = it
                 activeSessionUsesNnapi = true
@@ -500,7 +504,8 @@ object NeuralPhotoDenoiser {
 
     private fun getCpuFallbackSession(context: Context): OrtSession? = synchronized(lock) {
         if (!activeSessionUsesNnapi) return activeSession
-        try { activeSession?.close() } catch (_: Throwable) {}
+        // A timed-out driver may still be using its session on the NNAPI worker.
+        if (!nnapiCallTimedOut) try { activeSession?.close() } catch (_: Throwable) {}
         activeSession = null
         activeSessionUsesNnapi = false
         forceCpu = true
@@ -513,7 +518,7 @@ object NeuralPhotoDenoiser {
         val provider = if (useNnapi) "NNAPI" else "CPU"
         Log.i(TAG, "initializing NAFNet provider=$provider")
         val timeoutMs = if (useNnapi) MAX_SESSION_INIT_MS else MAX_CPU_SESSION_INIT_MS
-        return runBoundedNativeCall("NAFNet $provider session initialization", timeoutMs) {
+        return runBoundedNativeCall("NAFNet $provider session initialization", timeoutMs, useNnapi) {
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
@@ -530,12 +535,14 @@ object NeuralPhotoDenoiser {
         }
     }
 
-    /** Bounds native ONNX calls: Future.cancel cannot stop every vendor driver, so after a
-     * timeout neural inference is disabled for this process and the standard denoiser takes over. */
-    private fun <T> runBoundedNativeCall(label: String, timeoutMs: Long, call: () -> T): T? {
-        if (inferenceDisabledForProcess) return null
+    /** Bounds native ONNX calls. A stuck NNAPI call disables only that provider; CPU runs on
+     * a separate worker so the safe fallback remains available. */
+    private fun <T> runBoundedNativeCall(label: String, timeoutMs: Long, useNnapi: Boolean, call: () -> T): T? {
+        val providerDisabled = if (useNnapi) nnapiDisabledForProcess else cpuInferenceDisabledForProcess
+        if (providerDisabled) return null
+        val executor = if (useNnapi) nnapiExecutor else cpuExecutor
         val future = try {
-            inferenceExecutor.submit<T> { call() }
+            executor.submit<T> { call() }
         } catch (t: Throwable) {
             Log.w(TAG, "$label could not be queued", t)
             return null
@@ -543,9 +550,14 @@ object NeuralPhotoDenoiser {
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (t: TimeoutException) {
-            inferenceDisabledForProcess = true
+            if (useNnapi) {
+                nnapiDisabledForProcess = true
+                nnapiCallTimedOut = true
+            } else {
+                cpuInferenceDisabledForProcess = true
+            }
             future.cancel(true)
-            Log.e(TAG, "$label timed out after ${timeoutMs}ms; neural inference disabled until app restart", t)
+            Log.e(TAG, "$label timed out after ${timeoutMs}ms; ${if (useNnapi) "switching to CPU" else "neural inference disabled until app restart"}", t)
             null
         } catch (t: InterruptedException) {
             future.cancel(true)

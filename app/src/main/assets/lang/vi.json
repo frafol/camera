@@ -409,5 +409,18 @@
   "Loading releases…": "Đang tải phiên bản…",
   "Could not load releases": "Không thể tải phiên bản",
   "No compatible releases available": "Không có phiên bản tương thích",
-  "Pre-release": "Bản phát hành trước"
+  "Pre-release": "Bản phát hành trước",
+  "ZOOM AND PREVIEW PERFORMANCE": "HIỆU SUẤT THU PHÓNG VÀ XEM TRƯỚC",
+  "Performance mode": "Chế độ hiệu suất",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Giảm tải kết xuất phần xem trước và hoạt ảnh thu phóng trên thiết bị yếu hơn.",
+  "Sub-frame zoom interpolation": "Nội suy thu phóng giữa các khung hình",
+  "Smooths zoom between camera frames when performance mode is off.": "Làm mượt thao tác thu phóng giữa các khung hình camera khi tắt chế độ hiệu suất.",
+  "Sensor transition calibration": "Hiệu chỉnh chuyển cảm biến",
+  "Aligns the zoom scale with detected optical factors.": "Căn chỉnh tỷ lệ thu phóng với hệ số quang học được phát hiện.",
+  "Wide-angle lens factor": "Hệ số ống kính góc rộng",
+  "Manual zoom factor for the detected wide-angle sensor.": "Hệ số thu phóng thủ công cho cảm biến góc rộng được phát hiện.",
+  "Telephoto lens factor": "Hệ số ống kính tele",
+  "Manual zoom factor for the detected telephoto sensor.": "Hệ số thu phóng thủ công cho cảm biến tele được phát hiện.",
+  "Stop the video before sharing": "Dừng video trước khi chia sẻ",
+  "Main": "Chính"
 }

@@ -409,5 +409,18 @@
   "Loading releases…": "Memuat versi…",
   "Could not load releases": "Versi tidak dapat dimuat",
   "No compatible releases available": "Tidak ada versi kompatibel yang tersedia",
-  "Pre-release": "Pra-rilis"
+  "Pre-release": "Pra-rilis",
+  "ZOOM AND PREVIEW PERFORMANCE": "KINERJA ZOOM DAN PRATINJAU",
+  "Performance mode": "Mode performa",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Mengurangi beban rendering pratinjau dan animasi zoom pada perangkat yang lebih lambat.",
+  "Sub-frame zoom interpolation": "Interpolasi zoom antarframe",
+  "Smooths zoom between camera frames when performance mode is off.": "Menghaluskan zoom antarframe kamera saat mode performa dimatikan.",
+  "Sensor transition calibration": "Kalibrasi perpindahan sensor",
+  "Aligns the zoom scale with detected optical factors.": "Menyelaraskan skala zoom dengan faktor optik yang terdeteksi.",
+  "Wide-angle lens factor": "Faktor lensa sudut lebar",
+  "Manual zoom factor for the detected wide-angle sensor.": "Faktor zoom manual untuk sensor sudut lebar yang terdeteksi.",
+  "Telephoto lens factor": "Faktor lensa telefoto",
+  "Manual zoom factor for the detected telephoto sensor.": "Faktor zoom manual untuk sensor telefoto yang terdeteksi.",
+  "Stop the video before sharing": "Hentikan video sebelum membagikan",
+  "Main": "Utama"
 }

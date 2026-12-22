@@ -87,6 +87,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var stillCaptureEnabled: Boolean = false
     private var stillReader: ImageReader? = null
     private var stillAspectRatio: Float = 4f / 3f
+    @Volatile private var displayRotationDegrees: Int = 0
 
     // Still-photo quality, set from the settings and the device profile (Camera2 stills only)
     @Volatile var stillNoiseMode: Int? = null
@@ -104,6 +105,11 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var latestSensorExposureNs = 33_333_333L
     val recentSensorIso: Int get() = latestSensorIso
     val recentExposureSeconds: Double get() = latestSensorExposureNs / 1_000_000_000.0
+
+    fun setDisplayRotationDegrees(degrees: Int) {
+        displayRotationDegrees = ((degrees % 360) + 360) % 360
+        gl.setDisplayRotation(displayRotationDegrees)
+    }
 
     // Coalescing zoom queue: avoids queuing 120 setRepeatingRequest/s on the HAL
     private val latestPendingZoom = AtomicReference(1f)
@@ -175,7 +181,11 @@ class Camera2VideoEngine(private val context: Context) {
      * plus a JPEG ImageReader. Do not require MediaRecorder output sizes or 60 FPS support;
      * auxiliary cameras commonly expose still JPEGs while advertising fewer video modes.
      */
-    fun negotiateForPhoto(id: String, preferredAspectRatio: Float = 16f / 9f): VideoConfig? {
+    fun negotiateForPhoto(
+        id: String,
+        preferredAspectRatio: Float = 16f / 9f,
+        performanceMode: Boolean = false
+    ): VideoConfig? {
         return try {
             val characteristics = manager.getCameraCharacteristics(id)
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
@@ -187,7 +197,11 @@ class Camera2VideoEngine(private val context: Context) {
             // viewfinder loses a large part of the sensor image and looks visibly softer.
             // Cap the preview to a stable 1080-class stream so it can share a session with JPEG.
             val wantedAspect = preferredAspectRatio.coerceIn(1f, 2.2f)
-            val safeSizes = previewSizes.filter { it.width <= 1920 && it.height <= 1440 }
+            val safeSizes = if (performanceMode) {
+                previewSizes.filter { it.width <= 1280 && it.height <= 960 }
+            } else {
+                previewSizes.filter { it.width <= 1920 && it.height <= 1440 }
+            }
             fun Size.matchesAspect(): Boolean =
                 kotlin.math.abs(width.toFloat() / height.toFloat() - wantedAspect) <= 0.025f
             val matchingAspect = previewSizes.filter { it.matchesAspect() }
@@ -424,6 +438,10 @@ class Camera2VideoEngine(private val context: Context) {
     /** Keep the repeating photo preview detailed; the still JPEG gets its own quality settings. */
     private fun applyPhotoPreviewQualityOptions(b: CaptureRequest.Builder) {
         if (!stillCaptureEnabled) return
+        // The default photo preview uses the same vendor-tuned RECORD pipeline as Video.
+        // Do not override that pipeline with generic edge/noise modes: several HALs apply
+        // them in a slower repeating path and visibly stutter while adapting exposure.
+        if (photoPreviewVideoStyle) return
         val id = cameraId ?: return
         try {
             // Some auxiliary sensors look noticeably softer with the generic Photo preview overrides.

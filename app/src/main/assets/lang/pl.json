@@ -409,5 +409,18 @@
   "Loading releases…": "Wczytywanie wersji…",
   "Could not load releases": "Nie można wczytać wersji",
   "No compatible releases available": "Brak dostępnych zgodnych wersji",
-  "Pre-release": "Wersja przedpremierowa"
+  "Pre-release": "Wersja przedpremierowa",
+  "ZOOM AND PREVIEW PERFORMANCE": "WYDAJNOŚĆ ZOOMU I PODGLĄDU",
+  "Performance mode": "Tryb wydajności",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Zmniejsza obciążenie renderowania podglądu i animacji zoomu na słabszych urządzeniach.",
+  "Sub-frame zoom interpolation": "Interpolacja zoomu między klatkami",
+  "Smooths zoom between camera frames when performance mode is off.": "Wygładza zoom między klatkami aparatu, gdy tryb wydajności jest wyłączony.",
+  "Sensor transition calibration": "Kalibracja zmiany sensora",
+  "Aligns the zoom scale with detected optical factors.": "Dopasowuje skalę zoomu do wykrytych współczynników optycznych.",
+  "Wide-angle lens factor": "Współczynnik obiektywu szerokokątnego",
+  "Manual zoom factor for the detected wide-angle sensor.": "Ręczny współczynnik zoomu wykrytego sensora szerokokątnego.",
+  "Telephoto lens factor": "Współczynnik teleobiektywu",
+  "Manual zoom factor for the detected telephoto sensor.": "Ręczny współczynnik zoomu wykrytego sensora teleobiektywu.",
+  "Stop the video before sharing": "Zatrzymaj wideo przed udostępnieniem",
+  "Main": "Główny"
 }

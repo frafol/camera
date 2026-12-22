@@ -43,7 +43,7 @@ data class DeviceProfile(
      * null ("auto", the default) = decided from what the hardware exposes (see [useCamera2Engine60]).
      */
     val camera2PhysicalEngine60: Boolean?,
-    /** true = converts the HAL's real zoom to the sensors' nominal scale (0.5x/1x/3x). */
+    /** true = converts the HAL zoom range to the optical factors reported for detected sensors. */
     val zoomCalibration: Boolean,
     /** Optical factor of the ultra-wide. 0 = auto-detected from the hardware. */
     val ultraWideFactor: Float,

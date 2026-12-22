@@ -409,5 +409,18 @@
   "Loading releases…": "正在加载版本…",
   "Could not load releases": "无法加载版本",
   "No compatible releases available": "没有可用的兼容版本",
-  "Pre-release": "预发布版本"
+  "Pre-release": "预发布版本",
+  "ZOOM AND PREVIEW PERFORMANCE": "变焦与预览性能",
+  "Performance mode": "性能模式",
+  "Reduces preview rendering and zoom animation work on slower devices.": "降低较慢设备上的预览渲染和变焦动画负载。",
+  "Sub-frame zoom interpolation": "帧间变焦插值",
+  "Smooths zoom between camera frames when performance mode is off.": "关闭性能模式时，使相机帧之间的变焦更平滑。",
+  "Sensor transition calibration": "传感器切换校准",
+  "Aligns the zoom scale with detected optical factors.": "使变焦比例与检测到的光学倍率相匹配。",
+  "Wide-angle lens factor": "广角镜头倍率",
+  "Manual zoom factor for the detected wide-angle sensor.": "检测到的广角传感器的手动变焦倍率。",
+  "Telephoto lens factor": "长焦镜头倍率",
+  "Manual zoom factor for the detected telephoto sensor.": "检测到的长焦传感器的手动变焦倍率。",
+  "Stop the video before sharing": "分享前请停止视频",
+  "Main": "主摄"
 }

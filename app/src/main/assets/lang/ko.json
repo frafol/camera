@@ -409,5 +409,18 @@
   "Loading releases…": "버전 불러오는 중…",
   "Could not load releases": "버전을 불러오지 못했습니다",
   "No compatible releases available": "사용 가능한 호환 버전이 없습니다",
-  "Pre-release": "프리릴리스"
+  "Pre-release": "프리릴리스",
+  "ZOOM AND PREVIEW PERFORMANCE": "줌 및 미리보기 성능",
+  "Performance mode": "성능 모드",
+  "Reduces preview rendering and zoom animation work on slower devices.": "성능이 낮은 기기에서 미리보기 렌더링과 줌 애니메이션의 작업량을 줄입니다.",
+  "Sub-frame zoom interpolation": "프레임 간 줌 보간",
+  "Smooths zoom between camera frames when performance mode is off.": "성능 모드가 꺼져 있을 때 카메라 프레임 사이의 줌을 부드럽게 합니다.",
+  "Sensor transition calibration": "센서 전환 보정",
+  "Aligns the zoom scale with detected optical factors.": "감지된 광학 배율에 줌 배율을 맞춥니다.",
+  "Wide-angle lens factor": "초광각 렌즈 배율",
+  "Manual zoom factor for the detected wide-angle sensor.": "감지된 초광각 센서의 수동 줌 배율입니다.",
+  "Telephoto lens factor": "망원 렌즈 배율",
+  "Manual zoom factor for the detected telephoto sensor.": "감지된 망원 센서의 수동 줌 배율입니다.",
+  "Stop the video before sharing": "공유하기 전에 동영상을 중지하세요",
+  "Main": "기본"
 }
