@@ -74,7 +74,7 @@ class Camera2VideoEngine(private val context: Context) {
         return ok
     }
 
-    private val gl = GlVideoPipeline()
+    private var gl = GlVideoPipeline()
     private var camSurface: Surface? = null
     @Volatile private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -148,6 +148,26 @@ class Camera2VideoEngine(private val context: Context) {
 
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
     fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
+
+    suspend fun prepareLiveStream(
+        sharedContext: org.webrtc.EglBase.Context,
+        frameSink: ((org.webrtc.VideoFrame) -> Unit)?
+    ) {
+        closeCamera()
+        gl.release()
+        gl = GlVideoPipeline(sharedContext)
+        gl.setStreamFrameSink(frameSink)
+    }
+
+    fun setLiveFrameSink(frameSink: ((org.webrtc.VideoFrame) -> Unit)?) {
+        gl.setStreamFrameSink(frameSink)
+    }
+
+    suspend fun resetLiveStream() {
+        closeCamera()
+        gl.release()
+        gl = GlVideoPipeline()
+    }
 
     private fun targetHeights(preferred: VideoRes): List<VideoRes> = when (preferred) {
         VideoRes.UHD_4K -> listOf(VideoRes.UHD_4K, VideoRes.FHD_1080, VideoRes.HD_720)
@@ -530,7 +550,7 @@ class Camera2VideoEngine(private val context: Context) {
     suspend fun open(
         id: String,
         cfg: VideoConfig,
-        preview: Surface,
+        preview: Surface?,
         startZoom: Float,
         torch: Boolean,
         enableStillCapture: Boolean = false,
@@ -550,7 +570,7 @@ class Camera2VideoEngine(private val context: Context) {
         latestPendingZoom.set(zoomRatio)
         torchOn = torch
         if (!gl.ensureStarted()) return false
-        if (!preview.isValid) return false
+        if (preview != null && !preview.isValid) return false
         gl.setPreview(preview)
         gl.setSensorOrientation(sensorOrientationOf(id))
         camSurface = gl.cameraSurface(cfg.recordSize.width, cfg.recordSize.height) ?: return false
@@ -568,7 +588,6 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float, camMagHw: Float = magNew): Boolean {
-        previewSurface ?: return false
         val keepStillCapture = stillCaptureEnabled
         // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)

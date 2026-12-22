@@ -10,23 +10,24 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 ## Table of contents
 
 1. [Features](#features)
-2. [Supported phones and device profiles](#supported-phones-and-device-profiles)
-3. [First run: Setup](#first-run-setup)
-4. [Languages](#languages)
-5. [Design: Material 3 and your phone's colors](#design-material-3-and-your-phones-colors)
-6. [Installing a release](#installing-a-release)
-7. [Building from source](#building-from-source)
-8. [Performance benchmarks](#performance-benchmarks)
-9. [Build variants (why there are several APKs)](#build-variants-why-there-are-several-apks)
-10. [GitHub Actions: automatic releases](#github-actions-automatic-releases)
-11. [Project structure](#project-structure)
-12. [Adding support for a new phone](#adding-support-for-a-new-phone)
-13. [Troubleshooting](#troubleshooting)
-14. [Limitations](#limitations)
+2. [Live LAN Streaming](#live-lan-streaming)
+3. [Supported phones and device profiles](#supported-phones-and-device-profiles)
+4. [First run: Setup](#first-run-setup)
+5. [Languages](#languages)
+6. [Design: Material 3 and your phone's colors](#design-material-3-and-your-phones-colors)
+7. [Installing a release](#installing-a-release)
+8. [Building from source](#building-from-source)
+9. [Performance benchmarks](#performance-benchmarks)
+10. [Build variants (why there are several APKs)](#build-variants-why-there-are-several-apks)
+11. [GitHub Actions: automatic releases](#github-actions-automatic-releases)
+12. [Project structure](#project-structure)
+13. [Adding support for a new phone](#adding-support-for-a-new-phone)
+14. [Troubleshooting](#troubleshooting)
+15. [Limitations](#limitations)
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light) and Video. When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video and Live LAN Streaming. When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -36,6 +37,23 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 - **Controls and feedback:** volume keys as shutter or zoom, haptic feedback intensity, shutter sound, file name prefix, optional maximum screen brightness.
 - **Adaptive UI:** buttons and settings only appear if the hardware really exposes them.
 - **Sensor diagnostics:** Settings > Advanced shows the Camera2 IDs, focal lengths, physical sensors and the active engine, which is handy when adding a new phone.
+
+## Live LAN Streaming
+
+1. Select **LIVE** next to **VIDEO**. The local viewfinder is replaced by the stream controls; the normal Camera2 camera, lens selection, zoom, torch and camera controls remain active.
+2. Choose a resolution and frame rate offered by the phone, then tap **Start transmission**. The app binds an HTTP signaling/viewer server to port 8765 and prints a tokenized local URL and QR code. Copy the URL or scan the code from another device on the same LAN.
+3. Open the URL in Chrome, or in OBS add **Browser Source** and paste the URL. Set the Browser Source dimensions to match the selected stream resolution. The page itself contains only the full-screen video; it does not load external scripts, CDNs, cloud services or relays.
+
+The transport is WebRTC with host ICE candidates only (no STUN/TURN); the app sends frames from its active Camera2/OpenGL capture pipeline into libwebrtc and prefers the hardware H.264 encoder. The selected camera resolution and FPS are limited by the detected Camera2 outputs; supported choices vary by device. 4K is only offered when the camera advertises it. Lens changes keep the same WebRTC peer session, and the stream settings use separate persistent preferences from video recording. Audio is off by default and can be enabled with microphone permission.
+
+The HTTP URL includes a random session token; share it only with trusted devices on your local network. A router port-forward is neither configured nor needed. The stream is stopped when the app leaves the foreground so Android camera access restrictions are respected; start it again after returning. No glass-to-glass latency has been measured across devices; achievable latency depends on the phone encoder, browser/OBS and Wi-Fi conditions.
+
+### Troubleshooting
+
+- **No address or server error:** connect the phone and viewer to the same Wi-Fi/LAN; check that port 8765 is not already in use.
+- **The page opens but has no video:** keep LIVE selected, press Start, allow the camera and (if enabled) microphone, and rescan the current QR code after a network change.
+- **OBS is black:** verify the complete URL including its `token` query, use a Chromium-based Browser Source, and try a lower resolution/FPS or bitrate if the device cannot sustain the selected format.
+- **A lens is missing:** camera IDs depend on the phone firmware and the installed application ID; inspect Settings > Advanced and try the package variant documented for that model.
 
 ## Supported phones and device profiles
 

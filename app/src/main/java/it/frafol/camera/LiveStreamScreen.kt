@@ -1,0 +1,329 @@
+package it.frafol.camera
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import java.util.Locale
+
+@Composable
+fun LiveStreamScreen(
+    status: LiveStreamStatus,
+    settings: LiveStreamSettings,
+    supportedResolutions: List<LiveStreamResolution>,
+    supportedFps: List<Int>,
+    onSettingsChanged: (LiveStreamSettings) -> Unit,
+    onStart: (Boolean) -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val glass = LocalLiquidGlass.current
+    var showQr by remember { mutableStateOf(false) }
+    val hasAudioPermission = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    val audioPermissionRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) onStart(true) }
+    val shape = RoundedCornerShape(28.dp)
+
+    Box(modifier.fillMaxSize().background(Color(0xFF08090C)), contentAlignment = Alignment.Center) {
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 90.dp)
+                .then(if (glass) Modifier.liquidGlass(shape, 1.25f) else Modifier),
+            shape = shape,
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = if (glass) Color.Transparent else Color(0xE51A1C22)
+            )
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Rounded.RadioButtonChecked, null, tint = Color(0xFFFF4E56), modifier = Modifier.size(36.dp))
+                Text(tr("LIVE STREAM"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+                Text(
+                    text = when {
+                        status.isStarting -> tr("Starting local WebRTC server…")
+                        status.isRunning -> tr("TRANSMISSION ACTIVE")
+                        status.error != null -> tr("TRANSMISSION ERROR")
+                        else -> tr("TRANSMISSION STOPPED")
+                    },
+                    color = when {
+                        status.error != null -> Color(0xFFFF8A80)
+                        status.isRunning -> Color(0xFF80E6A2)
+                        else -> Color.White.copy(alpha = 0.65f)
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                status.error?.let {
+                    Text(tr(it), color = Color(0xFFFF8A80), fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+                if (status.isRunning) {
+                    Text(
+                        status.address ?: tr("No local network address"),
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    status.url?.let { url ->
+                        Text(
+                            url,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = status.url != null,
+                            onClick = {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                status.url?.let { clipboard?.setPrimaryClip(ClipData.newPlainText("Live stream URL", it)) }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                            Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
+                        }
+                        OutlinedButton(onClick = { showQr = true }, enabled = status.url != null) {
+                            Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(17.dp))
+                            Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
+                    Text(
+                        tr("Connected viewers: {0}", status.connectedViewers),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "${status.resolution.label} · ${status.fps} FPS · H.264 · " +
+                            tr("Target bitrate: {0} Mbps", String.format(Locale.US, "%.1f", status.bitrateBps / 1_000_000f)),
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp
+                    )
+                    LiveStreamSettingsControls(
+                        settings = settings,
+                        supportedResolutions = supportedResolutions,
+                        supportedFps = supportedFps,
+                        audioControlsEnabled = false,
+                        onSettingsChanged = onSettingsChanged
+                    )
+                    OutlinedButton(
+                        enabled = status.url != null,
+                        onClick = {
+                            status.url?.let { url ->
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                context.startActivity(intent)
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(17.dp))
+                        Text(tr("Open viewer"), modifier = Modifier.padding(start = 6.dp))
+                    }
+                    Button(onClick = onStop, enabled = !status.isStarting, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
+                        Text(tr("Stop transmission"), modifier = Modifier.padding(start = 8.dp))
+                    }
+                } else {
+                    Text(tr("Stream camera video to a browser or OBS on your local network."), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center)
+                    LiveStreamSettingsControls(
+                        settings = settings,
+                        supportedResolutions = supportedResolutions,
+                        supportedFps = supportedFps,
+                        audioControlsEnabled = true,
+                        onSettingsChanged = onSettingsChanged
+                    )
+                    Button(
+                        onClick = {
+                            if (settings.audioEnabled && !hasAudioPermission) {
+                                audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                onStart(hasAudioPermission)
+                            }
+                        },
+                        enabled = !status.isStarting,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.RadioButtonChecked, null, modifier = Modifier.size(18.dp))
+                        Text(tr("Start transmission"), modifier = Modifier.padding(start = 8.dp))
+                    }
+                    Text(
+                        tr("The video is sent directly over the local network. No cloud or relay is used."),
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+
+    if (showQr) {
+        val bitmap = remember(status.url) { status.url?.let(::createStreamQr) }
+        AlertDialog(
+            onDismissRequest = { showQr = false },
+            title = { Text(tr("Open stream on another device")) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    bitmap?.let { Image(it.asImageBitmap(), contentDescription = tr("Live stream QR code"), modifier = Modifier.size(220.dp)) }
+                    Spacer(Modifier.height(8.dp))
+                    Text(status.url.orEmpty(), fontSize = 11.sp, textAlign = TextAlign.Center)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showQr = false }) { Text(tr("Close")) } }
+        )
+    }
+}
+
+@Composable
+private fun LiveStreamSettingsControls(
+    settings: LiveStreamSettings,
+    supportedResolutions: List<LiveStreamResolution>,
+    supportedFps: List<Int>,
+    audioControlsEnabled: Boolean,
+    onSettingsChanged: (LiveStreamSettings) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(tr("Resolution"), color = Color.White, fontSize = 12.sp)
+        supportedResolutions.forEach { resolution ->
+            FilterChip(
+                selected = settings.resolution == resolution,
+                onClick = { onSettingsChanged(settings.copy(resolution = resolution)) },
+                label = { Text(resolution.label) },
+                leadingIcon = if (settings.resolution == resolution) {
+                    { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp)) }
+                } else null
+            )
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(tr("Frame rate"), color = Color.White, fontSize = 12.sp)
+        supportedFps.forEach { fps ->
+            FilterChip(
+                selected = settings.fps == fps,
+                onClick = { onSettingsChanged(settings.copy(fps = fps)) },
+                label = { Text("$fps FPS") }
+            )
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(tr("Bitrate"), color = Color.White, fontSize = 12.sp)
+        listOf(4_000_000, 8_000_000, 12_000_000).forEach { bitrate ->
+            FilterChip(
+                selected = settings.bitrateBps == bitrate,
+                onClick = { onSettingsChanged(settings.copy(bitrateBps = bitrate)) },
+                label = { Text("${bitrate / 1_000_000} Mbps") }
+            )
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = settings.lowLatency,
+            onCheckedChange = { onSettingsChanged(settings.copy(lowLatency = it)) }
+        )
+        Text(tr("Low-latency profile"), color = Color.White, fontSize = 12.sp)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = settings.audioEnabled,
+            enabled = audioControlsEnabled,
+            onCheckedChange = { onSettingsChanged(settings.copy(audioEnabled = it)) }
+        )
+        Text(tr("Microphone audio"), color = Color.White, fontSize = 12.sp)
+    }
+}
+
+private fun createStreamQr(text: String): Bitmap {
+    val matrix = QRCodeWriter().encode(
+        text,
+        BarcodeFormat.QR_CODE,
+        360,
+        360,
+        mapOf(EncodeHintType.MARGIN to 1)
+    )
+    return Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888).apply {
+        for (x in 0 until matrix.width) {
+            for (y in 0 until matrix.height) {
+                setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            }
+        }
+    }
+}

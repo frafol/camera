@@ -99,6 +99,9 @@ dependencies {
     // On-device neural networks for portrait bokeh (subject segmentation + depth)
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.2'
 
+    // Native WebRTC for low-latency LAN video with hardware encoder selection.
+    implementation 'io.github.webrtc-sdk:android:150.7871.10'
+
     // QR code detection (pure Java, no Google Play services required)
     implementation 'com.google.zxing:core:3.5.3'
 
