@@ -10,10 +10,6 @@ import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.graphics.PointF
 import android.graphics.SurfaceTexture
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.media.MediaActionSound
@@ -191,7 +187,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -252,7 +247,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -613,6 +607,15 @@ private fun stableOrientationBucket(orientation: Int): Int? {
     return bucket.takeIf { safelyInsideBucket }
 }
 
+private fun orientationReferenceDegrees(rotation: Int): Float = when (rotation) {
+    Surface.ROTATION_90 -> 270f
+    Surface.ROTATION_180 -> 180f
+    Surface.ROTATION_270 -> 90f
+    else -> 0f
+}
+
+private fun normalizeAngleDegrees(angle: Float): Float = ((angle + 540f) % 360f) - 180f
+
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
@@ -621,13 +624,31 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     @Suppress("DEPRECATION")
     val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
     var deviceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    val rollDegrees = remember { mutableFloatStateOf(0f) }
+    var levelReferenceDegrees by remember { mutableFloatStateOf(0f) }
     DisposableEffect(context) {
         var pendingRotation: Int? = null
         var pendingSinceMs = 0L
         val orientationListener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
-                if (orientation == ORIENTATION_UNKNOWN) return
+                if (orientation == ORIENTATION_UNKNOWN) {
+                    // A phone lying face-up has no meaningful in-plane gravity; keep the level
+                    // centered instead of leaving the last tilt frozen on screen.
+                    rollDegrees.floatValue = 0f
+                    pendingRotation = null
+                    return
+                }
+                val angle = ((orientation % 360) + 360) % 360
                 val nextRotation = stableOrientationBucket(orientation)
+                // Rebase the level as soon as the physical pose is safely inside a new
+                // orientation bucket. Icon rotation keeps its separate debounce below.
+                if (nextRotation != null) {
+                    levelReferenceDegrees = orientationReferenceDegrees(nextRotation)
+                }
+                val targetRoll = normalizeAngleDegrees(angle - levelReferenceDegrees)
+                val delta = normalizeAngleDegrees(targetRoll - rollDegrees.floatValue)
+                rollDegrees.floatValue += delta * 0.22f
+
                 if (nextRotation == null || nextRotation == deviceRotation) {
                     pendingRotation = null
                     return
@@ -638,6 +659,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     pendingSinceMs = now
                 } else if (now - pendingSinceMs >= 180L) {
                     deviceRotation = nextRotation
+                    AppLog.i("Horizon", "orientation=$angle°, baseline=${levelReferenceDegrees.toInt()}°")
                     pendingRotation = null
                 }
             }
@@ -646,7 +668,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { orientationListener.disable() }
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
-    val currentDeviceRotation = rememberUpdatedState(deviceRotation)
     val compactUiWidth = configuration.screenWidthDp.dp
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
@@ -760,40 +781,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var peakingPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { analysisExecutor.shutdown() } }
-
-    // Gyroscope / Horizon level
-    val rollDegrees = remember { mutableFloatStateOf(0f) }
-    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion) {
-        val glassNeedsTilt = settings.liquidGlass && settings.liquidGlassMotion
-        if (!settings.horizonLevelEnabled && !glassNeedsTilt) return@DisposableEffect onDispose {}
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                val gx = event.values[0]
-                val gy = event.values[1]
-                // When the screen is flat, gravity has almost no in-plane component and atan2
-                // becomes noisy or sticks on the previous angle. Treat that pose as level.
-                val inPlaneGravity = sqrt(gx * gx + gy * gy)
-                val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
-                // Gravity sensor axes stay in the device's natural frame while Compose follows
-                // the display. Map the measured angle into the current screen axes explicitly.
-                val displayOffset = when (currentDeviceRotation.value) {
-                    Surface.ROTATION_90 -> 90f
-                    Surface.ROTATION_180 -> 180f
-                    Surface.ROTATION_270 -> -90f
-                    else -> 0f
-                }
-                val displayAdjusted = raw + displayOffset
-                val deg = if (inPlaneGravity < 1.2f) 0f else ((displayAdjusted + 540f) % 360f) - 180f
-                val delta = ((deg - rollDegrees.floatValue + 540f) % 360f) - 180f
-                rollDegrees.floatValue += delta * 0.22f
-            }
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-        }
-        if (sensor != null) sm?.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        onDispose { sm?.unregisterListener(listener) }
-    }
 
     var failedLogicalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cameraPlan by remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
@@ -1640,6 +1627,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Video is always recorded 16:9 (9:16 in portrait): the preview stream must have the same aspect,
         // otherwise a 4:3 preview stream is shown "zoomed" compared with the recorded file.
         val previewIs169 = captureMode == CaptureMode.VIDEO || settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+        val preferPhotoPreviewDetail = captureMode == CaptureMode.PHOTO &&
+            settings.photoPriority == PhotoCapturePriority.MAX_QUALITY && !TransitionTuning.performanceMode
         previewBuilder.setResolutionSelector(
             ResolutionSelector.Builder()
                 .setAspectRatioStrategy(
@@ -1647,7 +1636,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
                 )
                 .apply {
-                    if (TransitionTuning.performanceMode) {
+                    if (preferPhotoPreviewDetail) {
+                        // Ask CameraX for the higher-resolution output sizes that normal preview
+                        // selection omits. A resolution fallback keeps this usable on limited HALs.
+                        setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        setResolutionStrategy(
+                            ResolutionStrategy(
+                                android.util.Size(if (previewIs169) 2560 else 1920, 1440),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                    } else if (TransitionTuning.performanceMode) {
                         setResolutionStrategy(
                             ResolutionStrategy(
                                 android.util.Size(1280, if (previewIs169) 720 else 960),
@@ -1747,10 +1746,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             )
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    // Keep QR analysis at preview-class resolution. A 640px analysis
-                                    // stream can make CameraX negotiate an unnecessarily small shared
-                                    // camera stream, visibly softening the photo preview.
-                                    android.util.Size(1280, if (analysisIs169) 720 else 960),
+                                    // Keep QR analysis lightweight so it does not compete with the
+                                    // explicitly high-resolution photo preview stream.
+                                    android.util.Size(640, if (analysisIs169) 360 else 480),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                                 )
                             )
@@ -1971,6 +1969,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Active = false
             }
             return false
+        }
+        if (photoSession) {
+            AppLog.i("CameraPreview", "Camera2 photo $id stream: ${cfg.previewSize.width}x${cfg.previewSize.height}")
         }
         if (!camera2Active) {
             camera2Texture = null
@@ -2267,6 +2268,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val previewStarted = awaitPreviewState(previewView, PreviewView.StreamState.STREAMING, 1800L)
                     if (!previewStarted) {
                         throw IllegalStateException("Preview not started on sensor ${lens.label}")
+                    }
+                    val previewSize = targetUseCases.filterIsInstance<Preview>().firstOrNull()
+                        ?.resolutionInfo?.resolution
+                    if (previewSize != null) {
+                        AppLog.i("CameraPreview", "${lens.label} preview: ${previewSize.width}x${previewSize.height}")
                     }
                     return camera
                 }
@@ -4870,9 +4876,10 @@ private fun QuickEvSideHud(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        // Material adds end padding around its thumb; extending this visual track to 156 dp
-                        // makes its usable thumb travel fill the existing 132 dp panel without growing it.
-                        modifier = Modifier.size(width = 156.dp, height = 28.dp).rotate(270f),
+                        // requiredSize lets the horizontal slider keep its 156 dp length before rotation;
+                        // size() would be constrained to the Box's 38 dp width and render as a tiny line.
+                        // After rotation its track travel fills the existing 132 dp panel without growing it.
+                        modifier = Modifier.requiredSize(width = 156.dp, height = 28.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),
