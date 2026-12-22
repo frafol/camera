@@ -113,6 +113,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -163,6 +164,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.isActive
 import androidx.compose.material.icons.rounded.BurstMode
@@ -283,7 +285,7 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     NIGHT("Night", 4),
     MACRO("Macro", 5),
     VIDEO("Video", 2),
-    LIVE("Live", 3),
+    LIVE("Live", 12),
     SQUARE("Square", 6),
     HDR("HDR", 7),
     BURST("Burst", 8),
@@ -685,6 +687,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
     val compactUiWidth = configuration.screenWidthDp.dp
+    val liveControlsMaxHeight = (configuration.screenHeightDp.dp * 0.42f).coerceAtMost(360.dp)
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
         Surface.ROTATION_90 -> 90f
@@ -3644,7 +3647,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     camera2Engine.setLiveFrameSink(null)
                     liveController.stop()
                 },
-                modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(top = 72.dp, bottom = 250.dp)
+                modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(
+                    top = 72.dp,
+                    bottom = liveControlsMaxHeight + 12.dp
+                )
             )
         } else {
             // PreviewView with 120Hz visual bridge, in a fixed box with the saved aspect ratio
@@ -3817,7 +3823,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Touch gestures: tap-to-focus, pinch-to-zoom and exposure
         Box(
-            modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera) {
+            modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera, captureMode) {
+                if (captureMode == CaptureMode.LIVE) return@pointerInput
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -4194,7 +4201,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Bottom panel
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = compactUiWidth).fillMaxWidth()
+                .then(
+                    if (captureMode == CaptureMode.LIVE) {
+                        Modifier.heightIn(max = liveControlsMaxHeight)
+                    } else Modifier
+                )
                 .navigationBarsPadding()
+                .then(if (captureMode == CaptureMode.LIVE) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .background(
                     if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
                     else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
@@ -5263,10 +5276,11 @@ private fun ModeSelector(
     onModeSelected: (CaptureMode) -> Unit,
     onOpenModes: () -> Unit
 ) {
-    val inlineSet = if (modes.size > MAX_INLINE_MODES) {
-        modes.sortedBy { it.priority }.take(MAX_INLINE_MODES).toSet()
+    val inlineModes = modes.filter { it != CaptureMode.LIVE }
+    val inlineSet = if (inlineModes.size > MAX_INLINE_MODES) {
+        inlineModes.sortedBy { it.priority }.take(MAX_INLINE_MODES).toSet()
     } else {
-        modes.toSet()
+        inlineModes.toSet()
     }
     val inline = modes.filter { it in inlineSet }
     val overflow = modes.filter { it !in inlineSet }
