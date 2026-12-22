@@ -41,6 +41,7 @@ data class DeviceCapabilities(
         return when (mode) {
             CaptureMode.MACRO -> macroCapable
             CaptureMode.HDR -> evMax >= 1f && evMin <= -1f
+            CaptureMode.LIVE -> true
             else -> true
         }
     }
