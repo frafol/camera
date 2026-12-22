@@ -4876,9 +4876,10 @@ private fun QuickEvSideHud(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        // Material adds end padding around its thumb; extending this visual track to 156 dp
-                        // makes its usable thumb travel fill the existing 132 dp panel without growing it.
-                        modifier = Modifier.size(width = 156.dp, height = 28.dp).rotate(270f),
+                        // requiredSize lets the horizontal slider keep its 156 dp length before rotation;
+                        // size() would be constrained to the Box's 38 dp width and render as a tiny line.
+                        // After rotation its track travel fills the existing 132 dp panel without growing it.
+                        modifier = Modifier.requiredSize(width = 156.dp, height = 28.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),
