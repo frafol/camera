@@ -179,6 +179,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
@@ -664,8 +666,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         }
-        orientationListener.enable()
-        onDispose { orientationListener.disable() }
+        // Keep the sensor on only while the activity is in the foreground.
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val sensorObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) orientationListener.enable()
+            else if (event == Lifecycle.Event.ON_PAUSE) orientationListener.disable()
+        }
+        if (owner != null) owner.lifecycle.addObserver(sensorObserver) else orientationListener.enable()
+        onDispose {
+            owner?.lifecycle?.removeObserver(sensorObserver)
+            orientationListener.disable()
+        }
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
     val compactUiWidth = configuration.screenWidthDp.dp
@@ -1465,16 +1476,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) {}
     }
 
+    /** Stores the new EV and forwards it to the camera only when it moved enough to matter. */
+    fun setExposure(next: Float) {
+        val (lo, hi) = evBounds()
+        settings.evCompensation = next
+        val applied = evAppliedRef[0]
+        if (applied.isNaN() || abs(next - applied) >= 0.05f || ((next == lo || next == hi) && next != applied)) {
+            evAppliedRef[0] = next
+            applyEvOnly()
+        }
+    }
+
     fun nudgeExposure(deltaEv: Float) {
         val (lo, hi) = evBounds()
         if (hi <= lo) return
         val next = (settings.evCompensation + deltaEv).coerceIn(lo, hi)
         if (abs(next - settings.evCompensation) < 0.0005f) return
-        settings.evCompensation = next
-        if (evAppliedRef[0].isNaN() || abs(next - evAppliedRef[0]) >= 0.05f || next == lo || next == hi) {
-            evAppliedRef[0] = next
-            applyEvOnly()
-        }
+        setExposure(next)
         evActivityKey++
     }
 
@@ -3576,7 +3594,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Real-time Focus Peaking overlay (Macro mode)
-        if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking && peakingPoints.isNotEmpty()) {
+        // The points change with every analysed frame: read them only in the draw phase.
+        if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
             val peakCol = Color(settings.macroPeakingColor.argb).copy(alpha = 0.78f)
             Canvas(Modifier.fillMaxSize()) {
                 val r = 2.dp.toPx()
@@ -3739,10 +3758,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 maxEv = evHi,
                 rotationDeg = uiRotationDegrees,
                 onEvChange = { newEv ->
-                    settings.evCompensation = newEv.coerceIn(evLo, evHi)
-                    applyProParametersToActiveCamera()
+                    setExposure(newEv.coerceIn(evLo, evHi))
                 },
-                onEvFinished = { settings.save() },
+                onEvFinished = {
+                    // Always send the final value, even if it was below the update threshold.
+                    evAppliedRef[0] = settings.evCompensation
+                    applyEvOnly()
+                    settings.save()
+                },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .offset(x = compactUiWidth / 2f - 40.dp)
@@ -4829,6 +4852,13 @@ private fun QuickEvSideHud(
     val glass = LocalLiquidGlass.current
     val density = LocalDensity.current
     var sliderMode by remember { mutableStateOf(false) }
+    // pointerInput outlives recompositions: read the latest value and callbacks, not the first ones.
+    val currentEv by rememberUpdatedState(evValue)
+    val currentOnEvChange by rememberUpdatedState(onEvChange)
+    val currentOnEvFinished by rememberUpdatedState(onEvFinished)
+    val presets = listOf(1.5f, 0.7f, 0.0f, -0.7f, -1.5f).map { it.coerceIn(minEv, maxEv) }.distinct()
+    // Same height as the preset column, so the panel does not resize while dragging.
+    val contentHeight = (presets.size * 20 + (presets.size - 1) * 4).dp
     val sliderHeightPx = with(density) { 132.dp.toPx() }
     Surface(
         modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
@@ -4844,7 +4874,7 @@ private fun QuickEvSideHud(
                     var dragPixels = 0f
                     detectDragGesturesAfterLongPress(
                         onDragStart = {
-                            startEv = evValue.coerceIn(minEv, maxEv)
+                            startEv = currentEv.coerceIn(minEv, maxEv)
                             dragPixels = 0f
                             sliderMode = true
                         },
@@ -4852,16 +4882,16 @@ private fun QuickEvSideHud(
                             dragPixels -= amount.y
                             val next = (startEv + dragPixels / sliderHeightPx * (maxEv - minEv))
                                 .coerceIn(minEv, maxEv)
-                            onEvChange(next)
+                            currentOnEvChange(next)
                             change.consume()
                         },
                         onDragEnd = {
                             sliderMode = false
-                            onEvFinished()
+                            currentOnEvFinished()
                         },
                         onDragCancel = {
                             sliderMode = false
-                            onEvFinished()
+                            currentOnEvFinished()
                         }
                     )
                 },
@@ -4876,31 +4906,23 @@ private fun QuickEvSideHud(
                 fontWeight = FontWeight.Bold
             )
             if (sliderMode && maxEv > minEv) {
-                Box(
-                    modifier = Modifier.size(width = 38.dp, height = 132.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Slider(
-                        value = evValue.coerceIn(minEv, maxEv),
-                        onValueChange = { onEvChange(it) },
-                        valueRange = minEv..maxEv,
-                        // requiredSize lets the horizontal slider keep its 156 dp length before rotation;
-                        // size() would be constrained to the Box's 38 dp width and render as a tiny line.
-                        // After rotation its track travel fills the existing 132 dp panel without growing it.
-                        modifier = Modifier.requiredSize(width = 156.dp, height = 28.dp).rotate(270f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFFFD54F),
-                            activeTrackColor = Color(0xFFFFD54F),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
-                        )
-                    )
+                // Display only: the long-press gesture above does the dragging.
+                Canvas(Modifier.size(width = 38.dp, height = contentHeight)) {
+                    val inset = 10.dp.toPx()
+                    val travel = (size.height - 2 * inset).coerceAtLeast(0f)
+                    val x = size.width / 2f
+                    fun yOf(ev: Float) = size.height - inset - (ev.coerceIn(minEv, maxEv) - minEv) / (maxEv - minEv) * travel
+                    val width = 4.dp.toPx()
+                    val accent = Color(0xFFFFD54F)
+                    drawLine(Color.White.copy(alpha = 0.35f), Offset(x, inset), Offset(x, size.height - inset), width, StrokeCap.Round)
+                    // Fill from 0 EV, so the direction of the correction is visible at a glance.
+                    drawLine(accent, Offset(x, yOf(0f)), Offset(x, yOf(evValue)), width, StrokeCap.Round)
+                    drawLine(Color.White, Offset(x - 7.dp.toPx(), yOf(0f)), Offset(x + 7.dp.toPx(), yOf(0f)), 1.5.dp.toPx())
+                    drawCircle(accent, 7.dp.toPx(), Offset(x, yOf(evValue)))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(1.5f, 0.7f, 0.0f, -0.7f, -1.5f)
-                        .map { it.coerceIn(minEv, maxEv) }
-                        .distinct()
-                        .forEach { actualPreset ->
+                    presets.forEach { actualPreset ->
                         val active = abs(evValue - actualPreset) < 0.35f
                         Box(
                             modifier = Modifier
