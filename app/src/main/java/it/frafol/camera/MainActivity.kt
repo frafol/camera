@@ -639,11 +639,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     return
                 }
                 val angle = ((orientation % 360) + 360) % 360
+                val nextRotation = stableOrientationBucket(orientation)
+                // Rebase the level as soon as the physical pose is safely inside a new
+                // orientation bucket. Icon rotation keeps its separate debounce below.
+                if (nextRotation != null) {
+                    levelReferenceDegrees = orientationReferenceDegrees(nextRotation)
+                }
                 val targetRoll = normalizeAngleDegrees(angle - levelReferenceDegrees)
                 val delta = normalizeAngleDegrees(targetRoll - rollDegrees.floatValue)
                 rollDegrees.floatValue += delta * 0.22f
 
-                val nextRotation = stableOrientationBucket(orientation)
                 if (nextRotation == null || nextRotation == deviceRotation) {
                     pendingRotation = null
                     return
@@ -654,7 +659,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     pendingSinceMs = now
                 } else if (now - pendingSinceMs >= 180L) {
                     deviceRotation = nextRotation
-                    levelReferenceDegrees = orientationReferenceDegrees(nextRotation)
                     AppLog.i("Horizon", "orientation=$angle°, baseline=${levelReferenceDegrees.toInt()}°")
                     pendingRotation = null
                 }
