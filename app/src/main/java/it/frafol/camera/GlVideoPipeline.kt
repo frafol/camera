@@ -36,6 +36,11 @@ import org.webrtc.TextureBufferImpl
 import org.webrtc.VideoFrame
 import org.webrtc.YuvConverter
 
+internal fun streamBufferDimensions(width: Int, height: Int, rotationDegrees: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0) { "Frame dimensions must be positive" }
+    return if (((rotationDegrees % 360) + 360) % 180 == 90) height to width else width to height
+}
+
 /**
  * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
  *
@@ -59,7 +64,17 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val uGain = GLES20.glGetUniformLocation(id, "uGain")
         val uSharpen = GLES20.glGetUniformLocation(id, "uSharpen")
         val uTexelStep = GLES20.glGetUniformLocation(id, "uTexelStep")
+        val uLookEnabled = GLES20.glGetUniformLocation(id, "uLookEnabled")
+        val uLookRow0 = GLES20.glGetUniformLocation(id, "uLookRow0")
+        val uLookRow1 = GLES20.glGetUniformLocation(id, "uLookRow1")
+        val uLookRow2 = GLES20.glGetUniformLocation(id, "uLookRow2")
+        val uLookBias = GLES20.glGetUniformLocation(id, "uLookBias")
+        val uVignette = GLES20.glGetUniformLocation(id, "uVignette")
+        val uGrain = GLES20.glGetUniformLocation(id, "uGrain")
+        val uNoiseSeed = GLES20.glGetUniformLocation(id, "uNoiseSeed")
     }
+
+    private data class StreamLook(val matrix: FloatArray, val vignette: Float, val grain: Float)
 
     private val tag = "GlVideoPipeline"
     private val thread = HandlerThread("GlVideoPipeline").apply { start() }
@@ -85,6 +100,8 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private var streamFbo = 0
     private var streamW = 0
     private var streamH = 0
+    @Volatile private var streamLook: StreamLook? = null
+    private var streamRenderPass = false
     private var yuvConverter: YuvConverter? = null
     private val streamFrameInFlight = AtomicBoolean(false)
     @Volatile private var streamFrameSink: ((VideoFrame) -> Unit)? = null
@@ -404,8 +421,23 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             }
         """.trimIndent()
 
-        // Shader with radial zoom blur (during switch) + adaptive sharpening (during digital zoom)
+        // Shader with radial zoom blur, adaptive sharpening and optional stream-only grading.
         val blurBody = """
+            vec3 applyStreamLook(vec3 color) {
+                if (uLookEnabled < 0.5) return color;
+                vec4 source = vec4(color, 1.0);
+                vec3 graded = vec3(
+                    dot(uLookRow0, source),
+                    dot(uLookRow1, source),
+                    dot(uLookRow2, source)
+                ) + uLookBias;
+                float radius = length(vTex - vCenter);
+                float vignette = smoothstep(0.25, 0.72, radius) * uVignette;
+                graded *= 1.0 - vignette * 0.78;
+                float noise = fract(sin(dot(gl_FragCoord.xy + vec2(uNoiseSeed), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+                graded += noise * uGrain * 0.14;
+                return clamp(graded, 0.0, 1.0);
+            }
             void main() {
                 if (uBlur >= 0.002) {
                     vec2 d = vTex - vCenter;
@@ -414,7 +446,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                         float k = 1.0 - uBlur * float(i) / 7.0;
                         acc += texture2D(uTex, vCenter + d * k).rgb;
                     }
-                    gl_FragColor = vec4(acc / 8.0 * uGain, uAlpha);
+                    gl_FragColor = vec4(applyStreamLook(acc / 8.0) * uGain, uAlpha);
                     return;
                 }
                 vec3 c = texture2D(uTex, vTex).rgb;
@@ -426,13 +458,14 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                     vec3 detail = c * 4.0 - (n + s + e + w);
                     c = clamp(c + detail * (uSharpen * 0.22), 0.0, 1.0);
                 }
-                gl_FragColor = vec4(c * uGain, uAlpha);
+                gl_FragColor = vec4(applyStreamLook(c) * uGain, uAlpha);
             }
         """.trimIndent()
+        val lookUniforms = "uniform float uLookEnabled; uniform vec4 uLookRow0; uniform vec4 uLookRow1; uniform vec4 uLookRow2; uniform vec3 uLookBias; uniform float uVignette; uniform float uGrain; uniform float uNoiseSeed; "
         val fsOes = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision mediump float; uniform samplerExternalOES uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; " +
+            "precision mediump float; uniform samplerExternalOES uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms" +
             "varying vec2 vTex; varying vec2 vCenter;\n" + blurBody
-        val fs2d = "precision mediump float; uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; " +
+        val fs2d = "precision mediump float; uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms" +
             "varying vec2 vTex; varying vec2 vCenter;\n" + blurBody
         oesProg = Prog(buildProgram(vs, fsOes))
         texProg = Prog(buildProgram(vs, fs2d))
@@ -554,16 +587,21 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val converter = yuvConverter ?: return
         if (!streamFrameInFlight.compareAndSet(false, true)) return
         try {
-            val rotation = liveRotation()
-            val outWidth = if (rotation == 90 || rotation == 270) camH else camW
-            val outHeight = if (rotation == 90 || rotation == 270) camW else camH
+            val outputRotation = streamRotationDegrees()
+            val textureRotation = if (stmIncludesRotation()) 0 else outputRotation
+            val (outWidth, outHeight) = streamBufferDimensions(camW, camH, outputRotation)
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             ensureStreamTarget(outWidth, outHeight)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, streamFbo)
             GLES20.glViewport(0, 0, streamW, streamH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            drawOes(rotation, swZoom, 1f)
+            streamRenderPass = true
+            try {
+                drawLive(textureRotation, swZoom, 1f)
+            } finally {
+                streamRenderPass = false
+            }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             val buffer = TextureBufferImpl(
                 streamW,
@@ -620,8 +658,25 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private fun stmIncludesRotation(): Boolean =
         (abs(stm[0]) + abs(stm[5])) < (abs(stm[1]) + abs(stm[4]))
 
-    private fun liveRotation(): Int = if (stmIncludesRotation()) 0
-        else ((sensorOrientation - displayRotationDegrees + 360) % 360)
+    private fun streamRotationDegrees(): Int =
+        (sensorOrientation - displayRotationDegrees + 360) % 360
+
+    private fun liveRotation(): Int = if (stmIncludesRotation()) 0 else streamRotationDegrees()
+
+    fun setStreamLook(matrix: FloatArray?, vignette: Float, grain: Float) {
+        require(matrix == null || matrix.size == 20) { "Color matrix must contain 20 values" }
+        val active = matrix != null || vignette > 0.001f || grain > 0.001f
+        streamLook = if (!active) null else StreamLook(
+            matrix = matrix?.copyOf() ?: floatArrayOf(
+                1f, 0f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f, 0f,
+                0f, 0f, 1f, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            ),
+            vignette = vignette.coerceIn(0f, 1f),
+            grain = grain.coerceIn(0f, 1f)
+        )
+    }
 
     private fun ease(p: Double): Float = (1.0 - (1.0 - p).pow(3.0)).toFloat()
 
@@ -824,6 +879,18 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glUniform3f(p.uGain, g[0], g[1], g[2])
         if (p.uSharpen >= 0) GLES20.glUniform1f(p.uSharpen, sharpen)
         if (p.uTexelStep >= 0) GLES20.glUniform2f(p.uTexelStep, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
+        val look = if (streamRenderPass) streamLook else null
+        if (p.uLookEnabled >= 0) GLES20.glUniform1f(p.uLookEnabled, if (look == null) 0f else 1f)
+        if (look != null) {
+            val m = look.matrix
+            GLES20.glUniform4f(p.uLookRow0, m[0], m[1], m[2], m[3])
+            GLES20.glUniform4f(p.uLookRow1, m[5], m[6], m[7], m[8])
+            GLES20.glUniform4f(p.uLookRow2, m[10], m[11], m[12], m[13])
+            GLES20.glUniform3f(p.uLookBias, m[4] / 255f, m[9] / 255f, m[14] / 255f)
+            GLES20.glUniform1f(p.uVignette, look.vignette)
+            GLES20.glUniform1f(p.uGrain, look.grain)
+            GLES20.glUniform1f(p.uNoiseSeed, (SystemClock.elapsedRealtime() % 1000L) / 1000f)
+        }
         GLES20.glEnableVertexAttribArray(p.aPos)
         GLES20.glVertexAttribPointer(p.aPos, 2, GLES20.GL_FLOAT, false, 8, posBuf)
         GLES20.glEnableVertexAttribArray(p.aTex)

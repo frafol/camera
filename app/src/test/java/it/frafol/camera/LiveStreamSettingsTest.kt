@@ -5,6 +5,14 @@ import org.junit.Test
 
 class LiveStreamSettingsTest {
     @Test
+    fun streamBufferDimensionsFollowEffectiveCameraOrientation() {
+        assertEquals(1080 to 1920, streamBufferDimensions(1080, 1920, 0))
+        assertEquals(1080 to 1920, streamBufferDimensions(1920, 1080, 90))
+        assertEquals(1920 to 1080, streamBufferDimensions(1920, 1080, 0))
+        assertEquals(1080 to 1920, streamBufferDimensions(1920, 1080, 270))
+    }
+
+    @Test
     fun unsupportedResolutionAndFrameRateFallBackToDeviceCapabilities() {
         val normalized = LiveStreamSettings.supported(
             LiveStreamSettings(resolution = LiveStreamResolution.UHD_4K, fps = 60),

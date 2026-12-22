@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 
 class LiveStreamService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenDimWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
@@ -65,6 +66,18 @@ class LiveStreamService : Service() {
     }
 
     private fun acquireKeepAliveLocks() {
+        if (screenDimWakeLock?.isHeld != true) {
+            try {
+                screenDimWakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                    .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "$packageName:LiveStreamDisplay")
+                    .apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            } catch (error: Exception) {
+                AppLog.w("LiveStreamService", "Could not keep the display awake during LIVE", error)
+            }
+        }
         if (wakeLock?.isHeld != true) {
             try {
                 wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -97,6 +110,11 @@ class LiveStreamService : Service() {
 
     private fun releaseKeepAliveLocks() {
         try {
+            screenDimWakeLock?.takeIf { it.isHeld }?.release()
+        } catch (error: Exception) {
+            AppLog.w("LiveStreamService", "Could not release the display wake lock", error)
+        }
+        try {
             wakeLock?.takeIf { it.isHeld }?.release()
         } catch (error: Exception) {
             AppLog.w("LiveStreamService", "Could not release the CPU wake lock", error)
@@ -106,6 +124,7 @@ class LiveStreamService : Service() {
         } catch (error: Exception) {
             AppLog.w("LiveStreamService", "Could not release the Wi-Fi lock", error)
         }
+        screenDimWakeLock = null
         wakeLock = null
         wifiLock = null
     }

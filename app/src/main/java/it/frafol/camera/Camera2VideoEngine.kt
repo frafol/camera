@@ -122,6 +122,11 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var awbMode: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO
     @Volatile var colorEffectMode: Int = CaptureRequest.CONTROL_EFFECT_MODE_OFF
     @Volatile var stabilizationSetting: StabilizationSetting = StabilizationSetting.AUTO
+    @Volatile var manualExposureEnabled: Boolean = false
+    @Volatile var manualIso: Int = 200
+    @Volatile var manualExposureTimeNs: Long = 10_000_000L
+    @Volatile var manualFocusEnabled: Boolean = false
+    @Volatile var manualFocusRatio: Float = 0.3f
     /** Record 4:3 (portrait 3:4) instead of 16:9; the GL pipeline crops the frame to the surface. */
     @Volatile var videoAspect43: Boolean = false
     @Volatile var lockAe: Boolean = false
@@ -148,6 +153,8 @@ class Camera2VideoEngine(private val context: Context) {
 
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
     fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
+    fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) =
+        gl.setStreamLook(matrix, vignette, grain)
 
     suspend fun prepareLiveStream(
         sharedContext: org.webrtc.EglBase.Context,
@@ -359,9 +366,41 @@ class Camera2VideoEngine(private val context: Context) {
             // EV Compensation
             val aeRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             val aeStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
-            if (aeRange != null && aeStep > 0f) {
+            val manualCapabilities = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            val manualSensorAvailable = manualCapabilities?.contains(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+            ) == true
+            val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val exposureRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            val manualExposureActive = manualExposureEnabled && manualSensorAvailable &&
+                isoRange != null && exposureRange != null
+            if (!manualExposureActive && aeRange != null && aeStep > 0f) {
                 val idx = (evCompensation / aeStep).roundToInt().coerceIn(aeRange.lower, aeRange.upper)
                 b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, idx)
+            }
+            if (manualExposureActive) {
+                b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso.coerceIn(isoRange!!.lower, isoRange.upper))
+                b.set(
+                    CaptureRequest.SENSOR_EXPOSURE_TIME,
+                    manualExposureTimeNs.coerceIn(exposureRange!!.lower, exposureRange.upper)
+                )
+            } else {
+                b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            }
+            val minimumFocusDistance = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+            if (manualFocusEnabled && minimumFocusDistance > 0f) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                b.set(
+                    CaptureRequest.LENS_FOCUS_DISTANCE,
+                    manualFocusRatio.coerceIn(0f, 1f) * minimumFocusDistance
+                )
+            } else {
+                b.set(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    if (stillCaptureEnabled) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                )
             }
             // AWB
             val awbModes = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)

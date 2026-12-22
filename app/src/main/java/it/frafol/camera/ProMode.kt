@@ -93,25 +93,63 @@ data class ProRanges(
         fun from(camera: Camera?): ProRanges {
             if (camera == null) return DEFAULT
             return try {
-                val info = Camera2CameraInfo.from(camera.cameraInfo)
-                val iso = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
-                val exp = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-                val focus = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                val caps = info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-                val manual = caps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
-                if (iso == null || exp == null) DEFAULT.copy(minFocusDiopters = focus)
-                else ProRanges(
-                    isoMin = iso.lower,
-                    isoMax = min(iso.upper, 6400),
-                    exposureMinNs = exp.lower,
-                    exposureMaxNs = min(exp.upper, 4_000_000_000L),
-                    minFocusDiopters = focus,
-                    manualSensor = manual
-                )
+                val characteristics = Camera2CameraInfo.from(camera.cameraInfo).let {
+                    CameraCharacteristicsAdapter(
+                        it.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE),
+                        it.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE),
+                        it.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+                        it.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    )
+                }
+                fromCharacteristics(characteristics)
             } catch (t: Throwable) {
                 Log.w("ProMode", "ranges failed", t)
                 DEFAULT
             }
+        }
+
+        fun fromCamera2(context: Context, cameraId: String?): ProRanges {
+            if (cameraId == null) return DEFAULT
+            return try {
+                val chars = (context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager)
+                    .getCameraCharacteristics(cameraId)
+                fromCharacteristics(
+                    CameraCharacteristicsAdapter(
+                        chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE),
+                        chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE),
+                        chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+                        chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    )
+                )
+            } catch (t: Throwable) {
+                Log.w("ProMode", "Camera2 ranges failed", t)
+                DEFAULT
+            }
+        }
+
+        private data class CameraCharacteristicsAdapter(
+            val iso: android.util.Range<Int>?,
+            val exposure: android.util.Range<Long>?,
+            val focus: Float,
+            val capabilities: IntArray?
+        )
+
+        private fun fromCharacteristics(chars: CameraCharacteristicsAdapter): ProRanges {
+            val manual = chars.iso != null && chars.exposure != null &&
+                chars.capabilities?.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+                ) == true
+            if (chars.iso == null || chars.exposure == null) {
+                return DEFAULT.copy(minFocusDiopters = chars.focus, manualSensor = manual)
+            }
+            return ProRanges(
+                isoMin = chars.iso.lower,
+                isoMax = min(chars.iso.upper, 6400),
+                exposureMinNs = chars.exposure.lower,
+                exposureMaxNs = min(chars.exposure.upper, 4_000_000_000L),
+                minFocusDiopters = chars.focus,
+                manualSensor = manual
+            )
         }
     }
 }
@@ -179,6 +217,8 @@ class ProControls(context: Context) {
 
     /** Colour matrix for brightness/contrast/saturation/white balance/tint/fade. Vignette and grain are separate. */
     fun colorMatrix(): ColorMatrix = buildLookMatrix(brightness, contrast, saturation, warmth, tint, fade)
+
+    fun colorMatrixValues(): FloatArray = colorMatrix().getArray().copyOf()
 
     fun save() {
         prefs.edit()
@@ -460,7 +500,8 @@ fun ProHudControls(
     settings: CameraSettingsState,
     onManualChanged: () -> Unit,
     onFormatChanged: () -> Unit,
-    onHaptic: () -> Unit
+    onHaptic: () -> Unit,
+    liveMode: Boolean = false
 ) {
     var tab by remember { mutableStateOf(ProTab.MANUAL) }
     val glass = LocalLiquidGlass.current
@@ -474,7 +515,7 @@ fun ProHudControls(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ProTab.entries.forEach { t ->
+            ProTab.entries.filter { !liveMode || it == ProTab.MANUAL || it == ProTab.LOOK }.forEach { t ->
                 val sel = t == tab
                 Box(
                     Modifier
@@ -495,8 +536,8 @@ fun ProHudControls(
         when (tab) {
             ProTab.MANUAL -> ManualTab(pro, ranges, onManualChanged)
             ProTab.LOOK -> LookTab(pro, onHaptic)
-            ProTab.TOOLS -> ToolsTab(pro, settings)
-            ProTab.FORMAT -> FormatTab(settings, onFormatChanged)
+            ProTab.TOOLS -> if (!liveMode) ToolsTab(pro, settings)
+            ProTab.FORMAT -> if (!liveMode) FormatTab(settings, onFormatChanged)
         }
     }
 }
