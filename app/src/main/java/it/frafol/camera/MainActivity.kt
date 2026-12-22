@@ -26,6 +26,8 @@ import android.util.Range
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -1439,23 +1441,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val extender = Camera2Interop.Extender(builder)
             range?.let { extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
 
-            // Keep multi-frame still processing out of the live viewfinder. ImageCapture has its
-            // own request, so the saved photo can still use the configured high-quality NR/edge modes.
-            val noiseModes = camera2Info.getCameraCharacteristic(
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
-            )?.toSet().orEmpty()
-            val previewNoise = when {
-                CaptureRequest.NOISE_REDUCTION_MODE_FAST in noiseModes -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
-                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL in noiseModes -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
-                else -> null
-            }
-            previewNoise?.let { extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it) }
-
-            val edgeModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
-                ?.toSet().orEmpty()
-            if (CaptureRequest.EDGE_MODE_FAST in edgeModes) {
-                extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
-            }
+            // Leave noise reduction and sharpening at the camera HAL defaults for the repeating
+            // preview. Some devices switch to a slower ISP path when these are explicitly set.
         } catch (_: Exception) {}
     }
 
@@ -3158,31 +3145,44 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return@LaunchedEffect
         }
         var lastSeen = 0L
-        while (isActive) {
-            delay(450)
-            val frame: Bitmap? = try {
-                if (camera2Active) {
-                    val tv = camera2ViewHolder[0]
-                    if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                        tv.getBitmap(960, (960f * tv.height / tv.width).toInt().coerceAtLeast(1))
+        var scanBitmap: Bitmap? = null
+        var scanWidth = 0
+        var scanHeight = 0
+        try {
+            while (isActive) {
+                // QR is an optional Photo-only feature. Sampling full-resolution PreviewView.bitmap
+                // several times a second allocates large buffers on the UI thread and causes visible
+                // periodic preview stalls, so reuse a small TextureView bitmap at a lower cadence.
+                delay(1_000)
+                val texture = if (camera2Active) camera2ViewHolder[0] else findTextureView(previewView)
+                val frame: Bitmap? = try {
+                    if (texture != null && texture.isAvailable && texture.width > 0 && texture.height > 0) {
+                        val targetWidth = texture.width.coerceAtMost(640)
+                        val targetHeight = (texture.height.toFloat() * targetWidth / texture.width).toInt().coerceAtLeast(1)
+                        if (scanBitmap == null || scanWidth != targetWidth || scanHeight != targetHeight) {
+                            scanBitmap?.recycle()
+                            scanWidth = targetWidth
+                            scanHeight = targetHeight
+                            scanBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                        }
+                        texture.getBitmap(scanBitmap)
                     } else null
-                } else {
-                    if (previewView.width > 0) previewView.bitmap else null
+                } catch (_: Throwable) { null }
+                val found = if (frame != null) {
+                    try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
+                } else null
+                val now = System.currentTimeMillis()
+                if (found != null) {
+                    if (qrHit?.text != found.text) vibrate(10)
+                    qrHit = found
+                    qrShown = found
+                    lastSeen = now
+                } else if (qrHit != null && now - lastSeen > 1500) {
+                    qrHit = null
                 }
-            } catch (_: Throwable) { null }
-            val found = if (frame != null) {
-                try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
-            } else null
-            frame?.recycle()
-            val now = System.currentTimeMillis()
-            if (found != null) {
-                if (qrHit?.text != found.text) vibrate(10)
-                qrHit = found
-                qrShown = found
-                lastSeen = now
-            } else if (qrHit != null && now - lastSeen > 1500) {
-                qrHit = null
             }
+        } finally {
+            scanBitmap?.recycle()
         }
     }
 
@@ -3621,7 +3621,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Material top bar
         Row(
             // Buttons sit in the black band above the preview; the mode info replaces the old "Camera" title
-            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 0.dp),
+            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 520.dp).fillMaxWidth()
+                .statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 0.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -3839,7 +3840,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Bottom panel
         Column(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp).fillMaxWidth()
                 .navigationBarsPadding()
                 .background(
                     if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
@@ -4632,7 +4633,7 @@ private fun QuickEvSideHud(
     ) {
         Column(
             modifier = Modifier
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
                 .pointerInput(minEv, maxEv) {
                     var startEv = 0f
                     var dragPixels = 0f
@@ -4660,25 +4661,25 @@ private fun QuickEvSideHud(
                     )
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(Icons.Rounded.Exposure, null, tint = Color(0xFFFFD54F), modifier = Modifier.size(20.dp).rotate(rotationDeg))
+            Icon(Icons.Rounded.Exposure, null, tint = Color(0xFFFFD54F), modifier = Modifier.size(16.dp).rotate(rotationDeg))
             Text(
                 String.format(Locale.US, "%+.1f", evValue),
                 color = Color.White,
-                fontSize = 12.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
             if (sliderMode && maxEv > minEv) {
                 Box(
-                    modifier = Modifier.size(width = 44.dp, height = 132.dp),
+                    modifier = Modifier.size(width = 38.dp, height = 132.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Slider(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        modifier = Modifier.size(width = 132.dp, height = 32.dp).rotate(270f),
+                        modifier = Modifier.size(width = 132.dp, height = 28.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),
@@ -4695,7 +4696,7 @@ private fun QuickEvSideHud(
                         val active = abs(evValue - actualPreset) < 0.35f
                         Box(
                             modifier = Modifier
-                                .size(width = 44.dp, height = 24.dp)
+                                .size(width = 38.dp, height = 20.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.12f))
                                 .clickable {
@@ -4707,8 +4708,8 @@ private fun QuickEvSideHud(
                             Text(
                                 if (actualPreset == 0f) "0" else String.format(Locale.US, "%+.1f", actualPreset),
                                 color = if (active) Color.Black else Color.White,
-                                fontSize = 10.sp,
-                                lineHeight = 10.sp,
+                                fontSize = 9.sp,
+                                lineHeight = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 style = androidx.compose.ui.text.TextStyle(
                                     platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
@@ -4724,6 +4725,17 @@ private fun QuickEvSideHud(
             }
         }
     }
+}
+
+/** CameraX's COMPATIBLE PreviewView is backed by a TextureView; use its sized bitmap copy for QR scans. */
+private fun findTextureView(view: View): TextureView? {
+    if (view is TextureView) return view
+    if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+            findTextureView(view.getChildAt(index))?.let { return it }
+        }
+    }
+    return null
 }
 
 /** Fast in-focus edge detection (Sobel on Y plane) for Macro Focus Peaking. */
