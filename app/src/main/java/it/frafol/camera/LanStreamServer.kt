@@ -130,12 +130,22 @@ class LanStreamServer(
                             JSONObject().put("connected", viewerCount()).toString()
                         )
                     method == "POST" && target == "/offer" -> {
-                        val length = headers["content-length"]?.toIntOrNull()
-                        if (length == null || length !in 1..1_000_000) {
+                        val contentLength = headers["content-length"]?.toIntOrNull()
+                        val body = when {
+                            contentLength != null && contentLength in 1..1_000_000 ->
+                                input.readBody(contentLength)
+                            headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true ->
+                                input.readChunkedBody(1_000_000)
+                            else -> {
+                                socket.respond(400, "Bad Request", "text/plain", "Missing or invalid SDP body")
+                                return
+                            }
+                        }
+                        if (body.isEmpty() || body.size > 1_000_000) {
                             socket.respond(413, "Payload Too Large", "text/plain", "Invalid SDP size")
                             return
                         }
-                        val offer = input.readBody(length).toString(StandardCharsets.UTF_8)
+                        val offer = body.toString(StandardCharsets.UTF_8)
                         val answer = try {
                             createAnswer(offer)
                         } catch (error: IllegalStateException) {
@@ -153,7 +163,8 @@ class LanStreamServer(
                 }
             } catch (error: Exception) {
                 if (running.get()) AppLog.w("LanStreamServer", "Request failed", error)
-                try { socket.respond(500, "Internal Server Error", "text/plain", "Stream negotiation failed") } catch (_: Exception) {}
+                val message = error.localizedMessage ?: "Stream negotiation failed"
+                try { socket.respond(500, "Internal Server Error", "text/plain", message) } catch (_: Exception) {}
                 }
             }
         } finally {
@@ -170,24 +181,33 @@ class LanStreamServer(
         #state{position:fixed;inset:auto 0 0;padding:10px;text-align:center;color:#bbb;font:14px system-ui;background:linear-gradient(transparent,#0008)}
         </style></head><body><video id="v" autoplay playsinline></video><div id="state">Connecting…</div>
         <audio id="a" autoplay></audio><script>
-        (()=>{const video=document.getElementById('v'),state=document.getElementById('state');
-        const token=new URLSearchParams(location.search).get('token');let pc=null,retry=0;
-        const waitIce=peer=>new Promise(resolve=>{if(peer.iceGatheringState==='complete')return resolve();
-        const changed=()=>{if(peer.iceGatheringState==='complete'){peer.removeEventListener('icegatheringstatechange',changed);resolve()}};
-        peer.addEventListener('icegatheringstatechange',changed);setTimeout(resolve,5000)});
-        async function connect(){try{if(!token)throw Error('Missing stream token');state.textContent='Connecting…';
-        pc=new RTCPeerConnection({iceServers:[]});pc.addTransceiver('video',{direction:'recvonly'});
-        pc.addTransceiver('audio',{direction:'recvonly'});
-        pc.ontrack=e=>{if(e.track.kind==='audio')document.getElementById('a').srcObject=e.streams[0];
-        else video.srcObject=e.streams[0];state.style.display='none';video.play().catch(()=>{})};
-        pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed'||pc.connectionState==='disconnected'||pc.connectionState==='closed'){
-        state.style.display='block';state.textContent='Reconnecting…';setTimeout(connect,Math.min(5000,500*(++retry))) }};
-        await pc.setLocalDescription(await pc.createOffer());await waitIce(pc);
-        const response=await fetch('/offer?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
-        if(!response.ok)throw Error('Signaling failed ('+response.status+')');
-        await pc.setRemoteDescription({type:'answer',sdp:await response.text()});retry=0;
-        }catch(e){state.style.display='block';state.textContent='Stream unavailable';if(pc){pc.close();pc=null}
-        setTimeout(connect,Math.min(5000,500*(++retry)))}}
+        (()=>{const video=document.getElementById('v'),audio=document.getElementById('a'),state=document.getElementById('state');
+        video.muted=true;const token=new URLSearchParams(location.search).get('token');let pc=null,retry=0,retryTimer=0;
+        video.onloadeddata=()=>{state.style.display='none';retry=0};
+        video.onwaiting=()=>show('Waiting for live frames…');
+        video.onerror=()=>show('The browser could not decode the video');
+        const waitIce=peer=>new Promise((resolve,reject)=>{if(peer.iceGatheringState==='complete')return resolve();
+        const timeout=setTimeout(()=>{peer.removeEventListener('icegatheringstatechange',changed);reject(Error('ICE candidate gathering timed out'))},10000);
+        const changed=()=>{if(peer.iceGatheringState==='complete'){clearTimeout(timeout);peer.removeEventListener('icegatheringstatechange',changed);resolve()}};
+        peer.addEventListener('icegatheringstatechange',changed)});
+        const show=message=>{state.style.display='block';state.textContent=message};
+        const scheduleRetry=message=>{show(message);if(retryTimer)return;
+        retryTimer=setTimeout(()=>{retryTimer=0;connect()},Math.min(5000,500*(++retry)))};
+        async function connect(){let current=null;try{if(!token)throw Error('Missing stream token');
+        show('Connecting…');video.srcObject=null;audio.srcObject=null;if(pc){pc.close();pc=null}current=new RTCPeerConnection({iceServers:[]});pc=current;
+        current.addTransceiver('video',{direction:'recvonly'});current.addTransceiver('audio',{direction:'recvonly'});
+        current.ontrack=e=>{const stream=e.streams[0]||new MediaStream([e.track]);
+        if(e.track.kind==='audio')audio.srcObject=stream;else{video.srcObject=stream;show('Connected; waiting for video frames…');
+        video.play().catch(error=>show('Video playback failed: '+(error.message||'autoplay is blocked')))}};
+        current.onconnectionstatechange=()=>{if(current!==pc)return;
+        if(current.connectionState==='connected'&&video.readyState<2)show('Connected; waiting for video frames…');
+        if(current.connectionState==='failed'||current.connectionState==='disconnected')scheduleRetry('Connection lost; reconnecting…')};
+        await current.setLocalDescription(await current.createOffer());await waitIce(current);
+        const response=await fetch('/offer?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/sdp'},body:current.localDescription.sdp});
+        if(!response.ok)throw Error('Signaling HTTP '+response.status+': '+(await response.text()));
+        await current.setRemoteDescription({type:'answer',sdp:await response.text()});
+        }catch(e){if(current&&current===pc){current.close();pc=null}
+        scheduleRetry('Stream unavailable: '+(e.message||'signaling failed'))}}
         connect()})();
         </script></body></html>
     """.trimIndent()
@@ -213,6 +233,22 @@ class LanStreamServer(
             offset += count
         }
         return body
+    }
+
+    private fun BufferedInputStream.readChunkedBody(maxBytes: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readHeaderLine() ?: throw IllegalArgumentException("Incomplete chunked SDP body")
+            val size = sizeLine.substringBefore(';').trim().toIntOrNull(16)
+                ?: throw IllegalArgumentException("Invalid chunk size")
+            if (size == 0) {
+                while (readHeaderLine()?.isNotEmpty() == true) Unit
+                return output.toByteArray()
+            }
+            require(size in 1..(maxBytes - output.size())) { "SDP body is too large" }
+            output.write(readBody(size))
+            require(read() == '\r'.code && read() == '\n'.code) { "Invalid chunk delimiter" }
+        }
     }
 
     private fun Socket.respond(code: Int, reason: String, contentType: String, body: String) {
