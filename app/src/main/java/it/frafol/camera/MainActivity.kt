@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.content.pm.PackageManager
@@ -18,12 +19,14 @@ import android.hardware.camera2.CaptureRequest
 import android.media.MediaActionSound
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.util.Range
 import android.view.KeyEvent
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
@@ -244,6 +247,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -533,6 +537,63 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
     }
 }
 
+private fun findLatestCameraPhoto(context: Context): CapturedMedia? {
+    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME)
+    val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+    } else {
+        "${MediaStore.Images.Media.DATA} LIKE ?"
+    }
+    val selectionArgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        arrayOf("Pictures/Camera%")
+    } else {
+        arrayOf("%/Pictures/Camera/%")
+    }
+    return try {
+        context.contentResolver.query(
+            collection,
+            projection,
+            selection,
+            selectionArgs,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
+            val nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val name = if (nameColumn >= 0) cursor.getString(nameColumn) else ""
+            CapturedMedia(ContentUris.withAppendedId(collection, id), false, name.ifBlank { tr("Photo saved to Gallery") })
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun mapQrHitToPreview(
+    hit: QrScanner.Hit,
+    frameWidth: Int,
+    frameHeight: Int,
+    rotationDegrees: Int,
+    previewAspect: Float,
+    mirrorHorizontally: Boolean
+): QrScanner.Hit {
+    val rotatedWidth = if (rotationDegrees == 90 || rotationDegrees == 270) frameHeight else frameWidth
+    val rotatedHeight = if (rotationDegrees == 90 || rotationDegrees == 270) frameWidth else frameHeight
+    if (rotatedWidth <= 0 || rotatedHeight <= 0 || previewAspect <= 0f) return hit
+    var cx = hit.cx
+    var cy = hit.cy
+    val frameAspect = rotatedWidth.toFloat() / rotatedHeight
+    if (frameAspect > previewAspect) {
+        val visibleWidth = (previewAspect / frameAspect).coerceIn(0f, 1f)
+        cx = (cx - (1f - visibleWidth) / 2f) / visibleWidth.coerceAtLeast(0.001f)
+    } else {
+        val visibleHeight = (frameAspect / previewAspect).coerceIn(0f, 1f)
+        cy = (cy - (1f - visibleHeight) / 2f) / visibleHeight.coerceAtLeast(0.001f)
+    }
+    if (mirrorHorizontally) cx = 1f - cx
+    return hit.copy(cx = cx.coerceIn(0.05f, 0.95f), cy = cy.coerceIn(0.05f, 0.95f))
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
@@ -540,14 +601,29 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val configuration = LocalConfiguration.current
     @Suppress("DEPRECATION")
     val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
-    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    // Keep the camera controls at the same portrait-sized width in either orientation.
-    val compactUiWidth = minOf(configuration.screenWidthDp, configuration.screenHeightDp).dp
-    val uiSideInset = ((configuration.screenWidthDp - compactUiWidth.value.toInt()) / 2).coerceAtLeast(0).dp
-    val uiRotationDegrees = when (displayRotation) {
-        // The system has already rotated the activity surface; counter-rotate only icon artwork.
-        Surface.ROTATION_90 -> 270f
-        Surface.ROTATION_270 -> 90f
+    var deviceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    DisposableEffect(context) {
+        val orientationListener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val nextRotation = when (orientation) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                if (deviceRotation != nextRotation) deviceRotation = nextRotation
+            }
+        }
+        orientationListener.enable()
+        onDispose { orientationListener.disable() }
+    }
+    // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
+    val compactUiWidth = configuration.screenWidthDp.dp
+    val uiSideInset = 0.dp
+    val uiRotationDegrees = when (deviceRotation) {
+        Surface.ROTATION_90 -> 90f
+        Surface.ROTATION_270 -> 270f
         else -> 0f
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -577,6 +653,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var lastBindUsedUltraHdr by remember { mutableStateOf(false) }
     var ultraHdrBroken by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    LaunchedEffect(deviceRotation, imageCapture, videoCapture) {
+        imageCapture?.targetRotation = deviceRotation
+        videoCapture?.targetRotation = deviceRotation
+    }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isProcessingPortrait by remember { mutableStateOf(false) }
@@ -602,8 +682,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     var lastPhotoMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    var sharePhotoId by remember { mutableStateOf<Long?>(null) }
+    val camera2ViewHolder = remember { arrayOfNulls<TextureView>(1) }
+    var qrHit by remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrShown by remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrDialogText by remember { mutableStateOf<String?>(null) }
+    val lastQrScanAt = remember { AtomicLong(0L) }
+    val lastQrFoundAt = remember { AtomicLong(0L) }
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
+        val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
+        if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
         PhotoProcessingQueue.completed.collect { result ->
             capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
         }
@@ -611,8 +700,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     LaunchedEffect(capturedMedia) {
         capturedMedia?.let {
             lastMedia = it
-            if (!it.isVideo) lastPhotoMedia = it
+            if (!it.isVideo) {
+                lastPhotoMedia = it
+                sharePhotoId = it.id
+            } else {
+                sharePhotoId = null
+            }
         }
+    }
+    LaunchedEffect(sharePhotoId) {
+        val shownForPhoto = sharePhotoId ?: return@LaunchedEffect
+        delay(4_500)
+        if (sharePhotoId == shownForPhoto) sharePhotoId = null
     }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
@@ -635,7 +734,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Gyroscope / Horizon level
     val rollDegrees = remember { mutableFloatStateOf(0f) }
-    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion, displayRotation) {
+    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion, deviceRotation) {
         val glassNeedsTilt = settings.liquidGlass && settings.liquidGlassMotion
         if (!settings.horizonLevelEnabled && !glassNeedsTilt) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -647,7 +746,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
                 // Gravity sensor axes stay in the device's natural frame while Compose follows
                 // the display. Map the measured angle into the current screen axes explicitly.
-                val displayOffset = when (displayRotation) {
+                val displayOffset = when (deviceRotation) {
                     Surface.ROTATION_90 -> 90f
                     Surface.ROTATION_180 -> 180f
                     Surface.ROTATION_270 -> -90f
@@ -813,7 +912,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
         else -> 3f / 4f
         }
-        return if (isLandscape && portraitAspect != 1f) 1f / portraitAspect else portraitAspect
+        return portraitAspect
     }
     val previewAspect = livePreviewAspect()
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -1574,6 +1673,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(priorityMode)
+                .setTargetRotation(deviceRotation)
                 .setJpegQuality(settings.jpegQuality)
                 .setFlashMode(if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
             if (settings.highResolution && !captureMode.usesFrameBurst) {
@@ -1603,7 +1703,49 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = newImageCapture
             useCases += newImageCapture
 
-            if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
+            if (captureMode == CaptureMode.PHOTO && settings.qrScan) {
+                val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(android.util.Size(640, 480))
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor) { proxy ->
+                    val now = SystemClock.elapsedRealtime()
+                    val shouldDecode = now - lastQrScanAt.get() >= 700L && lastQrScanAt.compareAndSet(lastQrScanAt.get(), now)
+                    try {
+                        if (shouldDecode && settings.qrScan && captureMode == CaptureMode.PHOTO && !showSettings && qrDialogText == null) {
+                            val found = QrScanner.decode(proxy)
+                            val frameWidth = proxy.width
+                            val frameHeight = proxy.height
+                            val frameRotation = proxy.imageInfo.rotationDegrees
+                            val analysisPreviewAspect = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 9f / 16f else 3f / 4f
+                            runOnMain {
+                                if (settings.qrScan && captureMode == CaptureMode.PHOTO && !showSettings && qrDialogText == null) {
+                                    val seenAt = SystemClock.elapsedRealtime()
+                                    if (found != null) {
+                                        if (qrHit?.text != found.text) vibrate(10)
+                                        qrHit = mapQrHitToPreview(
+                                            found,
+                                            frameWidth,
+                                            frameHeight,
+                                            frameRotation,
+                                            analysisPreviewAspect,
+                                            isFrontCamera
+                                        )
+                                        qrShown = qrHit
+                                        lastQrFoundAt.set(seenAt)
+                                    } else if (qrHit != null && seenAt - lastQrFoundAt.get() > 1_500L) {
+                                        qrHit = null
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        proxy.close()
+                    }
+                }
+                useCases += analysis
+            } else if (captureMode == CaptureMode.MACRO && settings.macroFocusPeaking) {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
@@ -2501,7 +2643,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val lensExtra = (if (lensNow != LensType.WIDE) 0.30f else 0f) + (lensTuning?.colorBoostExtra ?: 0f)
             val multi = if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1
             val sharpenAmount = lensTuning?.sharpen ?: 0f
-            val shotOrientation = camera2Engine.jpegOrientation(previewView.display?.rotation ?: Surface.ROTATION_0)
+            val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
             if (multi > 1) {
                 isProcessingNight = true
                 nightProcessing = false
@@ -3141,46 +3283,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    // ---- QR code detection (Photo mode): samples the live preview, no shutter needed ----
-    val camera2ViewHolder = remember { arrayOfNulls<TextureView>(1) }
-    var qrHit by remember { mutableStateOf<QrScanner.Hit?>(null) }
-    var qrShown by remember { mutableStateOf<QrScanner.Hit?>(null) }
-    var qrDialogText by remember { mutableStateOf<String?>(null) }
+    // ---- QR code detection (Photo mode): CameraX analysis or a small Camera2 fallback ----
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val qrActive = settings.qrScan && captureMode == CaptureMode.PHOTO && !showSettings && !isRecording &&
         !isProcessingNight && !isProcessingCamera2Photo && qrDialogText == null &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(qrActive, camera2Active) {
-        if (!qrActive) {
-            qrHit = null
+        if (!qrActive || !camera2Active) {
+            if (!qrActive) qrHit = null
             return@LaunchedEffect
         }
-        var lastSeen = 0L
         while (isActive) {
-            // Sample less often to avoid preview stalls, while using PreviewView.bitmap on the
-            // CameraX path so its crop, mirroring, and display rotation are preserved for ZXing.
-            delay(1_000)
+            // Camera2 physical-lens preview does not have a CameraX analysis stream.
+            // Keep its fallback small and infrequent to avoid readback-induced jank.
+            delay(1_500)
             val frame: Bitmap? = try {
-                if (camera2Active) {
-                    val tv = camera2ViewHolder[0]
-                    if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                        tv.getBitmap(960, (960f * tv.height / tv.width).toInt().coerceAtLeast(1))
-                    } else null
-                } else if (previewView.width > 0 && previewView.height > 0) {
-                    previewView.bitmap
+                val tv = camera2ViewHolder[0]
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    tv.getBitmap(480, (480f * tv.height / tv.width).toInt().coerceAtLeast(1))
                 } else null
             } catch (_: Throwable) { null }
             val found = if (frame != null) {
                 try { withContext(Dispatchers.Default) { QrScanner.decode(frame) } } catch (_: Throwable) { null }
             } else null
             frame?.recycle()
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (found != null) {
                 if (qrHit?.text != found.text) vibrate(10)
                 qrHit = found
                 qrShown = found
-                lastSeen = now
-            } else if (qrHit != null && now - lastSeen > 1500) {
+                lastQrScanAt.set(now)
+            } else if (qrHit != null && now - lastQrFoundAt.get() > 1_500L) {
                 qrHit = null
             }
         }
@@ -3975,6 +4108,7 @@ AnimatedVisibility(
                 LatestPhotoDockButton(
                     photo = lastPhotoMedia,
                     description = tr("Gallery"),
+                    showShare = sharePhotoId == lastPhotoMedia?.id,
                     rotationDeg = uiRotationDegrees,
                     onOpen = {
                         if (recordingActive()) {
@@ -3987,7 +4121,10 @@ AnimatedVisibility(
                     onShare = {
                         if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before sharing"), Toast.LENGTH_SHORT).show()
-                        } else shareMedia(context, lastPhotoMedia)
+                        } else {
+                            sharePhotoId = null
+                            shareMedia(context, lastPhotoMedia)
+                        }
                     }
                 )
                 LaunchedEffect(shutterPressed, isRecording) {
@@ -4628,7 +4765,7 @@ private fun QuickEvSideHud(
     val glass = LocalLiquidGlass.current
     val density = LocalDensity.current
     var sliderMode by remember { mutableStateOf(false) }
-    val sliderHeightPx = with(density) { 132.dp.toPx() }
+    val sliderHeightPx = with(density) { 168.dp.toPx() }
     Surface(
         modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
         color = if (glass) Color.Transparent else Color(0x991B1B22),
@@ -4676,14 +4813,14 @@ private fun QuickEvSideHud(
             )
             if (sliderMode && maxEv > minEv) {
                 Box(
-                    modifier = Modifier.size(width = 38.dp, height = 132.dp),
+                    modifier = Modifier.size(width = 38.dp, height = 168.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Slider(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        modifier = Modifier.size(width = 132.dp, height = 28.dp).rotate(270f),
+                        modifier = Modifier.size(width = 168.dp, height = 28.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),
