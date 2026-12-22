@@ -16,12 +16,13 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 5. [Design: Material 3 and your phone's colors](#design-material-3-and-your-phones-colors)
 6. [Installing a release](#installing-a-release)
 7. [Building from source](#building-from-source)
-8. [Build variants (why there are several APKs)](#build-variants-why-there-are-several-apks)
-9. [GitHub Actions: automatic releases](#github-actions-automatic-releases)
-10. [Project structure](#project-structure)
-11. [Adding support for a new phone](#adding-support-for-a-new-phone)
-12. [Troubleshooting](#troubleshooting)
-13. [Limitations](#limitations)
+8. [Performance benchmarks](#performance-benchmarks)
+9. [Build variants (why there are several APKs)](#build-variants-why-there-are-several-apks)
+10. [GitHub Actions: automatic releases](#github-actions-automatic-releases)
+11. [Project structure](#project-structure)
+12. [Adding support for a new phone](#adding-support-for-a-new-phone)
+13. [Troubleshooting](#troubleshooting)
+14. [Limitations](#limitations)
 
 ## Features
 
@@ -112,6 +113,20 @@ gradle :app:assembleDebug -PappId=it.frafol.camera
 ```
 
 The APK ends up in `app/build/outputs/apk/`.
+
+## Performance benchmarks
+
+The `macrobenchmark` module measures cold-start time with and without a generated Baseline Profile. Connect a physical
+Android 13+ device (or a rooted Android 9+ device), then generate the profile and run the benchmarks using the same
+application ID used by the app build:
+
+```bash
+gradle :app:generateReleaseBaselineProfile -PappId=com.motorola.camera3
+gradle :macrobenchmark:connectedBenchmarkReleaseAndroidTest -PappId=com.motorola.camera3
+```
+
+Use `-PappId=it.frafol.camera` for the generic build. Profile generation is intentionally not part of ordinary release
+builds, so CI does not require a connected device.
 
 ## Build variants (why there are several APKs)
 

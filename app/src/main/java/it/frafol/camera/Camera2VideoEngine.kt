@@ -114,6 +114,7 @@ class Camera2VideoEngine(private val context: Context) {
     // Coalescing zoom queue: avoids queuing 120 setRepeatingRequest/s on the HAL
     private val latestPendingZoom = AtomicReference(1f)
     private val zoomApplyScheduled = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
     private var lastZoomDispatchNs = 0L
 
     // Current Pro parameters
@@ -535,6 +536,7 @@ class Camera2VideoEngine(private val context: Context) {
         enableStillCapture: Boolean = false,
         stillAspectRatio: Float = 4f / 3f
     ): Boolean {
+        if (destroyed.get()) return false
         closeCamera()
         stillCaptureEnabled = enableStillCapture
         this.stillAspectRatio = stillAspectRatio.coerceIn(1f, 2.2f)
@@ -963,9 +965,36 @@ class Camera2VideoEngine(private val context: Context) {
         cameraId = null
     }
 
-    fun destroy() {
-        try { manager.unregisterAvailabilityCallback(availability) } catch (_: Exception) {}
-        gl.release()
-        thread.quitSafely()
+    suspend fun destroy() {
+        if (!destroyed.compareAndSet(false, true)) return
+        try {
+            if (recording || recorder != null) {
+                try {
+                    stopRecording()
+                } catch (e: Exception) {
+                    Log.e(tag, "stopRecording during destroy failed", e)
+                }
+            }
+            try {
+                closeCamera()
+            } catch (e: Exception) {
+                Log.e(tag, "closeCamera during destroy failed", e)
+            }
+            stillCaptureEnabled = false
+            gl.setPreview(null)
+            previewSurface = null
+            cameraId = null
+        } finally {
+            try {
+                manager.unregisterAvailabilityCallback(availability)
+            } catch (e: Exception) {
+                Log.w(tag, "unregisterAvailabilityCallback failed", e)
+            }
+            try {
+                gl.release()
+            } finally {
+                thread.quitSafely()
+            }
+        }
     }
 }
