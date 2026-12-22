@@ -594,6 +594,24 @@ private fun mapQrHitToPreview(
     return hit.copy(cx = cx.coerceIn(0.05f, 0.95f), cy = cy.coerceIn(0.05f, 0.95f))
 }
 
+private fun stableOrientationBucket(orientation: Int): Int? {
+    val angle = ((orientation % 360) + 360) % 360
+    val bucket = when (angle) {
+        in 45..134 -> Surface.ROTATION_270
+        in 135..224 -> Surface.ROTATION_180
+        in 225..314 -> Surface.ROTATION_90
+        else -> Surface.ROTATION_0
+    }
+    val safelyInsideBucket = when (bucket) {
+        Surface.ROTATION_0 -> angle <= 33 || angle >= 327
+        Surface.ROTATION_270 -> angle in 57..123
+        Surface.ROTATION_180 -> angle in 147..213
+        Surface.ROTATION_90 -> angle in 237..303
+        else -> false
+    }
+    return bucket.takeIf { safelyInsideBucket }
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
@@ -603,16 +621,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
     var deviceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
     DisposableEffect(context) {
+        var pendingRotation: Int? = null
+        var pendingSinceMs = 0L
         val orientationListener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-                val nextRotation = when (orientation) {
-                    in 45..134 -> Surface.ROTATION_270
-                    in 135..224 -> Surface.ROTATION_180
-                    in 225..314 -> Surface.ROTATION_90
-                    else -> Surface.ROTATION_0
+                val nextRotation = stableOrientationBucket(orientation)
+                if (nextRotation == null || nextRotation == deviceRotation) {
+                    pendingRotation = null
+                    return
                 }
-                if (deviceRotation != nextRotation) deviceRotation = nextRotation
+                val now = SystemClock.elapsedRealtime()
+                if (pendingRotation != nextRotation) {
+                    pendingRotation = nextRotation
+                    pendingSinceMs = now
+                } else if (now - pendingSinceMs >= 180L) {
+                    deviceRotation = nextRotation
+                    pendingRotation = null
+                }
             }
         }
         orientationListener.enable()
@@ -623,6 +649,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
         Surface.ROTATION_90 -> 90f
+        Surface.ROTATION_180 -> 180f
         Surface.ROTATION_270 -> 270f
         else -> 0f
     }
@@ -734,7 +761,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Gyroscope / Horizon level
     val rollDegrees = remember { mutableFloatStateOf(0f) }
-    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion, deviceRotation) {
+    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion) {
         val glassNeedsTilt = settings.liquidGlass && settings.liquidGlassMotion
         if (!settings.horizonLevelEnabled && !glassNeedsTilt) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -743,6 +770,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             override fun onSensorChanged(event: SensorEvent) {
                 val gx = event.values[0]
                 val gy = event.values[1]
+                // When the screen is flat, gravity has almost no in-plane component and atan2
+                // becomes noisy or sticks on the previous angle. Treat that pose as level.
+                val inPlaneGravity = sqrt(gx * gx + gy * gy)
                 val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
                 // Gravity sensor axes stay in the device's natural frame while Compose follows
                 // the display. Map the measured angle into the current screen axes explicitly.
@@ -753,7 +783,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     else -> 0f
                 }
                 val displayAdjusted = raw + displayOffset
-                val deg = ((displayAdjusted + 540f) % 360f) - 180f
+                val deg = if (inPlaneGravity < 1.2f) 0f else ((displayAdjusted + 540f) % 360f) - 180f
                 val delta = ((deg - rollDegrees.floatValue + 540f) % 360f) - 180f
                 rollDegrees.floatValue += delta * 0.22f
             }
@@ -1704,8 +1734,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             useCases += newImageCapture
 
             if (captureMode == CaptureMode.PHOTO && settings.qrScan) {
+                val analysisIs169 = settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(android.util.Size(640, 480))
+                    .setTargetRotation(displayRotation)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(
+                                if (analysisIs169) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                                else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                            )
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    android.util.Size(640, if (analysisIs169) 360 else 480),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                )
+                            )
+                            .build()
+                    )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analysisExecutor) { proxy ->
@@ -4765,7 +4810,7 @@ private fun QuickEvSideHud(
     val glass = LocalLiquidGlass.current
     val density = LocalDensity.current
     var sliderMode by remember { mutableStateOf(false) }
-    val sliderHeightPx = with(density) { 168.dp.toPx() }
+    val sliderHeightPx = with(density) { 132.dp.toPx() }
     Surface(
         modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
         color = if (glass) Color.Transparent else Color(0x991B1B22),
@@ -4813,14 +4858,16 @@ private fun QuickEvSideHud(
             )
             if (sliderMode && maxEv > minEv) {
                 Box(
-                    modifier = Modifier.size(width = 38.dp, height = 168.dp),
+                    modifier = Modifier.size(width = 38.dp, height = 132.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Slider(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        modifier = Modifier.size(width = 168.dp, height = 28.dp).rotate(270f),
+                        // Material adds end padding around its thumb; extending this visual track to 156 dp
+                        // makes its usable thumb travel fill the existing 132 dp panel without growing it.
+                        modifier = Modifier.size(width = 156.dp, height = 28.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),

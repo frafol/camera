@@ -234,7 +234,12 @@ fun LatestPhotoDockButton(
             Box(contentAlignment = Alignment.Center) {
                 val bmp = thumbnail
                 if (bmp != null) {
-                    Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    Image(
+                        bmp.asImageBitmap(),
+                        null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDeg }
+                    )
                 } else {
                     Icon(
                         Icons.Rounded.PhotoLibrary,
