@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
 import android.content.ContentUris
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
@@ -127,6 +129,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Exposure
@@ -844,12 +847,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return (hasUltra || hasTele) && reachesUltra && reachesTele
     }
 
-    // CameraX cannot rebind a physical sensor while VideoCapture is recording. Unsupported logical
-    // cameras use the Camera2/GL path at every frame rate so sensor switches keep the recording open.
+    // CameraX cannot rebind a physical sensor while VideoCapture is recording. LIVE uses the same
+    // Camera2/GL physical-sensor path unless the logical camera can natively reach every lens.
     fun usesPhysicalSensorsVideo(): Boolean =
-        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.VIDEO && cameraPlan.lenses.size >= 2 && (
+        !isFrontCamera && !physicalEngineFailed &&
+            (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) && cameraPlan.lenses.size >= 2 && (
             !supportsNativeLensSwitching() ||
-                (profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
+                (captureMode == CaptureMode.VIDEO && profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
                     cameraPlan.logicalId != null && cameraPlan.physicalParentId != null)
             )
 
@@ -1392,7 +1396,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
-        camera2Engine.videoAspect43 = settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+        camera2Engine.videoAspect43 = captureMode != CaptureMode.LIVE &&
+            settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+        val manualControlsAvailable = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE
+        camera2Engine.manualExposureEnabled = manualControlsAvailable && pro.manualExposure
+        camera2Engine.manualIso = pro.iso
+        camera2Engine.manualExposureTimeNs = pro.exposureNs
+        camera2Engine.manualFocusEnabled = manualControlsAvailable && pro.manualFocus
+        camera2Engine.manualFocusRatio = pro.focusRatio
         camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
         camera2Engine.refreshProParameters()
 
@@ -1444,7 +1455,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } else if (captureMode == CaptureMode.MACRO) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
             }
-            if (captureMode == CaptureMode.PRO) {
+            if (captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE) {
                 if (pro.manualExposure && proRanges.manualSensor) {
                     opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                     opts.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, pro.iso.coerceIn(proRanges.isoMin, proRanges.isoMax))
@@ -2054,11 +2065,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             tex.setDefaultBufferSize(1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2)
             camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
         }
-        val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
+        val factor = if (captureMode == CaptureMode.LIVE && isLogicalCameraMode()) 1f
+            else cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
+        val manualControlsAvailable = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE
+        camera2Engine.manualExposureEnabled = manualControlsAvailable && pro.manualExposure
+        camera2Engine.manualIso = pro.iso
+        camera2Engine.manualExposureTimeNs = pro.exposureNs
+        camera2Engine.manualFocusEnabled = manualControlsAvailable && pro.manualFocus
+        camera2Engine.manualFocusRatio = pro.focusRatio
         camera2Engine.videoAspect43 = if (captureMode == CaptureMode.LIVE) {
             false
         } else if (photoSession) {
@@ -2150,7 +2168,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveCapturePrepared = true
                     }
                     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                    val requestedId = cameraIdOverride ?: if (front) {
+                    val usePhysicalLens = !front && usesPhysicalSensorsVideo()
+                    val requestedId = if (front) {
                         manager.cameraIdList.firstOrNull { id ->
                             try {
                                 manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
@@ -2158,7 +2177,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             } catch (_: Exception) { false }
                         }
                     } else {
-                        cameraPlan.lensIds[lens] ?: cameraPlan.logicalId ?: manager.cameraIdList.firstOrNull { id ->
+                        val preferredBackCamera = if (usePhysicalLens) {
+                            cameraPlan.lensIds[lens] ?: cameraIdOverride?.takeIf { id ->
+                                id in cameraPlan.lensIds.values
+                            } ?: cameraPlan.lensIds[LensType.WIDE] ?: cameraPlan.logicalId
+                        } else {
+                            cameraPlan.logicalId ?: cameraPlan.lensIds[LensType.WIDE] ?: cameraIdOverride
+                        }
+                        preferredBackCamera ?: manager.cameraIdList.firstOrNull { id ->
                             try {
                                 manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
                                     CameraCharacteristics.LENS_FACING_BACK
@@ -3623,22 +3649,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val glassPhaseFn: () -> Float = remember { { glassPhaseState.floatValue } }
 
     // ---- PRO MODE: hardware limits, live look on the preview, manual controls, look baked into saved photos ----
-    LaunchedEffect(currentCamera, captureMode) {
-        if (captureMode == CaptureMode.PRO) proRanges = ProRanges.from(currentCamera)
+    LaunchedEffect(currentCamera, captureMode, camera2Active, activeCameraId) {
+        proRanges = when (captureMode) {
+            CaptureMode.PRO -> ProRanges.from(currentCamera)
+            CaptureMode.LIVE -> ProRanges.fromCamera2(context, if (camera2Active) activeCameraId else null)
+            else -> ProRanges.DEFAULT
+        }
     }
     LaunchedEffect(captureMode, cameraBindGeneration, proRanges) {
-        if (captureMode == CaptureMode.PRO) {
+        if (captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE) {
             delay(350)
             applyProParametersToActiveCamera()
         }
     }
-    LaunchedEffect(captureMode) {
-        if (captureMode != CaptureMode.PRO) {
+    LaunchedEffect(captureMode, liveCapturePrepared) {
+        if (captureMode != CaptureMode.PRO && captureMode != CaptureMode.LIVE) {
+            camera2Engine.setLiveLook(null, 0f, 0f)
             applyLiveLook(null, previewView, camera2ViewHolder[0])
             return@LaunchedEffect
         }
         snapshotFlow { pro.lookKey() }.collect {
-            applyLiveLook(pro, previewView, camera2ViewHolder[0])
+            val live = captureMode == CaptureMode.LIVE
+            applyLiveLook(pro.takeIf { !live }, previewView, camera2ViewHolder[0])
+            camera2Engine.setLiveLook(
+                if (live && liveCapturePrepared && pro.lookActive) pro.colorMatrixValues() else null,
+                if (live && liveCapturePrepared) pro.vignette else 0f,
+                if (live && liveCapturePrepared) pro.grain else 0f
+            )
         }
     }
     LaunchedEffect(capturedMedia) {
@@ -3648,9 +3685,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             withContext(Dispatchers.IO) { ProLookBaker.bake(context, uri, pro, settings.jpegQuality) }
         }
     }
-    DisposableEffect(isRecording) {
+    DisposableEffect(isRecording, liveStatus.isStarting, liveStatus.isRunning) {
         val window = (context as? Activity)?.window
-        if (isRecording) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (isRecording || liveStatus.isStarting || liveStatus.isRunning) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
@@ -3687,7 +3726,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         settings = settings,
                         onManualChanged = { applyProParametersToActiveCamera() },
                         onFormatChanged = { scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) } },
-                        onHaptic = { vibrate(10) }
+                        onHaptic = { vibrate(10) },
+                        liveMode = true
                     )
                 },
                 onStart = { audioPermissionGranted ->
@@ -4399,7 +4439,45 @@ AnimatedVisibility(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (captureMode != CaptureMode.LIVE) {
+                if (captureMode == CaptureMode.LIVE) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            if (liveStatus.isRunning) tr("TRANSMISSION ACTIVE") else tr("TRANSMISSION STOPPED"),
+                            color = if (liveStatus.isRunning) Color(0xFF76E39A) else Color.White.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            liveStatus.address ?: tr("No local network address"),
+                            color = Color.White.copy(alpha = 0.68f),
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            tr("Connected viewers: {0}", liveStatus.connectedViewers),
+                            color = Color.White.copy(alpha = 0.58f),
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                    }
+                    DockIconButton(
+                        icon = Icons.Rounded.ContentCopy,
+                        description = tr("Copy URL"),
+                        onClick = {
+                            val url = liveStatus.url
+                            if (url != null) {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Live stream URL", url))
+                                Toast.makeText(context, tr("Copied"), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, tr("TRANSMISSION STOPPED"), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                } else {
                     LatestPhotoDockButton(
                         photo = lastPhotoMedia,
                         description = tr("Gallery"),
