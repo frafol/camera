@@ -191,6 +191,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -645,6 +646,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { orientationListener.disable() }
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
+    val currentDeviceRotation = rememberUpdatedState(deviceRotation)
     val compactUiWidth = configuration.screenWidthDp.dp
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
@@ -776,7 +778,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
                 // Gravity sensor axes stay in the device's natural frame while Compose follows
                 // the display. Map the measured angle into the current screen axes explicitly.
-                val displayOffset = when (deviceRotation) {
+                val displayOffset = when (currentDeviceRotation.value) {
                     Surface.ROTATION_90 -> 90f
                     Surface.ROTATION_180 -> 180f
                     Surface.ROTATION_270 -> -90f
@@ -1745,7 +1747,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             )
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    android.util.Size(640, if (analysisIs169) 360 else 480),
+                                    // Keep QR analysis at preview-class resolution. A 640px analysis
+                                    // stream can make CameraX negotiate an unnecessarily small shared
+                                    // camera stream, visibly softening the photo preview.
+                                    android.util.Size(1280, if (analysisIs169) 720 else 960),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                                 )
                             )
