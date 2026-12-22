@@ -409,5 +409,18 @@
   "Loading releases…": "جارٍ تحميل الإصدارات…",
   "Could not load releases": "تعذّر تحميل الإصدارات",
   "No compatible releases available": "لا توجد إصدارات متوافقة متاحة",
-  "Pre-release": "نسخة تجريبية"
+  "Pre-release": "نسخة تجريبية",
+  "ZOOM AND PREVIEW PERFORMANCE": "أداء التكبير والمعاينة",
+  "Performance mode": "وضع الأداء",
+  "Reduces preview rendering and zoom animation work on slower devices.": "يقلل عبء عرض المعاينة وحركات التكبير على الأجهزة الأبطأ.",
+  "Sub-frame zoom interpolation": "استيفاء التكبير بين الإطارات",
+  "Smooths zoom between camera frames when performance mode is off.": "يجعل التكبير بين إطارات الكاميرا أكثر سلاسة عند إيقاف وضع الأداء.",
+  "Sensor transition calibration": "معايرة التبديل بين المستشعرات",
+  "Aligns the zoom scale with detected optical factors.": "يطابق مقياس التكبير مع العوامل البصرية المكتشفة.",
+  "Wide-angle lens factor": "عامل العدسة واسعة الزاوية",
+  "Manual zoom factor for the detected wide-angle sensor.": "عامل تكبير يدوي لمستشعر الزاوية الواسعة المكتشف.",
+  "Telephoto lens factor": "عامل العدسة المقربة",
+  "Manual zoom factor for the detected telephoto sensor.": "عامل تكبير يدوي لمستشعر التقريب المكتشف.",
+  "Stop the video before sharing": "أوقف الفيديو قبل المشاركة",
+  "Main": "الرئيسية"
 }

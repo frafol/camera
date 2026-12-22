@@ -78,9 +78,9 @@ object DeviceChecker {
             val mainId = plan.logicalId ?: manager.cameraIdList.firstOrNull {
                 manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             }
-            backCount = manager.cameraIdList.count {
-                manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-            }
+            // Count distinct detected rear imaging sensors. CameraManager often lists both a
+            // logical camera and its physical children, so counting IDs inflates this value.
+            backCount = plan.lenses.map { it.id }.distinct().size
             if (mainId != null) {
                 val level = manager.getCameraCharacteristics(mainId).get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
                 levelName = when (level) {
@@ -93,8 +93,7 @@ object DeviceChecker {
                 }
                 levelOk = level != null && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
             }
-            val lenses = plan.lensIds.keys.sortedBy { it.zoomFactor }.joinToString(" · ") { it.label }
-                .ifBlank { "1x" }
+            val lenses = plan.lenses.joinToString(" · ") { it.label }.ifBlank { tr("Main") }
             val compat = when {
                 !profile.isFallback && levelOk -> Compatibility.SUPPORTED
                 levelOk -> Compatibility.COMPATIBLE

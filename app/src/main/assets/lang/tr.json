@@ -409,5 +409,18 @@
   "Loading releases…": "Sürümler yükleniyor…",
   "Could not load releases": "Sürümler yüklenemedi",
   "No compatible releases available": "Uyumlu sürüm bulunamadı",
-  "Pre-release": "Ön sürüm"
+  "Pre-release": "Ön sürüm",
+  "ZOOM AND PREVIEW PERFORMANCE": "YAKINLAŞTIRMA VE ÖNİZLEME PERFORMANSI",
+  "Performance mode": "Performans modu",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Daha yavaş cihazlarda önizleme çizimi ve yakınlaştırma animasyonlarının yükünü azaltır.",
+  "Sub-frame zoom interpolation": "Kareler arası yakınlaştırma yumuşatma",
+  "Smooths zoom between camera frames when performance mode is off.": "Performans modu kapalıyken kamera kareleri arasındaki yakınlaştırmayı yumuşatır.",
+  "Sensor transition calibration": "Sensör geçişi kalibrasyonu",
+  "Aligns the zoom scale with detected optical factors.": "Yakınlaştırma ölçeğini algılanan optik katsayılarla eşleştirir.",
+  "Wide-angle lens factor": "Geniş açı lens katsayısı",
+  "Manual zoom factor for the detected wide-angle sensor.": "Algılanan geniş açı sensörü için manuel yakınlaştırma katsayısı.",
+  "Telephoto lens factor": "Telefoto lens katsayısı",
+  "Manual zoom factor for the detected telephoto sensor.": "Algılanan telefoto sensörü için manuel yakınlaştırma katsayısı.",
+  "Stop the video before sharing": "Paylaşmadan önce videoyu durdurun",
+  "Main": "Ana"
 }

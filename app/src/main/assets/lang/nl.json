@@ -409,5 +409,18 @@
   "Loading releases…": "Versies laden…",
   "Could not load releases": "Versies laden mislukt",
   "No compatible releases available": "Geen compatibele versies beschikbaar",
-  "Pre-release": "Pre-release"
+  "Pre-release": "Pre-release",
+  "ZOOM AND PREVIEW PERFORMANCE": "ZOOM- EN PREVIEWPRESTATIES",
+  "Performance mode": "Prestatiemodus",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Vermindert de renderbelasting van de preview en zoomanimaties op tragere apparaten.",
+  "Sub-frame zoom interpolation": "Zoominterpolatie tussen frames",
+  "Smooths zoom between camera frames when performance mode is off.": "Maakt zoom tussen cameraframes vloeiender wanneer de prestatiemodus uitstaat.",
+  "Sensor transition calibration": "Kalibratie van lenswissel",
+  "Aligns the zoom scale with detected optical factors.": "Stemmen de zoomschaal af op de gedetecteerde optische factoren.",
+  "Wide-angle lens factor": "Groothoeklensfactor",
+  "Manual zoom factor for the detected wide-angle sensor.": "Handmatige zoomfactor voor de gedetecteerde groothoeksensor.",
+  "Telephoto lens factor": "Telelensfactor",
+  "Manual zoom factor for the detected telephoto sensor.": "Handmatige zoomfactor voor de gedetecteerde telesensor.",
+  "Stop the video before sharing": "Stop de video voordat je deelt",
+  "Main": "Hoofdcamera"
 }

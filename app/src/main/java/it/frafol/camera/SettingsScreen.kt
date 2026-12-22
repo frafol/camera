@@ -105,6 +105,7 @@ fun FullProSettingsScreen(
     onSupportsFps: (Int) -> Boolean,
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
+    onPerformanceModeChanged: () -> Unit,
     onResetCalibratedFactors: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -141,13 +142,14 @@ fun FullProSettingsScreen(
     var tuneSubFrame by remember { mutableStateOf(TransitionTuning.subFrameZoomInterp) }
     var tunePinchSens by remember { mutableFloatStateOf(TransitionTuning.pinchSensitivity) }
     var tuneSharpen by remember { mutableFloatStateOf(TransitionTuning.glSharpen) }
+    var tunePerformance by remember { mutableStateOf(TransitionTuning.performanceMode) }
 
     var tuneZoomCal by remember { mutableStateOf(TransitionTuning.zoomCalibration) }
     var tuneUltra by remember {
-        mutableFloatStateOf(TransitionTuning.ultraFactor.takeIf { it > 0f } ?: LensType.ULTRAWIDE.zoomFactor)
+        mutableFloatStateOf(TransitionTuning.ultraFactor.takeIf { it > 0f } ?: cameraPlan.lensZoomFactors[LensType.ULTRAWIDE] ?: 0.5f)
     }
     var tuneTele by remember {
-        mutableFloatStateOf(TransitionTuning.teleFactor.takeIf { it > 0f } ?: LensType.TELEPHOTO.zoomFactor)
+        mutableFloatStateOf(TransitionTuning.teleFactor.takeIf { it > 0f } ?: cameraPlan.lensZoomFactors[LensType.TELEPHOTO] ?: 3.0f)
     }
     var tuneLookAhead by remember { mutableStateOf(TransitionTuning.lookAhead) }
     var tuneColor by remember { mutableFloatStateOf(TransitionTuning.colorMatch) }
@@ -871,10 +873,22 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.ADVANCED -> {
-                        SettingsGroupCard(tr("ULTRA-SMOOTH ZOOM ENGINE (120 HZ)")) {
+                        SettingsGroupCard(tr("ZOOM AND PREVIEW PERFORMANCE")) {
                             ProSwitchRow(
-                                title = tr("120 Hz sub-frame interpolation"),
-                                subtitle = tr("Compensates HAL latency between sensor frames, removing any micro-stutter."),
+                                title = tr("Performance mode"),
+                                subtitle = tr("Reduces preview rendering and zoom animation work on slower devices."),
+                                checked = tunePerformance,
+                                onCheckedChange = {
+                                    tunePerformance = it
+                                    TransitionTuning.performanceMode = it
+                                    TransitionTuning.save(context)
+                                    onPerformanceModeChanged()
+                                }
+                            )
+
+                            ProSwitchRow(
+                                title = tr("Sub-frame zoom interpolation"),
+                                subtitle = tr("Smooths zoom between camera frames when performance mode is off."),
                                 checked = tuneSubFrame,
                                 onCheckedChange = {
                                     tuneSubFrame = it
@@ -930,8 +944,8 @@ fun FullProSettingsScreen(
 
                         SettingsGroupCard(tr("LENS & SENSOR CALIBRATION")) {
                             ProSwitchRow(
-                                title = tr("30 FPS zoom calibration"),
-                                subtitle = tr("Aligns the 0.5x/1x/3x buttons with the sensors' real optical factors."),
+                                title = tr("Sensor transition calibration"),
+                                subtitle = tr("Aligns the zoom scale with detected optical factors."),
                                 checked = tuneZoomCal,
                                 onCheckedChange = {
                                     tuneZoomCal = it
@@ -941,9 +955,9 @@ fun FullProSettingsScreen(
                                 }
                             )
 
-                            ProSliderRow(
-                                title = tr("Ultra-Wide optical factor"),
-                                subtitle = tr("Value of the wide-angle button (default 0.50x)."),
+                            if (cameraPlan.lenses.any { it.type == LensType.ULTRAWIDE }) ProSliderRow(
+                                title = tr("Wide-angle lens factor"),
+                                subtitle = tr("Manual zoom factor for the detected wide-angle sensor."),
                                 value = tuneUltra,
                                 range = 0.4f..1.0f,
                                 steps = 11,
@@ -952,12 +966,12 @@ fun FullProSettingsScreen(
                                 onFinished = { TransitionTuning.save(context); onCalibrationChanged() }
                             )
 
-                            ProSliderRow(
-                                title = tr("Telephoto optical factor"),
-                                subtitle = tr("Value of the telephoto button (default 3.00x)."),
+                            if (cameraPlan.lenses.count { it.type == LensType.TELEPHOTO } == 1) ProSliderRow(
+                                title = tr("Telephoto lens factor"),
+                                subtitle = tr("Manual zoom factor for the detected telephoto sensor."),
                                 value = tuneTele,
-                                range = 2.0f..4.0f,
-                                steps = 19,
+                                range = 1.4f..8.0f,
+                                steps = 32,
                                 display = String.format(Locale.US, "%.2fx", tuneTele),
                                 onChange = { tuneTele = it; TransitionTuning.teleFactor = it },
                                 onFinished = { TransitionTuning.save(context); onCalibrationChanged() }
@@ -971,9 +985,9 @@ fun FullProSettingsScreen(
                                 onClick = {
                                     onResetCalibratedFactors()
                                     tuneUltra = TransitionTuning.ultraFactor.takeIf { it > 0f }
-                                        ?: (cameraPlan.lensZoomFactors[LensType.ULTRAWIDE] ?: 0.5f)
+                                        ?: (cameraPlan.lensZoomFactors[LensType.ULTRAWIDE] ?: tuneUltra)
                                     tuneTele = TransitionTuning.teleFactor.takeIf { it > 0f }
-                                        ?: (cameraPlan.lensZoomFactors[LensType.TELEPHOTO] ?: 3.0f)
+                                        ?: (cameraPlan.lensZoomFactors[LensType.TELEPHOTO] ?: tuneTele)
                                 }
                             )
                         }
@@ -1244,8 +1258,10 @@ fun FullProSettingsScreen(
                                                 tunePinchSens = TransitionTuning.pinchSensitivity
                                                 tuneSharpen = TransitionTuning.glSharpen
                                                 tuneZoomCal = TransitionTuning.zoomCalibration
-                                                tuneUltra = TransitionTuning.ultraFactor.takeIf { it > 0f } ?: LensType.ULTRAWIDE.zoomFactor
-                                                tuneTele = TransitionTuning.teleFactor.takeIf { it > 0f } ?: LensType.TELEPHOTO.zoomFactor
+                                                tuneUltra = TransitionTuning.ultraFactor.takeIf { it > 0f }
+                                                    ?: cameraPlan.lensZoomFactors[LensType.ULTRAWIDE] ?: tuneUltra
+                                                tuneTele = TransitionTuning.teleFactor.takeIf { it > 0f }
+                                                    ?: cameraPlan.lensZoomFactors[LensType.TELEPHOTO] ?: tuneTele
                                                 tuneLookAhead = TransitionTuning.lookAhead
                                                 tuneColor = TransitionTuning.colorMatch
                                                 tuneBlurMax = TransitionTuning.blurMax

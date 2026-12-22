@@ -50,6 +50,7 @@ import androidx.camera.core.SessionConfig
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.core.featuregroup.GroupableFeature
 import androidx.camera.core.featuregroup.GroupableFeature.Companion.FPS_60
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -535,6 +536,15 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    @Suppress("DEPRECATION")
+    val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val uiRotationDegrees = when (displayRotation) {
+        Surface.ROTATION_90 -> 90f
+        Surface.ROTATION_270 -> 270f
+        else -> 0f
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
@@ -586,13 +596,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var flipTurns by remember { mutableIntStateOf(0) }
     var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastPhotoMedia by remember { mutableStateOf<CapturedMedia?>(null) }
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
         PhotoProcessingQueue.completed.collect { result ->
             capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
         }
     }
-    LaunchedEffect(capturedMedia) { capturedMedia?.let { lastMedia = it } }
+    LaunchedEffect(capturedMedia) {
+        capturedMedia?.let {
+            lastMedia = it
+            if (!it.isVideo) lastPhotoMedia = it
+        }
+    }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
@@ -613,8 +629,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     DisposableEffect(Unit) { onDispose { analysisExecutor.shutdown() } }
 
     // Gyroscope / Horizon level
-    var rollDegrees by remember { mutableFloatStateOf(0f) }
-    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion) {
+    val rollDegrees = remember { mutableFloatStateOf(0f) }
+    DisposableEffect(settings.horizonLevelEnabled, settings.liquidGlass, settings.liquidGlassMotion, displayRotation) {
         val glassNeedsTilt = settings.liquidGlass && settings.liquidGlassMotion
         if (!settings.horizonLevelEnabled && !glassNeedsTilt) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -623,8 +639,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             override fun onSensorChanged(event: SensorEvent) {
                 val gx = event.values[0]
                 val gy = event.values[1]
-                val deg = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
-                rollDegrees += (deg - rollDegrees) * 0.22f
+                val raw = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
+                val displayAdjusted = raw - displayRotation * 90f
+                val deg = ((displayAdjusted + 540f) % 360f) - 180f
+                val delta = ((deg - rollDegrees.floatValue + 540f) % 360f) - 180f
+                rollDegrees.floatValue += delta * 0.22f
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
@@ -722,6 +741,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Camera2 + OpenGL 120Hz Engine
     val camera2Engine = remember { Camera2VideoEngine(context) }
+    LaunchedEffect(camera2Engine, displayRotation) {
+        camera2Engine.setDisplayRotationDegrees(displayRotation * 90)
+    }
     var camera2Active by remember { mutableStateOf(false) }
     var camera2Recording by remember { mutableStateOf(false) }
     var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
@@ -752,7 +774,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val zoomTargetRef = remember { floatArrayOf(1f) }
     val appliedZoomRef = remember { floatArrayOf(1f) }
     val pendingZoomRef = remember { floatArrayOf(0f) }
-    val lockLensRef = remember { arrayOfNulls<LensType>(1) }
 
     val springCurrentLog = remember { floatArrayOf(0f) }
     val springTargetLog = remember { floatArrayOf(0f) }
@@ -772,11 +793,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Read from state every time it is called: the camera bind runs in a coroutine started right after a mode
     // change, from a closure of the PREVIOUS composition, so a plain val here was stale (video 16:9 ->
     // photo 4:3 gave a 9:16 buffer inside a 3:4 box = stretched preview).
-    fun livePreviewAspect(): Float = when {
+    fun livePreviewAspect(): Float {
+        val portraitAspect = when {
         captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
         captureMode == CaptureMode.SQUARE -> 1f
         settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
         else -> 3f / 4f
+        }
+        return if (isLandscape && portraitAspect != 1f) 1f / portraitAspect else portraitAspect
     }
     val previewAspect = livePreviewAspect()
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -800,7 +824,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         activePhysicalLens()?.zoomFactor ?: sensorZoomFactor(selectedLens)
 
     fun logicalCalibrationActive(): Boolean =
-        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode()
+        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode() && cameraPlan.lenses.size >= 2
 
     fun logicalAnchors(): List<Pair<Float, Float>> {
         val dynamic = cameraPlan.lenses
@@ -813,14 +837,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 nominal to lens.zoomFactor
             }.sortedBy { it.first }
         }
-        val a = ArrayList<Pair<Float, Float>>(3)
-        if (hasUltraWide || minZoomRatio < 0.9f) {
-            val nominal = if (minZoomRatio < 0.9f) minZoomRatio else LensType.ULTRAWIDE.zoomFactor
-            a += nominal to sensorZoomFactor(LensType.ULTRAWIDE)
-        }
-        a += LensType.WIDE.zoomFactor to sensorZoomFactor(LensType.WIDE)
-        if (hasTelephoto || maxZoomRatio >= 2.4f) a += LensType.TELEPHOTO.zoomFactor to sensorZoomFactor(LensType.TELEPHOTO)
-        return a
+        return emptyList()
     }
 
     fun halToDisplay(r: Float): Float {
@@ -955,7 +972,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     currentCamera?.cameraControl?.setZoomRatio(ratio)
                     if (subOneCropFrac[0] < 0.999f) applySubOneCrop(1f)
                 }
-                if (TransitionTuning.subFrameZoomInterp && springLoopActive) {
+                if (TransitionTuning.zoomInterpolationEnabled && springLoopActive) {
                     val targetMag = exp(springTargetLog[0])
                     val bridge = (targetMag / shown.coerceAtLeast(0.05f)).coerceIn(1f, 1.10f)
                     visualBridgeScaleState.floatValue = 1f + (bridge - 1f) * 0.45f
@@ -970,20 +987,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val list = cameraPlan.lenses
         if (list.isEmpty()) return null
         // Switch at the physical sensor's 1x boundary, not 95% of it.
-        // A tele sensor with zoomFactor=3.0 and minZoomRatio=1.0 cannot
-        // produce a display zoom below 3.0; a 0.95 threshold is therefore
-        // unreachable and traps zoom-out at 3.0x. The requested value is
+        // A dedicated tele sensor cannot produce display zoom below its optical
+        // factor; compare against that detected factor so zoom-out remains reachable.
+        // The requested value is
         // evaluated before applyDisplayZoom clamps it to the active sensor.
         return list.lastOrNull { displayZoom >= it.zoomFactor } ?: list.first()
     }
 
-    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float) -> Unit>(1) }
+    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
 
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
         if (captureMode == CaptureMode.VIDEO) physicalEngineFailed = true
         selectedLens = targetLens
         selectedLensId = targetId ?: cameraPlan.lensIds[targetLens]
-        scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom) }
+        scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, targetId) }
     }
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
@@ -994,7 +1011,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
 			val cfg = if (photoSession) {
-				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
+				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
 			} else {
 				camera2Engine.negotiateAny(
 					id = id,
@@ -1093,7 +1110,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (camera2Active) {
                     switchLens(targetObj.type, displayZoom, targetObj.id)
                 } else if (activeRecording == null) {
-                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom) }
+                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom, targetObj.id) }
                 }
                 return
             }
@@ -1115,12 +1132,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         pushZoom(clamped, true)
     }
 
-    fun lensForTarget(target: Float): LensType = when {
-        hasUltraWide && target <= sensorZoomFactor(LensType.WIDE) * 0.95f -> LensType.ULTRAWIDE
-        hasTelephoto && target >= sensorZoomFactor(LensType.TELEPHOTO) * 0.953f -> LensType.TELEPHOTO
-        else -> LensType.WIDE
-    }
-
     /** Continuous 120 Hz physics animation with velocity preservation. */
     fun animateZoomTo(value: Float) {
         val (low, high) = zoomBounds()
@@ -1139,14 +1150,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        if (camera2Active && !isFrontCamera && !isLogicalCameraMode()) {
-            fun lensIdx(l: LensType) = when (l) { LensType.ULTRAWIDE -> 0; LensType.WIDE -> 1; LensType.TELEPHOTO -> 2 }
-            val dest = lensForTarget(targetValue)
-            if (abs(lensIdx(dest) - lensIdx(selectedLens)) == 2 && (targetValue > startValue || selectedLens == dest)) {
-                lockLensRef[0] = dest
-            }
-        }
-
         isActivelyZooming = true
         springLoopActive = true
     }
@@ -1155,7 +1158,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     LaunchedEffect(springLoopActive) {
         if (!springLoopActive) {
             visualBridgeScaleState.floatValue = 1f
-            lockLensRef[0] = null
             delay(220)
             isActivelyZooming = false
             return@LaunchedEffect
@@ -1515,6 +1517,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (previewIs169) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                     else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
                 )
+                .apply {
+                    if (TransitionTuning.performanceMode) {
+                        setResolutionStrategy(
+                            ResolutionStrategy(
+                                android.util.Size(1280, if (previewIs169) 720 else 960),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                            )
+                        )
+                    }
+                }
                 .build()
         )
         configurePreviewQuality(previewBuilder, cameraInfo)
@@ -1661,14 +1673,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return session
     }
 
-    fun makeCameraSelector(lens: LensType, front: Boolean): CameraSelector = when {
+    fun makeCameraSelector(lens: LensType, front: Boolean, cameraIdOverride: String? = null): CameraSelector = when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
-            cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
+            cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
         )
         isLogicalCameraMode() -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
         cameraPlan.logicalId != null -> {
-            val sensorId = cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
+            val sensorId = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
             val physicalParent = cameraPlan.physicalParentId?.takeIf {
                 sensorId != null && sensorId in cameraPlan.logicalPhysicalIds
             }
@@ -1678,7 +1690,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 MultiCameraHelper.buildSelectorForLens(sensorId)
             }
         }
-        else -> MultiCameraHelper.buildSelectorForLens(cameraPlan.lensIds[lens] ?: selectedLensId)
+        else -> MultiCameraHelper.buildSelectorForLens(cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId)
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
@@ -1737,10 +1749,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraError = null
     }
 
-	suspend fun startCamera2(lens: LensType, startZoom: Float): Boolean {
+	suspend fun startCamera2(lens: LensType, startZoom: Float, cameraIdOverride: String? = null): Boolean {
         // The requested lens wins over the previous active ID. This is especially important
         // when entering Photo mode from a different camera mode.
-        val id = cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
+        val id = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
         val photoSession = captureMode == CaptureMode.PHOTO
         if (photoSession) {
             // CameraX ImageCapture cannot reliably select independently exposed camera IDs on all HALs.
@@ -1755,7 +1767,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val reqFps = if (!photoSession && requestedFps >= 60 && !hasCommon60Fps) 30 else requestedFps
         val cfg = (if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
-            camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue)
+            camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
         } else {
             camera2Engine.negotiateAny(
                 id = id,
@@ -1837,7 +1849,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
-        startZoom: Float = zoomTargetRef[0]
+        startZoom: Float = zoomTargetRef[0],
+        cameraIdOverride: String? = null
     ) {
         val provider = cameraProvider ?: return
         bindMutex.withLock {
@@ -1876,9 +1889,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (!front && (usesPhysicalSensorsVideo() || usesPhysicalSensorsPhoto())) {
                     val directPhotoRoute = usesPhysicalSensorsPhoto()
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
-                    if (startCamera2(c2Lens, startZoom)) {
+                    if (startCamera2(c2Lens, startZoom, cameraIdOverride)) {
                         selectedLens = c2Lens
-                        if (directPhotoRoute) selectedLensId = cameraPlan.lensIds[c2Lens]
+                        if (directPhotoRoute) selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[c2Lens]
                         return@withLock
                     }
                     if (directPhotoRoute) {
@@ -1896,7 +1909,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val effectiveLens = if (!front && !currentLogicalMode && !cameraPlan.lensIds.containsKey(lens)) {
                     LensType.WIDE
                 } else lens
-                val baseSelector = makeCameraSelector(effectiveLens, front)
+                val baseSelector = makeCameraSelector(effectiveLens, front, cameraIdOverride)
                 var selector = baseSelector
                 val selectedInfo = try {
                     provider.getCameraInfo(selector)
@@ -2182,7 +2195,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (usedFallbackLens) {
                         selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                     } else if (!front && !currentLogicalMode) {
-                        selectedLensId = cameraPlan.lensIds[effectiveLens]
+                        selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[effectiveLens]
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
                 } else if (cameraError == null) {
@@ -2210,7 +2223,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    bindRef[0] = { l, f, z -> bindCameraForLens(l, f, z) }
+    bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
 
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
@@ -2340,7 +2353,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.stillShadingHq = settings.shadingCorrection
         camera2Engine.stillDistortionHq = settings.distortionCorrection
         camera2Engine.lensStill = profile.lensTuning
-            .mapNotNull { (lens, tuning) -> cameraPlan.lensIds[lens]?.let { it to tuning } }
+            .flatMap { (lensType, tuning) -> cameraPlan.lenses.filter { it.type == lensType }.map { it.id to tuning } }
             .toMap()
     }
 
@@ -3033,7 +3046,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         zoomDisplayState.floatValue = targetZoom
         springCurrentLog[0] = ln(targetZoom.coerceAtLeast(0.05f))
         springTargetLog[0] = springCurrentLog[0]
-        scope.launch { bindCameraForLens(targetLens, isFrontCamera, targetZoom) }
+        scope.launch { bindCameraForLens(targetLens, isFrontCamera, targetZoom, selectedLensId) }
     }
 
     fun selectFps(fps: TargetFps) {
@@ -3047,7 +3060,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val targetLens = desiredObj?.type ?: if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
         selectedLens = targetLens
         selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
-        scope.launch { bindCameraForLens(targetLens, isFrontCamera, zoomTargetRef[0]) }
+        scope.launch { bindCameraForLens(targetLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
     }
 
     fun selectResolution(resolution: VideoRes) {
@@ -3231,7 +3244,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { previewView.previewStreamState.removeObserver(streamObserver) }
     }
 
-    val glassMotion = settings.liquidGlass && settings.liquidGlassMotion
+    val glassMotion = settings.liquidGlass && settings.liquidGlassMotion && !TransitionTuning.performanceMode
     // Looping glass phase on the frame clock. It pauses while the full-screen Settings are open: nothing
     // behind them is visible, and redrawing every glass surface each frame there was stealing frames from scrolling.
     val glassPhaseState = remember { mutableFloatStateOf(0f) }
@@ -3283,7 +3296,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    val glassTiltFn: () -> Float = remember { { rollDegrees } }
+    val glassTiltFn: () -> Float = remember { { rollDegrees.floatValue } }
     CompositionLocalProvider(
         LocalLiquidGlass provides settings.liquidGlass,
         LocalGlassMotion provides glassMotion,
@@ -3532,6 +3545,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 evValue = settings.evCompensation,
                 minEv = evLo,
                 maxEv = evHi,
+                rotationDeg = uiRotationDegrees,
                 onEvChange = { newEv ->
                     settings.evCompensation = newEv.coerceIn(evLo, evHi)
                     applyProParametersToActiveCamera()
@@ -3654,7 +3668,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Rounded.Timer, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(11.dp))
+                            Icon(Icons.Rounded.Timer, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(11.dp).rotate(uiRotationDegrees))
                             Text("${settings.timerSeconds}s", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -3665,6 +3679,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     icon = if (isFlashOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                     description = if (isFlashOn) tr("Turn flash off") else tr("Turn flash on"),
                     selected = isFlashOn,
+                    rotationDeg = uiRotationDegrees,
                     onClick = {
                         if (isFrontCamera) {
                             // Front camera: artificial flash made by the screen, photos only
@@ -3689,6 +3704,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 RoundIconButton(
                     icon = Icons.Rounded.Settings,
                     description = tr("Settings"),
+                    rotationDeg = uiRotationDegrees,
                     onClick = { showSettings = true; vibrate(12) }
                 )
             }
@@ -3841,7 +3857,7 @@ AnimatedVisibility(
             ) {
                 PortraitHudControls(
                     aperture = activePortraitAperture,
-                    hasTelephoto = hasTelephoto && !isFrontCamera,
+                    lenses = cameraPlan.lenses,
                     isFront = isFrontCamera,
                     zoomState = zoomDisplayState,
                     onSelectAperture = {
@@ -3914,7 +3930,7 @@ AnimatedVisibility(
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
                 val dynamicLenses = cameraPlan.lenses.ifEmpty {
-                    listOf(CameraLens("0", 1.0f, "1x", LensType.WIDE, 4.0f, 0f))
+                    listOf(CameraLens("0", 1.0f, tr("Main"), LensType.WIDE, 4.0f, 0f))
                 }
                 LensButtonsRow(
                     zoomState = zoomDisplayState,
@@ -3942,6 +3958,7 @@ AnimatedVisibility(
             ModeSelector(
                 modes = availableModes,
                 selectedMode = captureMode,
+                rotationDeg = uiRotationDegrees,
                 onModeSelected = { changeCaptureMode(it) },
                 onOpenModes = { showModesPage = true }
             )
@@ -3954,16 +3971,22 @@ AnimatedVisibility(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DockIconButton(
-                    icon = Icons.Rounded.PhotoLibrary,
+                LatestPhotoDockButton(
+                    photo = lastPhotoMedia,
                     description = tr("Gallery"),
-                    onClick = {
+                    rotationDeg = uiRotationDegrees,
+                    onOpen = {
                         if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before opening the gallery"), Toast.LENGTH_SHORT).show()
                         } else {
                             vibrate(12)
-                            openGallery(context, lastMedia)
+                            openGallery(context, lastPhotoMedia ?: lastMedia)
                         }
+                    },
+                    onShare = {
+                        if (recordingActive()) {
+                            Toast.makeText(context, tr("Stop the video before sharing"), Toast.LENGTH_SHORT).show()
+                        } else shareMedia(context, lastPhotoMedia)
                     }
                 )
                 LaunchedEffect(shutterPressed, isRecording) {
@@ -4071,7 +4094,7 @@ AnimatedVisibility(
                 if (caps.hasFrontCamera) DockIconButton(
                     icon = Icons.Rounded.Cameraswitch,
                     description = tr("Switch camera"),
-                    rotationDeg = flipTurns * 180f,
+                    rotationDeg = (flipTurns * 180f + uiRotationDegrees) % 360f,
                     onClick = {
                         if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
@@ -4165,6 +4188,13 @@ AnimatedVisibility(
                 onSupportsFps = { supportsFps(it) },
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
+                onPerformanceModeChanged = {
+                    if (!recordingActive()) {
+                        scope.launch {
+                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                        }
+                    }
+                },
                 onResetCalibratedFactors = {
                     TransitionTuning.ultraFactor = TransitionTuning.DEF_ULTRA_FACTOR
                     TransitionTuning.teleFactor = TransitionTuning.DEF_TELE_FACTOR
@@ -4321,7 +4351,7 @@ private fun ZoomSliderBar(
 @Composable
 private fun PortraitHudControls(
     aperture: Float,
-    hasTelephoto: Boolean,
+    lenses: List<CameraLens>,
     isFront: Boolean,
     zoomState: MutableFloatState,
     onSelectAperture: (Float) -> Unit,
@@ -4343,22 +4373,17 @@ private fun PortraitHudControls(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
             ) {
-                val focals = buildList {
-                    add(1.0f to "1x (24mm)")
-                    add(2.0f to "2x (50mm)")
-                    if (hasTelephoto) add(3.0f to "3x (75mm)")
-                }
-                focals.forEach { (zVal, title) ->
-                    val sel = abs(currentZoom - zVal) < 0.35f
+                lenses.forEach { lens ->
+                    val sel = abs(currentZoom - lens.zoomFactor) < maxOf(0.08f, lens.zoomFactor * 0.025f)
                     val chipGlass = LocalLiquidGlass.current
                     Box(
                         modifier = Modifier
                             .glassChip(RoundedCornerShape(50), sel, Color(0xFFFFD54F), Color(0xFF2B2B35))
                             .clip(RoundedCornerShape(50))
-                            .clickable { onSelectFocalZoom(zVal) }
+                            .clickable { onSelectFocalZoom(lens.zoomFactor) }
                     ) {
                         Text(
-                            title,
+                            lens.label,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             color = if (sel && !chipGlass) Color.Black else Color.White,
                             fontSize = 11.sp,
@@ -4568,12 +4593,13 @@ private fun CompositionGridOverlay(gridStyle: GridStyle, previewAspect: Float) {
 }
 
 @Composable
-private fun HorizonLevelOverlay(rollDegrees: Float) {
-    val isLevel = abs(rollDegrees) < 1.3f
+private fun HorizonLevelOverlay(rollDegrees: MutableFloatState) {
+    val roll = rollDegrees.floatValue
+    val isLevel = abs(roll) < 1.3f
     val color = if (isLevel) Color(0xFF69F0AE) else Color.White.copy(alpha = 0.55f)
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Row(
-            modifier = Modifier.rotate(-rollDegrees.coerceIn(-45f, 45f)),
+            modifier = Modifier.rotate(-roll.coerceIn(-45f, 45f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(26.dp)
         ) {
@@ -4591,12 +4617,13 @@ private fun QuickEvSideHud(
     maxEv: Float,
     onEvChange: (Float) -> Unit,
     onEvFinished: () -> Unit,
+    rotationDeg: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlass.current
     val density = LocalDensity.current
     var sliderMode by remember { mutableStateOf(false) }
-    val sliderHeightPx = with(density) { 108.dp.toPx() }
+    val sliderHeightPx = with(density) { 132.dp.toPx() }
     Surface(
         modifier = if (glass) modifier.liquidGlass(RoundedCornerShape(16.dp)) else modifier,
         color = if (glass) Color.Transparent else Color(0x991B1B22),
@@ -4605,7 +4632,7 @@ private fun QuickEvSideHud(
     ) {
         Column(
             modifier = Modifier
-                .padding(horizontal = 8.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp)
                 .pointerInput(minEv, maxEv) {
                     var startEv = 0f
                     var dragPixels = 0f
@@ -4633,25 +4660,25 @@ private fun QuickEvSideHud(
                     )
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(Icons.Rounded.Exposure, null, tint = Color(0xFFFFD54F), modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Exposure, null, tint = Color(0xFFFFD54F), modifier = Modifier.size(20.dp).rotate(rotationDeg))
             Text(
                 String.format(Locale.US, "%+.1f", evValue),
                 color = Color.White,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
             if (sliderMode && maxEv > minEv) {
                 Box(
-                    modifier = Modifier.size(width = 38.dp, height = 108.dp),
+                    modifier = Modifier.size(width = 44.dp, height = 132.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Slider(
                         value = evValue.coerceIn(minEv, maxEv),
                         onValueChange = { onEvChange(it) },
                         valueRange = minEv..maxEv,
-                        modifier = Modifier.size(width = 108.dp, height = 28.dp).rotate(270f),
+                        modifier = Modifier.size(width = 132.dp, height = 32.dp).rotate(270f),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD54F),
                             activeTrackColor = Color(0xFFFFD54F),
@@ -4668,7 +4695,7 @@ private fun QuickEvSideHud(
                         val active = abs(evValue - actualPreset) < 0.35f
                         Box(
                             modifier = Modifier
-                                .size(width = 38.dp, height = 20.dp)
+                                .size(width = 44.dp, height = 24.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.12f))
                                 .clickable {
@@ -4680,8 +4707,8 @@ private fun QuickEvSideHud(
                             Text(
                                 if (actualPreset == 0f) "0" else String.format(Locale.US, "%+.1f", actualPreset),
                                 color = if (active) Color.Black else Color.White,
-                                fontSize = 9.sp,
-                                lineHeight = 9.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 style = androidx.compose.ui.text.TextStyle(
                                     platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
@@ -4853,7 +4880,13 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
  * If the active mode lives in that menu, the button shows its icon and name, highlighted.
  */
 @Composable
-private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, onModeSelected: (CaptureMode) -> Unit, onOpenModes: () -> Unit) {
+private fun ModeSelector(
+    modes: List<CaptureMode>,
+    selectedMode: CaptureMode,
+    rotationDeg: Float = 0f,
+    onModeSelected: (CaptureMode) -> Unit,
+    onOpenModes: () -> Unit
+) {
     val inlineSet = if (modes.size > MAX_INLINE_MODES) {
         modes.sortedBy { it.priority }.take(MAX_INLINE_MODES).toSet()
     } else {
@@ -4889,6 +4922,7 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                         icon = mode.icon(),
                         selected = selectedMode == mode,
                         onClick = { onModeSelected(mode) },
+                        rotationDeg = rotationDeg,
                         modifier = with(tracker) { Modifier.trackPill(mode.name) }
                     )
                 }
@@ -4899,6 +4933,7 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                             label = if (overflowSelected) selectedMode.label else tr("More"),
                             icon = if (overflowSelected) selectedMode.icon() else Icons.Rounded.MoreHoriz,
                             selected = overflowSelected,
+                            rotationDeg = rotationDeg,
                             onClick = onOpenModes
                         )
                         DropdownMenu(
@@ -4920,7 +4955,8 @@ private fun ModeSelector(modes: List<CaptureMode>, selectedMode: CaptureMode, on
                                         Icon(
                                             mode.icon(),
                                             contentDescription = null,
-                                            tint = if (mode == selectedMode) MaterialTheme.colorScheme.primary else Color.White
+                                            tint = if (mode == selectedMode) MaterialTheme.colorScheme.primary else Color.White,
+                                            modifier = Modifier.rotate(rotationDeg)
                                         )
                                     },
                                     onClick = {
@@ -4943,6 +4979,7 @@ private fun ModeOption(
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
+    rotationDeg: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlass.current
@@ -4975,7 +5012,7 @@ private fun ModeOption(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, tint = content, modifier = Modifier.size(18.dp))
+            Icon(icon, null, tint = content, modifier = Modifier.size(18.dp).rotate(rotationDeg))
             AnimatedVisibility(
                 visible = selected,
                 // Same duration/easing on enter and exit: the old label collapses exactly as the new one opens,

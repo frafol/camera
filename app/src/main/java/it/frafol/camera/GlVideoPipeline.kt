@@ -84,6 +84,7 @@ class GlVideoPipeline {
     private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
 
     private var sensorOrientation = 90
+    private var displayRotationDegrees = 0
     private var holdOrientation = 90
     private var recorderHint = 90
 
@@ -183,7 +184,7 @@ class GlVideoPipeline {
     /** High-frequency ticker (120 Hz) active only during fast zoom in Mode.NORMAL. */
     private val zoomSubFrameTicker = object : Runnable {
         override fun run() {
-            if (!started || mode != Mode.NORMAL || !TransitionTuning.subFrameZoomInterp) {
+            if (!started || mode != Mode.NORMAL || !TransitionTuning.zoomInterpolationEnabled) {
                 zoomSubFrameRunning = false
                 return
             }
@@ -228,7 +229,7 @@ class GlVideoPipeline {
     fun setDisplayMag(m: Float) {
         val safe = m.coerceAtLeast(0.05f)
         trackMag = safe
-        if (!TransitionTuning.subFrameZoomInterp) {
+        if (!TransitionTuning.zoomInterpolationEnabled) {
             smoothRenderMag = safe
             return
         }
@@ -244,12 +245,19 @@ class GlVideoPipeline {
 
     fun setCameraMag(m: Float) {
         camMag = m.coerceAtLeast(0.05f)
-        if (!TransitionTuning.subFrameZoomInterp) {
+        if (!TransitionTuning.zoomInterpolationEnabled) {
             smoothRenderMag = camMag
         }
     }
 
     fun setSensorOrientation(degrees: Int) { sync { sensorOrientation = degrees; dnHavePrev = false; Unit } }
+    fun setDisplayRotation(degrees: Int) {
+        sync {
+            displayRotationDegrees = ((degrees % 360) + 360) % 360
+            dnHavePrev = false
+            Unit
+        }
+    }
 
     /** Turns the video denoise on/off (live). [strength] 1.0 = default (0.6 light .. 1.4 strong). */
     fun setDenoise(enabled: Boolean, strength: Float) {
@@ -298,7 +306,7 @@ class GlVideoPipeline {
             handler.removeCallbacks(zoomSubFrameTicker)
             dnHavePrev = false
             holdResidual = if (mode == Mode.NORMAL) {
-                if (TransitionTuning.subFrameZoomInterp)
+                if (TransitionTuning.zoomInterpolationEnabled)
                     (smoothRenderMag / camMag.coerceAtLeast(0.05f)).coerceIn(0.82f, 1.28f)
                 else 1f
             } else curResidual
@@ -513,7 +521,8 @@ class GlVideoPipeline {
     private fun stmIncludesRotation(): Boolean =
         (abs(stm[0]) + abs(stm[5])) < (abs(stm[1]) + abs(stm[4]))
 
-    private fun liveRotation(): Int = if (stmIncludesRotation()) 0 else sensorOrientation
+    private fun liveRotation(): Int = if (stmIncludesRotation()) 0
+        else ((sensorOrientation - displayRotationDegrees + 360) % 360)
 
     private fun ease(p: Double): Float = (1.0 - (1.0 - p).pow(3.0)).toFloat()
 
@@ -598,7 +607,7 @@ class GlVideoPipeline {
         if (mode == Mode.NORMAL) {
             curBlur = 0f
             curResidual = 1f
-            if (TransitionTuning.subFrameZoomInterp) {
+            if (TransitionTuning.zoomInterpolationEnabled) {
                 val dtSec = if (lastSubFrameTickNs == 0L) 0.008f
                 else ((nowNs - lastSubFrameTickNs) / 1e9f).coerceIn(0.001f, 0.032f)
                 // 12 ms time constant: tracks the target at 120Hz, eliminating HAL micro-stutters
@@ -676,7 +685,7 @@ class GlVideoPipeline {
         when (mode) {
             Mode.NORMAL -> {
                 val sw = swZoom
-                val residualScale = if (TransitionTuning.subFrameZoomInterp && isPreview) {
+                val residualScale = if (TransitionTuning.zoomInterpolationEnabled && isPreview) {
                     (smoothRenderMag / (camMag.coerceAtLeast(0.05f) * sw)).coerceIn(0.82f, 1.28f)
                 } else 1f
                 drawLive(rot, residualScale * sw, 1f)
@@ -702,7 +711,7 @@ class GlVideoPipeline {
         val g = if (gainOn && !statPass) gain else ones
         val effectiveZoom = max(scale, camMag)
         val sharpen = if (!statPass && blur < 0.002f && effectiveZoom > 1.04f) {
-            TransitionTuning.glSharpen * ((effectiveZoom - 1.04f) / 1.5f).coerceIn(0f, 1f)
+            TransitionTuning.effectiveGlSharpen * ((effectiveZoom - 1.04f) / 1.5f).coerceIn(0f, 1f)
         } else 0f
 
         GLES20.glUseProgram(p.id)

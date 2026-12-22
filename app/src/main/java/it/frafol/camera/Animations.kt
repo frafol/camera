@@ -1,11 +1,14 @@
 package it.frafol.camera
 
 import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -35,7 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -185,12 +190,91 @@ fun CapturedMediaCard(media: CapturedMedia?, onExpired: (Long) -> Unit, modifier
     }
 }
 
-private fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
-    if (uri == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+internal fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
+    if (uri == null) return null
     return try {
         val resolver: ContentResolver = context.contentResolver
-        resolver.loadThumbnail(uri, Size(256, 256), null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            resolver.loadThumbnail(uri, Size(256, 256), null)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Thumbnails.getThumbnail(
+                resolver,
+                ContentUris.parseId(uri),
+                MediaStore.Images.Thumbnails.MINI_KIND,
+                null
+            )
+        }
     } catch (_: Exception) { null }
+}
+
+/** Persistent gallery shortcut: keeps the last captured photo visible and adds one-tap sharing. */
+@Composable
+fun LatestPhotoDockButton(
+    photo: CapturedMedia?,
+    description: String,
+    rotationDeg: Float = 0f,
+    onOpen: () -> Unit,
+    onShare: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo?.uri) {
+        thumbnail = withContext(Dispatchers.IO) { loadThumbnail(context, photo?.uri) }
+    }
+    Box(modifier = Modifier.size(width = 78.dp, height = 56.dp)) {
+        Surface(
+            color = Color(0xFF3A4A5E),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            modifier = Modifier.align(Alignment.CenterStart)
+                .size(56.dp).clip(CircleShape).clickable(onClick = onOpen)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                val bmp = thumbnail
+                if (bmp != null) {
+                    Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Icon(
+                        Icons.Rounded.PhotoLibrary,
+                        description,
+                        tint = Color(0xFFDCE6F5),
+                        modifier = Modifier.size(26.dp).graphicsLayer { rotationZ = rotationDeg }
+                    )
+                }
+            }
+        }
+        if (photo?.uri != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
+                modifier = Modifier.align(Alignment.CenterEnd)
+                    .size(30.dp).clip(CircleShape).clickable(onClick = onShare)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowForward,
+                    tr("Share"),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(6.dp).graphicsLayer { rotationZ = rotationDeg }
+                )
+            }
+        }
+    }
+}
+
+fun shareMedia(context: Context, media: CapturedMedia?) {
+    val uri = media?.uri ?: return
+    try {
+        val mimeType = context.contentResolver.getType(uri) ?: if (media.isVideo) "video/mp4" else "image/jpeg"
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(context.contentResolver, media.label, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(send, tr("Share")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {}
 }
 
 private fun openInGallery(context: Context, media: CapturedMedia) {

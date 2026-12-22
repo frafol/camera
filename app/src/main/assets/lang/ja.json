@@ -409,5 +409,18 @@
   "Loading releases…": "バージョンを読み込み中…",
   "Could not load releases": "バージョンを読み込めませんでした",
   "No compatible releases available": "利用可能な互換バージョンはありません",
-  "Pre-release": "プレリリース"
+  "Pre-release": "プレリリース",
+  "ZOOM AND PREVIEW PERFORMANCE": "ズームとプレビューのパフォーマンス",
+  "Performance mode": "パフォーマンスモード",
+  "Reduces preview rendering and zoom animation work on slower devices.": "処理能力の低い端末で、プレビュー描画とズームアニメーションの負荷を軽減します。",
+  "Sub-frame zoom interpolation": "フレーム間ズーム補間",
+  "Smooths zoom between camera frames when performance mode is off.": "パフォーマンスモードがオフのとき、カメラフレーム間のズームを滑らかにします。",
+  "Sensor transition calibration": "センサー切り替えの調整",
+  "Aligns the zoom scale with detected optical factors.": "検出された光学倍率にズーム倍率を合わせます。",
+  "Wide-angle lens factor": "広角レンズ倍率",
+  "Manual zoom factor for the detected wide-angle sensor.": "検出された広角センサーの手動ズーム倍率。",
+  "Telephoto lens factor": "望遠レンズ倍率",
+  "Manual zoom factor for the detected telephoto sensor.": "検出された望遠センサーの手動ズーム倍率。",
+  "Stop the video before sharing": "共有する前に動画を停止してください",
+  "Main": "メイン"
 }

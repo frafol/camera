@@ -17,9 +17,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class LensType(val label: String, val zoomFactor: Float) {
-    ULTRAWIDE("0.5x", 0.5f),
-    WIDE("1x", 1.0f),
-    TELEPHOTO("3x", 3.0f)
+    ULTRAWIDE("Wide angle", 0.5f),
+    WIDE("Main", 1.0f),
+    TELEPHOTO("Telephoto", 3.0f)
 }
 
 data class CameraLens(
@@ -277,7 +277,19 @@ object MultiCameraHelper {
         val wideEquiv = wideSensor?.equiv ?: 0f
         val ratiosInformative = rawSensors.any { it.intrinsic > 0f && it.intrinsic.isFinite() && (it.intrinsic < 0.88f || it.intrinsic > 1.28f) }
 
-        val detectedLenses = rawSensors.map { s ->
+        val detectedTypes = rawSensors.map { s ->
+            val factor = when {
+                s.id == wideSensor?.id -> 1.0f
+                ratiosInformative && s.intrinsic > 0f && s.intrinsic.isFinite() -> s.intrinsic
+                wideEquiv > 0f && s.equiv > 0f -> s.equiv / wideEquiv
+                wideFocal > 0f && s.focal > 0f -> s.focal / wideFocal
+                else -> 1.0f
+            }.coerceAtLeast(0.1f)
+            s.id to lensTypeFromFactor(factor)
+        }.toMap()
+        val telephotoCount = detectedTypes.values.count { it == LensType.TELEPHOTO }
+
+        val detectedLensesRaw = rawSensors.distinctBy { it.id }.map { s ->
             val rawFactor = when {
                 s.id == wideSensor?.id -> 1.0f
                 ratiosInformative && s.intrinsic > 0f && s.intrinsic.isFinite() -> s.intrinsic
@@ -290,7 +302,9 @@ object MultiCameraHelper {
             val type = lensTypeFromFactor(rawFactor)
             val finalFactor = when {
                 type == LensType.ULTRAWIDE && TransitionTuning.ultraFactor > 0f -> TransitionTuning.ultraFactor
-                type == LensType.TELEPHOTO && TransitionTuning.teleFactor > 0f && rawFactor < 4.0f -> TransitionTuning.teleFactor
+                // A manual calibration cannot represent multiple telephoto sensors. In that case
+                // keep each sensor's independently detected optical factor and expose every lens.
+                type == LensType.TELEPHOTO && telephotoCount == 1 && TransitionTuning.teleFactor > 0f -> TransitionTuning.teleFactor
                 else -> (rawFactor * 10f).roundToInt() / 10f
             }
             CameraLens(
@@ -304,10 +318,12 @@ object MultiCameraHelper {
         }
             .sortedWith(compareBy<CameraLens> { it.zoomFactor }
                 .thenBy { l -> backs.firstOrNull { it.id == l.id }?.physical?.isNotEmpty() == true })
-            .fold(mutableListOf<CameraLens>()) { acc, lens ->
-                if (acc.none { abs(it.zoomFactor - lens.zoomFactor) < 0.08f }) acc.add(lens)
-                acc
-            }
+        // Keep separate physical sensors even when they share an optical factor; some phones have
+        // more than one telephoto sensor with a similar field of view.
+        val detectedLenses = detectedLensesRaw.map { lens ->
+            val peers = detectedLensesRaw.filter { abs(it.zoomFactor - lens.zoomFactor) < 0.08f }
+            if (peers.size <= 1) lens else lens.copy(label = "${lens.label} · ${peers.indexOf(lens) + 1}")
+        }
 
         val lensIds = mutableMapOf<LensType, String>()
         val lensZoomFactors = mutableMapOf<LensType, Float>()

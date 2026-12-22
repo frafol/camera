@@ -25,6 +25,7 @@ object TransitionTuning {
     @Volatile var DEF_SUBFRAME_ZOOM_INTERP = true
     @Volatile var DEF_PINCH_SENSITIVITY = 1.0f
     @Volatile var DEF_GL_SHARPEN = 0.35f
+    @Volatile var DEF_PERFORMANCE_MODE = false
 
     /** Maximum intensity of the radial blur (0 = disabled). */
     @Volatile var blurMax = DEF_BLUR_MAX
@@ -55,6 +56,10 @@ object TransitionTuning {
     @Volatile var pinchSensitivity = DEF_PINCH_SENSITIVITY
     /** OpenGL adaptive sharpening during digital zoom (0..1). */
     @Volatile var glSharpen = DEF_GL_SHARPEN
+    /** Reduces preview and animation rendering cost on lower-powered devices. */
+    @Volatile var performanceMode = DEF_PERFORMANCE_MODE
+    val zoomInterpolationEnabled: Boolean get() = subFrameZoomInterp && !performanceMode
+    val effectiveGlSharpen: Float get() = if (performanceMode) 0f else glSharpen
 
     private const val PREFS = "transition_tuning"
 
@@ -97,6 +102,7 @@ object TransitionTuning {
         subFrameZoomInterp = p.getBoolean("subFrameZoomInterp", DEF_SUBFRAME_ZOOM_INTERP)
         pinchSensitivity = p.getFloat("pinchSensitivity", DEF_PINCH_SENSITIVITY).coerceIn(0.5f, 2.0f)
         glSharpen = p.getFloat("glSharpen", DEF_GL_SHARPEN).coerceIn(0f, 1f)
+        performanceMode = p.getBoolean("performanceMode", DEF_PERFORMANCE_MODE)
     }
 
     fun save(context: Context) {
@@ -116,6 +122,7 @@ object TransitionTuning {
             .putBoolean("subFrameZoomInterp", subFrameZoomInterp)
             .putFloat("pinchSensitivity", pinchSensitivity)
             .putFloat("glSharpen", glSharpen)
+            .putBoolean("performanceMode", performanceMode)
             .apply()
     }
 
@@ -135,6 +142,7 @@ object TransitionTuning {
         subFrameZoomInterp = DEF_SUBFRAME_ZOOM_INTERP
         pinchSensitivity = DEF_PINCH_SENSITIVITY
         glSharpen = DEF_GL_SHARPEN
+        performanceMode = DEF_PERFORMANCE_MODE
         save(context)
     }
 }

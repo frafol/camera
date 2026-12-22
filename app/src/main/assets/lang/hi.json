@@ -409,5 +409,18 @@
   "Loading releases…": "संस्करण लोड हो रहे हैं…",
   "Could not load releases": "संस्करण लोड नहीं हो सके",
   "No compatible releases available": "कोई संगत संस्करण उपलब्ध नहीं है",
-  "Pre-release": "प्री-रिलीज़"
+  "Pre-release": "प्री-रिलीज़",
+  "ZOOM AND PREVIEW PERFORMANCE": "ज़ूम और प्रीव्यू का प्रदर्शन",
+  "Performance mode": "प्रदर्शन मोड",
+  "Reduces preview rendering and zoom animation work on slower devices.": "कम शक्तिशाली फ़ोन पर प्रीव्यू रेंडरिंग और ज़ूम ऐनिमेशन का भार घटाता है।",
+  "Sub-frame zoom interpolation": "फ़्रेम के बीच ज़ूम इंटरपोलेशन",
+  "Smooths zoom between camera frames when performance mode is off.": "प्रदर्शन मोड बंद होने पर कैमरा फ़्रेम के बीच ज़ूम को सहज बनाता है।",
+  "Sensor transition calibration": "सेंसर बदलाव कैलिब्रेशन",
+  "Aligns the zoom scale with detected optical factors.": "ज़ूम स्केल को पहचाने गए ऑप्टिकल फ़ैक्टर से मिलाता है।",
+  "Wide-angle lens factor": "वाइड-एंगल लेंस फ़ैक्टर",
+  "Manual zoom factor for the detected wide-angle sensor.": "पहचाने गए वाइड-एंगल सेंसर के लिए मैन्युअल ज़ूम फ़ैक्टर।",
+  "Telephoto lens factor": "टेलीफ़ोटो लेंस फ़ैक्टर",
+  "Manual zoom factor for the detected telephoto sensor.": "पहचाने गए टेलीफ़ोटो सेंसर के लिए मैन्युअल ज़ूम फ़ैक्टर।",
+  "Stop the video before sharing": "शेयर करने से पहले वीडियो रोकें",
+  "Main": "मुख्य कैमरा"
 }

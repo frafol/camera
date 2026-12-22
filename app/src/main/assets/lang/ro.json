@@ -409,5 +409,18 @@
   "Loading releases…": "Se încarcă versiunile…",
   "Could not load releases": "Versiunile nu au putut fi încărcate",
   "No compatible releases available": "Nu sunt disponibile versiuni compatibile",
-  "Pre-release": "Versiune preliminară"
+  "Pre-release": "Versiune preliminară",
+  "ZOOM AND PREVIEW PERFORMANCE": "PERFORMANȚA ZOOMULUI ȘI A PREVIZUALIZĂRII",
+  "Performance mode": "Mod de performanță",
+  "Reduces preview rendering and zoom animation work on slower devices.": "Reduce volumul de randare a previzualizării și a animațiilor zoom pe dispozitive mai lente.",
+  "Sub-frame zoom interpolation": "Interpolarea zoomului între cadre",
+  "Smooths zoom between camera frames when performance mode is off.": "Fluidizează zoomul între cadrele camerei când modul de performanță este dezactivat.",
+  "Sensor transition calibration": "Calibrarea comutării senzorului",
+  "Aligns the zoom scale with detected optical factors.": "Aliniază scala zoomului cu factorii optici detectați.",
+  "Wide-angle lens factor": "Factorul obiectivului ultra-wide",
+  "Manual zoom factor for the detected wide-angle sensor.": "Factor de zoom manual pentru senzorul ultra-wide detectat.",
+  "Telephoto lens factor": "Factorul obiectivului telefoto",
+  "Manual zoom factor for the detected telephoto sensor.": "Factor de zoom manual pentru senzorul telefoto detectat.",
+  "Stop the video before sharing": "Oprește videoclipul înainte de distribuire",
+  "Main": "Principală"
 }
