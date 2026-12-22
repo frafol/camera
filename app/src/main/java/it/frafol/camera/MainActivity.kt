@@ -113,7 +113,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -162,9 +161,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.isActive
 import androidx.compose.material.icons.rounded.BurstMode
@@ -687,7 +684,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
     val compactUiWidth = configuration.screenWidthDp.dp
-    val liveControlsMaxHeight = (configuration.screenHeightDp.dp * 0.42f).coerceAtMost(360.dp)
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
         Surface.ROTATION_90 -> 90f
@@ -3638,6 +3634,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
                     }
                 },
+                cameraControls = {
+                    ProHudControls(
+                        pro = pro,
+                        ranges = proRanges,
+                        settings = settings,
+                        onManualChanged = { applyProParametersToActiveCamera() },
+                        onFormatChanged = { scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) } },
+                        onHaptic = { vibrate(10) }
+                    )
+                },
                 onStart = { audioPermissionGranted ->
                     if (liveController.start(liveSettings, audioPermissionGranted)) {
                         camera2Engine.setLiveFrameSink(liveController::onCameraFrame)
@@ -3647,10 +3653,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     camera2Engine.setLiveFrameSink(null)
                     liveController.stop()
                 },
-                modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(
-                    top = 72.dp,
-                    bottom = liveControlsMaxHeight + 12.dp
-                )
+                modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(top = 72.dp, bottom = 280.dp)
             )
         } else {
             // PreviewView with 120Hz visual bridge, in a fixed box with the saved aspect ratio
@@ -3799,10 +3802,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Composition grid
-        CompositionGridOverlay(gridStyle = settings.gridStyle, previewAspect = previewAspect)
+        if (captureMode != CaptureMode.LIVE) {
+            CompositionGridOverlay(gridStyle = settings.gridStyle, previewAspect = previewAspect)
+        }
 
         // Gyroscope horizon level
-        if (settings.horizonLevelEnabled) {
+        if (settings.horizonLevelEnabled && captureMode != CaptureMode.LIVE) {
             HorizonLevelOverlay(
                 rollDegrees = rollDegrees,
                 orientationDegrees = levelReferenceDegrees
@@ -3810,77 +3815,80 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Top/bottom gradient
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 0.50f),
-                    0.20f to Color.Transparent,
-                    0.66f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.82f)
+        if (captureMode != CaptureMode.LIVE) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.50f),
+                        0.20f to Color.Transparent,
+                        0.66f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.82f)
+                    )
                 )
             )
-        )
+        }
 
         // Touch gestures: tap-to-focus, pinch-to-zoom and exposure
-        Box(
-            modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera, captureMode) {
-                if (captureMode == CaptureMode.LIVE) return@pointerInput
-                val touchSlop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    var isTap = true
-                    var multiTouch = false
-                    var evDragging = false
-                    var lastY = down.position.y
-                    val yDown = down.position.y
-                    val inArea = yDown > 116.dp.toPx() && yDown < size.height - 260.dp.toPx()
-                    val evGestureAllowed = focusMarkerVisible && focusPosition != null && inArea
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val pressedCount = event.changes.count { it.pressed }
-                        if (pressedCount >= 2) {
-                            multiTouch = true
-                            isTap = false
-                            evDragging = false
-                            val rawFactor = event.calculateZoom()
-                            if (rawFactor != 1f) {
-                                val sens = TransitionTuning.pinchSensitivity.coerceIn(0.5f, 2.0f)
-                                val scaledFactor = exp(ln(rawFactor.coerceAtLeast(0.1f)) * sens)
-                                userZoom(zoomTargetRef[0] * scaledFactor)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        } else if (!multiTouch) {
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                            if (change != null) {
-                                val dx = change.position.x - down.position.x
-                                val dy = change.position.y - down.position.y
-                                if (isTap && (change.position - down.position).getDistance() > touchSlop) {
-                                    isTap = false
-                                    if (evGestureAllowed && abs(dy) > abs(dx) * 1.2f) {
-                                        evDragging = true
+        if (captureMode != CaptureMode.LIVE) {
+            Box(
+                modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var isTap = true
+                        var multiTouch = false
+                        var evDragging = false
+                        var lastY = down.position.y
+                        val yDown = down.position.y
+                        val inArea = yDown > 116.dp.toPx() && yDown < size.height - 260.dp.toPx()
+                        val evGestureAllowed = focusMarkerVisible && focusPosition != null && inArea
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                multiTouch = true
+                                isTap = false
+                                evDragging = false
+                                val rawFactor = event.calculateZoom()
+                                if (rawFactor != 1f) {
+                                    val sens = TransitionTuning.pinchSensitivity.coerceIn(0.5f, 2.0f)
+                                    val scaledFactor = exp(ln(rawFactor.coerceAtLeast(0.1f)) * sens)
+                                    userZoom(zoomTargetRef[0] * scaledFactor)
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            } else if (!multiTouch) {
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change != null) {
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    if (isTap && (change.position - down.position).getDistance() > touchSlop) {
+                                        isTap = false
+                                        if (evGestureAllowed && abs(dy) > abs(dx) * 1.2f) {
+                                            evDragging = true
+                                            lastY = change.position.y
+                                        }
+                                    }
+                                    if (evDragging) {
+                                        val (lo, hi) = evBounds()
+                                        if (hi > lo) {
+                                            val evPerPixel = (hi - lo) / (size.height * 0.5f)
+                                            nudgeExposure((lastY - change.position.y) * evPerPixel)
+                                        }
                                         lastY = change.position.y
+                                        change.consume()
                                     }
-                                }
-                                if (evDragging) {
-                                    val (lo, hi) = evBounds()
-                                    if (hi > lo) {
-                                        val evPerPixel = (hi - lo) / (size.height * 0.5f)
-                                        nudgeExposure((lastY - change.position.y) * evPerPixel)
-                                    }
-                                    lastY = change.position.y
-                                    change.consume()
                                 }
                             }
-                        }
-                    } while (event.changes.any { it.pressed })
+                        } while (event.changes.any { it.pressed })
 
-                    if (evDragging) settings.save()
-                    val y = down.position.y
-                    val inPreviewArea = y > 116.dp.toPx() && y < size.height - 260.dp.toPx()
-                    if (isTap && !multiTouch && inPreviewArea) focusAt(down.position)
+                        if (evDragging) settings.save()
+                        val y = down.position.y
+                        val inPreviewArea = y > 116.dp.toPx() && y < size.height - 260.dp.toPx()
+                        if (isTap && !multiTouch && inPreviewArea) focusAt(down.position)
+                    }
                 }
-            }
-        )
+            )
+        }
 
         // QR code button. It must sit ABOVE the touch-gesture layer: that layer covers the whole screen and
         // would otherwise take every tap (tap-to-focus) before the button could see it.
@@ -3894,7 +3902,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Quick EV slider on the side
-        if (settings.showEvHud && caps.evMax > caps.evMin) {
+        if (captureMode != CaptureMode.LIVE && settings.showEvHud && caps.evMax > caps.evMin) {
             val (evLo, evHi) = evBounds()
             QuickEvSideHud(
                 evValue = settings.evCompensation,
@@ -3917,7 +3925,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Autofocus ring on touch
-        if (focusMarkerVisible && focusPosition != null) {
+        if (captureMode != CaptureMode.LIVE && focusMarkerVisible && focusPosition != null) {
             val markerScale by animateFloatAsState(
                 targetValue = if (focusMarkerVisible) 1f else 0.82f,
                 animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
@@ -4190,7 +4198,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 ZoomBadgeMode.WHILE_ZOOMING -> isActivelyZooming
                 ZoomBadgeMode.HIDDEN -> false
             }
-            if (showBadge) {
+            if (showBadge && captureMode != CaptureMode.LIVE) {
                 ZoomIndicatorBadge(
                     zoomState = zoomDisplayState,
                     modifier = Modifier.align(Alignment.Center).padding(top = 68.dp)
@@ -4201,13 +4209,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Bottom panel
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = compactUiWidth).fillMaxWidth()
-                .then(
-                    if (captureMode == CaptureMode.LIVE) {
-                        Modifier.heightIn(max = liveControlsMaxHeight)
-                    } else Modifier
-                )
                 .navigationBarsPadding()
-                .then(if (captureMode == CaptureMode.LIVE) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .background(
                     if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
                     else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
@@ -4242,7 +4244,7 @@ AnimatedVisibility(
 
             // Dedicated PRO mode controls
             AnimatedVisibility(
-                visible = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE,
+                visible = captureMode == CaptureMode.PRO,
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {

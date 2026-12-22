@@ -72,6 +72,7 @@ fun LiveStreamScreen(
     supportedResolutions: List<LiveStreamResolution>,
     supportedFps: List<Int>,
     onSettingsChanged: (LiveStreamSettings) -> Unit,
+    cameraControls: @Composable () -> Unit,
     onStart: (Boolean) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -220,6 +221,7 @@ fun LiveStreamScreen(
                         textAlign = TextAlign.Center
                     )
                 }
+                cameraControls()
             }
         }
     }
