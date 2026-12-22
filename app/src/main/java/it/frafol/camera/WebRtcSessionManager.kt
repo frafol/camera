@@ -70,6 +70,9 @@ class WebRtcSessionManager(
         client = Client(connection)
         clients[id] = client
         try {
+            val offer = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+            setDescription(connection, remote = true, offer)
+
             val sender = connection.addTrack(videoTrack, listOf("live-camera"))
                 ?: throw IllegalStateException("Could not attach the camera video track")
             configureSender(sender)
@@ -82,8 +85,6 @@ class WebRtcSessionManager(
                     if (h264.isNotEmpty()) transceiver.setCodecPreferences(h264)
                 }
 
-            val offer = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
-            setDescription(connection, remote = true, offer)
             val answer = createDescription(connection)
             setDescription(connection, remote = false, answer)
             if (!awaitIceGathering(connection, 8, TimeUnit.SECONDS)) {

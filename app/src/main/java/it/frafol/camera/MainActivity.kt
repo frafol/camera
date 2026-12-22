@@ -6,6 +6,8 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.ContentUris
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.graphics.PointF
@@ -890,6 +892,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val liveController = remember { LiveStreamController(context) }
     val liveStatus by liveController.status.collectAsState()
     var liveSettings by remember { mutableStateOf(liveController.loadSettings()) }
+    LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
+        if (liveStatus.isRunning) LiveStreamService.updateNotification(context, liveStatus)
+        else if (!liveStatus.isStarting) LiveStreamService.stop(context)
+    }
     var liveCapturePrepared by remember { mutableStateOf(false) }
     LaunchedEffect(camera2Engine, displayRotation) {
         camera2Engine.setDisplayRotationDegrees(displayRotation * 90)
@@ -966,6 +972,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     pendingStart?.join()
                     pendingStop?.join()
                     bindMutex.withLock { camera2Engine.destroy() }
+                    LiveStreamService.stop(context)
                     liveController.destroy()
                 } catch (error: Exception) {
                     AppLog.e("CameraLifecycle", "Camera2 engine shutdown failed", error)
@@ -3307,6 +3314,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         captureMode = newMode
         if (leavingLive) {
             liveController.stop()
+            LiveStreamService.stop(context)
             camera2Engine.setLiveFrameSink(null)
             liveCapturePrepared = false
             camera2Active = false
@@ -3494,25 +3502,63 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     var needsCameraRefreshOnResume by remember { mutableStateOf(false) }
+    DisposableEffect(context, camera2Engine, liveController) {
+        val stopReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: android.content.Intent) {
+                when (intent.action) {
+                    LiveStreamService.ACTION_STOP_STREAM -> {
+                        liveController.stop()
+                        camera2Engine.setLiveFrameSink(null)
+                        liveCapturePrepared = false
+                        needsCameraRefreshOnResume = true
+                        scope.launch {
+                            bindMutex.withLock {
+                                camera2Engine.closeAll()
+                                camera2Active = false
+                            }
+                        }
+                    }
+                    LiveStreamService.ACTION_START_FAILED -> {
+                        val error = intent.getStringExtra(LiveStreamService.EXTRA_ERROR)
+                            ?: tr("Could not start the live service")
+                        liveController.stop()
+                        camera2Engine.setLiveFrameSink(null)
+                        liveController.reportCameraError(error)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LiveStreamService.ACTION_STOP_STREAM)
+            addAction(LiveStreamService.ACTION_START_FAILED)
+        }
+        ContextCompat.registerReceiver(context, stopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(stopReceiver) }
+    }
     DisposableEffect(lifecycleOwner, cameraProvider) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     settings.save()
-                    needsCameraRefreshOnResume = true
-                    if (captureMode == CaptureMode.LIVE) {
-                        liveController.stop()
-                        camera2Engine.setLiveFrameSink(null)
-                        liveCapturePrepared = false
-                    }
-                    scope.launch {
-                        bindMutex.withLock {
-                            camera2StartJob?.join()
-                            camera2StopJob?.join()
-                            camera2Engine.closeAll()
-                            camera2Recording = false
-                            isRecording = false
-                            camera2Active = false
+                    val keepLiveStream = captureMode == CaptureMode.LIVE &&
+                        (liveStatus.isRunning || liveStatus.isStarting)
+                    needsCameraRefreshOnResume = !keepLiveStream
+                    if (!keepLiveStream) {
+                        if (captureMode == CaptureMode.LIVE) {
+                            liveController.stop()
+                            camera2Engine.setLiveFrameSink(null)
+                            liveCapturePrepared = false
+                            LiveStreamService.stop(context)
+                        }
+                        scope.launch {
+                            bindMutex.withLock {
+                                camera2StartJob?.join()
+                                camera2StopJob?.join()
+                                camera2Engine.closeAll()
+                                camera2Recording = false
+                                isRecording = false
+                                camera2Active = false
+                            }
                         }
                     }
                 }
@@ -3645,13 +3691,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     )
                 },
                 onStart = { audioPermissionGranted ->
-                    if (liveController.start(liveSettings, audioPermissionGranted)) {
-                        camera2Engine.setLiveFrameSink(liveController::onCameraFrame)
+                    if (liveSettings.audioEnabled && !audioPermissionGranted) {
+                        liveController.start(liveSettings, audioPermissionGranted)
+                    } else {
+                        try {
+                            LiveStreamService.start(context, liveSettings.audioEnabled)
+                            if (liveController.start(liveSettings, audioPermissionGranted)) {
+                                camera2Engine.setLiveFrameSink(liveController::onCameraFrame)
+                            } else {
+                                LiveStreamService.stop(context)
+                            }
+                        } catch (error: Exception) {
+                            LiveStreamService.stop(context)
+                            liveController.reportCameraError(error.localizedMessage ?: tr("Could not start the live service"))
+                        }
                     }
                 },
                 onStop = {
                     camera2Engine.setLiveFrameSink(null)
                     liveController.stop()
+                    LiveStreamService.stop(context)
                 },
                 modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(top = 72.dp, bottom = 280.dp)
             )
