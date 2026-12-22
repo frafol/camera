@@ -41,7 +41,9 @@ object UpdateChecker {
         val url: String,
         val size: Long,
         val notes: String,
-        val prerelease: Boolean = false
+        val prerelease: Boolean = false,
+        /** GitHub asset identity: a release may replace an APK without changing its tag/version. */
+        val assetId: Long = 0L
     )
 
     sealed interface CheckResult {
@@ -100,7 +102,8 @@ object UpdateChecker {
                     url = downloadUrl,
                     size = expectedSize,
                     notes = release.optString("body").trim().take(700),
-                    prerelease = release.optBoolean("prerelease", false)
+                    prerelease = release.optBoolean("prerelease", false),
+                    assetId = asset?.optLong("id", 0L) ?: 0L
                 )
             }
             choices.sortedWith { left, right ->
@@ -174,7 +177,8 @@ object UpdateChecker {
                     url = downloadUrl,
                     size = expectedSize,
                     notes = release.optString("body").trim().take(700),
-                    prerelease = false
+                    prerelease = false,
+                    assetId = asset?.optLong("id", 0L) ?: 0L
                 )
             )
         } catch (e: Exception) {
@@ -194,21 +198,25 @@ object UpdateChecker {
             val app = context.applicationContext
             val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
             val safeTag = info.tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val apkFile = File(updatesDir, "$safeTag-${info.variant}.apk")
+            // Version tags and sizes can remain equal across experimental builds. Key the cache by
+            // GitHub's immutable asset ID so selecting a newer APK never reuses an older download.
+            val assetKey = info.assetId.takeIf { it > 0L }?.toString() ?: System.currentTimeMillis().toString()
+            val apkFile = File(updatesDir, "$safeTag-${info.variant}-$assetKey.apk")
             if (!apkFile.isFile || apkFile.length() <= 0L || info.size > 0L && apkFile.length() != info.size) {
                 downloadApk(info.url, apkFile, info.size, onProgress)
             }
             onProgress(1f)
 
-            // Validate that the downloaded package is actually the matching variant and is newer.
+            // A manually selected experimental APK may keep the same versionCode. Let Android's
+            // package installer decide whether it can replace the installed package.
             val archiveInfo = app.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
                 ?: throw IllegalStateException("Downloaded file is not a valid APK")
             if (archiveInfo.packageName != app.packageName) {
                 throw IllegalStateException("APK package ${archiveInfo.packageName} does not match ${app.packageName}")
             }
-            if (archiveInfo.longVersionCode <= installedVersionCode(app)) {
+            if (archiveInfo.longVersionCode < installedVersionCode(app)) {
                 apkFile.delete()
-                throw IllegalStateException("The downloaded APK is not newer than the installed app")
+                throw IllegalStateException("The downloaded APK is older than the installed app")
             }
             apkFile
         }

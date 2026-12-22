@@ -431,40 +431,7 @@ class Camera2VideoEngine(private val context: Context) {
         }
         if (torchOn) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         applyProOptionsToBuilder(b)
-        applyPhotoPreviewQualityOptions(b)
         return b
-    }
-
-    /** Keep the repeating photo preview detailed; the still JPEG gets its own quality settings. */
-    private fun applyPhotoPreviewQualityOptions(b: CaptureRequest.Builder) {
-        if (!stillCaptureEnabled) return
-        // The default photo preview uses the same vendor-tuned RECORD pipeline as Video.
-        // Do not override that pipeline with generic edge/noise modes: several HALs apply
-        // them in a slower repeating path and visibly stutter while adapting exposure.
-        if (photoPreviewVideoStyle) return
-        val id = cameraId ?: return
-        try {
-            // Some auxiliary sensors look noticeably softer with the generic Photo preview overrides.
-            // Their device profile can preserve the same HAL-tuned preview defaults used by Video.
-            if (lensStill[id]?.photoPreviewVideoDefaults == true) return
-            val c = manager.getCameraCharacteristics(id)
-            val nrModes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-                ?.toSet().orEmpty()
-            val edgeModes = c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
-                ?.toSet().orEmpty()
-            val previewNr = when {
-                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL in nrModes -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
-                CaptureRequest.NOISE_REDUCTION_MODE_FAST in nrModes -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
-                else -> null
-            }
-            val previewEdge = when {
-                CaptureRequest.EDGE_MODE_FAST in edgeModes -> CaptureRequest.EDGE_MODE_FAST
-                CaptureRequest.EDGE_MODE_OFF in edgeModes -> CaptureRequest.EDGE_MODE_OFF
-                else -> null
-            }
-            if (previewNr != null) b.set(CaptureRequest.NOISE_REDUCTION_MODE, previewNr)
-            if (previewEdge != null) b.set(CaptureRequest.EDGE_MODE, previewEdge)
-        } catch (_: Exception) {}
     }
 
     private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface, stillReader?.surface)
