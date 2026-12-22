@@ -38,9 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -213,6 +213,7 @@ internal fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
 fun LatestPhotoDockButton(
     photo: CapturedMedia?,
     description: String,
+    showShare: Boolean,
     rotationDeg: Float = 0f,
     onOpen: () -> Unit,
     onShare: () -> Unit
@@ -244,7 +245,7 @@ fun LatestPhotoDockButton(
                 }
             }
         }
-        if (photo?.uri != null) {
+        if (showShare && photo?.uri != null) {
             Surface(
                 color = MaterialTheme.colorScheme.primary,
                 shape = CircleShape,
@@ -253,7 +254,7 @@ fun LatestPhotoDockButton(
                     .size(30.dp).clip(CircleShape).clickable(onClick = onShare)
             ) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.ArrowForward,
+                    Icons.Rounded.Share,
                     tr("Share"),
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.padding(6.dp).graphicsLayer { rotationZ = rotationDeg }
