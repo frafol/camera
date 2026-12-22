@@ -3641,7 +3641,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         // Gyroscope horizon level
         if (settings.horizonLevelEnabled) {
-            HorizonLevelOverlay(rollDegrees = rollDegrees)
+            HorizonLevelOverlay(
+                rollDegrees = rollDegrees,
+                orientationDegrees = levelReferenceDegrees
+            )
         }
 
         // Top/bottom gradient
@@ -4791,13 +4794,18 @@ private fun CompositionGridOverlay(gridStyle: GridStyle, previewAspect: Float) {
 }
 
 @Composable
-private fun HorizonLevelOverlay(rollDegrees: MutableFloatState) {
+private fun HorizonLevelOverlay(
+    rollDegrees: MutableFloatState,
+    orientationDegrees: Float = 0f
+) {
     val roll = rollDegrees.floatValue
     val isLevel = abs(roll) < 1.3f
     val color = if (isLevel) Color(0xFF69F0AE) else Color.White.copy(alpha = 0.55f)
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Row(
-            modifier = Modifier.rotate(-roll.coerceIn(-45f, 45f)),
+            // The UI stays portrait, but the camera image turns with the physical handset.
+            // Rotate the guide to that image axis, then apply the measured tilt around it.
+            modifier = Modifier.rotate(orientationDegrees - roll.coerceIn(-45f, 45f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(26.dp)
         ) {
