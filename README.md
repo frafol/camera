@@ -110,9 +110,9 @@ For enum labels, the enum entry holds the English text and exposes `label` throu
 
 ## Installing and updating
 
-The app checks the repository's **latest stable release** at startup. When a newer version is available, it automatically downloads the APK matching the installed package name and opens Android's package installer. Android still requires the user to confirm the installation; this is an operating-system security requirement. The installer may first ask you to allow this app to install unknown apps.
+The app checks the repository's **latest stable release** at startup and, when automatic updates are enabled, checks once a day in the background while connected to a network. If a newer version is found, the app sends a notification; opening it shows the update screen. Nothing is downloaded or installed until you choose Install, and Android still requires you to confirm installation. The installer may first ask you to allow this app to install unknown apps.
 
-Automatic update checks can be disabled at any time in **Settings > Other > App updates**. Pre-releases are never downloaded by the in-app updater.
+Automatic update checks and their notifications can be disabled at any time in **Settings > Other > App updates**. The manual version browser includes pre-releases, but automatic checks only consider stable releases.
 
 You can also install an APK manually from the **Releases** page. Choose the file for your device from the table in [Build variants](#build-variants-why-there-are-several-apks). APKs with different package names install side by side; to update an existing installation, use the same variant and the same signing key.
 

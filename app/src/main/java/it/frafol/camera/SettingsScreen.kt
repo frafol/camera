@@ -1455,7 +1455,7 @@ private fun UpdateCheckerCard() {
     SettingsGroupCard(tr("APP UPDATES")) {
         ProSwitchRow(
             title = tr("Automatic updates"),
-            subtitle = tr("Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only."),
+            subtitle = tr("Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation."),
             checked = enabled,
             onCheckedChange = {
                 enabled = it

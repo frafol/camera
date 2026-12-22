@@ -224,6 +224,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -397,6 +398,19 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         requestHighRefreshRate()
         UpdateChecker.installPendingIfAllowed(this)
+        handleUpdateNotificationIntent(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateNotificationIntent(intent)
+    }
+
+    private fun handleUpdateNotificationIntent(intent: android.content.Intent?) {
+        if (intent?.action != UpdateCheckWorker.ACTION_OPEN_UPDATES) return
+        intent.action = null
+        UpdateUi.check(this, lifecycleScope, manual = true)
     }
 
     /**
@@ -901,8 +915,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         else if (!liveStatus.isStarting) LiveStreamService.stop(context)
     }
     var liveCapturePrepared by remember { mutableStateOf(false) }
-    LaunchedEffect(camera2Engine, displayRotation) {
-        camera2Engine.setDisplayRotationDegrees(displayRotation * 90)
+    LaunchedEffect(camera2Engine, displayRotation, deviceRotation, captureMode) {
+        val rotation = if (captureMode == CaptureMode.LIVE) deviceRotation else displayRotation
+        camera2Engine.setDisplayRotationDegrees(rotation * 90)
     }
     var camera2Active by remember { mutableStateOf(false) }
     var camera2Recording by remember { mutableStateOf(false) }
@@ -4436,7 +4451,11 @@ AnimatedVisibility(
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
                     .glassOr(RoundedCornerShape(50), Color(0xFF1E2025), Color.White.copy(alpha = 0.08f))
                     .padding(horizontal = 18.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = if (captureMode == CaptureMode.LIVE) {
+                    Arrangement.spacedBy(12.dp)
+                } else {
+                    Arrangement.SpaceBetween
+                },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (captureMode == CaptureMode.LIVE) {
@@ -4454,13 +4473,15 @@ AnimatedVisibility(
                             liveStatus.address ?: tr("No local network address"),
                             color = Color.White.copy(alpha = 0.68f),
                             fontSize = 10.sp,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             tr("Connected viewers: {0}", liveStatus.connectedViewers),
                             color = Color.White.copy(alpha = 0.58f),
                             fontSize = 9.sp,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     DockIconButton(
