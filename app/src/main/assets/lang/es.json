@@ -359,7 +359,7 @@
   "Apply look to saved photos": "Aplicar estilo a las fotos guardadas",
   "Brightness": "Brillo",
   "Check for updates": "Buscar actualizaciones",
-  "Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only.": "Buscar actualizaciones al iniciar y mostrar una pantalla de actualizaci?n. No se instala nada sin tu confirmaci?n. Solo versiones estables.",
+  "Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation.": "Buscar actualizaciones estables al iniciar y una vez al d?a en segundo plano. Recibir?s una notificaci?n cuando haya una actualizaci?n disponible. No se instala nada sin tu confirmaci?n.",
   "Checking…": "Comprobando?",
   "Choose how you want to shoot": "Elige c?mo quieres hacer fotos",
   "Close-ups with manual focus and focus peaking": "Primeros planos con enfoque manual y resaltado de enfoque",

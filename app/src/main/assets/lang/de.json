@@ -359,7 +359,7 @@
   "Apply look to saved photos": "Look auf gespeicherte Fotos anwenden",
   "Brightness": "Helligkeit",
   "Check for updates": "Nach Updates suchen",
-  "Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only.": "Beim Start nach Updates suchen und eine Update-Seite anzeigen. Ohne deine Best?tigung wird nichts installiert. Nur stabile Versionen.",
+  "Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation.": "Beim Start und einmal t?glich im Hintergrund nach stabilen Updates suchen. Bei einem verf?gbaren Update erh?ltst du eine Benachrichtigung. Ohne deine Best?tigung wird nichts installiert.",
   "Checking…": "Wird gepr?ft?",
   "Choose how you want to shoot": "W?hle, wie du fotografieren m?chtest",
   "Close-ups with manual focus and focus peaking": "Nahaufnahmen mit manuellem Fokus und Fokus-Peaking",

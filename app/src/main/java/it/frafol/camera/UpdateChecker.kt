@@ -32,6 +32,7 @@ object UpdateChecker {
     fun setEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
+        UpdateCheckWorker.configure(context, enabled)
     }
 
     /** A newer stable release for this package, ready to be downloaded (nothing is downloaded yet). */
@@ -106,12 +107,7 @@ object UpdateChecker {
                     assetId = asset?.optLong("id", 0L) ?: 0L
                 )
             }
-            choices.sortedWith { left, right ->
-                val lv = parseVersion(left.second.tag).orEmpty()
-                val rv = parseVersion(right.second.tag).orEmpty()
-                val versionOrder = compareVersions(rv, lv)
-                if (versionOrder != 0) versionOrder else right.first.compareTo(left.first)
-            }.map { it.second }
+            sortReleaseChoices(choices)
         } catch (e: Exception) {
             Log.w(TAG, "Could not load release list", e)
             throw e
@@ -119,6 +115,19 @@ object UpdateChecker {
             connection?.disconnect()
         }
     }
+
+    internal fun sortReleaseChoices(choices: List<Pair<String, UpdateInfo>>): List<UpdateInfo> =
+        choices.sortedWith { left, right ->
+            val lv = parseVersion(left.second.tag).orEmpty()
+            val rv = parseVersion(right.second.tag).orEmpty()
+            val versionOrder = compareVersions(rv, lv)
+            if (versionOrder != 0) {
+                versionOrder
+            } else {
+                val prereleaseOrder = right.second.prerelease.compareTo(left.second.prerelease)
+                if (prereleaseOrder != 0) prereleaseOrder else right.first.compareTo(left.first)
+            }
+        }.map { it.second }
 
     /**
      * Looks for a newer stable release. Nothing is downloaded or installed here: the UI first tells the person

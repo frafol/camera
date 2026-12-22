@@ -359,7 +359,7 @@
   "Apply look to saved photos": "Terapkan tampilan ke foto tersimpan",
   "Brightness": "Kecerahan",
   "Check for updates": "Periksa pembaruan",
-  "Check for updates at startup and show an update screen. Nothing is installed without your confirmation. Stable releases only.": "Periksa pembaruan saat aplikasi dimulai dan tampilkan layar pembaruan. Tidak ada yang dipasang tanpa konfirmasi Anda. Hanya rilis stabil.",
+  "Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation.": "Periksa pembaruan stabil saat aplikasi dimulai dan sekali sehari di latar belakang. Anda akan menerima notifikasi saat pembaruan tersedia. Tidak ada yang dipasang tanpa konfirmasi Anda.",
   "Checking…": "Memeriksa?",
   "Choose how you want to shoot": "Pilih cara mengambil foto",
   "Close-ups with manual focus and focus peaking": "Foto jarak dekat dengan fokus manual dan penyorotan fokus",
