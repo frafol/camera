@@ -1,2 +1,11 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = "Camera"
 include ':app'
+include ':macrobenchmark'

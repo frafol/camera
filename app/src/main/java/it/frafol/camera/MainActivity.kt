@@ -232,8 +232,10 @@ import androidx.lifecycle.Observer
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -891,6 +893,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var camera2Surface by remember { mutableStateOf<Surface?>(null) }
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
+    var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording
 
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
@@ -948,6 +951,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
     val bindMutex = remember { Mutex() }
+    DisposableEffect(camera2Engine) {
+        onDispose {
+            val pendingStart = camera2StartJob
+            val pendingStop = camera2StopJob
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    pendingStart?.join()
+                    pendingStop?.join()
+                    bindMutex.withLock { camera2Engine.destroy() }
+                } catch (error: Exception) {
+                    AppLog.e("CameraLifecycle", "Camera2 engine shutdown failed", error)
+                }
+            }
+        }
+    }
     var focusPosition by remember { mutableStateOf<Offset?>(null) }
     var focusMarkerVisible by remember { mutableStateOf(false) }
     var focusMarkerSuccess by remember { mutableStateOf(true) }
@@ -3165,7 +3183,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun stopRecording() {
         rippleTick++
-        scope.launch {
+        val previousStop = camera2StopJob
+        camera2StopJob = scope.launch {
+            previousStop?.join()
             if (camera2Active || camera2Recording) {
                 camera2StartJob?.join()
                 if (camera2Engine.recording) {
@@ -3403,6 +3423,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     scope.launch {
                         bindMutex.withLock {
                             camera2StartJob?.join()
+                            camera2StopJob?.join()
                             camera2Engine.closeAll()
                             camera2Recording = false
                             isRecording = false
