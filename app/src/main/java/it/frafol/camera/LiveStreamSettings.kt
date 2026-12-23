@@ -12,7 +12,10 @@ enum class LiveConnectionMode {
     WIFI,
     // Same persisted ordinal as the old USB tethering mode: saved settings migrate to the
     // ADB-reverse transport, which needs no tethering and leaves the computer's network alone.
-    USB_ADB
+    USB_ADB,
+    // Android Open Accessory transport for the Camera Link desktop app:
+    // plug-and-play USB with no debugging and no tethering.
+    USB_AOA
 }
 
 data class LiveStreamSettings(
