@@ -23,7 +23,8 @@ class LanStreamServer(
     private val port: Int,
     private val createAnswer: (String) -> String,
     private val viewerCount: () -> Int,
-    private val onFailure: (String) -> Unit
+    private val onFailure: (String) -> Unit,
+    private val connectionMode: LiveConnectionMode = LiveConnectionMode.WIFI
 ) {
     private val running = AtomicBoolean(false)
     private val clients: ExecutorService = Executors.newFixedThreadPool(4)
@@ -36,8 +37,14 @@ class LanStreamServer(
     @Synchronized
     fun start(): LanStreamEndpoint {
         check(!running.get()) { "LAN server is already running" }
-        val address = LanAddressProvider.localIpv4()
-            ?: throw IllegalStateException("No local IPv4 network is available")
+        val address = LanAddressProvider.localIpv4(connectionMode)
+            ?: throw IllegalStateException(
+                if (connectionMode == LiveConnectionMode.USB_TETHERING) {
+                    "USB tethering is not active. Connect the cable and enable USB tethering in Android settings."
+                } else {
+                    "No local IPv4 network is available"
+                }
+            )
         val server = ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))
         socket = server
         running.set(true)
@@ -183,6 +190,8 @@ class LanStreamServer(
         <audio id="a" autoplay></audio><script>
         (()=>{const video=document.getElementById('v'),audio=document.getElementById('a'),state=document.getElementById('state');
         video.muted=true;const token=new URLSearchParams(location.search).get('token');let pc=null,retry=0,retryTimer=0;
+        const playAudio=()=>audio.play().then(()=>{if(video.readyState>=2)state.style.display='none'});
+        document.addEventListener('pointerdown',()=>{if(audio.srcObject)playAudio().catch(()=>{})});
         video.onloadeddata=()=>{state.style.display='none';retry=0};
         video.onwaiting=()=>show('Waiting for live frames…');
         video.onerror=()=>show('The browser could not decode the video');
@@ -194,10 +203,11 @@ class LanStreamServer(
         const scheduleRetry=message=>{show(message);if(retryTimer)return;
         retryTimer=setTimeout(()=>{retryTimer=0;connect()},Math.min(5000,500*(++retry)))};
         async function connect(){let current=null;try{if(!token)throw Error('Missing stream token');
-        show('Connecting…');video.srcObject=null;audio.srcObject=null;if(pc){pc.close();pc=null}current=new RTCPeerConnection({iceServers:[]});pc=current;
+        show('Connecting…');video.srcObject=null;        audio.srcObject=null;if(pc){pc.close();pc=null}current=new RTCPeerConnection({iceServers:[]});pc=current;
         current.addTransceiver('video',{direction:'recvonly'});current.addTransceiver('audio',{direction:'recvonly'});
         current.ontrack=e=>{const stream=e.streams[0]||new MediaStream([e.track]);
-        if(e.track.kind==='audio')audio.srcObject=stream;else{video.srcObject=stream;show('Connected; waiting for video frames…');
+        if(e.track.kind==='audio'){audio.srcObject=stream;playAudio().catch(()=>show('Tap the video once to enable microphone audio'))}
+        else{video.srcObject=stream;show('Connected; waiting for video frames…');
         video.play().catch(error=>show('Video playback failed: '+(error.message||'autoplay is blocked')))}};
         current.onconnectionstatechange=()=>{if(current!==pc)return;
         if(current.connectionState==='connected'&&video.readyState<2)show('Connected; waiting for video frames…');

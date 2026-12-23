@@ -910,6 +910,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val liveController = remember { LiveStreamController(context) }
     val liveStatus by liveController.status.collectAsState()
     var liveSettings by remember { mutableStateOf(liveController.loadSettings()) }
+    var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showLiveConnectionPicker by remember { mutableStateOf(false) }
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
         if (liveStatus.isRunning) LiveStreamService.updateNotification(context, liveStatus)
         else if (!liveStatus.isStarting) LiveStreamService.stop(context)
@@ -2059,7 +2061,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             settings.lastFps = TargetFps.FPS_30
             settings.save()
         }
-        val cfg = (if (photoSession) {
+        var cfg = (if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
             camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
         } else {
@@ -2117,12 +2119,49 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } else settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
         camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
-        val ok = camera2Engine.open(
-            id, cfg, surface, ratio,
-            torch = isFlashOn && (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE),
-            enableStillCapture = photoSession,
-            stillAspectRatio = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
-        )
+        val torchForSession = isFlashOn && (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE)
+        val stillAspect = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
+        var ok: Boolean
+        if (captureMode == CaptureMode.LIVE && reqFps >= 60 && cfg.highSpeed) {
+            val standardCfg = cfg.copy(highSpeed = false)
+            ok = camera2Engine.open(id, standardCfg, surface, ratio, torchForSession)
+            if (ok) {
+                cfg = standardCfg
+            } else {
+                AppLog.w("CameraRoute", "Standard 60 FPS session failed on camera $id; trying constrained high-speed")
+                ok = camera2Engine.open(id, cfg, surface, ratio, torchForSession)
+            }
+        } else {
+            ok = camera2Engine.open(
+                id, cfg, surface, ratio,
+                torch = torchForSession,
+                enableStillCapture = photoSession,
+                stillAspectRatio = stillAspect
+            )
+        }
+        if (!ok && captureMode == CaptureMode.LIVE && reqFps >= 60) {
+            AppLog.w("CameraRoute", "60 FPS Camera2 session failed on camera $id; retrying at 30 FPS")
+            rejectedLive60Configurations = rejectedLive60Configurations +
+                "$id:${liveSettings.resolution.name}"
+            val fallback = camera2Engine.negotiateAny(
+                id = id,
+                preferred = requestedResolution,
+                targetFps = 30,
+                allowFpsFallback = true
+            )
+            if (fallback != null) {
+                cfg = fallback
+                liveSettings = liveSettings.copy(fps = 30)
+                liveController.updateSettings(liveSettings)
+                ok = camera2Engine.open(
+                    id, fallback, surface, ratio, torch = isFlashOn,
+                    enableStillCapture = false
+                )
+                if (ok) {
+                    Toast.makeText(context, tr("60 FPS is not stable on this camera; using 30 FPS"), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
@@ -3383,6 +3422,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             liveCapturePrepared = false
             camera2Active = false
         }
+
         isFlashOn = false
         if (newMode == CaptureMode.HDR || newMode == CaptureMode.LONG_EXPOSURE) {
             Toast.makeText(context, tr("Hold the phone steady or use a tripod"), Toast.LENGTH_SHORT).show()
@@ -3433,6 +3473,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } else {
             scope.launch { bindCameraForLens(targetLens, isFrontCamera, targetZoom, selectedLensId) }
         }
+    }
+
+    fun requestCaptureMode(newMode: CaptureMode) {
+        if (newMode == captureMode || recordingActive() || isProcessingNight) return
+        if (newMode == CaptureMode.LIVE) {
+            showLiveConnectionPicker = true
+        } else {
+            changeCaptureMode(newMode)
+        }
+    }
+
+    fun selectLiveConnectionMode(mode: LiveConnectionMode) {
+        liveSettings = liveSettings.copy(connectionMode = mode)
+        liveController.saveSettings(liveSettings)
+        showLiveConnectionPicker = false
+        showModesPage = false
+        changeCaptureMode(CaptureMode.LIVE)
     }
 
     fun selectFps(fps: TargetFps) {
@@ -3744,10 +3801,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val liveResolutions = LiveStreamResolution.entries.filter { it.toVideoRes() in caps.supportedResolutions }
             val supportedLiveResolutions = liveResolutions.ifEmpty { listOf(LiveStreamResolution.HD_720) }
             val liveFpsCameraId = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
-            val liveSupports60Fps = remember(liveFpsCameraId, liveSettings.resolution, camera2Engine) {
+            val live60ConfigurationKey = "$liveFpsCameraId:${liveSettings.resolution.name}"
+            val liveSupports60Fps = remember(
+                liveFpsCameraId, liveSettings.resolution, camera2Engine, rejectedLive60Configurations
+            ) {
                 liveFpsCameraId?.let {
                     camera2Engine.supportsFrameRate(it, liveSettings.resolution.toVideoRes(), targetFps = 60)
-                } == true
+                } == true && live60ConfigurationKey !in rejectedLive60Configurations
             }
             LaunchedEffect(liveFpsCameraId, liveSettings.resolution, liveSettings.fps, liveSupports60Fps) {
                 if (liveSettings.fps >= 60 && !liveSupports60Fps) {
@@ -3761,9 +3821,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 supportedResolutions = supportedLiveResolutions,
                 supportedFps = if (liveSupports60Fps) listOf(30, 60) else listOf(30),
                 onSettingsChanged = { requested ->
-                    val supportsRequested60 = requested.fps < 60 || liveFpsCameraId?.let {
+                    val supportsRequested60 = requested.fps < 60 || (
+                        liveFpsCameraId?.let {
                         camera2Engine.supportsFrameRate(it, requested.resolution.toVideoRes(), targetFps = 60)
-                    } == true
+                        } == true &&
+                            "$liveFpsCameraId:${requested.resolution.name}" !in rejectedLive60Configurations
+                        )
                     val normalized = LiveStreamSettings.supported(
                         requested,
                         supportedLiveResolutions.toSet(),
@@ -3788,6 +3851,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveMode = true
                     )
                 },
+                highSpeedCameraSession = camera2Engine.currentConfig?.highSpeed == true,
                 onStart = { audioPermissionGranted ->
                     if (liveSettings.audioEnabled && !audioPermissionGranted) {
                         liveController.start(liveSettings, audioPermissionGranted)
@@ -4485,7 +4549,7 @@ AnimatedVisibility(
                 modes = availableModes,
                 selectedMode = captureMode,
                 rotationDeg = uiRotationDegrees,
-                onModeSelected = { changeCaptureMode(it) },
+                onModeSelected = { requestCaptureMode(it) },
                 onOpenModes = { showModesPage = true }
             )
 
@@ -4709,6 +4773,36 @@ AnimatedVisibility(
             )
         }
 
+        if (showLiveConnectionPicker) {
+            AlertDialog(
+                onDismissRequest = { showLiveConnectionPicker = false },
+                title = { Text(tr("Choose LIVE connection")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("Choose Wi-Fi for a local wireless stream, or USB tethering for a wired network connection."))
+                        Text(
+                            tr("USB tethering must be enabled in Android settings. Neither option can provide physically zero latency."),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.WIFI) }) {
+                            Text(tr("Wi-Fi (WebRTC)"))
+                        }
+                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_TETHERING) }) {
+                            Text(tr("USB tethering (WebRTC, lower latency)"))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLiveConnectionPicker = false }) { Text(tr("Cancel")) }
+                }
+            )
+        }
+
         if (cameraError != null && captureMode != CaptureMode.LIVE) {
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
@@ -4737,7 +4831,7 @@ AnimatedVisibility(
                 modes = availableModes,
                 selected = captureMode,
                 modifier = Modifier.fillMaxSize(),
-                onSelect = { showModesPage = false; changeCaptureMode(it) },
+                onSelect = { showModesPage = false; requestCaptureMode(it) },
                 onDismiss = { showModesPage = false }
             )
         }

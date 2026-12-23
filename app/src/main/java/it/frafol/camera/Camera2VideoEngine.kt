@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -42,7 +43,8 @@ data class VideoConfig(
     val fpsRange: Range<Int>,
     val bitrate: Int,
     val zoomMin: Float,
-    val zoomMax: Float
+    val zoomMax: Float,
+    val highSpeed: Boolean = false
 )
 
 /**
@@ -65,6 +67,7 @@ class Camera2VideoEngine(private val context: Context) {
             } catch (_: Exception) { false }
             if (!front) busy.add(cameraId)
         }
+
     }
     init { try { manager.registerAvailabilityCallback(availability, handler) } catch (_: Exception) {} }
 
@@ -78,6 +81,7 @@ class Camera2VideoEngine(private val context: Context) {
     private var camSurface: Surface? = null
     @Volatile private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
+    private var highSpeedSession: CameraConstrainedHighSpeedCaptureSession? = null
     private var previewSurface: Surface? = null
     private var cameraId: String? = null
     private var config: VideoConfig? = null
@@ -281,9 +285,9 @@ class Camera2VideoEngine(private val context: Context) {
             val c = manager.getCameraCharacteristics(id)
             val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            val fpsRange = ranges.filter { it.upper == targetFps }.let { list ->
+            val regularFpsRange = ranges.filter { it.upper == targetFps }.let { list ->
                 list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
-            } ?: return null
+            }
             val maxFrameDurationNs = (1_000_000_000L / targetFps) + 500_000L
             val recSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
@@ -291,13 +295,20 @@ class Camera2VideoEngine(private val context: Context) {
             for (res in targetHeights(preferred)) {
                 val h = heightOf(res)
                 val size = recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 } ?: continue
+                val highSpeedRange = if (targetFps > 30 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    map.highSpeedVideoSizes?.contains(size) == true
+                ) {
+                    map.getHighSpeedVideoFpsRangesFor(size).filter { it.upper == targetFps }
+                        .let { list -> list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower } }
+                } else null
+                val fpsRange = highSpeedRange ?: regularFpsRange ?: continue
                 val minDur = try {
                     map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
                 } catch (_: Exception) { 0L }
                 val minDurSt = try {
                     map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, size)
                 } catch (_: Exception) { 0L }
-                if (strict) {
+                if (strict && highSpeedRange == null) {
                     if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
                     if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
                 }
@@ -308,7 +319,8 @@ class Camera2VideoEngine(private val context: Context) {
                 return VideoConfig(
                     res = res, recordSize = size, previewSize = preview, fpsRange = fpsRange,
                     bitrate = bitrateFor(res, targetFps),
-                    zoomMin = zr?.lower ?: 1f, zoomMax = zr?.upper ?: 1f
+                    zoomMin = zr?.lower ?: 1f, zoomMax = zr?.upper ?: 1f,
+                    highSpeed = highSpeedRange != null
                 )
             }
             null
@@ -334,6 +346,7 @@ class Camera2VideoEngine(private val context: Context) {
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
+                    Log.e(tag, "Camera $id failed to open with Camera2 error $error")
                     if (cont.isActive) cont.resume(null) else if (device === camera) fatal("Camera error ($error)")
                 }
                 override fun onClosed(camera: CameraDevice) {
@@ -346,17 +359,31 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>): CameraCaptureSession? =
-        withTimeoutOrNull(4000L) { createSessionRaw(dev, surfaces) }
+    private suspend fun createSession(
+        dev: CameraDevice,
+        surfaces: List<Surface>,
+        highSpeed: Boolean
+    ): CameraCaptureSession? = withTimeoutOrNull(4000L) {
+        createSessionRaw(dev, surfaces, highSpeed)
+    }
 
     @Suppress("DEPRECATION")
-    private suspend fun createSessionRaw(dev: CameraDevice, surfaces: List<Surface>): CameraCaptureSession? =
+    private suspend fun createSessionRaw(
+        dev: CameraDevice,
+        surfaces: List<Surface>,
+        highSpeed: Boolean
+    ): CameraCaptureSession? =
         suspendCancellableCoroutine { cont ->
             try {
-                dev.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+                val callback = object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) { if (cont.isActive) cont.resume(s) else s.close() }
                     override fun onConfigureFailed(s: CameraCaptureSession) { if (cont.isActive) cont.resume(null) }
-                }, handler)
+                }
+                if (highSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    dev.createConstrainedHighSpeedCaptureSession(surfaces, callback, handler)
+                } else {
+                    dev.createCaptureSession(surfaces, callback, handler)
+                }
             } catch (e: Exception) {
                 if (cont.isActive) cont.resume(null)
             }
@@ -370,6 +397,11 @@ class Camera2VideoEngine(private val context: Context) {
     private fun applyProOptionsToBuilder(b: CaptureRequest.Builder) {
         val id = cameraId ?: return
         try {
+            if (config?.highSpeed == true) {
+                b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                return
+            }
             val c = manager.getCameraCharacteristics(id)
             // EV Compensation
             val aeRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
@@ -497,7 +529,7 @@ class Camera2VideoEngine(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
         }
-        if (torchOn) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+        if (torchOn && config?.highSpeed != true) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         applyProOptionsToBuilder(b)
         return b
     }
@@ -564,12 +596,14 @@ class Camera2VideoEngine(private val context: Context) {
         val dev = device ?: return false
         val surfaces = currentSurfaces()
         if (surfaces.isEmpty()) return false
-        val s = createSession(dev, surfaces) ?: return false
+        val useHighSpeed = config?.highSpeed == true && !stillCaptureEnabled && previewSurface == null
+        val s = createSession(dev, surfaces, useHighSpeed) ?: return false
         session = s
+        highSpeedSession = s as? CameraConstrainedHighSpeedCaptureSession
         return try {
             val b = buildRequest(dev)
             requestBuilder = b
-            s.setRepeatingRequest(b.build(), captureCallback, handler)
+            submitRepeatingRequest(b.build())
             true
         } catch (e: Exception) {
             Log.w(tag, "setRepeatingRequest failed", e)
@@ -581,6 +615,7 @@ class Camera2VideoEngine(private val context: Context) {
         try { session?.stopRepeating() } catch (_: Exception) {}
         try { session?.close() } catch (_: Exception) {}
         session = null
+        highSpeedSession = null
         requestBuilder = null
         try { stillReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
         try { stillReader?.close() } catch (_: Exception) {}
@@ -591,6 +626,15 @@ class Camera2VideoEngine(private val context: Context) {
             withTimeoutOrNull(1500L) { while (device != null) kotlinx.coroutines.delay(5) }
             device = null
             kotlinx.coroutines.delay(30)
+        }
+    }
+
+    private fun submitRepeatingRequest(request: CaptureRequest) {
+        val highSpeed = highSpeedSession
+        if (highSpeed != null) {
+            highSpeed.setRepeatingBurst(highSpeed.createHighSpeedRequestList(request), captureCallback, handler)
+        } else {
+            session?.setRepeatingRequest(request, captureCallback, handler)
         }
     }
 
@@ -832,7 +876,7 @@ class Camera2VideoEngine(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     b.set(CaptureRequest.CONTROL_ZOOM_RATIO, target)
                 }
-                s.setRepeatingRequest(b.build(), captureCallback, handler)
+                submitRepeatingRequest(b.build())
             } catch (_: Exception) {}
         }
     }
@@ -856,24 +900,26 @@ class Camera2VideoEngine(private val context: Context) {
         handler.post {
             try {
                 applyProOptionsToBuilder(b)
-                s.setRepeatingRequest(b.build(), captureCallback, handler)
+                submitRepeatingRequest(b.build())
             } catch (_: Exception) {}
         }
     }
 
     fun setTorch(on: Boolean) {
         torchOn = on
+        if (config?.highSpeed == true) return
         val b = requestBuilder ?: return
         val s = session ?: return
         handler.post {
             try {
                 b.set(CaptureRequest.FLASH_MODE, if (on) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
-                s.setRepeatingRequest(b.build(), captureCallback, handler)
+                submitRepeatingRequest(b.build())
             } catch (_: Exception) {}
         }
     }
 
     fun focusAt(nx: Float, ny: Float): Boolean {
+        if (highSpeedSession != null) return false
         val id = cameraId ?: return false
         val b = requestBuilder ?: return false
         val s = session ?: return false
@@ -902,9 +948,9 @@ class Camera2VideoEngine(private val context: Context) {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-                    s.capture(b.build(), null, handler)
+                    if (highSpeedSession == null) s.capture(b.build(), null, handler)
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-                    s.setRepeatingRequest(b.build(), captureCallback, handler)
+                    submitRepeatingRequest(b.build())
                 } catch (_: Exception) {}
             }
             true
