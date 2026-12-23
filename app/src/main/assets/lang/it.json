@@ -462,5 +462,13 @@
   "Telephoto lens factor": "Fattore della lente teleobiettivo",
   "Manual zoom factor for the detected telephoto sensor.": "Fattore zoom manuale per il sensore teleobiettivo rilevato.",
   "Stop the video before sharing": "Interrompi il video prima di condividere",
+  "Choose LIVE connection": "Scegli la connessione LIVE",
+  "Choose Wi-Fi for a local wireless stream, or USB tethering for a wired network connection.": "Scegli il Wi-Fi per lo streaming locale senza fili oppure il tethering USB per una connessione cablata.",
+  "USB tethering must be enabled in Android settings. Neither option can provide physically zero latency.": "Il tethering USB deve essere attivato nelle impostazioni Android. Nessuna opzione può garantire una latenza fisicamente nulla.",
+  "Wi-Fi (WebRTC)": "Wi-Fi (WebRTC)",
+  "USB tethering (WebRTC, lower latency)": "Tethering USB (WebRTC, latenza inferiore)",
+  "Connect the phone to the computer by USB and enable USB tethering in Android settings.": "Collega il telefono al computer tramite USB e attiva il tethering USB nelle impostazioni Android.",
+  "This camera uses constrained high-speed mode; some manual controls may be unavailable.": "Questa fotocamera usa la modalità ad alta velocità vincolata; alcuni controlli manuali potrebbero non essere disponibili.",
+  "60 FPS is not stable on this camera; using 30 FPS": "I 60 FPS non sono stabili su questa fotocamera; verranno usati 30 FPS",
   "Main": "Principale"
 }

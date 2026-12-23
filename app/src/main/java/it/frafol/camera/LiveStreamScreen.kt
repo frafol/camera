@@ -73,6 +73,7 @@ fun LiveStreamScreen(
     supportedFps: List<Int>,
     onSettingsChanged: (LiveStreamSettings) -> Unit,
     cameraControls: @Composable () -> Unit,
+    highSpeedCameraSession: Boolean = false,
     onStart: (Boolean) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -121,6 +122,14 @@ fun LiveStreamScreen(
                 )
                 status.error?.let {
                     Text(tr(it), color = Color(0xFFFF8A80), fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+                if (highSpeedCameraSession) {
+                    Text(
+                        tr("This camera uses constrained high-speed mode; some manual controls may be unavailable."),
+                        color = Color(0xFFFFD180),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
                 if (status.isRunning) {
                     Text(
@@ -193,6 +202,14 @@ fun LiveStreamScreen(
                     }
                 } else {
                     Text(tr("Stream camera video to a browser or OBS on your local network."), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center)
+                    if (settings.connectionMode == LiveConnectionMode.USB_TETHERING) {
+                        Text(
+                            tr("Connect the phone to the computer by USB and enable USB tethering in Android settings."),
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     LiveStreamSettingsControls(
                         settings = settings,
                         supportedResolutions = supportedResolutions,

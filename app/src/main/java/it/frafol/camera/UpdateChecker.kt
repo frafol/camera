@@ -83,7 +83,8 @@ object UpdateChecker {
                 if (release.optBoolean("draft", false)) continue
                 val tag = release.optString("tag_name").trim()
                 val remoteVersion = parseVersion(tag) ?: continue
-                if (compareVersions(remoteVersion, localVersion) < 0) continue
+                val prerelease = release.optBoolean("prerelease", false)
+                if (!shouldShowInReleasePicker(remoteVersion, localVersion, prerelease)) continue
                 val assets = release.optJSONArray("assets") ?: continue
                 var asset: JSONObject? = null
                 for (j in 0 until assets.length()) {
@@ -103,7 +104,7 @@ object UpdateChecker {
                     url = downloadUrl,
                     size = expectedSize,
                     notes = release.optString("body").trim().take(700),
-                    prerelease = release.optBoolean("prerelease", false),
+                    prerelease = prerelease,
                     assetId = asset?.optLong("id", 0L) ?: 0L
                 )
             }
@@ -124,10 +125,28 @@ object UpdateChecker {
             if (versionOrder != 0) {
                 versionOrder
             } else {
-                val prereleaseOrder = right.second.prerelease.compareTo(left.second.prerelease)
-                if (prereleaseOrder != 0) prereleaseOrder else right.first.compareTo(left.first)
+                val leftBuild = releaseBuildNumber(left.second.tag)
+                val rightBuild = releaseBuildNumber(right.second.tag)
+                val buildOrder = if (leftBuild != null && rightBuild != null) {
+                    rightBuild.compareTo(leftBuild)
+                } else 0
+                if (buildOrder != 0) {
+                    buildOrder
+                } else {
+                    val prereleaseOrder = right.second.prerelease.compareTo(left.second.prerelease)
+                    if (prereleaseOrder != 0) prereleaseOrder else right.first.compareTo(left.first)
+                }
             }
         }.map { it.second }
+
+    internal fun shouldShowInReleasePicker(
+        remoteVersion: List<Int>,
+        installedVersion: List<Int>,
+        prerelease: Boolean
+    ): Boolean = prerelease || compareVersions(remoteVersion, installedVersion) >= 0
+
+    private fun releaseBuildNumber(tag: String): Int? =
+        Regex("(?i)-build(\\d+)").find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
     /**
      * Looks for a newer stable release. Nothing is downloaded or installed here: the UI first tells the person

@@ -17,6 +17,8 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.AudioDeviceModule
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class LiveStreamStatus(
@@ -40,6 +42,7 @@ class LiveStreamController(context: Context) {
     val status: StateFlow<LiveStreamStatus> = mutableStatus.asStateFlow()
     private val transmissionActive = AtomicBoolean(false)
     @Volatile private var eglBase: EglBase? = null
+    @Volatile private var audioDeviceModule: AudioDeviceModule? = null
     @Volatile private var factory: PeerConnectionFactory? = null
     @Volatile private var videoSource: VideoSource? = null
     @Volatile private var videoTrack: VideoTrack? = null
@@ -61,8 +64,11 @@ class LiveStreamController(context: Context) {
             PeerConnectionFactory.InitializationOptions.builder(appContext).createInitializationOptions()
         )
         val sharedEgl = EglBase.create()
+        var audioModule: AudioDeviceModule? = null
         try {
+            audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
             val newFactory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(audioModule)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(sharedEgl.eglBaseContext, true, true))
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(sharedEgl.eglBaseContext))
                 .createPeerConnectionFactory()
@@ -70,11 +76,13 @@ class LiveStreamController(context: Context) {
             source.capturerObserver.onCapturerStarted(true)
             val track = newFactory.createVideoTrack("live-camera-video", source)
             eglBase = sharedEgl
+            audioDeviceModule = audioModule
             factory = newFactory
             videoSource = source
             videoTrack = track
             return sharedEgl.eglBaseContext
         } catch (error: Exception) {
+            try { audioModule?.release() } catch (_: Exception) {}
             sharedEgl.release()
             throw error
         }
@@ -102,7 +110,9 @@ class LiveStreamController(context: Context) {
             if (settings.audioEnabled && audioTrack == null) {
                 val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
                 audioSource = source
-                audioTrack = peerFactory.createAudioTrack("live-camera-audio", source)
+                audioTrack = peerFactory.createAudioTrack("live-camera-audio", source).apply {
+                    setEnabled(true)
+                }
             }
             val manager = WebRtcSessionManager(
                 factory = peerFactory,
@@ -120,7 +130,8 @@ class LiveStreamController(context: Context) {
                     transmissionActive.set(false)
                     manager.closeAll()
                     mutableStatus.value = mutableStatus.value.copy(isRunning = false, isStarting = false, error = message)
-                }
+                },
+                connectionMode = settings.connectionMode
             )
             server = localServer
             sessions = manager
@@ -141,7 +152,7 @@ class LiveStreamController(context: Context) {
                 fps = settings.fps,
                 bitrateBps = settings.bitrateBps
             )
-            watchNetworkAddress()
+            watchNetworkAddress(settings.connectionMode)
             true
         } catch (error: Exception) {
             AppLog.e("LiveStream", "Could not start LAN WebRTC streaming", error)
@@ -218,12 +229,14 @@ class LiveStreamController(context: Context) {
         try { videoTrack?.dispose() } catch (_: Exception) {}
         try { videoSource?.dispose() } catch (_: Exception) {}
         try { factory?.dispose() } catch (_: Exception) {}
+        try { audioDeviceModule?.release() } catch (_: Exception) {}
         try { eglBase?.release() } catch (_: Exception) {}
         audioTrack = null
         audioSource = null
         videoTrack = null
         videoSource = null
         factory = null
+        audioDeviceModule = null
         eglBase = null
     }
 
@@ -232,12 +245,12 @@ class LiveStreamController(context: Context) {
         scope.coroutineContext[Job]?.cancel()
     }
 
-    private fun watchNetworkAddress() {
+    private fun watchNetworkAddress(connectionMode: LiveConnectionMode) {
         networkJob?.cancel()
         networkJob = scope.launch {
             while (transmissionActive.get()) {
                 delay(3_000)
-                val address = LanAddressProvider.localIpv4()
+                val address = LanAddressProvider.localIpv4(connectionMode)
                 if (address == null) {
                     mutableStatus.value = mutableStatus.value.copy(address = null, url = null)
                     continue

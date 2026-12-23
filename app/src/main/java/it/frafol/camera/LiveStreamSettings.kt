@@ -8,13 +8,19 @@ enum class LiveStreamResolution(val width: Int, val height: Int, val label: Stri
     UHD_4K(3840, 2160, "4K")
 }
 
+enum class LiveConnectionMode {
+    WIFI,
+    USB_TETHERING
+}
+
 data class LiveStreamSettings(
     val resolution: LiveStreamResolution = LiveStreamResolution.FHD_1080,
     val fps: Int = 30,
     val bitrateBps: Int = 8_000_000,
     val port: Int = 8765,
     val audioEnabled: Boolean = false,
-    val lowLatency: Boolean = true
+    val lowLatency: Boolean = true,
+    val connectionMode: LiveConnectionMode = LiveConnectionMode.WIFI
 ) {
     init {
         require(fps in 15..60)
@@ -76,7 +82,10 @@ class LiveStreamSettingsStore(context: Context) {
             bitrateBps = preferences.getInt("bitrateBps", 8_000_000).coerceIn(1_000_000, 30_000_000),
             port = preferences.getInt("port", 8765).coerceIn(1024, 65535),
             audioEnabled = preferences.getBoolean("audioEnabled", false),
-            lowLatency = preferences.getBoolean("lowLatency", true)
+            lowLatency = preferences.getBoolean("lowLatency", true),
+            connectionMode = LiveConnectionMode.entries.getOrNull(
+                preferences.getInt("connectionMode", LiveConnectionMode.WIFI.ordinal)
+            ) ?: LiveConnectionMode.WIFI
         )
     }
 
@@ -88,6 +97,7 @@ class LiveStreamSettingsStore(context: Context) {
             .putInt("port", settings.port)
             .putBoolean("audioEnabled", settings.audioEnabled)
             .putBoolean("lowLatency", settings.lowLatency)
+            .putInt("connectionMode", settings.connectionMode.ordinal)
             .apply()
     }
 }
