@@ -463,12 +463,17 @@
   "Manual zoom factor for the detected telephoto sensor.": "Fattore zoom manuale per il sensore teleobiettivo rilevato.",
   "Stop the video before sharing": "Interrompi il video prima di condividere",
   "Choose LIVE connection": "Scegli la connessione LIVE",
-  "Choose Wi-Fi for a local wireless stream, or USB tethering for a wired network connection.": "Scegli il Wi-Fi per lo streaming locale senza fili oppure il tethering USB per una connessione cablata.",
-  "USB tethering must be enabled in Android settings. Neither option can provide physically zero latency.": "Il tethering USB deve essere attivato nelle impostazioni Android. Nessuna opzione può garantire una latenza fisicamente nulla.",
   "Wi-Fi (WebRTC)": "Wi-Fi (WebRTC)",
-  "USB tethering (WebRTC, lower latency)": "Tethering USB (WebRTC, latenza inferiore)",
-  "Connect the phone to the computer by USB and enable USB tethering in Android settings.": "Collega il telefono al computer tramite USB e attiva il tethering USB nelle impostazioni Android.",
   "This camera uses constrained high-speed mode; some manual controls may be unavailable.": "Questa fotocamera usa la modalità ad alta velocità vincolata; alcuni controlli manuali potrebbero non essere disponibili.",
   "60 FPS is not stable on this camera; using 30 FPS": "I 60 FPS non sono stabili su questa fotocamera; verranno usati 30 FPS",
-  "Main": "Principale"
+  "Main": "Principale",
+  "Choose Wi-Fi for a local wireless stream, or USB (ADB) for a wired stream through the cable.": "Scegli il Wi-Fi per lo streaming locale senza fili oppure USB (ADB) per lo streaming cablato tramite il cavo.",
+  "USB (ADB) needs USB debugging and one adb reverse command on the computer. It uses no tethering, so the computer keeps its own internet connection. Neither option can provide physically zero latency.": "USB (ADB) richiede il debug USB e un comando adb reverse sul computer. Non usa il tethering, quindi il computer mantiene la propria connessione internet. Nessuna opzione può garantire una latenza fisicamente nulla.",
+  "USB (ADB, no tethering)": "USB (ADB, senza tethering)",
+  "On the computer, run this once, then open the URL above in Chrome or Edge:": "Sul computer, esegui una volta questo comando, poi apri l'URL qui sopra in Chrome o Edge:",
+  "No USB tethering is used, so the computer keeps its own internet connection.": "Non si usa il tethering USB, quindi il computer mantiene la propria connessione internet.",
+  "Stream camera video to a browser on the computer through the USB cable.": "Trasmetti il video della fotocamera a un browser sul computer tramite il cavo USB.",
+  "Connect the phone by USB with USB debugging enabled. No USB tethering: after starting, run the adb reverse command shown here on the computer.": "Collega il telefono tramite USB con il debug USB attivo. Niente tethering USB: dopo l'avvio, esegui sul computer il comando adb reverse mostrato qui.",
+  "The video travels only through the USB cable. No cloud, relay or tethering is used.": "Il video viaggia solo attraverso il cavo USB. Non si usano cloud, relay o tethering.",
+  "Microphone audio (Wi-Fi only)": "Audio microfono (solo Wi-Fi)"
 }

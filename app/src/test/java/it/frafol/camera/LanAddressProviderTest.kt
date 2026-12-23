@@ -18,10 +18,9 @@ class LanAddressProviderTest {
     }
 
     @Test
-    fun wiredModeRecognizesAndroidUsbAndEthernetInterfaces() {
-        assertEquals(true, LanAddressProvider.isWiredNetworkInterface("rndis0"))
-        assertEquals(true, LanAddressProvider.isWiredNetworkInterface("usb0"))
-        assertEquals(true, LanAddressProvider.isWiredNetworkInterface("eth0"))
-        assertEquals(false, LanAddressProvider.isWiredNetworkInterface("wlan0"))
+    fun usbModeIsLoopbackOnlySoItNeedsNoTethering() {
+        assertEquals("127.0.0.1", LanAddressProvider.localIpv4(LiveConnectionMode.USB_ADB))
+        // The persisted ordinal of the old USB tethering mode now selects USB (ADB).
+        assertEquals(LiveConnectionMode.USB_ADB, LiveConnectionMode.entries[1])
     }
 }

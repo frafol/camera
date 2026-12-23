@@ -21,10 +21,11 @@ data class LanStreamEndpoint(val address: String, val port: Int, val token: Stri
 
 class LanStreamServer(
     private val port: Int,
-    private val createAnswer: (String) -> String,
+    private val createAnswer: ((String) -> String)? = null,
     private val viewerCount: () -> Int,
     private val onFailure: (String) -> Unit,
-    private val connectionMode: LiveConnectionMode = LiveConnectionMode.WIFI
+    private val connectionMode: LiveConnectionMode = LiveConnectionMode.WIFI,
+    private val usbStreamer: (() -> UsbH264Streamer?)? = null
 ) {
     private val running = AtomicBoolean(false)
     private val clients: ExecutorService = Executors.newFixedThreadPool(4)
@@ -38,14 +39,15 @@ class LanStreamServer(
     fun start(): LanStreamEndpoint {
         check(!running.get()) { "LAN server is already running" }
         val address = LanAddressProvider.localIpv4(connectionMode)
-            ?: throw IllegalStateException(
-                if (connectionMode == LiveConnectionMode.USB_TETHERING) {
-                    "USB tethering is not active. Connect the cable and enable USB tethering in Android settings."
-                } else {
-                    "No local IPv4 network is available"
-                }
-            )
-        val server = ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))
+            ?: throw IllegalStateException("No local IPv4 network is available")
+        // USB (ADB) binds loopback only: the computer reaches it through `adb reverse`,
+        // so nothing is exposed to the LAN and no tethering interface is involved.
+        val bindAddress = if (connectionMode == LiveConnectionMode.USB_ADB) {
+            InetAddress.getByName(LanAddressProvider.LOOPBACK_ADDRESS)
+        } else {
+            InetAddress.getByName("0.0.0.0")
+        }
+        val server = ServerSocket(port, 16, bindAddress)
         socket = server
         running.set(true)
         acceptThread = Thread({ acceptLoop(server) }, "LiveLanHttp").apply {
@@ -95,8 +97,9 @@ class LanStreamServer(
     }
 
     private fun handle(client: Socket) {
+        var handedOffToViewer = false
         try {
-            client.use { socket ->
+            client.let { socket ->
                 try {
                 val input = BufferedInputStream(socket.getInputStream())
                 val requestLine = input.readHeaderLine() ?: return
@@ -130,7 +133,37 @@ class LanStreamServer(
                 }
                 when {
                     method == "GET" && target == "/" ->
-                        socket.respond(200, "OK", "text/html; charset=utf-8", viewerPage())
+                        socket.respond(
+                            200, "OK", "text/html; charset=utf-8",
+                            if (connectionMode == LiveConnectionMode.USB_ADB) usbViewerPage() else viewerPage()
+                        )
+                    method == "GET" && target == "/usb-stream" &&
+                        connectionMode == LiveConnectionMode.USB_ADB -> {
+                        val streamer = usbStreamer?.invoke()
+                        val clientKey = headers["sec-websocket-key"]
+                        if (streamer == null || clientKey.isNullOrBlank() ||
+                            headers["upgrade"]?.contains("websocket", ignoreCase = true) != true
+                        ) {
+                            socket.respond(400, "Bad Request", "text/plain", "WebSocket upgrade required")
+                            return
+                        }
+                        if (streamer.viewerCount() > 0) {
+                            socket.respond(429, "Too Many Requests", "text/plain", "Viewer limit reached")
+                            return
+                        }
+                        val handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Sec-WebSocket-Accept: ${webSocketAcceptKey(clientKey)}\r\n\r\n"
+                        socket.getOutputStream().apply {
+                            write(handshake.toByteArray(StandardCharsets.US_ASCII))
+                            flush()
+                        }
+                        if (streamer.attachViewer(socket, input)) {
+                            handedOffToViewer = true
+                        }
+                        return
+                    }
                     method == "GET" && target == "/status" ->
                         socket.respond(
                             200, "OK", "application/json; charset=utf-8",
@@ -154,7 +187,7 @@ class LanStreamServer(
                         }
                         val offer = body.toString(StandardCharsets.UTF_8)
                         val answer = try {
-                            createAnswer(offer)
+                            (createAnswer ?: throw IllegalStateException("WebRTC is not available in USB mode"))(offer)
                         } catch (error: IllegalStateException) {
                             if (error.message?.contains("maximum number of viewers") == true) {
                                 socket.respond(429, "Too Many Requests", "text/plain", "Viewer limit reached")
@@ -171,13 +204,112 @@ class LanStreamServer(
             } catch (error: Exception) {
                 if (running.get()) AppLog.w("LanStreamServer", "Request failed", error)
                 val message = error.localizedMessage ?: "Stream negotiation failed"
-                try { socket.respond(500, "Internal Server Error", "text/plain", message) } catch (_: Exception) {}
+                if (!handedOffToViewer) {
+                    try { socket.respond(500, "Internal Server Error", "text/plain", message) } catch (_: Exception) {}
+                }
                 }
             }
         } finally {
             activeSockets.remove(client)
+            if (!handedOffToViewer) {
+                try { client.close() } catch (_: Exception) {}
+            }
         }
     }
+
+    private fun usbViewerPage(): String = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <title>Live camera (USB)</title><style>
+        *{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;background:#000;overflow:hidden}
+        canvas{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+        #state{position:fixed;inset:auto 0 0;padding:10px;text-align:center;color:#bbb;font:14px system-ui;background:linear-gradient(transparent,#0008)}
+        #stats{position:fixed;top:0;right:0;padding:8px 10px;color:#9e9;font:12px ui-monospace,monospace;background:#0008}
+        </style></head><body><canvas id="v"></canvas><div id="stats"></div><div id="state">Connecting…</div><script>
+        (()=>{const canvas=document.getElementById('v'),ctx=canvas.getContext('2d'),
+        state=document.getElementById('state'),stats=document.getElementById('stats');
+        const token=new URLSearchParams(location.search).get('token');
+        let ws=null,decoder=null,configured='',awaitingKey=true,baseTs=null,retry=0,retryTimer=0;
+        let decoded=0,statsAt=performance.now();
+        const show=m=>{state.style.display='block';state.textContent=m};
+        if(!('VideoDecoder' in window)){show('This browser has no WebCodecs decoder. Open this page in Chrome or Edge on the computer.');return}
+        function codecFromConfig(data){
+          for(let i=0;i+4<data.length;i++){
+            if(data[i]===0&&data[i+1]===0&&data[i+2]===0&&data[i+3]===1&&(data[i+4]&31)===7){
+              const hex=b=>b.toString(16).padStart(2,'0');
+              return 'avc1.'+hex(data[i+5])+hex(data[i+6])+hex(data[i+7]);
+            }
+            if(data[i]===0&&data[i+1]===0&&data[i+2]===1&&(data[i+3]&31)===7){
+              const hex=b=>b.toString(16).padStart(2,'0');
+              return 'avc1.'+hex(data[i+4])+hex(data[i+5])+hex(data[i+6]);
+            }
+          }
+          return 'avc1.640028';
+        }
+        function configure(packet){
+          const view=new DataView(packet);
+          const width=view.getUint16(1),height=view.getUint16(3);
+          const config=new Uint8Array(packet,6);
+          const codec=codecFromConfig(config);
+          const signature=codec+'/'+width+'x'+height;
+          if(decoder&&configured===signature)return;
+          if(decoder){try{decoder.close()}catch(e){}}
+          configured=signature;awaitingKey=true;baseTs=null;
+          decoder=new VideoDecoder({
+            output:frame=>{
+              if(canvas.width!==frame.displayWidth||canvas.height!==frame.displayHeight){
+                canvas.width=frame.displayWidth;canvas.height=frame.displayHeight;
+              }
+              ctx.drawImage(frame,0,0);frame.close();decoded++;retry=0;
+              state.style.display='none';
+              const now=performance.now();
+              if(now-statsAt>=1000){
+                stats.textContent=canvas.width+'x'+canvas.height+' · '+
+                  Math.round(decoded*1000/(now-statsAt))+' fps';
+                decoded=0;statsAt=now;
+              }
+            },
+            error:e=>{show('Decoder error: '+e.message);scheduleRetry()}
+          });
+          decoder.configure({codec:codec,codedWidth:width,codedHeight:height,
+            avc:{format:'annexb'},optimizeForLatency:true,hardwareAcceleration:'prefer-hardware'});
+        }
+        function scheduleRetry(){
+          if(retryTimer)return;
+          retryTimer=setTimeout(()=>{retryTimer=0;connect()},Math.min(5000,500*(++retry)));
+        }
+        function connect(){
+          if(ws){try{ws.close()}catch(e){}ws=null}
+          if(decoder){try{decoder.close()}catch(e){}decoder=null}
+          configured='';awaitingKey=true;baseTs=null;
+          if(!token){show('Missing stream token');return}
+          show('Connecting over USB…');
+          const scheme=location.protocol==='https:'?'wss:':'ws:';
+          const socket=new WebSocket(scheme+'//'+location.host+'/usb-stream?token='+encodeURIComponent(token));
+          ws=socket;socket.binaryType='arraybuffer';
+          socket.onmessage=event=>{
+            const packet=event.data,view=new DataView(packet),type=view.getUint8(0);
+            try{
+              if(type===1){configure(packet);return}
+              if(!decoder)return;
+              const key=type===2;
+              if(awaitingKey&&!key)return;
+              if(key)awaitingKey=false;
+              let ts=Number(view.getBigInt64(1));
+              if(baseTs===null)baseTs=ts;
+              ts=Math.max(0,ts-baseTs);
+              if(decoder.decodeQueueSize>4&&!key){awaitingKey=true;return}
+              decoder.decode(new EncodedVideoChunk({
+                type:key?'key':'delta',timestamp:ts,data:new Uint8Array(packet,9)
+              }));
+            }catch(e){show('Stream error: '+e.message);scheduleRetry()}
+          };
+          socket.onclose=()=>{if(ws===socket){show('USB stream disconnected; reconnecting…');scheduleRetry()}};
+          socket.onerror=()=>{try{socket.close()}catch(e){}};
+        }
+        connect()})();
+        </script></body></html>
+    """.trimIndent()
 
     private fun viewerPage(): String = """
         <!doctype html>

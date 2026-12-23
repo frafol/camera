@@ -50,6 +50,7 @@ class LiveStreamController(context: Context) {
     @Volatile private var audioTrack: org.webrtc.AudioTrack? = null
     @Volatile private var server: LanStreamServer? = null
     @Volatile private var sessions: WebRtcSessionManager? = null
+    @Volatile private var usbStreamer: UsbH264Streamer? = null
     @Volatile private var endpoint: LanStreamEndpoint? = null
     @Volatile private var networkJob: Job? = null
 
@@ -92,9 +93,23 @@ class LiveStreamController(context: Context) {
         if (transmissionActive.get()) videoSource?.capturerObserver?.onFrameCaptured(frame)
     }
 
-    fun start(settings: LiveStreamSettings, audioPermissionGranted: Boolean): Boolean {
+    /**
+     * Receives the USB encoder surface to render into, or null when it must be detached.
+     * Set by the UI layer, which owns the Camera2/GL pipeline.
+     */
+    @Volatile var onUsbEncoderSurfaceChanged: ((android.view.Surface?) -> Unit)? = null
+
+    fun start(
+        settings: LiveStreamSettings,
+        audioPermissionGranted: Boolean,
+        outputWidth: Int = settings.resolution.width,
+        outputHeight: Int = settings.resolution.height
+    ): Boolean {
         if (mutableStatus.value.isRunning || mutableStatus.value.isStarting) return false
-        if (settings.audioEnabled && !audioPermissionGranted) {
+        // Microphone audio is a WebRTC (Wi-Fi) feature for now; USB carries video only.
+        val audioEnabled = settings.audioEnabled &&
+            settings.connectionMode == LiveConnectionMode.WIFI
+        if (audioEnabled && !audioPermissionGranted) {
             mutableStatus.value = mutableStatus.value.copy(error = "Microphone permission is required for audio")
             return false
         }
@@ -105,42 +120,60 @@ class LiveStreamController(context: Context) {
             bitrateBps = settings.bitrateBps
         )
         return try {
-            val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
-            val cameraTrack = videoTrack ?: throw IllegalStateException("Camera video track is unavailable")
-            if (settings.audioEnabled && audioTrack == null) {
-                val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
-                audioSource = source
-                audioTrack = peerFactory.createAudioTrack("live-camera-audio", source).apply {
-                    setEnabled(true)
+            val manager: WebRtcSessionManager?
+            val streamer: UsbH264Streamer?
+            if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                manager = null
+                streamer = UsbH264Streamer(settings, outputWidth, outputHeight) { count ->
+                    mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                 }
-            }
-            val manager = WebRtcSessionManager(
-                factory = peerFactory,
-                videoTrack = cameraTrack,
-                audioTrack = audioTrack?.takeIf { settings.audioEnabled },
-                settings = settings
-            ) { count ->
-                mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                usbStreamer = streamer
+                streamer.start()
+                onUsbEncoderSurfaceChanged?.invoke(streamer.inputSurface)
+            } else {
+                streamer = null
+                val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
+                val cameraTrack = videoTrack ?: throw IllegalStateException("Camera video track is unavailable")
+                if (audioEnabled && audioTrack == null) {
+                    val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
+                    audioSource = source
+                    audioTrack = peerFactory.createAudioTrack("live-camera-audio", source).apply {
+                        setEnabled(true)
+                    }
+                }
+                manager = WebRtcSessionManager(
+                    factory = peerFactory,
+                    videoTrack = cameraTrack,
+                    audioTrack = audioTrack?.takeIf { audioEnabled },
+                    settings = settings
+                ) { count ->
+                    mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                }
             }
             val localServer = LanStreamServer(
                 port = settings.port,
-                createAnswer = manager::createAnswer,
-                viewerCount = manager::connectedCount,
+                createAnswer = manager?.let { it::createAnswer },
+                viewerCount = {
+                    sessions?.connectedCount() ?: usbStreamer?.viewerCount() ?: 0
+                },
                 onFailure = { message ->
                     transmissionActive.set(false)
-                    manager.closeAll()
-                    mutableStatus.value = mutableStatus.value.copy(isRunning = false, isStarting = false, error = message)
+                    try { sessions?.closeAll() } catch (_: Exception) {}
+                    stopUsbStreamer()
+                    mutableStatus.value = mutableStatus.value.copy(
+                        isRunning = false, isStarting = false, connectedViewers = 0, error = message
+                    )
                 },
-                connectionMode = settings.connectionMode
+                connectionMode = settings.connectionMode,
+                usbStreamer = { usbStreamer }
             )
             server = localServer
             sessions = manager
             val localEndpoint = localServer.start()
-            videoSource?.adaptOutputFormat(
-                settings.resolution.width,
-                settings.resolution.height,
-                settings.fps
-            )
+            // Deliberately no VideoSource.adaptOutputFormat(): the camera session is already
+            // negotiated at the selected resolution/FPS (the same configuration Video mode
+            // records with), and the adapter's extra scaling and frame-rate limiting could
+            // drop a 60 FPS stream back towards 30. Sender limits still apply per viewer.
             endpoint = localEndpoint
             transmissionActive.set(true)
             mutableStatus.value = LiveStreamStatus(
@@ -152,13 +185,16 @@ class LiveStreamController(context: Context) {
                 fps = settings.fps,
                 bitrateBps = settings.bitrateBps
             )
-            watchNetworkAddress(settings.connectionMode)
+            if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                watchNetworkAddress(settings.connectionMode)
+            }
             true
         } catch (error: Exception) {
-            AppLog.e("LiveStream", "Could not start LAN WebRTC streaming", error)
+            AppLog.e("LiveStream", "Could not start local streaming", error)
             transmissionActive.set(false)
             try { server?.stop() } catch (_: Exception) {}
             try { sessions?.closeAll() } catch (_: Exception) {}
+            stopUsbStreamer()
             server = null
             sessions = null
             mutableStatus.value = LiveStreamStatus(
@@ -173,13 +209,49 @@ class LiveStreamController(context: Context) {
 
     fun updateSettings(settings: LiveStreamSettings) {
         settingsStore.save(settings)
-        videoSource?.adaptOutputFormat(settings.resolution.width, settings.resolution.height, settings.fps)
         sessions?.updateSettings(settings)
+        val streamer = usbStreamer
+        if (streamer != null && mutableStatus.value.isRunning) {
+            val formatChanged = settings.resolution != mutableStatus.value.resolution ||
+                settings.fps != mutableStatus.value.fps
+            if (formatChanged) {
+                // The encoder surface has a fixed size/rate: recreate it, keeping the
+                // orientation the stream started with. The HTTP server and its URL stay up.
+                val portrait = streamer.height > streamer.width
+                val width = if (portrait) settings.resolution.height else settings.resolution.width
+                val height = if (portrait) settings.resolution.width else settings.resolution.height
+                stopUsbStreamer()
+                try {
+                    val replacement = UsbH264Streamer(settings, width, height) { count ->
+                        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                    }
+                    usbStreamer = replacement
+                    replacement.start()
+                    onUsbEncoderSurfaceChanged?.invoke(replacement.inputSurface)
+                } catch (error: Exception) {
+                    AppLog.e("LiveStream", "Could not restart the USB encoder", error)
+                    stopUsbStreamer()
+                    mutableStatus.value = mutableStatus.value.copy(
+                        error = error.localizedMessage ?: "Could not restart the USB encoder"
+                    )
+                }
+            } else {
+                streamer.updateBitrate(settings.bitrateBps)
+            }
+        }
         mutableStatus.value = mutableStatus.value.copy(
             resolution = settings.resolution,
             fps = settings.fps,
             bitrateBps = settings.bitrateBps
         )
+    }
+
+    private fun stopUsbStreamer() {
+        val streamer = usbStreamer ?: return
+        usbStreamer = null
+        // Detach the GL render target before the encoder surface is released.
+        try { onUsbEncoderSurfaceChanged?.invoke(null) } catch (_: Exception) {}
+        try { streamer.stop() } catch (_: Exception) {}
     }
 
     fun setCameraFormat(resolution: VideoRes, fps: Int) {
@@ -208,6 +280,7 @@ class LiveStreamController(context: Context) {
             AppLog.w("LiveStream", "Could not close WebRTC viewers", error)
         }
         sessions = null
+        stopUsbStreamer()
         endpoint = null
         mutableStatus.value = mutableStatus.value.copy(
             isStarting = false,

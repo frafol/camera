@@ -149,6 +149,27 @@ fun LiveStreamScreen(
                         )
                     }
                     Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                    if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                        Text(
+                            tr("On the computer, run this once, then open the URL above in Chrome or Edge:"),
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            "adb reverse tcp:${status.port ?: settings.port} tcp:${status.port ?: settings.port}",
+                            color = Color(0xFF80E6A2),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            tr("No USB tethering is used, so the computer keeps its own internet connection."),
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             enabled = status.url != null,
@@ -160,9 +181,11 @@ fun LiveStreamScreen(
                             Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
                             Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
                         }
-                        OutlinedButton(onClick = { showQr = true }, enabled = status.url != null) {
-                            Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(17.dp))
-                            Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                        if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                            OutlinedButton(onClick = { showQr = true }, enabled = status.url != null) {
+                                Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(17.dp))
+                                Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                            }
                         }
                     }
                     Text(
@@ -184,27 +207,38 @@ fun LiveStreamScreen(
                         audioControlsEnabled = false,
                         onSettingsChanged = onSettingsChanged
                     )
-                    OutlinedButton(
-                        enabled = status.url != null,
-                        onClick = {
-                            status.url?.let { url ->
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                    if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                        OutlinedButton(
+                            enabled = status.url != null,
+                            onClick = {
+                                status.url?.let { url ->
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    context.startActivity(intent)
+                                }
                             }
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(17.dp))
+                            Text(tr("Open viewer"), modifier = Modifier.padding(start = 6.dp))
                         }
-                    ) {
-                        Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(17.dp))
-                        Text(tr("Open viewer"), modifier = Modifier.padding(start = 6.dp))
                     }
                     Button(onClick = onStop, enabled = !status.isStarting, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
                         Text(tr("Stop transmission"), modifier = Modifier.padding(start = 8.dp))
                     }
                 } else {
-                    Text(tr("Stream camera video to a browser or OBS on your local network."), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center)
-                    if (settings.connectionMode == LiveConnectionMode.USB_TETHERING) {
+                    Text(
+                        tr(
+                            if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                                "Stream camera video to a browser on the computer through the USB cable."
+                            } else {
+                                "Stream camera video to a browser or OBS on your local network."
+                            }
+                        ),
+                        color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center
+                    )
+                    if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
                         Text(
-                            tr("Connect the phone to the computer by USB and enable USB tethering in Android settings."),
+                            tr("Connect the phone by USB with USB debugging enabled. No USB tethering: after starting, run the adb reverse command shown here on the computer."),
                             color = Color.White.copy(alpha = 0.62f),
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center
@@ -219,7 +253,10 @@ fun LiveStreamScreen(
                     )
                     Button(
                         onClick = {
-                            if (settings.audioEnabled && !hasAudioPermission) {
+                            if (settings.audioEnabled &&
+                                settings.connectionMode == LiveConnectionMode.WIFI &&
+                                !hasAudioPermission
+                            ) {
                                 audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             } else {
                                 onStart(hasAudioPermission)
@@ -232,7 +269,13 @@ fun LiveStreamScreen(
                         Text(tr("Start transmission"), modifier = Modifier.padding(start = 8.dp))
                     }
                     Text(
-                        tr("The video is sent directly over the local network. No cloud or relay is used."),
+                        tr(
+                            if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                                "The video travels only through the USB cable. No cloud, relay or tethering is used."
+                            } else {
+                                "The video is sent directly over the local network. No cloud or relay is used."
+                            }
+                        ),
                         color = Color.White.copy(alpha = 0.55f),
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center
@@ -322,11 +365,22 @@ private fun LiveStreamSettingsControls(
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(
-            checked = settings.audioEnabled,
-            enabled = audioControlsEnabled,
+            checked = settings.audioEnabled &&
+                settings.connectionMode == LiveConnectionMode.WIFI,
+            enabled = audioControlsEnabled &&
+                settings.connectionMode == LiveConnectionMode.WIFI,
             onCheckedChange = { onSettingsChanged(settings.copy(audioEnabled = it)) }
         )
-        Text(tr("Microphone audio"), color = Color.White, fontSize = 12.sp)
+        Text(
+            tr(
+                if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                    "Microphone audio (Wi-Fi only)"
+                } else {
+                    "Microphone audio"
+                }
+            ),
+            color = Color.White, fontSize = 12.sp
+        )
     }
 }
 

@@ -174,6 +174,14 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setStreamFrameSink(frameSink)
     }
 
+    /** Upright dimensions of the frame the LIVE pipeline currently produces. */
+    fun liveOutputDimensions(): Pair<Int, Int> = gl.liveOutputDimensions()
+
+    /** H.264 encoder surface for the USB (ADB) LIVE transport; null detaches it. */
+    fun setLiveEncoderSurface(surface: Surface?) {
+        gl.setLiveEncoderSurface(surface)
+    }
+
     suspend fun resetLiveStream() {
         closeCamera()
         gl.release()
