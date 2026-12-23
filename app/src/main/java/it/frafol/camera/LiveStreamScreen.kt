@@ -320,7 +320,14 @@ private fun LiveStreamSettingsControls(
         supportedResolutions.forEach { resolution ->
             FilterChip(
                 selected = settings.resolution == resolution,
-                onClick = { onSettingsChanged(settings.copy(resolution = resolution)) },
+                onClick = {
+                    onSettingsChanged(
+                        settings.copy(
+                            resolution = resolution,
+                            bitrateBps = recommendedBitrateBps(resolution, settings.fps)
+                        )
+                    )
+                },
                 label = { Text(resolution.label) },
                 leadingIcon = if (settings.resolution == resolution) {
                     { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp)) }
@@ -337,7 +344,14 @@ private fun LiveStreamSettingsControls(
         supportedFps.forEach { fps ->
             FilterChip(
                 selected = settings.fps == fps,
-                onClick = { onSettingsChanged(settings.copy(fps = fps)) },
+                onClick = {
+                    onSettingsChanged(
+                        settings.copy(
+                            fps = fps,
+                            bitrateBps = recommendedBitrateBps(settings.resolution, fps)
+                        )
+                    )
+                },
                 label = { Text("$fps FPS") }
             )
         }
@@ -348,7 +362,7 @@ private fun LiveStreamSettingsControls(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(tr("Bitrate"), color = Color.White, fontSize = 12.sp)
-        listOf(4_000_000, 8_000_000, 12_000_000).forEach { bitrate ->
+        bitrateOptionsBps(settings.resolution, settings.fps).forEach { bitrate ->
             FilterChip(
                 selected = settings.bitrateBps == bitrate,
                 onClick = { onSettingsChanged(settings.copy(bitrateBps = bitrate)) },

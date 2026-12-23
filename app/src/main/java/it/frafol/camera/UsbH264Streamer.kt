@@ -54,8 +54,13 @@ class UsbH264Streamer(
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, settings.bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, settings.fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                // A keyframe every second at 4K bitrates pulses visibly; viewers that
+                // join or fall behind request a sync frame explicitly instead.
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                // Without an explicit level some encoders cap the format below what
+                // 1080p60/4K needs and quietly deliver a softer picture.
+                setInteger(MediaFormat.KEY_LEVEL, avcLevelFor(width, height, settings.fps))
                 setInteger(
                     MediaFormat.KEY_BITRATE_MODE,
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
@@ -84,7 +89,7 @@ class UsbH264Streamer(
                     )
                     setInteger(MediaFormat.KEY_BIT_RATE, settings.bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, settings.fps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 }
                 createConfiguredEncoder(minimal)
             }
@@ -357,6 +362,16 @@ class UsbH264Streamer(
     companion object {
         private const val MAX_QUEUED_MESSAGES = 8
         private const val MAX_CLIENT_FRAME_BYTES = 64 * 1024
+    }
+}
+
+/** H.264 level that covers the format: 4K60 needs 5.2, 4K30/1080p60 need 4.2. */
+internal fun avcLevelFor(width: Int, height: Int, fps: Int): Int {
+    val pixelsPerSecond = width.toLong() * height.toLong() * fps.coerceAtLeast(1)
+    return when {
+        pixelsPerSecond > 3840L * 2160L * 30L -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+        pixelsPerSecond > 1920L * 1080L * 30L -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+        else -> MediaCodecInfo.CodecProfileLevel.AVCLevel41
     }
 }
 

@@ -23,7 +23,9 @@ object UpdateChecker {
     private const val KEY_PENDING_APK = "pending_apk"
     private const val RELEASE_URL = "https://api.github.com/repos/frafol/camera/releases/latest"
     private const val RELEASES_URL = "https://api.github.com/repos/frafol/camera/releases?per_page=100"
-    private const val MAX_APK_BYTES = 150L * 1024L * 1024L
+    // The APK passed 170 MB when the WebRTC native libraries landed; a 150 MB cap here
+    // silently hid every newer release from both the update check and the version picker.
+    internal const val MAX_APK_BYTES = 512L * 1024L * 1024L
 
     fun isEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

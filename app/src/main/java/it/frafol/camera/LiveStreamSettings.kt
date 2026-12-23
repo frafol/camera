@@ -18,7 +18,7 @@ enum class LiveConnectionMode {
 data class LiveStreamSettings(
     val resolution: LiveStreamResolution = LiveStreamResolution.FHD_1080,
     val fps: Int = 30,
-    val bitrateBps: Int = 8_000_000,
+    val bitrateBps: Int = 10_000_000,
     val port: Int = 8765,
     val audioEnabled: Boolean = false,
     val lowLatency: Boolean = true,
@@ -26,7 +26,7 @@ data class LiveStreamSettings(
 ) {
     init {
         require(fps in 15..60)
-        require(bitrateBps in 1_000_000..30_000_000)
+        require(bitrateBps in 1_000_000..50_000_000)
         require(port in 1024..65535)
     }
 
@@ -54,10 +54,41 @@ data class LiveStreamSettings(
                 ).firstOrNull { it in supportedResolutions } ?: LiveStreamResolution.HD_720
             }
             val fps = if (settings.fps >= 60 && !supports60fps) 30 else settings.fps
-            return settings.copy(resolution = resolution, fps = fps)
+            // A bitrate chosen for a smaller format starves bigger ones (4K at the old
+            // 8 Mbps cap looked worse than 720p). Snap values that are not an option for
+            // this resolution/FPS to the recommended bitrate for the format.
+            val bitrate = if (settings.bitrateBps in bitrateOptionsBps(resolution, fps)) {
+                settings.bitrateBps
+            } else {
+                recommendedBitrateBps(resolution, fps)
+            }
+            return settings.copy(resolution = resolution, fps = fps, bitrateBps = bitrate)
         }
     }
 }
+
+/**
+ * Bitrate choices for a LIVE format. Quality needs roughly scale with pixel count and frame
+ * rate, so a single fixed list (the old 4/8/12 Mbps) made 720p look rich while 1080p was
+ * thin and 4K was starved. The middle option is the recommended default for the format.
+ */
+fun bitrateOptionsBps(resolution: LiveStreamResolution, fps: Int): List<Int> {
+    val highFrameRate = fps >= 60
+    return when (resolution) {
+        LiveStreamResolution.HD_720 ->
+            if (highFrameRate) listOf(6_000_000, 9_000_000, 13_000_000)
+            else listOf(4_000_000, 6_000_000, 9_000_000)
+        LiveStreamResolution.FHD_1080 ->
+            if (highFrameRate) listOf(10_000_000, 16_000_000, 24_000_000)
+            else listOf(6_000_000, 10_000_000, 16_000_000)
+        LiveStreamResolution.UHD_4K ->
+            if (highFrameRate) listOf(24_000_000, 36_000_000, 50_000_000)
+            else listOf(14_000_000, 24_000_000, 36_000_000)
+    }
+}
+
+fun recommendedBitrateBps(resolution: LiveStreamResolution, fps: Int): Int =
+    bitrateOptionsBps(resolution, fps)[1]
 
 fun LiveStreamResolution.toVideoRes(): VideoRes = when (this) {
     LiveStreamResolution.HD_720 -> VideoRes.HD_720
@@ -81,7 +112,7 @@ class LiveStreamSettingsStore(context: Context) {
         return LiveStreamSettings(
             resolution = resolution,
             fps = preferences.getInt("fps", 30).coerceIn(15, 60),
-            bitrateBps = preferences.getInt("bitrateBps", 8_000_000).coerceIn(1_000_000, 30_000_000),
+            bitrateBps = preferences.getInt("bitrateBps", 10_000_000).coerceIn(1_000_000, 50_000_000),
             port = preferences.getInt("port", 8765).coerceIn(1024, 65535),
             audioEnabled = preferences.getBoolean("audioEnabled", false),
             lowLatency = preferences.getBoolean("lowLatency", true),
