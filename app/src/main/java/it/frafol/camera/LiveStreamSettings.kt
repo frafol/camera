@@ -10,7 +10,9 @@ enum class LiveStreamResolution(val width: Int, val height: Int, val label: Stri
 
 enum class LiveConnectionMode {
     WIFI,
-    USB_TETHERING
+    // Same persisted ordinal as the old USB tethering mode: saved settings migrate to the
+    // ADB-reverse transport, which needs no tethering and leaves the computer's network alone.
+    USB_ADB
 }
 
 data class LiveStreamSettings(

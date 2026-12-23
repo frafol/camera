@@ -863,13 +863,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // CameraX cannot rebind a physical sensor while VideoCapture is recording. LIVE uses the same
     // Camera2/GL physical-sensor path unless the logical camera can natively reach every lens.
-    fun usesPhysicalSensorsVideo(): Boolean =
-        !isFrontCamera && !physicalEngineFailed &&
-            (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) && cameraPlan.lenses.size >= 2 && (
+    // At 60 FPS LIVE must take exactly the route Video mode takes: on phones where the logical
+    // camera cannot really sustain 60 FPS, Video already falls back to the physical sensors
+    // (profile/auto-detected), while LIVE used to stay on the logical camera and never reach 60.
+    // [liveTargetFps] is the LIVE frame rate being configured (30 when not in LIVE).
+    fun usesPhysicalSensorsVideo(liveTargetFps: Int = 30): Boolean {
+        val highFrameRate = (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) ||
+            (captureMode == CaptureMode.LIVE && liveTargetFps >= 60)
+        return !isFrontCamera && !physicalEngineFailed &&
+            (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) &&
+            cameraPlan.lenses.size >= 2 && (
             !supportsNativeLensSwitching() ||
-                (captureMode == CaptureMode.VIDEO && profile.useCamera2Engine60(cameraPlan) && selectedFps == TargetFps.FPS_60 &&
+                (highFrameRate && profile.useCamera2Engine60(cameraPlan) &&
                     cameraPlan.logicalId != null && cameraPlan.physicalParentId != null)
             )
+    }
 
     // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
@@ -877,8 +885,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
             cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
-    fun isLogicalCameraMode(): Boolean =
-        isFrontCamera || (supportsNativeLensSwitching() && !usesPhysicalSensorsVideo() && !usesPhysicalSensorsPhoto())
+    fun isLogicalCameraMode(liveTargetFps: Int = 30): Boolean =
+        isFrontCamera || (supportsNativeLensSwitching() &&
+            !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
         captureMode == CaptureMode.MACRO -> macroLensNow()
@@ -2100,7 +2109,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             tex.setDefaultBufferSize(1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2)
             camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
         }
-        val factor = if (captureMode == CaptureMode.LIVE && isLogicalCameraMode()) 1f
+        val factor = if (captureMode == CaptureMode.LIVE && isLogicalCameraMode(liveSettings.fps)) 1f
             else cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
         camera2Engine.evCompensation = settings.evCompensation
@@ -2240,7 +2249,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveCapturePrepared = true
                     }
                     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                    val usePhysicalLens = !front && usesPhysicalSensorsVideo()
+                    val usePhysicalLens = !front && usesPhysicalSensorsVideo(liveSettings.fps)
                     val requestedId = if (front) {
                         manager.cameraIdList.firstOrNull { id ->
                             try {
@@ -3800,7 +3809,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (captureMode == CaptureMode.LIVE) {
             val liveResolutions = LiveStreamResolution.entries.filter { it.toVideoRes() in caps.supportedResolutions }
             val supportedLiveResolutions = liveResolutions.ifEmpty { listOf(LiveStreamResolution.HD_720) }
-            val liveFpsCameraId = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            // 60 FPS support must be probed on the sensor the 60 FPS route will actually open
+            // (the physical lens, like Video mode), not on the logical camera active at 30 FPS.
+            val live60RouteId = if (!isFrontCamera && usesPhysicalSensorsVideo(60)) {
+                cameraPlan.lensIds[selectedLens] ?: cameraPlan.lensIds[LensType.WIDE]
+            } else {
+                null
+            }
+            val liveFpsCameraId = live60RouteId ?: activeCameraId ?: selectedLensId
+                ?: cameraPlan.lensIds[selectedLens]
             val live60ConfigurationKey = "$liveFpsCameraId:${liveSettings.resolution.name}"
             val liveSupports60Fps = remember(
                 liveFpsCameraId, liveSettings.resolution, camera2Engine, rejectedLive60Configurations
@@ -3853,13 +3870,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 },
                 highSpeedCameraSession = camera2Engine.currentConfig?.highSpeed == true,
                 onStart = { audioPermissionGranted ->
-                    if (liveSettings.audioEnabled && !audioPermissionGranted) {
+                    val audioEnabled = liveSettings.audioEnabled &&
+                        liveSettings.connectionMode == LiveConnectionMode.WIFI
+                    if (audioEnabled && !audioPermissionGranted) {
                         liveController.start(liveSettings, audioPermissionGranted)
                     } else {
                         try {
-                            LiveStreamService.start(context, liveSettings.audioEnabled)
-                            if (liveController.start(liveSettings, audioPermissionGranted)) {
-                                camera2Engine.setLiveFrameSink(liveController::onCameraFrame)
+                            LiveStreamService.start(context, audioEnabled)
+                            liveController.onUsbEncoderSurfaceChanged = { surface ->
+                                camera2Engine.setLiveEncoderSurface(surface)
+                            }
+                            val (outputWidth, outputHeight) = camera2Engine.liveOutputDimensions()
+                            if (liveController.start(
+                                    liveSettings, audioPermissionGranted, outputWidth, outputHeight
+                                )
+                            ) {
+                                if (liveSettings.connectionMode == LiveConnectionMode.WIFI) {
+                                    camera2Engine.setLiveFrameSink(liveController::onCameraFrame)
+                                }
                             } else {
                                 LiveStreamService.stop(context)
                             }
@@ -4779,9 +4807,9 @@ AnimatedVisibility(
                 title = { Text(tr("Choose LIVE connection")) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(tr("Choose Wi-Fi for a local wireless stream, or USB tethering for a wired network connection."))
+                        Text(tr("Choose Wi-Fi for a local wireless stream, or USB (ADB) for a wired stream through the cable."))
                         Text(
-                            tr("USB tethering must be enabled in Android settings. Neither option can provide physically zero latency."),
+                            tr("USB (ADB) needs USB debugging and one adb reverse command on the computer. It uses no tethering, so the computer keeps its own internet connection. Neither option can provide physically zero latency."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
@@ -4792,8 +4820,8 @@ AnimatedVisibility(
                         TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.WIFI) }) {
                             Text(tr("Wi-Fi (WebRTC)"))
                         }
-                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_TETHERING) }) {
-                            Text(tr("USB tethering (WebRTC, lower latency)"))
+                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_ADB) }) {
+                            Text(tr("USB (ADB, no tethering)"))
                         }
                     }
                 },

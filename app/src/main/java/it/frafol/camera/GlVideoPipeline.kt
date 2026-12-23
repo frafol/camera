@@ -109,15 +109,27 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private var camSurface: Surface? = null
     private var camW = 1920
     private var camH = 1080
-    private var streamTexture = 0
-    private var streamFbo = 0
-    private var streamW = 0
-    private var streamH = 0
+    /**
+     * Pool of WebRTC frame targets. A single shared texture forced every frame to wait until the
+     * encoder released the previous one, so an encode taking longer than one frame interval
+     * silently halved a 60 FPS stream. Rotating a few targets lets the encoder hold several
+     * frames in flight, like the MediaRecorder surface does in Video mode.
+     */
+    private class StreamTarget(val width: Int, val height: Int) {
+        var texture = 0
+        var fbo = 0
+        val inFlight = AtomicBoolean(false)
+    }
+
+    private val streamTargets = mutableListOf<StreamTarget>()
     @Volatile private var streamLook: StreamLook? = null
     private var streamRenderPass = false
     private var yuvConverter: YuvConverter? = null
-    private val streamFrameInFlight = AtomicBoolean(false)
     @Volatile private var streamFrameSink: ((VideoFrame) -> Unit)? = null
+    private var liveEncoderEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var liveEncoderW = 0
+    private var liveEncoderH = 0
+    private var lastLiveEncoderPtsNs = 0L
     private var oesProg: Prog? = null
     private var texProg: Prog? = null
     private var fbo = 0
@@ -272,6 +284,30 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
 
     fun setStreamFrameSink(sink: ((VideoFrame) -> Unit)?) {
         streamFrameSink = sink
+    }
+
+    /** Upright dimensions of the frame the LIVE pipeline currently produces. */
+    fun liveOutputDimensions(): Pair<Int, Int> =
+        streamBufferDimensions(camW, camH, streamRotationDegrees())
+
+    /**
+     * Surface of the H.264 encoder used by the USB (ADB) LIVE transport. Every camera frame is
+     * rendered into it once, with the same stream look as the WebRTC path.
+     */
+    fun setLiveEncoderSurface(surface: Surface?) {
+        sync {
+            destroyWindow(liveEncoderEgl)
+            liveEncoderEgl = EGL14.EGL_NO_SURFACE
+            liveEncoderW = 0
+            liveEncoderH = 0
+            lastLiveEncoderPtsNs = 0L
+            if (surface != null && surface.isValid) {
+                liveEncoderEgl = createWindow(surface)
+                liveEncoderW = querySize(liveEncoderEgl, EGL14.EGL_WIDTH)
+                liveEncoderH = querySize(liveEncoderEgl, EGL14.EGL_HEIGHT)
+            }
+            Unit
+        }
     }
 
     fun setDisplayMag(m: Float) {
@@ -541,8 +577,10 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         handler.removeCallbacks(zoomSubFrameTicker)
         try { destroyWindow(previewEgl) } catch (_: Exception) {}
         try { destroyWindow(recorderEgl) } catch (_: Exception) {}
+        try { destroyWindow(liveEncoderEgl) } catch (_: Exception) {}
         previewEgl = EGL14.EGL_NO_SURFACE
         recorderEgl = EGL14.EGL_NO_SURFACE
+        liveEncoderEgl = EGL14.EGL_NO_SURFACE
         try { st?.release() } catch (_: Exception) {}
         try { camSurface?.release() } catch (_: Exception) {}
         st = null
@@ -550,10 +588,14 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         if (display != EGL14.EGL_NO_DISPLAY) {
             try { yuvConverter?.release() } catch (_: Exception) {}
             yuvConverter = null
-            if (streamTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(streamTexture), 0)
-            if (streamFbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(streamFbo), 0)
-            streamTexture = 0
-            streamFbo = 0
+            streamTargets.forEach { target ->
+                if (target.texture != 0) GLES20.glDeleteTextures(1, intArrayOf(target.texture), 0)
+                if (target.fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+                target.texture = 0
+                target.fbo = 0
+                target.inFlight.set(false)
+            }
+            streamTargets.clear()
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer)
             if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
@@ -578,6 +620,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         gotFirstFrame = true
         runDenoisePass()
         deliverStreamFrame()
+        renderLiveEncoderFrame()
         when (mode) {
             Mode.NORMAL -> renderFrameAll(previewOnly = false)
             Mode.GAP -> {
@@ -598,74 +641,134 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private fun deliverStreamFrame() {
         val sink = streamFrameSink ?: return
         val converter = yuvConverter ?: return
-        if (!streamFrameInFlight.compareAndSet(false, true)) return
         try {
             val outputRotation = streamRotationDegrees()
             val textureRotation = liveRotation()
             val (outWidth, outHeight) = streamBufferDimensions(camW, camH, outputRotation)
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
-            ensureStreamTarget(outWidth, outHeight)
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, streamFbo)
-            GLES20.glViewport(0, 0, streamW, streamH)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            streamRenderPass = true
+            val target = acquireStreamTarget(outWidth, outHeight) ?: return
             try {
-                drawLive(textureRotation, swZoom, 1f)
-            } finally {
-                streamRenderPass = false
-            }
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            val buffer = TextureBufferImpl(
-                streamW,
-                streamH,
-                VideoFrame.TextureBuffer.Type.RGB,
-                streamTexture,
-                AndroidMatrix(),
-                handler,
-                converter
-            ) { streamFrameInFlight.set(false) }
-            val frame = VideoFrame(buffer, 0, System.nanoTime())
-            try {
-                sink(frame)
-            } finally {
-                frame.release()
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+                GLES20.glViewport(0, 0, target.width, target.height)
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                streamRenderPass = true
+                try {
+                    drawLive(textureRotation, swZoom, 1f)
+                } finally {
+                    streamRenderPass = false
+                }
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                val buffer = TextureBufferImpl(
+                    target.width,
+                    target.height,
+                    VideoFrame.TextureBuffer.Type.RGB,
+                    target.texture,
+                    AndroidMatrix(),
+                    handler,
+                    converter
+                ) { target.inFlight.set(false) }
+                val frame = VideoFrame(buffer, 0, System.nanoTime())
+                try {
+                    sink(frame)
+                } finally {
+                    frame.release()
+                }
+            } catch (error: Exception) {
+                target.inFlight.set(false)
+                throw error
             }
         } catch (error: Exception) {
-            streamFrameInFlight.set(false)
             Log.w(tag, "WebRTC frame handoff failed", error)
         }
     }
 
-    private fun ensureStreamTarget(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        if (streamTexture != 0 && streamW == width && streamH == height) return
-        if (streamTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(streamTexture), 0)
-        if (streamFbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(streamFbo), 0)
-        streamW = width
-        streamH = height
-        val texture = IntArray(1)
-        GLES20.glGenTextures(1, texture, 0)
-        streamTexture = texture[0]
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, streamTexture)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexImage2D(
-            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, streamW, streamH, 0,
-            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
-        )
-        val framebuffer = IntArray(1)
-        GLES20.glGenFramebuffers(1, framebuffer, 0)
-        streamFbo = framebuffer[0]
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, streamFbo)
-        GLES20.glFramebufferTexture2D(
-            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, streamTexture, 0
-        )
-        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        check(status == GLES20.GL_FRAMEBUFFER_COMPLETE) { "WebRTC frame buffer is incomplete" }
+    /**
+     * Returns a free pooled target of the requested size, creating one while the pool is below
+     * [MAX_STREAM_TARGETS]. Returns null only when every target is still held by the encoder,
+     * which is genuine backpressure rather than an artificial one-frame limit. Stale-sized
+     * targets are recycled once they are no longer in flight.
+     */
+    private fun acquireStreamTarget(width: Int, height: Int): StreamTarget? {
+        if (width <= 0 || height <= 0) return null
+        val iterator = streamTargets.iterator()
+        while (iterator.hasNext()) {
+            val target = iterator.next()
+            if ((target.width != width || target.height != height) &&
+                target.inFlight.compareAndSet(false, true)
+            ) {
+                if (target.texture != 0) GLES20.glDeleteTextures(1, intArrayOf(target.texture), 0)
+                if (target.fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+                iterator.remove()
+            }
+        }
+        streamTargets.firstOrNull {
+            it.width == width && it.height == height && it.inFlight.compareAndSet(false, true)
+        }?.let { return it }
+        if (streamTargets.size >= MAX_STREAM_TARGETS) return null
+        val target = StreamTarget(width, height)
+        target.inFlight.set(true)
+        try {
+            val texture = IntArray(1)
+            GLES20.glGenTextures(1, texture, 0)
+            target.texture = texture[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, target.texture)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+            val framebuffer = IntArray(1)
+            GLES20.glGenFramebuffers(1, framebuffer, 0)
+            target.fbo = framebuffer[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, target.texture, 0
+            )
+            val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            check(status == GLES20.GL_FRAMEBUFFER_COMPLETE) { "WebRTC frame buffer is incomplete" }
+        } catch (error: Exception) {
+            if (target.texture != 0) GLES20.glDeleteTextures(1, intArrayOf(target.texture), 0)
+            if (target.fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+            target.inFlight.set(false)
+            throw error
+        }
+        streamTargets += target
+        return target
+    }
+
+    /**
+     * Renders the current camera frame into the USB encoder surface, once per camera frame.
+     * This mirrors the WebRTC target rendering (full viewport, rotation baked in, stream look
+     * applied) instead of the preview/recorder cover-fit. The encoder size is fixed when the
+     * transmission starts, so the phone should already be in the desired orientation.
+     */
+    private fun renderLiveEncoderFrame() {
+        if (liveEncoderEgl == EGL14.EGL_NO_SURFACE || liveEncoderW <= 0 || liveEncoderH <= 0) return
+        try {
+            var ptsNs = System.nanoTime()
+            if (ptsNs <= lastLiveEncoderPtsNs) ptsNs = lastLiveEncoderPtsNs + 1_000_000L
+            lastLiveEncoderPtsNs = ptsNs
+            EGL14.eglMakeCurrent(display, liveEncoderEgl, liveEncoderEgl, context)
+            GLES20.glViewport(0, 0, liveEncoderW, liveEncoderH)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            streamRenderPass = true
+            try {
+                drawLive(liveRotation(), swZoom, 1f)
+            } finally {
+                streamRenderPass = false
+            }
+            EGLExt.eglPresentationTimeANDROID(display, liveEncoderEgl, ptsNs)
+            EGL14.eglSwapBuffers(display, liveEncoderEgl)
+            EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+        } catch (error: Exception) {
+            Log.w(tag, "USB encoder frame render failed", error)
+        }
     }
 
     private fun stmIncludesRotation(): Boolean =
@@ -1124,5 +1227,6 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     companion object {
         private const val MAX_TRANSITION_SCALE = 4f
         private const val STAT = 24
+        private const val MAX_STREAM_TARGETS = 4
     }
 }

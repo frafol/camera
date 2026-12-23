@@ -40,19 +40,29 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Live LAN Streaming
 
-1. Select **LIVE** and choose **Wi-Fi** or **USB tethering**. For the wired option, connect the phone to the computer and enable USB tethering in Android settings before starting.
-2. Choose a resolution and frame rate offered by the phone, then tap **Start transmission**. The app binds an HTTP signaling/viewer server to port 8765 and prints a tokenized local URL and QR code. Copy the URL or scan the code from another device on the selected network.
+1. Select **LIVE** and choose **Wi-Fi** or **USB (ADB)**.
+2. Choose a resolution and frame rate offered by the phone, then tap **Start transmission**. The app binds an HTTP viewer server to port 8765 and prints a tokenized URL. On Wi-Fi it also shows a QR code; copy the URL or scan the code from another device on the same network.
 3. Open the URL in Chrome, or in OBS add **Browser Source** and paste the URL. Set the Browser Source dimensions to match the selected stream resolution. The page itself contains only the full-screen video; it does not load external scripts, CDNs, cloud services or relays.
 
-The transport is WebRTC with host ICE candidates only (no STUN/TURN); the app sends frames from its active Camera2/OpenGL capture pipeline into libwebrtc and prefers the hardware H.264 encoder. The selected camera resolution and FPS are limited by the detected Camera2 outputs; supported choices vary by device. 60 FPS is tested against the active sensor and may fall back to 30 FPS if that camera rejects the session. 4K is only offered when the camera advertises it. Lens changes keep the same WebRTC peer session, and the stream settings use separate persistent preferences from video recording. Audio is off by default and can be enabled with microphone permission; if the browser blocks audio autoplay, tap the video once to enable it.
+On **Wi-Fi** the transport is WebRTC with host ICE candidates only (no STUN/TURN); the app sends frames from its active Camera2/OpenGL capture pipeline into libwebrtc and prefers the hardware H.264 encoder. Audio is off by default and can be enabled with microphone permission; if the browser blocks audio autoplay, tap the video once to enable it.
 
-The HTTP URL includes a random session token; share it only with trusted devices on your local network. A router port-forward is neither configured nor needed. USB tethering carries the same WebRTC stream over the wired network interface; it can reduce Wi-Fi variability but cannot provide physically zero latency. The foreground service keeps LIVE running when the app is backgrounded, subject to Android's camera and microphone permissions. No glass-to-glass latency has been measured across devices; achievable latency depends on the phone encoder, browser/OBS and network conditions.
+On **USB (ADB)** there is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
+
+```bash
+adb reverse tcp:8765 tcp:8765
+```
+
+Then open the URL shown by the app in Chrome or Edge on the computer; the page receives the stream over a WebSocket and decodes it with WebCodecs, showing the decoded resolution and frame rate. USB mode is video-only for now and serves one viewer. Start it with the phone already in the orientation you want to stream; rotating the phone mid-stream requires restarting the transmission. Because the server is loopback-only, the URL is useless to anyone who does not already have ADB access to the phone.
+
+The selected camera resolution and FPS are limited by the detected Camera2 outputs; supported choices vary by device. At 60 FPS, LIVE opens the same physical-sensor Camera2 route that Video mode uses for 60 FPS recording on phones where the logical camera cannot sustain it; 60 FPS is tested against the active sensor and may fall back to 30 FPS if that camera rejects the session. 4K is only offered when the camera advertises it. Lens changes keep the same viewer session, and the stream settings use separate persistent preferences from video recording.
+
+The HTTP URL includes a random session token; share it only with trusted devices on your local network. A router port-forward is neither configured nor needed. Neither transport can provide physically zero latency. The foreground service keeps LIVE running when the app is backgrounded, subject to Android's camera and microphone permissions. No glass-to-glass latency has been measured across devices; achievable latency depends on the phone encoder, browser/OBS and network or cable conditions.
 
 ### Troubleshooting
 
-- **No address or server error:** for Wi-Fi, connect both devices to the same LAN. For USB, connect the cable and enable USB tethering in Android settings. Check that port 8765 is not already in use.
-- **The page opens but has no video:** keep LIVE selected, press Start, allow the camera and (if enabled) microphone, and rescan the current QR code after a network change.
-- **OBS is black:** verify the complete URL including its `token` query, use a Chromium-based Browser Source, and try a lower resolution/FPS or bitrate if the device cannot sustain the selected format.
+- **No address or server error:** for Wi-Fi, connect both devices to the same LAN. For USB, connect the cable, enable USB debugging, authorize the computer, and run `adb reverse tcp:8765 tcp:8765` again (the forwarding is dropped when the cable is unplugged). Check that port 8765 is not already in use on the phone or the computer.
+- **The page opens but has no video:** keep LIVE selected, press Start, allow the camera and (if enabled) microphone, and rescan the current QR code after a network change. On USB, use Chrome or Edge: the page needs a WebCodecs H.264 decoder.
+- **OBS is black:** verify the complete URL including its `token` query, use a Chromium-based Browser Source, and try a lower resolution/FPS or bitrate if the device cannot sustain the selected format. If OBS's embedded browser cannot decode the USB stream, use Wi-Fi or capture the Chrome window instead.
 - **A lens is missing:** camera IDs depend on the phone firmware and the installed application ID; inspect Settings > Advanced and try the package variant documented for that model.
 
 ## Supported phones and device profiles
