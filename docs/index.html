@@ -636,32 +636,66 @@
     }
     #readme-cards-container .readme-live-card { grid-column: 1 / -1; }
     #readme-cards-container .readme-feature-grid {
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+      display: grid; grid-template-columns: 1fr;
+    }
+    @media (min-width: 640px) {
+      #readme-cards-container .readme-feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1100px) {
+      #readme-cards-container .readme-feature-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     #readme-cards-container .readme-feature-item {
       display: block;
-      min-height: 100%;
       padding: 1rem 1.1rem;
+      border-radius: 20px;
       border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 72%, transparent);
-      border-inline-start: 3px solid var(--md-sys-color-primary);
       background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 60%, transparent);
     }
     #readme-cards-container .readme-feature-head {
-      display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.55rem;
+      display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.7rem;
     }
     #readme-cards-container .readme-feature-icon {
-      width: 2rem; height: 2rem; display: grid; place-items: center; flex: 0 0 auto;
-      border-radius: 12px; background: var(--md-sys-color-primary-container);
+      width: 2.4rem; height: 2.4rem; display: grid; place-items: center; flex: 0 0 auto;
+      border-radius: 15px; background: var(--md-sys-color-primary-container);
       color: var(--md-sys-color-on-primary-container);
     }
     #readme-cards-container .readme-feature-label {
-      font-size: 0.8rem; font-weight: 800; letter-spacing: 0.01em;
+      font-size: 0.9rem; font-weight: 800; letter-spacing: 0.01em;
       color: var(--md-sys-color-on-surface);
     }
     #readme-cards-container .readme-feature-copy {
-      font-size: 0.83rem; line-height: 1.55;
+      font-size: 0.84rem; line-height: 1.5;
       color: var(--md-sys-color-on-surface-variant);
     }
+    #readme-cards-container .readme-feature-more,
+    #readme-cards-container .readme-live-details {
+      margin-top: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
+      border-radius: 18px; background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 75%, transparent);
+    }
+    #readme-cards-container .readme-feature-more summary,
+    #readme-cards-container .readme-live-details summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: 0.9rem 1rem; cursor: pointer; font-size: 0.84rem; font-weight: 750;
+      color: var(--md-sys-color-primary); list-style: none;
+    }
+    #readme-cards-container .readme-feature-more summary::-webkit-details-marker,
+    #readme-cards-container .readme-live-details summary::-webkit-details-marker { display: none; }
+    #readme-cards-container .readme-feature-more[open] summary,
+    #readme-cards-container .readme-live-details[open] summary { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+    #readme-cards-container .readme-feature-more summary .material-symbols-rounded,
+    #readme-cards-container .readme-live-details summary .material-symbols-rounded { transition: transform 0.2s ease; }
+    #readme-cards-container .readme-feature-more[open] summary .material-symbols-rounded,
+    #readme-cards-container .readme-live-details[open] summary .material-symbols-rounded { transform: rotate(180deg); }
+    #readme-cards-container .readme-feature-more-content {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 0.55rem; margin: 0; padding: 0.8rem; list-style: none;
+    }
+    #readme-cards-container .readme-feature-more-content li {
+      padding: 0.7rem 0.8rem; border-radius: 13px;
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 75%, transparent);
+      color: var(--md-sys-color-on-surface-variant); font-size: 0.78rem; line-height: 1.5;
+    }
+    #readme-cards-container .readme-feature-more-content strong { color: var(--md-sys-color-on-surface); }
     #readme-cards-container .readme-live-steps {
       display: grid; grid-template-columns: 1fr;
       align-items: start; gap: 0.8rem; margin: 0; padding: 0; list-style: none;
@@ -679,20 +713,8 @@
       border-radius: 12px; font-size: 0.8rem; font-weight: 900;
       background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
     }
-    #readme-cards-container .readme-live-step p { font-size: 0.84rem; line-height: 1.55; }
-    #readme-cards-container .readme-live-details {
-      margin-top: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
-      border-radius: 18px; background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 75%, transparent);
-    }
-    #readme-cards-container .readme-live-details summary {
-      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-      padding: 0.9rem 1rem; cursor: pointer; font-size: 0.85rem; font-weight: 750;
-      color: var(--md-sys-color-primary); list-style: none;
-    }
-    #readme-cards-container .readme-live-details summary::-webkit-details-marker { display: none; }
-    #readme-cards-container .readme-live-details[open] summary { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
-    #readme-cards-container .readme-live-details[open] summary .material-symbols-rounded { transform: rotate(180deg); }
-    #readme-cards-container .readme-live-details summary .material-symbols-rounded { transition: transform 0.2s ease; }
+    #readme-cards-container .readme-live-step strong { display: block; margin-bottom: 0.2rem; font-size: 0.87rem; color: var(--md-sys-color-on-surface); }
+    #readme-cards-container .readme-live-step p { font-size: 0.8rem; line-height: 1.45; color: var(--md-sys-color-on-surface-variant); }
     #readme-cards-container .readme-live-details-content {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
       gap: 0.65rem; padding: 0.8rem;
@@ -701,6 +723,18 @@
       padding: 0.8rem 0.9rem; border-radius: 14px;
       background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 75%, transparent);
       color: var(--md-sys-color-on-surface-variant); font-size: 0.8rem; line-height: 1.55;
+    }
+    #readme-cards-container .readme-full-link {
+      grid-column: 1 / -1;
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      margin-top: 0.4rem; padding: 1rem 1.2rem; border-radius: 20px;
+      background: var(--md-sys-color-surface-container-high);
+      color: var(--md-sys-color-primary); font-size: 0.9rem; font-weight: 800;
+      transition: background-color 0.2s ease, transform 0.2s ease;
+    }
+    #readme-cards-container .readme-full-link:hover {
+      background: var(--md-sys-color-secondary-container);
+      transform: translateY(-2px);
     }
     #readme-cards-container .readme-companion-link {
       display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -1529,9 +1563,9 @@
         preReleaseSectionTitle: "Pre-Release Builds",
         experimentalBadge: "Pre-release",
         preReleaseSectionDesc: "Early builds published on GitHub Releases before reaching the stable channel.",
-        readmeEyebrow: "From Repository README",
-        readmeHeading: "About Camera",
-        readmeSubheading: "Information parsed directly from github.com/frafol/camera/blob/main/README.md",
+        readmeEyebrow: "Camera at a glance",
+        readmeHeading: "Meet Camera",
+        readmeSubheading: "The highlights, without the manual.",
         loadingReadme: "Fetching README.md from GitHub...",
         footerSource: "Source Code",
         footerReleases: "All Releases",
@@ -1554,9 +1588,9 @@
         loadMorePreReleasesFailed: "Couldn't load older builds. Try again.",
         showingPreReleases: "Showing {shown} of {total} loaded builds",
         cameraLinkTitle: "Camera Link",
-        cameraLinkDescription: "The wired LIVE companion for Windows, macOS and Linux, using Android Open Accessory (AOA) with ADB as a fallback. See the project for setup and OBS integration.",
-        cameraLinkButton: "Explore the desktop companion",
-        liveDetailsToggle: "Network, compatibility and troubleshooting details",
+        cameraLinkDescription: "Connect by USB—no Wi-Fi or USB debugging needed. Available for Windows, macOS and Linux.",
+        cameraLinkButton: "Open Camera Link",
+        liveDetailsToggle: "Connection details and limitations",
         latestBadge: "LATEST",
         chooseApkBtn: "Choose APK",
         apiErrorTitle: "Unable to load live data from GitHub API",
@@ -1616,9 +1650,9 @@
           preReleaseSectionTitle: "Build Pre-Release",
           experimentalBadge: "Pre-release",
           preReleaseSectionDesc: "Build preliminari pubblicate su GitHub Releases prima di arrivare nel canale stabile.",
-          readmeEyebrow: "Dal README del Repository",
-          readmeHeading: "Informazioni su Camera",
-          readmeSubheading: "Informazioni estratte direttamente da github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera in breve",
+          readmeHeading: "Scopri Camera",
+          readmeSubheading: "Le funzioni migliori, a colpo d'occhio.",
           loadingReadme: "Recupero di README.md da GitHub...",
           footerSource: "Codice Sorgente",
           footerReleases: "Tutte le Release",
@@ -1641,9 +1675,9 @@
           loadMorePreReleasesFailed: "Impossibile caricare le build precedenti. Riprova.",
           showingPreReleases: "Visualizzate {shown} di {total} build caricate",
           cameraLinkTitle: "Camera Link",
-          cameraLinkDescription: "L'app desktop per LIVE via cavo su Windows, macOS e Linux: usa Android Open Accessory (AOA), con ADB come alternativa. Consulta il progetto per configurazione e integrazione OBS.",
-          cameraLinkButton: "Scopri l'app desktop",
-          liveDetailsToggle: "Rete, compatibilità e risoluzione dei problemi",
+          cameraLinkDescription: "Collega il telefono via USB: non servono Wi-Fi né debug USB. Disponibile per Windows, macOS e Linux.",
+          cameraLinkButton: "Apri Camera Link",
+          liveDetailsToggle: "Dettagli e limiti della connessione",
           latestBadge: "ULTIMA",
           chooseApkBtn: "Scegli APK",
           apiErrorTitle: "Impossibile caricare i dati live dalle API di GitHub",
@@ -1670,9 +1704,9 @@
           preReleaseSectionTitle: "Compilaciones Pre-Release",
           experimentalBadge: "Pre-release",
           preReleaseSectionDesc: "Compilaciones preliminares publicadas en GitHub Releases antes del canal estable.",
-          readmeEyebrow: "Desde el README del Repositorio",
-          readmeHeading: "Acerca de Camera",
-          readmeSubheading: "Información obtenida directamente de github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera de un vistazo",
+          readmeHeading: "Descubre Camera",
+          readmeSubheading: "Lo mejor de Camera, sin tecnicismos.",
           loadingReadme: "Obteniendo README.md desde GitHub...",
           footerSource: "Código Fuente",
           footerReleases: "Todas las Versiones",
@@ -1695,9 +1729,9 @@
           loadMorePreReleasesFailed: "No se pudieron cargar versiones anteriores. Inténtalo de nuevo.",
           showingPreReleases: "Mostrando {shown} de {total} compilaciones cargadas",
           cameraLinkTitle: "Camera Link",
-          cameraLinkDescription: "La aplicación de escritorio para LIVE por cable en Windows, macOS y Linux: usa Android Open Accessory (AOA), con ADB como alternativa. Consulta el proyecto para la configuración y la integración con OBS.",
-          cameraLinkButton: "Ver la aplicación de escritorio",
-          liveDetailsToggle: "Red, compatibilidad y solución de problemas",
+          cameraLinkDescription: "Conecta el teléfono por USB: no necesitas Wi-Fi ni depuración USB. Disponible para Windows, macOS y Linux.",
+          cameraLinkButton: "Abrir Camera Link",
+          liveDetailsToggle: "Detalles y límites de la conexión",
           latestBadge: "ÚLTIMA",
           chooseApkBtn: "Elegir APK",
           apiErrorTitle: "No se pudieron cargar los datos en vivo de GitHub",
@@ -1724,9 +1758,9 @@
           preReleaseSectionTitle: "Versions Pré-Release",
           experimentalBadge: "Pré-release",
           preReleaseSectionDesc: "Versions préliminaires publiées sur GitHub Releases avant le canal stable.",
-          readmeEyebrow: "Depuis le README du Dépôt",
-          readmeHeading: "À propos de Camera",
-          readmeSubheading: "Informations extraites directement de github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera en bref",
+          readmeHeading: "Découvrez Camera",
+          readmeSubheading: "Le meilleur de Camera, sans jargon.",
           loadingReadme: "Récupération de README.md depuis GitHub...",
           footerSource: "Code Source",
           footerReleases: "Toutes les Versions",
@@ -1749,9 +1783,9 @@
           loadMorePreReleasesFailed: "Impossible de charger les versions précédentes. Réessayez.",
           showingPreReleases: "{shown} versions affichées sur {total} chargées",
           cameraLinkTitle: "Camera Link",
-          cameraLinkDescription: "L'application de bureau pour LIVE filaire sur Windows, macOS et Linux : elle utilise Android Open Accessory (AOA), avec ADB en solution de repli. Consultez le projet pour la configuration et l'intégration OBS.",
-          cameraLinkButton: "Découvrir l'application de bureau",
-          liveDetailsToggle: "Réseau, compatibilité et dépannage",
+          cameraLinkDescription: "Connectez le téléphone par USB : ni Wi-Fi ni débogage USB requis. Disponible pour Windows, macOS et Linux.",
+          cameraLinkButton: "Ouvrir Camera Link",
+          liveDetailsToggle: "Détails et limites de la connexion",
           latestBadge: "DERNIÈRE",
           chooseApkBtn: "Choisir APK",
           apiErrorTitle: "Impossible de charger les données depuis l'API GitHub",
@@ -1778,9 +1812,9 @@
           preReleaseSectionTitle: "Pre-Release Builds",
           experimentalBadge: "Pre-Release",
           preReleaseSectionDesc: "Vorab-Builds auf GitHub Releases, bevor sie den stabilen Kanal erreichen.",
-          readmeEyebrow: "Aus der Repository-README",
-          readmeHeading: "Über Camera",
-          readmeSubheading: "Informationen direkt aus github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera auf einen Blick",
+          readmeHeading: "Camera entdecken",
+          readmeSubheading: "Die Highlights, ganz ohne Fachjargon.",
           loadingReadme: "Lade README.md von GitHub...",
           footerSource: "Quellcode",
           footerReleases: "Alle Releases",
@@ -1803,9 +1837,9 @@
           loadMorePreReleasesFailed: "Ältere Builds konnten nicht geladen werden. Bitte erneut versuchen.",
           showingPreReleases: "{shown} von {total} geladenen Builds angezeigt",
           cameraLinkTitle: "Camera Link",
-          cameraLinkDescription: "Die Desktop-Ergänzung für kabelgebundenes LIVE unter Windows, macOS und Linux: Android Open Accessory (AOA), mit ADB als Fallback. Einrichtung und OBS-Integration stehen im Companion-Projekt.",
-          cameraLinkButton: "Desktop-App ansehen",
-          liveDetailsToggle: "Netzwerk, Kompatibilität und Fehlerbehebung",
+          cameraLinkDescription: "Verbinde das Smartphone per USB – ohne WLAN oder USB-Debugging. Für Windows, macOS und Linux.",
+          cameraLinkButton: "Camera Link öffnen",
+          liveDetailsToggle: "Verbindungsdetails und Einschränkungen",
           latestBadge: "NEUESTE",
           chooseApkBtn: "APK wählen",
           apiErrorTitle: "Live-Daten konnten nicht von der GitHub-API geladen werden",
@@ -2302,21 +2336,19 @@
         return ['photo_camera', 'tune', 'auto_awesome', 'bolt', 'extension', 'palette'][idx % 6];
       }
 
-      function pickIconForFeature(label) {
-        const text = (label || '').toLowerCase();
-        const map = [
-          [/capture|photo|camera/, 'photo_camera'],
-          [/lens|zoom/, 'swap_horiz'],
-          [/video|fps/, 'bolt'],
-          [/quality|image/, 'auto_awesome'],
-          [/control|setting/, 'tune'],
-          [/viewfinder|feedback/, 'flash_auto'],
-          [/adaptive/, 'check_circle'],
-          [/sensor|diagnostic/, 'science']
-        ];
-        for (const [re, icon] of map) if (re.test(text)) return icon;
-        return 'auto_awesome';
-      }
+      const FEATURE_HIGHLIGHTS = [
+        { source: 'Capture modes', title: 'Photo, video and more', text: 'Photo, Portrait, Night, Macro, Video and LIVE.', icon: 'photo_camera' },
+        { source: 'Lens switching', title: 'Choose your lens', text: "Move between your phone's lenses with smooth zoom.", icon: 'swap_horiz' },
+        { source: 'Video', title: 'Smooth, sharp video', text: 'Choose up to 4K or 60 FPS, depending on your phone.', icon: 'bolt' },
+        { source: 'Image quality', title: 'Clearer photos', text: 'HDR photos and optional on-device noise cleanup.', icon: 'auto_awesome' },
+        { source: 'Pro controls', title: 'Make it yours', text: 'Adjust brightness, focus and color.', icon: 'tune' },
+        { source: 'Adaptive UI', title: 'Made for your phone', text: 'Only options your phone supports appear.', icon: 'smartphone' }
+      ];
+      const LIVE_HIGHLIGHTS = [
+        { title: 'Pick Wi-Fi or USB', text: 'Use your local network or connect with a cable.' },
+        { title: 'Start your stream', text: 'Your phone shows the link and QR code when available.' },
+        { title: 'Watch or use OBS', text: 'Open the video in Chrome or add it to OBS.' }
+      ];
 
       let readmeRenderToken = 0;
       function renderReadmeSections(sections, isRetry) {
@@ -2344,6 +2376,18 @@
           return;
         }
 
+        const showcaseSections = sections.filter(sec =>
+          /^features?$/i.test(sec.title.trim()) || /^live lan streaming$/i.test(sec.title.trim())
+        );
+        if (showcaseSections.length === 0) {
+          container.innerHTML = `
+            <a class="readme-full-link col-span-full" href="https://github.com/frafol/camera#readme" target="_blank" rel="noopener noreferrer">
+              <span>${escapeHtml(T('Explore Camera features and guides'))}</span>
+              <span class="material-symbols-rounded" aria-hidden="true">open_in_new</span>
+            </a>`;
+          return;
+        }
+
         // Alternate container/accent tones so cards feel varied but cohesive
         const tones = [
           ['--md-sys-color-primary-container', '--md-sys-color-on-primary-container', '--md-sys-color-primary'],
@@ -2351,14 +2395,15 @@
           ['--md-sys-color-tertiary-container', '--md-sys-color-on-tertiary-container', '--md-sys-color-tertiary']
         ];
 
-        for (let i = 0; i < sections.length; i++) {
-          const sec = sections[i];
+        for (let i = 0; i < showcaseSections.length; i++) {
+          const sec = showcaseSections[i];
           const [bg, fg, accent] = tones[i % tones.length];
-          const translatedTitle = escapeHtml(T(sec.title));
-          const iconName = pickIconForSection(sec, i);
-          const hasBullets = sec.bullets.length > 0;
           const isFeatureSection = /^features?$/i.test(sec.title.trim());
           const isLiveSection = /^live lan streaming$/i.test(sec.title.trim());
+          const titleSource = isFeatureSection ? 'Highlights' : isLiveSection ? 'Live from your phone' : sec.title;
+          const translatedTitle = escapeHtml(T(titleSource));
+          const iconName = pickIconForSection(sec, i);
+          const hasBullets = sec.bullets.length > 0;
 
           const card = document.createElement('article');
           card.className = 'm3-glass m3-card-interactive rounded-m3-xl p-6 flex flex-col relative overflow-hidden'
@@ -2373,27 +2418,43 @@
           }
 
           if (hasBullets) {
-            const items = sec.bullets.slice(0, isFeatureSection ? 14 : 10).map((b) => ({
+            const items = isLiveSection ? [] : sec.bullets.slice(0, isFeatureSection ? 14 : 10).map((b) => ({
               label: b.label ? escapeHtml(T(b.label)) : '',
               text: b.text ? escapeHtml(T(b.text)) : ''
             }));
             if (isFeatureSection) {
-              bodyHtml += `<ul class="readme-feature-grid grid gap-3">
-                ${items.map(it => `
-                  <li class="readme-feature-item rounded-m3-md">
+              const highlights = FEATURE_HIGHLIGHTS.filter(feature =>
+                sec.bullets.some(b => b.label.toLowerCase() === feature.source.toLowerCase())
+              );
+              bodyHtml += `<ul class="readme-feature-grid gap-3">
+                ${highlights.map(feature => `
+                  <li class="readme-feature-item">
                     <div class="readme-feature-head">
-                      <span class="readme-feature-icon"><span class="material-symbols-rounded filled text-[18px]">${pickIconForFeature(it.label)}</span></span>
-                      <strong class="readme-feature-label">${it.label || escapeHtml(T(sec.title))}</strong>
+                      <span class="readme-feature-icon"><span class="material-symbols-rounded filled text-[20px]">${feature.icon}</span></span>
+                      <strong class="readme-feature-label">${escapeHtml(T(feature.title))}</strong>
                     </div>
-                    <p class="readme-feature-copy">${it.text}</p>
+                    <p class="readme-feature-copy">${escapeHtml(T(feature.text))}</p>
                   </li>`).join('')}
               </ul>`;
+              bodyHtml += `
+                <details class="readme-feature-more">
+                  <summary>
+                    <span>${escapeHtml(T('See all features'))}</span>
+                    <span class="material-symbols-rounded text-[18px]" aria-hidden="true">keyboard_arrow_down</span>
+                  </summary>
+                  <ul class="readme-feature-more-content">
+                    ${sec.bullets.map(b => `<li><strong>${escapeHtml(T(b.label || 'Camera feature'))}</strong>${b.text ? ` — ${escapeHtml(T(b.text))}` : ''}</li>`).join('')}
+                  </ul>
+                </details>`;
             } else if (isLiveSection) {
               bodyHtml += `<ol class="readme-live-steps">
-                ${items.map((it, index) => `
+                ${LIVE_HIGHLIGHTS.map((step, index) => `
                   <li class="readme-live-step">
                     <span class="readme-live-step-number">${String(index + 1).padStart(2, '0')}</span>
-                    <div><p>${it.text || it.label}</p></div>
+                    <div>
+                      <strong>${escapeHtml(T(step.title))}</strong>
+                      <p>${escapeHtml(T(step.text))}</p>
+                    </div>
                   </li>`).join('')}
               </ol>`;
             } else {
@@ -2432,7 +2493,7 @@
               </a>
               <details class="readme-live-details">
                 <summary>
-                  <span>${escapeHtml(T(activeDictionary.liveDetailsToggle))}</span>
+                <span>${escapeHtml(activeDictionary.liveDetailsToggle)}</span>
                   <span class="material-symbols-rounded text-[18px]" aria-hidden="true">keyboard_arrow_down</span>
                 </summary>
                 <div class="readme-live-details-content">
@@ -2455,6 +2516,16 @@
           `;
           container.appendChild(card);
         }
+
+        const readmeLink = document.createElement('a');
+        readmeLink.className = 'readme-full-link col-span-full';
+        readmeLink.href = 'https://github.com/frafol/camera#readme';
+        readmeLink.target = '_blank';
+        readmeLink.rel = 'noopener noreferrer';
+        readmeLink.innerHTML = `
+          <span>${escapeHtml(T('More about Camera'))}</span>
+          <span class="material-symbols-rounded" aria-hidden="true">open_in_new</span>`;
+        container.appendChild(readmeLink);
 
         if (missing.size > 0 && !isRetry) {
           const lang = currentLang;
