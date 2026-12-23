@@ -44,6 +44,13 @@ class UsbH264Streamer(
     @Volatile private var configBytes: ByteArray? = null
     @Volatile private var viewer: Viewer? = null
 
+    /**
+     * Optional second consumer for encoded packets (the AOA transport).
+     * Receives config/frame packets exactly as the WebSocket viewer does;
+     * [force] marks packets that must not be dropped silently.
+     */
+    @Volatile var packetSink: ((packet: ByteArray, force: Boolean) -> Unit)? = null
+
     fun start() {
         check(running.compareAndSet(false, true)) { "USB encoder is already running" }
         try {
@@ -166,7 +173,7 @@ class UsbH264Streamer(
         return true
     }
 
-    private fun requestKeyFrame() {
+    fun requestKeyFrame() {
         try {
             encoder?.setParameters(Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
@@ -201,6 +208,7 @@ class UsbH264Streamer(
                         val config = if (csd1 != null) csd0 + csd1 else csd0
                         configBytes = config
                         viewer?.enqueueConfig(config)
+                        packetSink?.invoke(usbConfigPacket(width, height, settings.fps, config), true)
                     }
                 }
                 index >= 0 -> {
@@ -215,10 +223,17 @@ class UsbH264Streamer(
                                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                                     configBytes = data
                                     viewer?.enqueueConfig(data)
+                                    packetSink?.invoke(
+                                        usbConfigPacket(width, height, settings.fps, data), true
+                                    )
                                 } else {
                                     val keyFrame =
                                         info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                                     viewer?.enqueueFrame(keyFrame, info.presentationTimeUs, data)
+                                    packetSink?.invoke(
+                                        usbFramePacket(keyFrame, info.presentationTimeUs, data),
+                                        keyFrame
+                                    )
                                 }
                             }
                         }

@@ -926,6 +926,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val liveStatus by liveController.status.collectAsState()
     var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showLiveConnectionPicker by remember { mutableStateOf(false) }
+    var showUsbTutorial by remember { mutableStateOf(false) }
+    var usbTutorialStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
         if (liveStatus.isRunning) LiveStreamService.updateNotification(context, liveStatus)
         else if (!liveStatus.isStarting) LiveStreamService.stop(context)
@@ -3508,7 +3510,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         liveController.saveSettings(liveSettings)
         showLiveConnectionPicker = false
         showModesPage = false
-        changeCaptureMode(CaptureMode.LIVE)
+        if (mode == LiveConnectionMode.USB_AOA) {
+            // Plug-and-play still deserves a 20-second walkthrough the first time.
+            usbTutorialStep = 0
+            showUsbTutorial = true
+        } else {
+            changeCaptureMode(CaptureMode.LIVE)
+        }
     }
 
     fun selectFps(fps: TargetFps) {
@@ -4817,9 +4825,9 @@ AnimatedVisibility(
                 title = { Text(tr("Choose LIVE connection")) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(tr("Choose Wi-Fi for a local wireless stream, or USB (ADB) for a wired stream through the cable."))
+                        Text(tr("Choose Wi-Fi for a local wireless stream, or USB for a wired stream through the cable."))
                         Text(
-                            tr("USB (ADB) needs USB debugging and one adb reverse command on the computer. It uses no tethering, so the computer keeps its own internet connection. Neither option can provide physically zero latency."),
+                            tr("USB (Camera Link) is plug and play with the desktop app: no USB debugging and no tethering, so the computer keeps its own internet connection. USB (ADB) is the fallback and needs USB debugging. Neither option can provide physically zero latency."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
@@ -4830,15 +4838,120 @@ AnimatedVisibility(
                             Text(tr("Wi-Fi (WebRTC)"), modifier = Modifier.fillMaxWidth())
                         }
                         TextButton(
+                            onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_AOA) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(tr("USB (Camera Link, plug and play)"), modifier = Modifier.fillMaxWidth())
+                        }
+                        TextButton(
                             onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_ADB) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(tr("USB (ADB, no tethering)"), modifier = Modifier.fillMaxWidth())
+                            Text(tr("USB (ADB fallback)"), modifier = Modifier.fillMaxWidth())
                         }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = { showLiveConnectionPicker = false }) { Text(tr("Cancel")) }
+                }
+            )
+        }
+
+        if (showUsbTutorial) {
+            val tutorialSteps = listOf(
+                tr("Install Camera Link on your computer") to
+                    tr("Download it for Windows, macOS or Linux from github.com/frafol/camera-link and open it. It also installs the OBS plugin."),
+                tr("Connect the USB cable") to
+                    tr("Plug the phone into the computer with a data cable. USB debugging can stay off, and no tethering is used."),
+                tr("Allow the accessory") to
+                    tr("Camera Link switches the phone into accessory mode. When Android asks, allow Camera to use the USB accessory."),
+                tr("Watch here or in OBS") to
+                    tr("Press Start transmission, then watch the preview in Camera Link or add the Camera Link source in OBS.")
+            )
+            val step = usbTutorialStep.coerceIn(0, tutorialSteps.lastIndex)
+            val progress by animateFloatAsState(
+                targetValue = (step + 1).toFloat() / tutorialSteps.size,
+                label = "usbTutorialProgress"
+            )
+            AlertDialog(
+                onDismissRequest = { showUsbTutorial = false },
+                title = { Text(tr("USB with Camera Link")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        AnimatedContent(targetState = step, label = "usbTutorialStep") { current ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    tr("Step {0} of {1}", current + 1, tutorialSteps.size),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    tutorialSteps[current].first,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 17.sp
+                                )
+                                Text(
+                                    tutorialSteps[current].second,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            tutorialSteps.indices.forEach { index ->
+                                val dotSize by animateFloatAsState(
+                                    targetValue = if (index == step) 10f else 6f,
+                                    label = "usbTutorialDot"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(dotSize.dp)
+                                        .background(
+                                            if (index == step) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                            CircleShape
+                                        )
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (step < tutorialSteps.lastIndex) {
+                                usbTutorialStep = step + 1
+                            } else {
+                                showUsbTutorial = false
+                                changeCaptureMode(CaptureMode.LIVE)
+                            }
+                        }
+                    ) {
+                        Text(tr(if (step < tutorialSteps.lastIndex) "Next" else "Start"))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            if (step > 0) {
+                                usbTutorialStep = step - 1
+                            } else {
+                                showUsbTutorial = false
+                            }
+                        }
+                    ) {
+                        Text(tr(if (step > 0) "Back" else "Cancel"))
+                    }
                 }
             )
         }

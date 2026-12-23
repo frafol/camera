@@ -127,7 +127,9 @@ class LanStreamServer(
                         if (pair.size == 2) URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair[1], "UTF-8")
                         else null
                     }.toMap()
-                if (query["token"] != token) {
+                val companionRequest = method == "GET" && target == "/companion" &&
+                    connectionMode == LiveConnectionMode.USB_ADB
+                if (!companionRequest && query["token"] != token) {
                     socket.respond(403, "Forbidden", "text/plain", "Invalid stream token")
                     return
                 }
@@ -137,7 +139,7 @@ class LanStreamServer(
                             200, "OK", "text/html; charset=utf-8",
                             if (connectionMode == LiveConnectionMode.USB_ADB) usbViewerPage() else viewerPage()
                         )
-                    method == "GET" && target == "/usb-stream" &&
+                    method == "GET" && (target == "/usb-stream" || target == "/companion") &&
                         connectionMode == LiveConnectionMode.USB_ADB -> {
                         val streamer = usbStreamer?.invoke()
                         val clientKey = headers["sec-websocket-key"]

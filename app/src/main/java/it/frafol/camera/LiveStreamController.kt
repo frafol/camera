@@ -51,6 +51,7 @@ class LiveStreamController(context: Context) {
     @Volatile private var server: LanStreamServer? = null
     @Volatile private var sessions: WebRtcSessionManager? = null
     @Volatile private var usbStreamer: UsbH264Streamer? = null
+    @Volatile private var aoaTransport: AoaTransport? = null
     @Volatile private var endpoint: LanStreamEndpoint? = null
     @Volatile private var networkJob: Job? = null
 
@@ -122,14 +123,31 @@ class LiveStreamController(context: Context) {
         return try {
             val manager: WebRtcSessionManager?
             val streamer: UsbH264Streamer?
-            if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+            if (settings.connectionMode != LiveConnectionMode.WIFI) {
                 manager = null
                 streamer = UsbH264Streamer(settings, outputWidth, outputHeight) { count ->
-                    mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                    if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                    }
                 }
                 usbStreamer = streamer
                 streamer.start()
                 onUsbEncoderSurfaceChanged?.invoke(streamer.inputSurface)
+                if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
+                    // Camera Link desktop owns the other end of the cable; packets
+                    // go straight to the accessory stream, no HTTP server at all.
+                    val transport = AoaTransport(
+                        context = appContext,
+                        onViewerCountChanged = { count ->
+                            mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                        },
+                        onRequestKeyframe = { usbStreamer?.requestKeyFrame() },
+                        onSetBitrate = { bitrate -> usbStreamer?.updateBitrate(bitrate) }
+                    )
+                    aoaTransport = transport
+                    streamer.packetSink = transport::onPacket
+                    transport.start()
+                }
             } else {
                 streamer = null
                 val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
@@ -150,7 +168,9 @@ class LiveStreamController(context: Context) {
                     mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                 }
             }
-            val localServer = LanStreamServer(
+            val localServer = if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
+                null
+            } else LanStreamServer(
                 port = settings.port,
                 createAnswer = manager?.let { it::createAnswer },
                 viewerCount = {
@@ -169,7 +189,7 @@ class LiveStreamController(context: Context) {
             )
             server = localServer
             sessions = manager
-            val localEndpoint = localServer.start()
+            val localEndpoint = localServer?.start()
             // Deliberately no VideoSource.adaptOutputFormat(): the camera session is already
             // negotiated at the selected resolution/FPS (the same configuration Video mode
             // records with), and the adapter's extra scaling and frame-rate limiting could
@@ -178,9 +198,9 @@ class LiveStreamController(context: Context) {
             transmissionActive.set(true)
             mutableStatus.value = LiveStreamStatus(
                 isRunning = true,
-                address = localEndpoint.address,
-                url = localEndpoint.url,
-                port = localEndpoint.port,
+                address = localEndpoint?.address,
+                url = localEndpoint?.url,
+                port = localEndpoint?.port,
                 resolution = settings.resolution,
                 fps = settings.fps,
                 bitrateBps = settings.bitrateBps
@@ -220,12 +240,13 @@ class LiveStreamController(context: Context) {
                 val portrait = streamer.height > streamer.width
                 val width = if (portrait) settings.resolution.height else settings.resolution.width
                 val height = if (portrait) settings.resolution.width else settings.resolution.height
-                stopUsbStreamer()
+                stopUsbStreamer(stopTransport = false)
                 try {
                     val replacement = UsbH264Streamer(settings, width, height) { count ->
                         mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                     }
                     usbStreamer = replacement
+                    aoaTransport?.let { replacement.packetSink = it::onPacket }
                     replacement.start()
                     onUsbEncoderSurfaceChanged?.invoke(replacement.inputSurface)
                 } catch (error: Exception) {
@@ -246,8 +267,13 @@ class LiveStreamController(context: Context) {
         )
     }
 
-    private fun stopUsbStreamer() {
+    private fun stopUsbStreamer(stopTransport: Boolean = true) {
+        if (stopTransport) {
+            try { aoaTransport?.stop() } catch (_: Exception) {}
+            aoaTransport = null
+        }
         val streamer = usbStreamer ?: return
+        streamer.packetSink = null
         usbStreamer = null
         // Detach the GL render target before the encoder surface is released.
         try { onUsbEncoderSurfaceChanged?.invoke(null) } catch (_: Exception) {}

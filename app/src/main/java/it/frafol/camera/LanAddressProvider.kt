@@ -10,7 +10,7 @@ object LanAddressProvider {
      * depends on tethering or on any network interface.
      */
     fun localIpv4(mode: LiveConnectionMode = LiveConnectionMode.WIFI): String? {
-        if (mode == LiveConnectionMode.USB_ADB) return LOOPBACK_ADDRESS
+        if (mode != LiveConnectionMode.WIFI) return LOOPBACK_ADDRESS
         val interfaces = try {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         } catch (_: Exception) {
