@@ -843,6 +843,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
 
+    // Declared before the camera-route helpers: in LIVE they must know the selected frame
+    // rate, because the 60 FPS route (physical sensors) differs from the 30 FPS route.
+    val liveController = remember { LiveStreamController(context) }
+    var liveSettings by remember { mutableStateOf(liveController.loadSettings()) }
+
     // A logical camera is only a usable native lens switch when its advertised zoom range reaches
     // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
     // as their minimum, so CameraX silently clamps an ultrawide request back to the main sensor.
@@ -867,9 +872,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // camera cannot really sustain 60 FPS, Video already falls back to the physical sensors
     // (profile/auto-detected), while LIVE used to stay on the logical camera and never reach 60.
     // [liveTargetFps] is the LIVE frame rate being configured (30 when not in LIVE).
-    fun usesPhysicalSensorsVideo(liveTargetFps: Int = 30): Boolean {
+    fun usesPhysicalSensorsVideo(liveTargetFps: Int? = null): Boolean {
+        val targetFps = liveTargetFps
+            ?: if (captureMode == CaptureMode.LIVE) liveSettings.fps else 30
         val highFrameRate = (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) ||
-            (captureMode == CaptureMode.LIVE && liveTargetFps >= 60)
+            (captureMode == CaptureMode.LIVE && targetFps >= 60)
         return !isFrontCamera && !physicalEngineFailed &&
             (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) &&
             cameraPlan.lenses.size >= 2 && (
@@ -885,7 +892,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
             cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
-    fun isLogicalCameraMode(liveTargetFps: Int = 30): Boolean =
+    fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
             !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
@@ -916,9 +923,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Camera2 + OpenGL 120Hz Engine
     val camera2Engine = remember { Camera2VideoEngine(context) }
-    val liveController = remember { LiveStreamController(context) }
     val liveStatus by liveController.status.collectAsState()
-    var liveSettings by remember { mutableStateOf(liveController.loadSettings()) }
     var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showLiveConnectionPicker by remember { mutableStateOf(false) }
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
@@ -1213,7 +1218,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
-			val reqFps = camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+			val reqFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps
+				else camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
 			val cfg = if (photoSession) {
 				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
 			} else {
@@ -1221,7 +1227,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 					id = id,
 					preferred = current?.res ?: selectedRes,
 					targetFps = reqFps,
-					allowFpsFallback = captureMode != CaptureMode.LIVE && !supportsNativeLensSwitching()
+					allowFpsFallback = captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching()
 				)
 			}
 			if (cfg == null) {
@@ -2062,7 +2068,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
             camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
         val reqFps = if (!photoSession && requestedFps >= 60 && !supportsRequestedFps) 30 else requestedFps
-        if (captureMode == CaptureMode.LIVE && requestedFps >= 60 && reqFps < 60) {
+        if (captureMode == CaptureMode.LIVE && requestedFps >= 60 && reqFps < 60 &&
+            lens == LensType.WIDE
+        ) {
             liveSettings = liveSettings.copy(fps = 30)
             liveController.updateSettings(liveSettings)
         } else if (captureMode == CaptureMode.VIDEO && requestedFps >= 60 && reqFps < 60) {
@@ -2160,8 +2168,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
             if (fallback != null) {
                 cfg = fallback
-                liveSettings = liveSettings.copy(fps = 30)
-                liveController.updateSettings(liveSettings)
+                if (lens == LensType.WIDE) {
+                    liveSettings = liveSettings.copy(fps = 30)
+                    liveController.updateSettings(liveSettings)
+                }
                 ok = camera2Engine.open(
                     id, fallback, surface, ratio, torch = isFlashOn,
                     enableStillCapture = false
@@ -3812,7 +3822,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             // 60 FPS support must be probed on the sensor the 60 FPS route will actually open
             // (the physical lens, like Video mode), not on the logical camera active at 30 FPS.
             val live60RouteId = if (!isFrontCamera && usesPhysicalSensorsVideo(60)) {
-                cameraPlan.lensIds[selectedLens] ?: cameraPlan.lensIds[LensType.WIDE]
+                cameraPlan.lensIds[LensType.WIDE] ?: cameraPlan.lensIds[selectedLens]
             } else {
                 null
             }
@@ -4813,19 +4823,21 @@ AnimatedVisibility(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
+                        TextButton(
+                            onClick = { selectLiveConnectionMode(LiveConnectionMode.WIFI) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(tr("Wi-Fi (WebRTC)"), modifier = Modifier.fillMaxWidth())
+                        }
+                        TextButton(
+                            onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_ADB) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(tr("USB (ADB, no tethering)"), modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 },
                 confirmButton = {
-                    Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.WIFI) }) {
-                            Text(tr("Wi-Fi (WebRTC)"))
-                        }
-                        TextButton(onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_ADB) }) {
-                            Text(tr("USB (ADB, no tethering)"))
-                        }
-                    }
-                },
-                dismissButton = {
                     TextButton(onClick = { showLiveConnectionPicker = false }) { Text(tr("Cancel")) }
                 }
             )

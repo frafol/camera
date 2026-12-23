@@ -1,6 +1,7 @@
 package it.frafol.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateCheckerTest {
@@ -45,6 +46,13 @@ class UpdateCheckerTest {
             listOf("v1.3.1-build100", "v1.3.1-build99"),
             UpdateChecker.sortReleaseChoices(choices).map { it.tag }
         )
+    }
+
+    @Test
+    fun apkSizeCapCoversCurrentReleaseAssets() {
+        // Release APKs passed 170 MB with the WebRTC native libraries; a smaller cap
+        // hides every newer release from the update check and the version picker.
+        assertTrue(UpdateChecker.MAX_APK_BYTES > 200L * 1024L * 1024L)
     }
 
     private fun update(tag: String, prerelease: Boolean = false) =

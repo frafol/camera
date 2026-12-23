@@ -6,6 +6,22 @@ import org.junit.Test
 
 class UsbH264StreamerTest {
     @Test
+    fun avcLevelCoversSelectedFormat() {
+        assertEquals(
+            android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel52,
+            avcLevelFor(3840, 2160, 60)
+        )
+        assertEquals(
+            android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel42,
+            avcLevelFor(1920, 1080, 60)
+        )
+        assertEquals(
+            android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel41,
+            avcLevelFor(1280, 720, 30)
+        )
+    }
+
+    @Test
     fun configPacketCarriesDimensionsFrameRateAndCodecConfig() {
         val packet = usbConfigPacket(1080, 1920, 60, byteArrayOf(0, 0, 0, 1, 0x67))
         assertEquals(1, packet[0].toInt())

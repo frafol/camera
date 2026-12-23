@@ -105,13 +105,16 @@ class WebRtcSessionManager(
                 .filter { it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND }
                 .forEach { sender ->
                     val params = sender.parameters
+                    // Never let the encoder silently scale the picture down to hold the
+                    // frame rate: a scaled 4K/1080p stream looked worse than native 720p.
                     params.degradationPreference = if (updated.lowLatency) {
-                        RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-                    } else {
                         RtpParameters.DegradationPreference.BALANCED
+                    } else {
+                        RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
                     }
                     params.encodings.forEach { encoding ->
                         encoding.maxBitrateBps = updated.bitrateBps
+                        encoding.minBitrateBps = updated.bitrateBps * 3 / 4
                         encoding.maxFramerate = updated.fps
                     }
                     sender.setParameters(params)
@@ -128,12 +131,13 @@ class WebRtcSessionManager(
     private fun configureSender(sender: org.webrtc.RtpSender) {
         val parameters = sender.parameters
         parameters.degradationPreference = if (settings.lowLatency) {
-            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-        } else {
             RtpParameters.DegradationPreference.BALANCED
+        } else {
+            RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
         }
         parameters.encodings.forEach { encoding ->
             encoding.maxBitrateBps = settings.bitrateBps
+            encoding.minBitrateBps = settings.bitrateBps * 3 / 4
             encoding.maxFramerate = settings.fps
         }
         sender.setParameters(parameters)
