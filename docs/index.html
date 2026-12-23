@@ -628,23 +628,79 @@
     #readme-cards-container li > span.text-sm { font-size: 0.9rem; line-height: 1.55; }
     #readme-cards-container h3 { letter-spacing: -0.01em; }
     #readme-cards-container .readme-feature-card {
+      grid-column: 1 / -1;
       background: linear-gradient(145deg,
         color-mix(in srgb, var(--md-sys-color-primary-container) 24%, var(--md-sys-color-surface-container)),
         color-mix(in srgb, var(--md-sys-color-secondary-container) 18%, var(--md-sys-color-surface-container)));
       border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 20%, var(--md-sys-color-outline-variant));
     }
+    #readme-cards-container .readme-live-card { grid-column: 1 / -1; }
     #readme-cards-container .readme-feature-grid {
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
     }
     #readme-cards-container .readme-feature-item {
+      display: block;
       min-height: 100%;
+      padding: 1rem 1.1rem;
       border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 72%, transparent);
+      border-inline-start: 3px solid var(--md-sys-color-primary);
       background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 60%, transparent);
     }
-    #readme-cards-container .readme-live-paragraph {
-      padding: 0.8rem 1rem;
-      border-radius: 16px;
+    #readme-cards-container .readme-feature-head {
+      display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.55rem;
+    }
+    #readme-cards-container .readme-feature-icon {
+      width: 2rem; height: 2rem; display: grid; place-items: center; flex: 0 0 auto;
+      border-radius: 12px; background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+    }
+    #readme-cards-container .readme-feature-label {
+      font-size: 0.8rem; font-weight: 800; letter-spacing: 0.01em;
+      color: var(--md-sys-color-on-surface);
+    }
+    #readme-cards-container .readme-feature-copy {
+      font-size: 0.83rem; line-height: 1.55;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    #readme-cards-container .readme-live-steps {
+      display: grid; grid-template-columns: 1fr;
+      align-items: start; gap: 0.8rem; margin: 0; padding: 0; list-style: none;
+    }
+    @media (min-width: 1100px) {
+      #readme-cards-container .readme-live-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    #readme-cards-container .readme-live-step {
+      display: flex; align-items: flex-start; gap: 0.8rem;
+      padding: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
+      border-radius: 20px; background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 76%, transparent);
+    }
+    #readme-cards-container .readme-live-step-number {
+      display: grid; place-items: center; width: 2rem; height: 2rem; flex: 0 0 auto;
+      border-radius: 12px; font-size: 0.8rem; font-weight: 900;
+      background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+    }
+    #readme-cards-container .readme-live-step p { font-size: 0.84rem; line-height: 1.55; }
+    #readme-cards-container .readme-live-details {
+      margin-top: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
+      border-radius: 18px; background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 75%, transparent);
+    }
+    #readme-cards-container .readme-live-details summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: 0.9rem 1rem; cursor: pointer; font-size: 0.85rem; font-weight: 750;
+      color: var(--md-sys-color-primary); list-style: none;
+    }
+    #readme-cards-container .readme-live-details summary::-webkit-details-marker { display: none; }
+    #readme-cards-container .readme-live-details[open] summary { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+    #readme-cards-container .readme-live-details[open] summary .material-symbols-rounded { transform: rotate(180deg); }
+    #readme-cards-container .readme-live-details summary .material-symbols-rounded { transition: transform 0.2s ease; }
+    #readme-cards-container .readme-live-details-content {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 0.65rem; padding: 0.8rem;
+    }
+    #readme-cards-container .readme-live-details-content p {
+      padding: 0.8rem 0.9rem; border-radius: 14px;
       background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 75%, transparent);
+      color: var(--md-sys-color-on-surface-variant); font-size: 0.8rem; line-height: 1.55;
     }
     #readme-cards-container .readme-companion-link {
       display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -1500,6 +1556,7 @@
         cameraLinkTitle: "Camera Link",
         cameraLinkDescription: "The wired LIVE companion for Windows, macOS and Linux, using Android Open Accessory (AOA) with ADB as a fallback. See the project for setup and OBS integration.",
         cameraLinkButton: "Explore the desktop companion",
+        liveDetailsToggle: "Network, compatibility and troubleshooting details",
         latestBadge: "LATEST",
         chooseApkBtn: "Choose APK",
         apiErrorTitle: "Unable to load live data from GitHub API",
@@ -1586,6 +1643,7 @@
           cameraLinkTitle: "Camera Link",
           cameraLinkDescription: "L'app desktop per LIVE via cavo su Windows, macOS e Linux: usa Android Open Accessory (AOA), con ADB come alternativa. Consulta il progetto per configurazione e integrazione OBS.",
           cameraLinkButton: "Scopri l'app desktop",
+          liveDetailsToggle: "Rete, compatibilità e risoluzione dei problemi",
           latestBadge: "ULTIMA",
           chooseApkBtn: "Scegli APK",
           apiErrorTitle: "Impossibile caricare i dati live dalle API di GitHub",
@@ -1639,6 +1697,7 @@
           cameraLinkTitle: "Camera Link",
           cameraLinkDescription: "La aplicación de escritorio para LIVE por cable en Windows, macOS y Linux: usa Android Open Accessory (AOA), con ADB como alternativa. Consulta el proyecto para la configuración y la integración con OBS.",
           cameraLinkButton: "Ver la aplicación de escritorio",
+          liveDetailsToggle: "Red, compatibilidad y solución de problemas",
           latestBadge: "ÚLTIMA",
           chooseApkBtn: "Elegir APK",
           apiErrorTitle: "No se pudieron cargar los datos en vivo de GitHub",
@@ -1692,6 +1751,7 @@
           cameraLinkTitle: "Camera Link",
           cameraLinkDescription: "L'application de bureau pour LIVE filaire sur Windows, macOS et Linux : elle utilise Android Open Accessory (AOA), avec ADB en solution de repli. Consultez le projet pour la configuration et l'intégration OBS.",
           cameraLinkButton: "Découvrir l'application de bureau",
+          liveDetailsToggle: "Réseau, compatibilité et dépannage",
           latestBadge: "DERNIÈRE",
           chooseApkBtn: "Choisir APK",
           apiErrorTitle: "Impossible de charger les données depuis l'API GitHub",
@@ -1745,6 +1805,7 @@
           cameraLinkTitle: "Camera Link",
           cameraLinkDescription: "Die Desktop-Ergänzung für kabelgebundenes LIVE unter Windows, macOS und Linux: Android Open Accessory (AOA), mit ADB als Fallback. Einrichtung und OBS-Integration stehen im Companion-Projekt.",
           cameraLinkButton: "Desktop-App ansehen",
+          liveDetailsToggle: "Netzwerk, Kompatibilität und Fehlerbehebung",
           latestBadge: "NEUESTE",
           chooseApkBtn: "APK wählen",
           apiErrorTitle: "Live-Daten konnten nicht von der GitHub-API geladen werden",
@@ -2241,6 +2302,22 @@
         return ['photo_camera', 'tune', 'auto_awesome', 'bolt', 'extension', 'palette'][idx % 6];
       }
 
+      function pickIconForFeature(label) {
+        const text = (label || '').toLowerCase();
+        const map = [
+          [/capture|photo|camera/, 'photo_camera'],
+          [/lens|zoom/, 'swap_horiz'],
+          [/video|fps/, 'bolt'],
+          [/quality|image/, 'auto_awesome'],
+          [/control|setting/, 'tune'],
+          [/viewfinder|feedback/, 'flash_auto'],
+          [/adaptive/, 'check_circle'],
+          [/sensor|diagnostic/, 'science']
+        ];
+        for (const [re, icon] of map) if (re.test(text)) return icon;
+        return 'auto_awesome';
+      }
+
       let readmeRenderToken = 0;
       function renderReadmeSections(sections, isRetry) {
         const container = document.getElementById('readme-cards-container');
@@ -2285,17 +2362,57 @@
 
           const card = document.createElement('article');
           card.className = 'm3-glass m3-card-interactive rounded-m3-xl p-6 flex flex-col relative overflow-hidden'
-            + (isFeatureSection ? ' md:col-span-2 lg:col-span-3 readme-feature-card'
-              : isLiveSection ? ' md:col-span-2 lg:col-span-3'
+            + (isFeatureSection ? ' readme-feature-card'
+              : isLiveSection ? ' readme-live-card'
               : hasBullets && sec.bullets.length > 5 ? ' md:col-span-2' : '');
 
           let bodyHtml = '';
-          if (sec.paragraphs.length > 0) {
-            const paragraphs = isLiveSection ? sec.paragraphs : [sec.paragraphs.slice(0, 3).join(' ')];
-            bodyHtml += paragraphs.map((paragraph) => `
-              <p class="text-sm leading-relaxed ${hasBullets || isLiveSection ? 'mb-3' : ''} ${isLiveSection ? 'readme-live-paragraph' : ''}"
-                 style="color: var(--md-sys-color-on-surface-variant);">${escapeHtml(T(paragraph))}</p>
-            `).join('');
+          if (sec.paragraphs.length > 0 && !isLiveSection) {
+            const translatedPara = escapeHtml(T(sec.paragraphs.slice(0, 3).join(' ')));
+            bodyHtml += `<p class="text-sm leading-relaxed ${hasBullets ? 'mb-4' : ''}" style="color: var(--md-sys-color-on-surface-variant);">${translatedPara}</p>`;
+          }
+
+          if (hasBullets) {
+            const items = sec.bullets.slice(0, isFeatureSection ? 14 : 10).map((b) => ({
+              label: b.label ? escapeHtml(T(b.label)) : '',
+              text: b.text ? escapeHtml(T(b.text)) : ''
+            }));
+            if (isFeatureSection) {
+              bodyHtml += `<ul class="readme-feature-grid grid gap-3">
+                ${items.map(it => `
+                  <li class="readme-feature-item rounded-m3-md">
+                    <div class="readme-feature-head">
+                      <span class="readme-feature-icon"><span class="material-symbols-rounded filled text-[18px]">${pickIconForFeature(it.label)}</span></span>
+                      <strong class="readme-feature-label">${it.label || escapeHtml(T(sec.title))}</strong>
+                    </div>
+                    <p class="readme-feature-copy">${it.text}</p>
+                  </li>`).join('')}
+              </ul>`;
+            } else if (isLiveSection) {
+              bodyHtml += `<ol class="readme-live-steps">
+                ${items.map((it, index) => `
+                  <li class="readme-live-step">
+                    <span class="readme-live-step-number">${String(index + 1).padStart(2, '0')}</span>
+                    <div><p>${it.text || it.label}</p></div>
+                  </li>`).join('')}
+              </ol>`;
+            } else {
+              const twoCols = items.length > 5;
+              bodyHtml += `<ul class="grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}">
+                ${items.map(it => `
+                  <li class="flex items-start gap-3 p-3 rounded-m3-md"
+                      style="background-color: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 55%, transparent);">
+                    <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                          style="background-color: var(${bg}); color: var(${fg});">
+                      <span class="material-symbols-rounded filled text-[15px]">check</span>
+                    </span>
+                    <span class="text-sm leading-snug min-w-0" style="color: var(--md-sys-color-on-surface-variant);">
+                      ${it.label ? `<strong class="block font-bold mb-0.5" style="color: var(--md-sys-color-on-surface);">${it.label}</strong>` : ''}
+                      ${it.text}
+                    </span>
+                  </li>`).join('')}
+              </ul>`;
+            }
           }
 
           if (isLiveSection) {
@@ -2312,29 +2429,16 @@
                   <span class="hidden sm:inline">${escapeHtml(T(activeDictionary.cameraLinkButton))}</span>
                   <span class="material-symbols-rounded text-[16px]" aria-hidden="true">open_in_new</span>
                 </span>
-              </a>`;
-          }
-
-          if (hasBullets) {
-            const items = sec.bullets.slice(0, isFeatureSection ? 14 : 10).map((b) => ({
-              label: b.label ? escapeHtml(T(b.label)) : '',
-              text: b.text ? escapeHtml(T(b.text)) : ''
-            }));
-            const twoCols = items.length > 5;
-            bodyHtml += `<ul class="${isFeatureSection ? 'readme-feature-grid grid gap-2' : `grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}`}">
-              ${items.map(it => `
-                <li class="flex items-start gap-3 p-3 rounded-m3-md ${isFeatureSection ? 'readme-feature-item' : ''}"
-                    style="background-color: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 55%, transparent);">
-                  <span class="${isFeatureSection ? 'w-5 h-5' : 'w-6 h-6'} rounded-full flex items-center justify-center shrink-0 mt-0.5"
-                        style="background-color: var(${bg}); color: var(${fg});">
-                    <span class="material-symbols-rounded filled ${isFeatureSection ? 'text-[13px]' : 'text-[15px]'}">check</span>
-                  </span>
-                  <span class="text-sm leading-snug min-w-0" style="color: var(--md-sys-color-on-surface-variant);">
-                    ${it.label ? `<strong class="block font-bold mb-0.5" style="color: var(--md-sys-color-on-surface);">${it.label}</strong>` : ''}
-                    ${it.text}
-                  </span>
-                </li>`).join('')}
-            </ul>`;
+              </a>
+              <details class="readme-live-details">
+                <summary>
+                  <span>${escapeHtml(T(activeDictionary.liveDetailsToggle))}</span>
+                  <span class="material-symbols-rounded text-[18px]" aria-hidden="true">keyboard_arrow_down</span>
+                </summary>
+                <div class="readme-live-details-content">
+                  ${sec.paragraphs.map(paragraph => `<p>${escapeHtml(T(paragraph))}</p>`).join('')}
+                </div>
+              </details>`;
           }
 
           card.innerHTML = `
