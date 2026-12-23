@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -148,12 +149,7 @@ class AoaTransport(
         val keyFrame = packet.firstOrNull() == PACKET_KEY_FRAME
         if (awaitingKeyFrame && !keyFrame && packet.firstOrNull() != PACKET_CONFIG) return
         if (keyFrame) awaitingKeyFrame = false
-        val message = ByteArray(4 + packet.size)
-        message[0] = (packet.size ushr 24).toByte()
-        message[1] = (packet.size ushr 16).toByte()
-        message[2] = (packet.size ushr 8).toByte()
-        message[3] = packet.size.toByte()
-        packet.copyInto(message, destinationOffset = 4)
+        val message = frame(packet)
         if (queue.offer(message)) return
         if (!force) {
             // Desktop cannot keep up: drop deltas until the next keyframe.
@@ -161,7 +157,19 @@ class AoaTransport(
             return
         }
         queue.clear()
+        // The config must survive the flush, or the desktop cannot decode.
+        if (packet.firstOrNull() != PACKET_CONFIG) configPacket?.let { queue.offer(frame(it)) }
         queue.offer(message)
+    }
+
+    private fun frame(packet: ByteArray): ByteArray {
+        val message = ByteArray(4 + packet.size)
+        message[0] = (packet.size ushr 24).toByte()
+        message[1] = (packet.size ushr 16).toByte()
+        message[2] = (packet.size ushr 8).toByte()
+        message[3] = packet.size.toByte()
+        packet.copyInto(message, destinationOffset = 4)
+        return message
     }
 
     private fun findAccessory(): UsbAccessory? =
@@ -180,6 +188,7 @@ class AoaTransport(
         usbManager.requestPermission(accessory, pending)
     }
 
+    @Synchronized
     private fun openAccessory(accessory: UsbAccessory) {
         if (!running.get() || descriptor != null) return
         val opened = try {
@@ -208,7 +217,12 @@ class AoaTransport(
         val output = FileOutputStream(opened.fileDescriptor)
         try {
             while (running.get() && descriptor === opened) {
-                val message = queue.take()
+                val message = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
+                if (descriptor !== opened) {
+                    // A newer connection owns the queue now.
+                    queue.offer(message)
+                    break
+                }
                 output.write(message)
                 output.flush()
             }
@@ -221,31 +235,37 @@ class AoaTransport(
         }
     }
 
-    /** Control packets from the desktop: hello, request keyframe, set bitrate. */
+    /**
+     * Control packets from the desktop: hello, request keyframe, set bitrate.
+     *
+     * The accessory driver discards whatever does not fit in the buffer passed
+     * to read(), so always read into a large buffer and split messages here;
+     * reading the 4-byte header on its own loses the rest of the transfer.
+     */
     private fun readLoop(opened: ParcelFileDescriptor) {
         val input = FileInputStream(opened.fileDescriptor)
-        val header = ByteArray(4)
+        val chunk = ByteArray(READ_BUFFER_BYTES)
+        var pending = ByteArray(0)
         try {
             while (running.get() && descriptor === opened) {
-                if (!readFully(input, header)) break
-                val length = ((header[0].toInt() and 0xFF) shl 24) or
-                    ((header[1].toInt() and 0xFF) shl 16) or
-                    ((header[2].toInt() and 0xFF) shl 8) or
-                    (header[3].toInt() and 0xFF)
-                if (length !in 1..MAX_CONTROL_BYTES) break
-                val payload = ByteArray(length)
-                if (!readFully(input, payload)) break
-                when (payload[0].toInt() and 0xFF) {
-                    PACKET_REQUEST_KEYFRAME -> onRequestKeyframe()
-                    PACKET_SET_BITRATE -> if (payload.size >= 5) {
-                        val bitrate = ((payload[1].toInt() and 0xFF) shl 24) or
-                            ((payload[2].toInt() and 0xFF) shl 16) or
-                            ((payload[3].toInt() and 0xFF) shl 8) or
-                            (payload[4].toInt() and 0xFF)
-                        if (bitrate in 1_000_000..50_000_000) onSetBitrate(bitrate)
+                val count = input.read(chunk)
+                if (count < 0) break
+                pending += chunk.copyOf(count)
+                var offset = 0
+                while (pending.size - offset >= 4) {
+                    val length = ((pending[offset].toInt() and 0xFF) shl 24) or
+                        ((pending[offset + 1].toInt() and 0xFF) shl 16) or
+                        ((pending[offset + 2].toInt() and 0xFF) shl 8) or
+                        (pending[offset + 3].toInt() and 0xFF)
+                    if (length !in 1..MAX_CONTROL_BYTES) {
+                        offset = pending.size
+                        break
                     }
-                    else -> Unit // hello and future packets are informational
+                    if (pending.size - offset - 4 < length) break
+                    onControl(pending.copyOfRange(offset + 4, offset + 4 + length))
+                    offset += 4 + length
                 }
+                pending = pending.copyOfRange(offset, pending.size)
             }
         } catch (_: Exception) {
         } finally {
@@ -256,14 +276,26 @@ class AoaTransport(
         }
     }
 
-    private fun readFully(input: FileInputStream, target: ByteArray): Boolean {
-        var offset = 0
-        while (offset < target.size) {
-            val count = input.read(target, offset, target.size - offset)
-            if (count < 0) return false
-            offset += count
+    private fun onControl(payload: ByteArray) {
+        when (payload[0].toInt() and 0xFF) {
+            // A desktop app (re)started on an accessory that is already open:
+            // it needs the config again before it can decode anything.
+            PACKET_HELLO -> {
+                queue.clear()
+                awaitingKeyFrame = true
+                configPacket?.let { offer(it, force = true) }
+                onRequestKeyframe()
+            }
+            PACKET_REQUEST_KEYFRAME -> onRequestKeyframe()
+            PACKET_SET_BITRATE -> if (payload.size >= 5) {
+                val bitrate = ((payload[1].toInt() and 0xFF) shl 24) or
+                    ((payload[2].toInt() and 0xFF) shl 16) or
+                    ((payload[3].toInt() and 0xFF) shl 8) or
+                    (payload[4].toInt() and 0xFF)
+                if (bitrate in 1_000_000..50_000_000) onSetBitrate(bitrate)
+            }
+            else -> Unit
         }
-        return true
     }
 
     companion object {
@@ -273,8 +305,10 @@ class AoaTransport(
         const val MODEL = "Camera Link"
         private const val MAX_QUEUED_MESSAGES = 8
         private const val MAX_CONTROL_BYTES = 64 * 1024
+        private const val READ_BUFFER_BYTES = 16 * 1024
         private const val PACKET_CONFIG: Byte = 1
         private const val PACKET_KEY_FRAME: Byte = 2
+        private const val PACKET_HELLO = 16
         private const val PACKET_REQUEST_KEYFRAME = 17
         private const val PACKET_SET_BITRATE = 18
     }

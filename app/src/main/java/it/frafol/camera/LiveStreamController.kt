@@ -148,6 +148,8 @@ class LiveStreamController(context: Context) {
                     aoaTransport = transport
                     streamer.packetSink = transport::onPacket
                     transport.start()
+                    // The config may have been produced before the sink was set.
+                    streamer.replayConfig()
                 }
             } else {
                 streamer = null
