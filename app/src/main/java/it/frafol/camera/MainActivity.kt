@@ -1210,7 +1210,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 					id = id,
 					preferred = current?.res ?: selectedRes,
 					targetFps = reqFps,
-					allowFpsFallback = !supportsNativeLensSwitching()
+					allowFpsFallback = captureMode != CaptureMode.LIVE && !supportsNativeLensSwitching()
 				)
 			}
 			if (cfg == null) {
@@ -1248,6 +1248,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         activeVideoRes = cfg.res
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.setCameraFormat(cfg.res, cfg.fpsRange.upper)
+                        } else if (reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
+                            selectedFps = TargetFps.FPS_30
+                            settings.lastFps = TargetFps.FPS_30
+                            settings.save()
                         }
                         zoomTargetRef[0] = magNew
                         appliedZoomRef[0] = magNew
@@ -1671,7 +1675,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) { false }
     }
 
-    fun supportsFps(target: Int): Boolean = chooseFpsRange(supportedFpsRanges, target) != null
+    fun supportsFps(target: Int): Boolean {
+        if (camera2Active && captureMode != CaptureMode.PHOTO) {
+            val id = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens] ?: return false
+            val resolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
+            return camera2Engine.supportsFrameRate(id, resolution, target)
+        }
+        return chooseFpsRange(supportedFpsRanges, target) != null
+    }
 
     fun recordingQualityFeature(resolution: VideoRes): GroupableFeature = when (resolution) {
         VideoRes.UHD_4K -> GroupableFeatures.UHD_RECORDING
@@ -2037,10 +2048,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val requestedFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps else selectedFps.value ?: 30
         val requestedResolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
-        val hasCommon60Fps = photoSession || requestedFps < 60 || cameraPlan.lensIds.values.distinct().all { sensorId ->
-            camera2Engine.negotiateAny(sensorId, requestedResolution, targetFps = 60, allowFpsFallback = false) != null
+        val supportsRequestedFps = photoSession || requestedFps < 60 ||
+            camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
+        val reqFps = if (!photoSession && requestedFps >= 60 && !supportsRequestedFps) 30 else requestedFps
+        if (captureMode == CaptureMode.LIVE && requestedFps >= 60 && reqFps < 60) {
+            liveSettings = liveSettings.copy(fps = 30)
+            liveController.updateSettings(liveSettings)
+        } else if (captureMode == CaptureMode.VIDEO && requestedFps >= 60 && reqFps < 60) {
+            selectedFps = TargetFps.FPS_30
+            settings.lastFps = TargetFps.FPS_30
+            settings.save()
         }
-        val reqFps = if (!photoSession && requestedFps >= 60 && !hasCommon60Fps) 30 else requestedFps
         val cfg = (if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
             camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
@@ -2049,7 +2067,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 id = id,
                 preferred = requestedResolution,
                 targetFps = reqFps,
-                allowFpsFallback = captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching()
+                allowFpsFallback = captureMode != CaptureMode.LIVE && !supportsNativeLensSwitching()
             )
         }) ?: run {
             if (photoSession && camera2Active) {
@@ -2579,10 +2597,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    LaunchedEffect(camera2Engine) {
+    LaunchedEffect(camera2Engine, captureMode, liveSettings.fps) {
         camera2Engine.onFatalError = { msg ->
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 scope.launch {
+                    val fallbackFrom60Fps = captureMode == CaptureMode.LIVE && liveSettings.fps >= 60
+                    if (fallbackFrom60Fps) {
+                        liveSettings = liveSettings.copy(fps = 30)
+                        liveController.updateSettings(liveSettings)
+                    }
                     try { camera2Engine.closeAll() } catch (_: Exception) {}
                     camera2Recording = false
                     isRecording = false
@@ -3719,13 +3742,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (captureMode == CaptureMode.LIVE) {
             val liveResolutions = LiveStreamResolution.entries.filter { it.toVideoRes() in caps.supportedResolutions }
+            val supportedLiveResolutions = liveResolutions.ifEmpty { listOf(LiveStreamResolution.HD_720) }
+            val liveFpsCameraId = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            val liveSupports60Fps = remember(liveFpsCameraId, liveSettings.resolution, camera2Engine) {
+                liveFpsCameraId?.let {
+                    camera2Engine.supportsFrameRate(it, liveSettings.resolution.toVideoRes(), targetFps = 60)
+                } == true
+            }
+            LaunchedEffect(liveFpsCameraId, liveSettings.resolution, liveSettings.fps, liveSupports60Fps) {
+                if (liveSettings.fps >= 60 && !liveSupports60Fps) {
+                    liveSettings = liveSettings.copy(fps = 30)
+                    liveController.updateSettings(liveSettings)
+                }
+            }
             LiveStreamScreen(
                 status = liveStatus,
                 settings = liveSettings,
-                supportedResolutions = liveResolutions.ifEmpty { listOf(LiveStreamResolution.HD_720) },
-                supportedFps = if (caps.supports60fps) listOf(30, 60) else listOf(30),
+                supportedResolutions = supportedLiveResolutions,
+                supportedFps = if (liveSupports60Fps) listOf(30, 60) else listOf(30),
                 onSettingsChanged = { requested ->
-                    val normalized = LiveStreamSettings.supported(requested, caps)
+                    val supportsRequested60 = requested.fps < 60 || liveFpsCameraId?.let {
+                        camera2Engine.supportsFrameRate(it, requested.resolution.toVideoRes(), targetFps = 60)
+                    } == true
+                    val normalized = LiveStreamSettings.supported(
+                        requested,
+                        supportedLiveResolutions.toSet(),
+                        supportsRequested60
+                    )
                     val needsCameraRebind = normalized.resolution != liveSettings.resolution || normalized.fps != liveSettings.fps
                     liveSettings = normalized
                     liveController.saveSettings(normalized)
@@ -4461,18 +4504,22 @@ AnimatedVisibility(
                 if (captureMode == CaptureMode.LIVE) {
                     Column(
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Text(
                             if (liveStatus.isRunning) tr("TRANSMISSION ACTIVE") else tr("TRANSMISSION STOPPED"),
                             color = if (liveStatus.isRunning) Color(0xFF76E39A) else Color.White.copy(alpha = 0.72f),
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             liveStatus.address ?: tr("No local network address"),
                             color = Color.White.copy(alpha = 0.68f),
                             fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -4480,6 +4527,7 @@ AnimatedVisibility(
                             tr("Connected viewers: {0}", liveStatus.connectedViewers),
                             color = Color.White.copy(alpha = 0.58f),
                             fontSize = 9.sp,
+                            lineHeight = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

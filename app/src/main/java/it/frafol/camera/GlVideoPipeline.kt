@@ -41,6 +41,19 @@ internal fun streamBufferDimensions(width: Int, height: Int, rotationDegrees: In
     return if (((rotationDegrees % 360) + 360) % 180 == 90) height to width else width to height
 }
 
+internal fun cameraTextureRotationDegrees(
+    sensorOrientationDegrees: Int,
+    displayRotationDegrees: Int,
+    surfaceTextureIncludesSensorRotation: Boolean
+): Int {
+    val displayRotation = ((displayRotationDegrees % 360) + 360) % 360
+    return if (surfaceTextureIncludesSensorRotation) {
+        (360 - displayRotation) % 360
+    } else {
+        ((sensorOrientationDegrees - displayRotation + 360) % 360)
+    }
+}
+
 /**
  * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
  *
@@ -588,7 +601,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         if (!streamFrameInFlight.compareAndSet(false, true)) return
         try {
             val outputRotation = streamRotationDegrees()
-            val textureRotation = if (stmIncludesRotation()) 0 else outputRotation
+            val textureRotation = liveRotation()
             val (outWidth, outHeight) = streamBufferDimensions(camW, camH, outputRotation)
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             ensureStreamTarget(outWidth, outHeight)
@@ -661,7 +674,11 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private fun streamRotationDegrees(): Int =
         (sensorOrientation - displayRotationDegrees + 360) % 360
 
-    private fun liveRotation(): Int = if (stmIncludesRotation()) 0 else streamRotationDegrees()
+    private fun liveRotation(): Int = cameraTextureRotationDegrees(
+        sensorOrientation,
+        displayRotationDegrees,
+        stmIncludesRotation()
+    )
 
     fun setStreamLook(matrix: FloatArray?, vignette: Float, grain: Float) {
         require(matrix == null || matrix.size == 20) { "Color matrix must contain 20 values" }
