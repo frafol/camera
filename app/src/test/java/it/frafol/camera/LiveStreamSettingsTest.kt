@@ -13,6 +13,14 @@ class LiveStreamSettingsTest {
     }
 
     @Test
+    fun surfaceTextureRotationIsCorrectedWhenHandsetTurnsToLandscape() {
+        assertEquals(0, cameraTextureRotationDegrees(90, 0, surfaceTextureIncludesSensorRotation = true))
+        assertEquals(270, cameraTextureRotationDegrees(90, 90, surfaceTextureIncludesSensorRotation = true))
+        assertEquals(90, cameraTextureRotationDegrees(90, 0, surfaceTextureIncludesSensorRotation = false))
+        assertEquals(0, cameraTextureRotationDegrees(90, 90, surfaceTextureIncludesSensorRotation = false))
+    }
+
+    @Test
     fun unsupportedResolutionAndFrameRateFallBackToDeviceCapabilities() {
         val normalized = LiveStreamSettings.supported(
             LiveStreamSettings(resolution = LiveStreamResolution.UHD_4K, fps = 60),

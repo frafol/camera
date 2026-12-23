@@ -195,14 +195,22 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
-        val primary = negotiate(id, preferred, targetFps, true)
-            ?: negotiate(id, preferred, targetFps, false).also {
-                if (it != null) Log.w(tag, "negotiate($id): using permissive mode ${it.res} @ ${targetFps}fps")
-            }
-        if (primary != null || !allowFpsFallback || targetFps <= 30) return primary
-        return negotiate(id, preferred, 30, true)
-            ?: negotiate(id, preferred, 30, false)
+        val strict = negotiate(id, preferred, targetFps, true)
+        if (strict != null && (targetFps <= 30 || strict.res == preferred)) return strict
+        if (targetFps > 30) {
+            if (!allowFpsFallback) return null
+            return negotiate(id, preferred, 30, true)
+                ?: negotiate(id, preferred, 30, false).also {
+                    if (it != null) Log.w(tag, "negotiate($id): falling back to ${it.res} @ 30fps")
+                }
+        }
+        return negotiate(id, preferred, targetFps, false).also {
+            if (it != null) Log.w(tag, "negotiate($id): using permissive mode ${it.res} @ ${targetFps}fps")
+        }
     }
+
+    fun supportsFrameRate(id: String, preferred: VideoRes, targetFps: Int): Boolean =
+        negotiate(id, preferred, targetFps, strict = true)?.res == preferred
 
     /**
      * Negotiate only the streams needed by a still-photo session: a SurfaceTexture preview
