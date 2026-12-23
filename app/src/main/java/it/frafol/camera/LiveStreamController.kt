@@ -53,6 +53,7 @@ class LiveStreamController(context: Context) {
     @Volatile private var usbStreamer: UsbH264Streamer? = null
     @Volatile private var aoaTransport: AoaTransport? = null
     @Volatile private var endpoint: LanStreamEndpoint? = null
+    @Volatile private var activeSettings: LiveStreamSettings? = null
     @Volatile private var networkJob: Job? = null
 
     fun loadSettings(): LiveStreamSettings = settingsStore.load()
@@ -195,6 +196,7 @@ class LiveStreamController(context: Context) {
             // records with), and the adapter's extra scaling and frame-rate limiting could
             // drop a 60 FPS stream back towards 30. Sender limits still apply per viewer.
             endpoint = localEndpoint
+            activeSettings = settings
             transmissionActive.set(true)
             mutableStatus.value = LiveStreamStatus(
                 isRunning = true,
@@ -227,8 +229,46 @@ class LiveStreamController(context: Context) {
         }
     }
 
+    /**
+     * Phone rotated while a USB stream is running: the encoder surface has
+     * fixed dimensions, so recreate it at the new output size. The new
+     * streamer emits a fresh Config + keyframe, and desktop/OBS adopt the
+     * new aspect ratio. Applies to both AOA and ADB transports.
+     */
+    @Synchronized
+    fun onOutputDimensionsChanged(outputWidth: Int, outputHeight: Int) {
+        val settings = activeSettings ?: return
+        val streamer = usbStreamer ?: return
+        if (!mutableStatus.value.isRunning) return
+        if (streamer.width == outputWidth && streamer.height == outputHeight) return
+        restartUsbEncoder(settings, outputWidth, outputHeight)
+    }
+
+    private fun restartUsbEncoder(settings: LiveStreamSettings, width: Int, height: Int) {
+        stopUsbStreamer(stopTransport = false)
+        try {
+            val replacement = UsbH264Streamer(settings, width, height) { count ->
+                if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                    mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+                }
+            }
+            usbStreamer = replacement
+            aoaTransport?.let { replacement.packetSink = it::onPacket }
+            replacement.start()
+            onUsbEncoderSurfaceChanged?.invoke(replacement.inputSurface)
+            replacement.requestKeyFrame()
+        } catch (error: Exception) {
+            AppLog.e("LiveStream", "Could not restart the USB encoder", error)
+            stopUsbStreamer()
+            mutableStatus.value = mutableStatus.value.copy(
+                error = error.localizedMessage ?: "Could not restart the USB encoder"
+            )
+        }
+    }
+
     fun updateSettings(settings: LiveStreamSettings) {
         settingsStore.save(settings)
+        if (mutableStatus.value.isRunning) activeSettings = settings
         sessions?.updateSettings(settings)
         val streamer = usbStreamer
         if (streamer != null && mutableStatus.value.isRunning) {
@@ -240,22 +280,8 @@ class LiveStreamController(context: Context) {
                 val portrait = streamer.height > streamer.width
                 val width = if (portrait) settings.resolution.height else settings.resolution.width
                 val height = if (portrait) settings.resolution.width else settings.resolution.height
-                stopUsbStreamer(stopTransport = false)
-                try {
-                    val replacement = UsbH264Streamer(settings, width, height) { count ->
-                        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
-                    }
-                    usbStreamer = replacement
-                    aoaTransport?.let { replacement.packetSink = it::onPacket }
-                    replacement.start()
-                    onUsbEncoderSurfaceChanged?.invoke(replacement.inputSurface)
-                } catch (error: Exception) {
-                    AppLog.e("LiveStream", "Could not restart the USB encoder", error)
-                    stopUsbStreamer()
-                    mutableStatus.value = mutableStatus.value.copy(
-                        error = error.localizedMessage ?: "Could not restart the USB encoder"
-                    )
-                }
+                activeSettings = settings
+                restartUsbEncoder(settings, width, height)
             } else {
                 streamer.updateBitrate(settings.bitrateBps)
             }
