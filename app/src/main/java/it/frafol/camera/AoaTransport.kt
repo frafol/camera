@@ -38,48 +38,96 @@ class AoaTransport(
     @Volatile private var awaitingKeyFrame = true
     @Volatile private var configPacket: ByteArray? = null
 
-    private val permissionReceiver = object : BroadcastReceiver() {
+    @Volatile private var permissionRequested = false
+
+    private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != ACTION_USB_PERMISSION) return
-            val accessory: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+            when (intent.action) {
+                // The desktop may switch the phone into accessory mode while
+                // LIVE is already running: pick the accessory up right away
+                // instead of forcing the user to restart the transmission.
+                UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
+                    val accessory = accessoryExtra(intent) ?: findAccessory() ?: return
+                    if (isCameraLinkAccessory(accessory)) tryOpen(accessory)
+                }
+                UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
+                    permissionRequested = false
+                    if (descriptor != null) {
+                        closeAccessory()
+                        onViewerCountChanged(0)
+                    }
+                }
+                ACTION_USB_PERMISSION -> onPermissionResult(intent)
             }
-            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (granted && accessory != null) {
-                openAccessory(accessory)
-            } else {
-                AppLog.w(TAG, "USB accessory permission denied")
-            }
+        }
+    }
+
+    private fun accessoryExtra(intent: Intent): UsbAccessory? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+        }
+
+    private fun isCameraLinkAccessory(accessory: UsbAccessory): Boolean =
+        accessory.manufacturer == MANUFACTURER && accessory.model == MODEL
+
+    private fun tryOpen(accessory: UsbAccessory) {
+        if (!running.get() || descriptor != null) return
+        if (usbManager.hasPermission(accessory)) {
+            permissionRequested = false
+            openAccessory(accessory)
+        } else if (!permissionRequested) {
+            permissionRequested = true
+            requestPermission(accessory)
+        }
+    }
+
+    private fun onPermissionResult(intent: Intent) {
+        permissionRequested = false
+        val accessory = accessoryExtra(intent)
+        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+        if (granted && accessory != null) {
+            openAccessory(accessory)
+        } else {
+            AppLog.w(TAG, "USB accessory permission denied")
         }
     }
 
     /** Starts listening for the Camera Link accessory. Safe to call once per stream. */
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
+            addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            appContext.registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            appContext.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
-            appContext.registerReceiver(permissionReceiver, filter)
+            appContext.registerReceiver(usbReceiver, filter)
         }
         // The desktop may have switched the phone into accessory mode before
         // the stream started; pick the accessory up immediately in that case.
-        findAccessory()?.let { accessory ->
-            if (usbManager.hasPermission(accessory)) {
-                openAccessory(accessory)
-            } else {
-                requestPermission(accessory)
+        findAccessory()?.let { tryOpen(it) }
+        // Robust fallback: some OEM builds swallow the attach broadcast when
+        // the accessory intent launches the activity instead. Poll while
+        // waiting so Connect on the PC works with LIVE already running.
+        Thread({
+            while (running.get()) {
+                try { Thread.sleep(2_000) } catch (_: InterruptedException) { break }
+                if (running.get() && descriptor == null) {
+                    findAccessory()?.let { tryOpen(it) }
+                }
             }
-        }
+        }, "LiveAoaAttachWatch").apply { isDaemon = true; start() }
     }
 
     fun stop() {
         if (!running.getAndSet(false)) return
-        try { appContext.unregisterReceiver(permissionReceiver) } catch (_: Exception) {}
+        try { appContext.unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         closeAccessory()
         onViewerCountChanged(0)
     }
