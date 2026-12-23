@@ -140,6 +140,13 @@ class UsbH264Streamer(
         releaseEncoder()
     }
 
+    /** Hands the last codec config to [packetSink], if one was already produced. */
+    fun replayConfig() {
+        val config = configBytes ?: return
+        packetSink?.invoke(usbConfigPacket(width, height, settings.fps, config), true)
+        requestKeyFrame()
+    }
+
     fun viewerCount(): Int = if (viewer?.isOpen() == true) 1 else 0
 
     fun updateBitrate(bitrateBps: Int) {
