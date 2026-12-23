@@ -627,6 +627,126 @@
     /* ---- README cards: slightly roomier text ---- */
     #readme-cards-container li > span.text-sm { font-size: 0.9rem; line-height: 1.55; }
     #readme-cards-container h3 { letter-spacing: -0.01em; }
+    #readme-cards-container .readme-feature-card {
+      grid-column: 1 / -1;
+      background: linear-gradient(145deg,
+        color-mix(in srgb, var(--md-sys-color-primary-container) 24%, var(--md-sys-color-surface-container)),
+        color-mix(in srgb, var(--md-sys-color-secondary-container) 18%, var(--md-sys-color-surface-container)));
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 20%, var(--md-sys-color-outline-variant));
+    }
+    #readme-cards-container .readme-live-card { grid-column: 1 / -1; }
+    #readme-cards-container .readme-feature-grid {
+      display: grid; grid-template-columns: 1fr;
+    }
+    @media (min-width: 640px) {
+      #readme-cards-container .readme-feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1100px) {
+      #readme-cards-container .readme-feature-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    #readme-cards-container .readme-feature-item {
+      display: block;
+      padding: 1rem 1.1rem;
+      border-radius: 20px;
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 72%, transparent);
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 60%, transparent);
+    }
+    #readme-cards-container .readme-feature-head {
+      display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.7rem;
+    }
+    #readme-cards-container .readme-feature-icon {
+      width: 2.4rem; height: 2.4rem; display: grid; place-items: center; flex: 0 0 auto;
+      border-radius: 15px; background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+    }
+    #readme-cards-container .readme-feature-label {
+      font-size: 0.9rem; font-weight: 800; letter-spacing: 0.01em;
+      color: var(--md-sys-color-on-surface);
+    }
+    #readme-cards-container .readme-feature-copy {
+      font-size: 0.84rem; line-height: 1.5;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    #readme-cards-container .readme-feature-more,
+    #readme-cards-container .readme-live-details {
+      margin-top: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
+      border-radius: 18px; background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 75%, transparent);
+    }
+    #readme-cards-container .readme-feature-more summary,
+    #readme-cards-container .readme-live-details summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: 0.9rem 1rem; cursor: pointer; font-size: 0.84rem; font-weight: 750;
+      color: var(--md-sys-color-primary); list-style: none;
+    }
+    #readme-cards-container .readme-feature-more summary::-webkit-details-marker,
+    #readme-cards-container .readme-live-details summary::-webkit-details-marker { display: none; }
+    #readme-cards-container .readme-feature-more[open] summary,
+    #readme-cards-container .readme-live-details[open] summary { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+    #readme-cards-container .readme-feature-more summary .material-symbols-rounded,
+    #readme-cards-container .readme-live-details summary .material-symbols-rounded { transition: transform 0.2s ease; }
+    #readme-cards-container .readme-feature-more[open] summary .material-symbols-rounded,
+    #readme-cards-container .readme-live-details[open] summary .material-symbols-rounded { transform: rotate(180deg); }
+    #readme-cards-container .readme-feature-more-content {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 0.55rem; margin: 0; padding: 0.8rem; list-style: none;
+    }
+    #readme-cards-container .readme-feature-more-content li {
+      padding: 0.7rem 0.8rem; border-radius: 13px;
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 75%, transparent);
+      color: var(--md-sys-color-on-surface-variant); font-size: 0.78rem; line-height: 1.5;
+    }
+    #readme-cards-container .readme-feature-more-content strong { color: var(--md-sys-color-on-surface); }
+    #readme-cards-container .readme-live-steps {
+      display: grid; grid-template-columns: 1fr;
+      align-items: start; gap: 0.8rem; margin: 0; padding: 0; list-style: none;
+    }
+    @media (min-width: 1100px) {
+      #readme-cards-container .readme-live-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    #readme-cards-container .readme-live-step {
+      display: flex; align-items: flex-start; gap: 0.8rem;
+      padding: 1rem; border: 1px solid var(--md-sys-color-outline-variant);
+      border-radius: 20px; background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 76%, transparent);
+    }
+    #readme-cards-container .readme-live-step-number {
+      display: grid; place-items: center; width: 2rem; height: 2rem; flex: 0 0 auto;
+      border-radius: 12px; font-size: 0.8rem; font-weight: 900;
+      background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+    }
+    #readme-cards-container .readme-live-step strong { display: block; margin-bottom: 0.2rem; font-size: 0.87rem; color: var(--md-sys-color-on-surface); }
+    #readme-cards-container .readme-live-step p { font-size: 0.8rem; line-height: 1.45; color: var(--md-sys-color-on-surface-variant); }
+    #readme-cards-container .readme-live-details-content {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 0.65rem; padding: 0.8rem;
+    }
+    #readme-cards-container .readme-live-details-content p {
+      padding: 0.8rem 0.9rem; border-radius: 14px;
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 75%, transparent);
+      color: var(--md-sys-color-on-surface-variant); font-size: 0.8rem; line-height: 1.55;
+    }
+    #readme-cards-container .readme-full-link {
+      grid-column: 1 / -1;
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      margin-top: 0.4rem; padding: 1rem 1.2rem; border-radius: 20px;
+      background: var(--md-sys-color-surface-container-high);
+      color: var(--md-sys-color-primary); font-size: 0.9rem; font-weight: 800;
+      transition: background-color 0.2s ease, transform 0.2s ease;
+    }
+    #readme-cards-container .readme-full-link:hover {
+      background: var(--md-sys-color-secondary-container);
+      transform: translateY(-2px);
+    }
+    #readme-cards-container .readme-companion-link {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      margin-top: 1rem; padding: 1rem 1.1rem; border-radius: 20px;
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    #readme-cards-container .readme-companion-link:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 22px color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+    }
 
     /* ---- Device finder ---- */
     .dev-head { display: flex; align-items: flex-start; gap: 1rem; margin-bottom: 1.5rem; }
@@ -1175,6 +1295,15 @@
             <div id="prerelease-list-container" class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <!-- Populated dynamically via JS from GitHub API -->
             </div>
+            <div id="prerelease-pagination" class="hidden mt-5 flex-col items-center gap-2 sm:flex-row sm:justify-between">
+              <span id="prerelease-page-status" class="text-xs opacity-70" aria-live="polite"></span>
+              <button id="prerelease-more-btn" type="button" aria-controls="prerelease-list-container"
+                      class="m3-ripple inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold shadow-sm transition-transform hover:scale-[1.03]"
+                      style="background-color: var(--md-sys-color-tertiary); color: var(--md-sys-color-on-tertiary);">
+                <span class="material-symbols-rounded text-[18px]">keyboard_arrow_down</span>
+                <span id="prerelease-more-label"></span>
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1434,9 +1563,9 @@
         preReleaseSectionTitle: "Pre-Release Builds",
         experimentalBadge: "Pre-release",
         preReleaseSectionDesc: "Early builds published on GitHub Releases before reaching the stable channel.",
-        readmeEyebrow: "From Repository README",
-        readmeHeading: "About Camera",
-        readmeSubheading: "Information parsed directly from github.com/frafol/camera/blob/main/README.md",
+        readmeEyebrow: "Camera at a glance",
+        readmeHeading: "Meet Camera",
+        readmeSubheading: "The highlights, without the manual.",
         loadingReadme: "Fetching README.md from GitHub...",
         footerSource: "Source Code",
         footerReleases: "All Releases",
@@ -1454,6 +1583,14 @@
         noOlderStable: "No previous stable versions found on GitHub.",
         noPreReleases: "No pre-release builds currently published on GitHub.",
         buildsAvailable: "builds available",
+        showMorePreReleases: "Show older builds",
+        loadingMorePreReleases: "Loading older builds...",
+        loadMorePreReleasesFailed: "Couldn't load older builds. Try again.",
+        showingPreReleases: "Showing {shown} of {total} loaded builds",
+        cameraLinkTitle: "Camera Link",
+        cameraLinkDescription: "Connect by USB—no Wi-Fi or USB debugging needed. Available for Windows, macOS and Linux.",
+        cameraLinkButton: "Open Camera Link",
+        liveDetailsToggle: "Connection details and limitations",
         latestBadge: "LATEST",
         chooseApkBtn: "Choose APK",
         apiErrorTitle: "Unable to load live data from GitHub API",
@@ -1513,9 +1650,9 @@
           preReleaseSectionTitle: "Build Pre-Release",
           experimentalBadge: "Pre-release",
           preReleaseSectionDesc: "Build preliminari pubblicate su GitHub Releases prima di arrivare nel canale stabile.",
-          readmeEyebrow: "Dal README del Repository",
-          readmeHeading: "Informazioni su Camera",
-          readmeSubheading: "Informazioni estratte direttamente da github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera in breve",
+          readmeHeading: "Scopri Camera",
+          readmeSubheading: "Le funzioni migliori, a colpo d'occhio.",
           loadingReadme: "Recupero di README.md da GitHub...",
           footerSource: "Codice Sorgente",
           footerReleases: "Tutte le Release",
@@ -1533,6 +1670,14 @@
           noOlderStable: "Nessuna versione stabile precedente trovata su GitHub.",
           noPreReleases: "Nessuna build pre-release pubblicata al momento su GitHub.",
           buildsAvailable: "build disponibili",
+          showMorePreReleases: "Mostra build precedenti",
+          loadingMorePreReleases: "Caricamento delle build precedenti...",
+          loadMorePreReleasesFailed: "Impossibile caricare le build precedenti. Riprova.",
+          showingPreReleases: "Visualizzate {shown} di {total} build caricate",
+          cameraLinkTitle: "Camera Link",
+          cameraLinkDescription: "Collega il telefono via USB: non servono Wi-Fi né debug USB. Disponibile per Windows, macOS e Linux.",
+          cameraLinkButton: "Apri Camera Link",
+          liveDetailsToggle: "Dettagli e limiti della connessione",
           latestBadge: "ULTIMA",
           chooseApkBtn: "Scegli APK",
           apiErrorTitle: "Impossibile caricare i dati live dalle API di GitHub",
@@ -1559,9 +1704,9 @@
           preReleaseSectionTitle: "Compilaciones Pre-Release",
           experimentalBadge: "Pre-release",
           preReleaseSectionDesc: "Compilaciones preliminares publicadas en GitHub Releases antes del canal estable.",
-          readmeEyebrow: "Desde el README del Repositorio",
-          readmeHeading: "Acerca de Camera",
-          readmeSubheading: "Información obtenida directamente de github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera de un vistazo",
+          readmeHeading: "Descubre Camera",
+          readmeSubheading: "Lo mejor de Camera, sin tecnicismos.",
           loadingReadme: "Obteniendo README.md desde GitHub...",
           footerSource: "Código Fuente",
           footerReleases: "Todas las Versiones",
@@ -1579,6 +1724,14 @@
           noOlderStable: "No se encontraron versiones estables anteriores en GitHub.",
           noPreReleases: "No hay compilaciones pre-release publicadas actualmente.",
           buildsAvailable: "compilaciones disponibles",
+          showMorePreReleases: "Ver versiones anteriores",
+          loadingMorePreReleases: "Cargando versiones anteriores...",
+          loadMorePreReleasesFailed: "No se pudieron cargar versiones anteriores. Inténtalo de nuevo.",
+          showingPreReleases: "Mostrando {shown} de {total} compilaciones cargadas",
+          cameraLinkTitle: "Camera Link",
+          cameraLinkDescription: "Conecta el teléfono por USB: no necesitas Wi-Fi ni depuración USB. Disponible para Windows, macOS y Linux.",
+          cameraLinkButton: "Abrir Camera Link",
+          liveDetailsToggle: "Detalles y límites de la conexión",
           latestBadge: "ÚLTIMA",
           chooseApkBtn: "Elegir APK",
           apiErrorTitle: "No se pudieron cargar los datos en vivo de GitHub",
@@ -1605,9 +1758,9 @@
           preReleaseSectionTitle: "Versions Pré-Release",
           experimentalBadge: "Pré-release",
           preReleaseSectionDesc: "Versions préliminaires publiées sur GitHub Releases avant le canal stable.",
-          readmeEyebrow: "Depuis le README du Dépôt",
-          readmeHeading: "À propos de Camera",
-          readmeSubheading: "Informations extraites directement de github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera en bref",
+          readmeHeading: "Découvrez Camera",
+          readmeSubheading: "Le meilleur de Camera, sans jargon.",
           loadingReadme: "Récupération de README.md depuis GitHub...",
           footerSource: "Code Source",
           footerReleases: "Toutes les Versions",
@@ -1625,6 +1778,14 @@
           noOlderStable: "Aucune version stable précédente trouvée sur GitHub.",
           noPreReleases: "Aucune pré-version publiée actuellement sur GitHub.",
           buildsAvailable: "versions disponibles",
+          showMorePreReleases: "Voir les versions précédentes",
+          loadingMorePreReleases: "Chargement des versions précédentes...",
+          loadMorePreReleasesFailed: "Impossible de charger les versions précédentes. Réessayez.",
+          showingPreReleases: "{shown} versions affichées sur {total} chargées",
+          cameraLinkTitle: "Camera Link",
+          cameraLinkDescription: "Connectez le téléphone par USB : ni Wi-Fi ni débogage USB requis. Disponible pour Windows, macOS et Linux.",
+          cameraLinkButton: "Ouvrir Camera Link",
+          liveDetailsToggle: "Détails et limites de la connexion",
           latestBadge: "DERNIÈRE",
           chooseApkBtn: "Choisir APK",
           apiErrorTitle: "Impossible de charger les données depuis l'API GitHub",
@@ -1651,9 +1812,9 @@
           preReleaseSectionTitle: "Pre-Release Builds",
           experimentalBadge: "Pre-Release",
           preReleaseSectionDesc: "Vorab-Builds auf GitHub Releases, bevor sie den stabilen Kanal erreichen.",
-          readmeEyebrow: "Aus der Repository-README",
-          readmeHeading: "Über Camera",
-          readmeSubheading: "Informationen direkt aus github.com/frafol/camera/blob/main/README.md",
+          readmeEyebrow: "Camera auf einen Blick",
+          readmeHeading: "Camera entdecken",
+          readmeSubheading: "Die Highlights, ganz ohne Fachjargon.",
           loadingReadme: "Lade README.md von GitHub...",
           footerSource: "Quellcode",
           footerReleases: "Alle Releases",
@@ -1671,6 +1832,14 @@
           noOlderStable: "Keine älteren stabilen Versionen auf GitHub gefunden.",
           noPreReleases: "Derzeit keine Pre-Release-Builds auf GitHub veröffentlicht.",
           buildsAvailable: "Builds verfügbar",
+          showMorePreReleases: "Ältere Builds anzeigen",
+          loadingMorePreReleases: "Ältere Builds werden geladen...",
+          loadMorePreReleasesFailed: "Ältere Builds konnten nicht geladen werden. Bitte erneut versuchen.",
+          showingPreReleases: "{shown} von {total} geladenen Builds angezeigt",
+          cameraLinkTitle: "Camera Link",
+          cameraLinkDescription: "Verbinde das Smartphone per USB – ohne WLAN oder USB-Debugging. Für Windows, macOS und Linux.",
+          cameraLinkButton: "Camera Link öffnen",
+          liveDetailsToggle: "Verbindungsdetails und Einschränkungen",
           latestBadge: "NEUESTE",
           chooseApkBtn: "APK wählen",
           apiErrorTitle: "Live-Daten konnten nicht von der GitHub-API geladen werden",
@@ -1738,6 +1907,12 @@
       let rawRepoDescription = '';
       let rawReadmeSections = [];
       let activeModalRelease = null;
+      const PRE_RELEASE_PAGE_SIZE = 4;
+      let preReleaseVisibleCount = PRE_RELEASE_PAGE_SIZE;
+      let preReleasePage = 1;
+      let preReleaseHasMore = false;
+      let preReleaseLoading = false;
+      let preReleaseLoadError = '';
 
       /* Small concurrency limiter: weak phones choke on dozens of simultaneous requests */
       function makeLimiter(max) {
@@ -2113,7 +2288,10 @@
           const headingMatch = line.match(/^#{2,3}\s+(.+)$/);
           if (headingMatch) {
             pushSection();
-            currentSection = { title: stripInline(headingMatch[1]), paragraphs: [], bullets: [] };
+            const title = stripInline(headingMatch[1]);
+            currentSection = /^table of contents$/i.test(title)
+              ? null
+              : { title, paragraphs: [], bullets: [] };
             continue;
           }
 
@@ -2158,6 +2336,20 @@
         return ['photo_camera', 'tune', 'auto_awesome', 'bolt', 'extension', 'palette'][idx % 6];
       }
 
+      const FEATURE_HIGHLIGHTS = [
+        { source: 'Capture modes', title: 'Photo, video and more', text: 'Photo, Portrait, Night, Macro, Video and LIVE.', icon: 'photo_camera' },
+        { source: 'Lens switching', title: 'Choose your lens', text: "Move between your phone's lenses with smooth zoom.", icon: 'swap_horiz' },
+        { source: 'Video', title: 'Smooth, sharp video', text: 'Choose up to 4K or 60 FPS, depending on your phone.', icon: 'bolt' },
+        { source: 'Image quality', title: 'Clearer photos', text: 'HDR photos and optional on-device noise cleanup.', icon: 'auto_awesome' },
+        { source: 'Pro controls', title: 'Make it yours', text: 'Adjust brightness, focus and color.', icon: 'tune' },
+        { source: 'Adaptive UI', title: 'Made for your phone', text: 'Only options your phone supports appear.', icon: 'smartphone' }
+      ];
+      const LIVE_HIGHLIGHTS = [
+        { title: 'Pick Wi-Fi or USB', text: 'Use your local network or connect with a cable.' },
+        { title: 'Start your stream', text: 'Your phone shows the link and QR code when available.' },
+        { title: 'Watch or use OBS', text: 'Open the video in Chrome or add it to OBS.' }
+      ];
+
       let readmeRenderToken = 0;
       function renderReadmeSections(sections, isRetry) {
         const container = document.getElementById('readme-cards-container');
@@ -2184,6 +2376,18 @@
           return;
         }
 
+        const showcaseSections = sections.filter(sec =>
+          /^features?$/i.test(sec.title.trim()) || /^live lan streaming$/i.test(sec.title.trim())
+        );
+        if (showcaseSections.length === 0) {
+          container.innerHTML = `
+            <a class="readme-full-link col-span-full" href="https://github.com/frafol/camera#readme" target="_blank" rel="noopener noreferrer">
+              <span>${escapeHtml(T('Explore Camera features and guides'))}</span>
+              <span class="material-symbols-rounded" aria-hidden="true">open_in_new</span>
+            </a>`;
+          return;
+        }
+
         // Alternate container/accent tones so cards feel varied but cohesive
         const tones = [
           ['--md-sys-color-primary-container', '--md-sys-color-on-primary-container', '--md-sys-color-primary'],
@@ -2191,44 +2395,111 @@
           ['--md-sys-color-tertiary-container', '--md-sys-color-on-tertiary-container', '--md-sys-color-tertiary']
         ];
 
-        for (let i = 0; i < sections.length; i++) {
-          const sec = sections[i];
+        for (let i = 0; i < showcaseSections.length; i++) {
+          const sec = showcaseSections[i];
           const [bg, fg, accent] = tones[i % tones.length];
-          const translatedTitle = escapeHtml(T(sec.title));
+          const isFeatureSection = /^features?$/i.test(sec.title.trim());
+          const isLiveSection = /^live lan streaming$/i.test(sec.title.trim());
+          const titleSource = isFeatureSection ? 'Highlights' : isLiveSection ? 'Live from your phone' : sec.title;
+          const translatedTitle = escapeHtml(T(titleSource));
           const iconName = pickIconForSection(sec, i);
           const hasBullets = sec.bullets.length > 0;
 
           const card = document.createElement('article');
           card.className = 'm3-glass m3-card-interactive rounded-m3-xl p-6 flex flex-col relative overflow-hidden'
-            + (hasBullets && sec.bullets.length > 5 ? ' md:col-span-2' : '');
+            + (isFeatureSection ? ' readme-feature-card'
+              : isLiveSection ? ' readme-live-card'
+              : hasBullets && sec.bullets.length > 5 ? ' md:col-span-2' : '');
 
           let bodyHtml = '';
-          if (sec.paragraphs.length > 0) {
-            const rawJoined = sec.paragraphs.slice(0, 3).join(' ');
-            const translatedPara = escapeHtml(T(rawJoined));
+          if (sec.paragraphs.length > 0 && !isLiveSection) {
+            const translatedPara = escapeHtml(T(sec.paragraphs.slice(0, 3).join(' ')));
             bodyHtml += `<p class="text-sm leading-relaxed ${hasBullets ? 'mb-4' : ''}" style="color: var(--md-sys-color-on-surface-variant);">${translatedPara}</p>`;
           }
 
           if (hasBullets) {
-            const items = sec.bullets.slice(0, 10).map((b) => ({
+            const items = isLiveSection ? [] : sec.bullets.slice(0, isFeatureSection ? 14 : 10).map((b) => ({
               label: b.label ? escapeHtml(T(b.label)) : '',
               text: b.text ? escapeHtml(T(b.text)) : ''
             }));
-            const twoCols = items.length > 5;
-            bodyHtml += `<ul class="grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}">
-              ${items.map(it => `
-                <li class="flex items-start gap-3 p-3 rounded-m3-md"
-                    style="background-color: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 55%, transparent);">
-                  <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5"
-                        style="background-color: var(${bg}); color: var(${fg});">
-                    <span class="material-symbols-rounded filled text-[15px]">check</span>
+            if (isFeatureSection) {
+              const highlights = FEATURE_HIGHLIGHTS.filter(feature =>
+                sec.bullets.some(b => b.label.toLowerCase() === feature.source.toLowerCase())
+              );
+              bodyHtml += `<ul class="readme-feature-grid gap-3">
+                ${highlights.map(feature => `
+                  <li class="readme-feature-item">
+                    <div class="readme-feature-head">
+                      <span class="readme-feature-icon"><span class="material-symbols-rounded filled text-[20px]">${feature.icon}</span></span>
+                      <strong class="readme-feature-label">${escapeHtml(T(feature.title))}</strong>
+                    </div>
+                    <p class="readme-feature-copy">${escapeHtml(T(feature.text))}</p>
+                  </li>`).join('')}
+              </ul>`;
+              bodyHtml += `
+                <details class="readme-feature-more">
+                  <summary>
+                    <span>${escapeHtml(T('See all features'))}</span>
+                    <span class="material-symbols-rounded text-[18px]" aria-hidden="true">keyboard_arrow_down</span>
+                  </summary>
+                  <ul class="readme-feature-more-content">
+                    ${sec.bullets.map(b => `<li><strong>${escapeHtml(T(b.label || 'Camera feature'))}</strong>${b.text ? ` — ${escapeHtml(T(b.text))}` : ''}</li>`).join('')}
+                  </ul>
+                </details>`;
+            } else if (isLiveSection) {
+              bodyHtml += `<ol class="readme-live-steps">
+                ${LIVE_HIGHLIGHTS.map((step, index) => `
+                  <li class="readme-live-step">
+                    <span class="readme-live-step-number">${String(index + 1).padStart(2, '0')}</span>
+                    <div>
+                      <strong>${escapeHtml(T(step.title))}</strong>
+                      <p>${escapeHtml(T(step.text))}</p>
+                    </div>
+                  </li>`).join('')}
+              </ol>`;
+            } else {
+              const twoCols = items.length > 5;
+              bodyHtml += `<ul class="grid gap-2 ${twoCols ? 'md:grid-cols-2' : 'grid-cols-1'}">
+                ${items.map(it => `
+                  <li class="flex items-start gap-3 p-3 rounded-m3-md"
+                      style="background-color: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 55%, transparent);">
+                    <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                          style="background-color: var(${bg}); color: var(${fg});">
+                      <span class="material-symbols-rounded filled text-[15px]">check</span>
+                    </span>
+                    <span class="text-sm leading-snug min-w-0" style="color: var(--md-sys-color-on-surface-variant);">
+                      ${it.label ? `<strong class="block font-bold mb-0.5" style="color: var(--md-sys-color-on-surface);">${it.label}</strong>` : ''}
+                      ${it.text}
+                    </span>
+                  </li>`).join('')}
+              </ul>`;
+            }
+          }
+
+          if (isLiveSection) {
+            bodyHtml += `
+              <a class="readme-companion-link" href="https://github.com/frafol/camera-link" target="_blank" rel="noopener noreferrer">
+                <span class="flex min-w-0 items-center gap-3">
+                  <span class="material-symbols-rounded filled text-[24px]">extension</span>
+                  <span class="min-w-0">
+                    <strong class="block text-sm font-extrabold">${escapeHtml(T(activeDictionary.cameraLinkTitle))}</strong>
+                    <span class="mt-0.5 block text-xs leading-relaxed opacity-85">${escapeHtml(T(activeDictionary.cameraLinkDescription))}</span>
                   </span>
-                  <span class="text-sm leading-snug min-w-0" style="color: var(--md-sys-color-on-surface-variant);">
-                    ${it.label ? `<strong class="block font-bold mb-0.5" style="color: var(--md-sys-color-on-surface);">${it.label}</strong>` : ''}
-                    ${it.text}
-                  </span>
-                </li>`).join('')}
-            </ul>`;
+                </span>
+                <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/35 px-3 py-2 text-xs font-bold">
+                  <span class="hidden sm:inline">${escapeHtml(T(activeDictionary.cameraLinkButton))}</span>
+                  <span class="material-symbols-rounded text-[16px]" aria-hidden="true">open_in_new</span>
+                </span>
+              </a>
+              <details class="readme-live-details">
+                <summary>
+                <span>${escapeHtml(activeDictionary.liveDetailsToggle)}</span>
+                  <span class="material-symbols-rounded text-[18px]" aria-hidden="true">keyboard_arrow_down</span>
+                </summary>
+                <div class="readme-live-details-content">
+                  ${sec.paragraphs.map(paragraph => `<p>${escapeHtml(T(paragraph))}</p>`).join('')}
+                </div>
+              </details>`;
           }
 
           card.innerHTML = `
@@ -2245,6 +2516,16 @@
           `;
           container.appendChild(card);
         }
+
+        const readmeLink = document.createElement('a');
+        readmeLink.className = 'readme-full-link col-span-full';
+        readmeLink.href = 'https://github.com/frafol/camera#readme';
+        readmeLink.target = '_blank';
+        readmeLink.rel = 'noopener noreferrer';
+        readmeLink.innerHTML = `
+          <span>${escapeHtml(T('More about Camera'))}</span>
+          <span class="material-symbols-rounded" aria-hidden="true">open_in_new</span>`;
+        container.appendChild(readmeLink);
 
         if (missing.size > 0 && !isRetry) {
           const lang = currentLang;
@@ -2412,6 +2693,11 @@
       function applyReleases(list) {
         const stable = list.filter(r => !r.prerelease);
         const preReleases = list.filter(r => r.prerelease);
+        preReleaseVisibleCount = Math.min(PRE_RELEASE_PAGE_SIZE, preReleases.length);
+        preReleasePage = 1;
+        preReleaseHasMore = list.length >= 50;
+        preReleaseLoading = false;
+        preReleaseLoadError = '';
         window.__releasesState = { stable, preReleases };
         renderReleasesUI(stable, preReleases);
         if (window.__renderDeviceResult) window.__renderDeviceResult();
@@ -2551,7 +2837,7 @@
         // 3. Populate Dedicated Pre-Releases Section
         const preContainer = document.getElementById('prerelease-list-container');
         const preCountText = document.getElementById('prerelease-count-text');
-        preCountText.textContent = `${preReleaseList.length} ${activeDictionary.buildsAvailable}`;
+        preCountText.textContent = `${preReleaseList.length}${preReleaseHasMore ? '+' : ''} ${activeDictionary.buildsAvailable}`;
         preContainer.innerHTML = '';
 
         if (preReleaseList.length === 0) {
@@ -2560,7 +2846,7 @@
               ${activeDictionary.noPreReleases}
             </div>`;
         } else {
-          preReleaseList.forEach((rel, idx) => {
+          preReleaseList.slice(0, preReleaseVisibleCount).forEach((rel, idx) => {
             const apks = (rel.assets || []).filter(a => a.name.toLowerCase().endsWith('.apk'));
             const assetSummary = apks.length > 0
               ? `${apks.length} APK (${apks.map(a => a.name).join(', ')})`
@@ -2616,7 +2902,61 @@
             preContainer.appendChild(card);
           });
         }
+
+        const pagination = document.getElementById('prerelease-pagination');
+        const moreButton = document.getElementById('prerelease-more-btn');
+        const moreLabel = document.getElementById('prerelease-more-label');
+        const pageStatus = document.getElementById('prerelease-page-status');
+        const canLoadMore = preReleaseVisibleCount < preReleaseList.length || preReleaseHasMore;
+        pagination.style.display = canLoadMore ? 'flex' : 'none';
+        pagination.setAttribute('aria-busy', preReleaseLoading ? 'true' : 'false');
+        moreButton.disabled = preReleaseLoading;
+        moreButton.setAttribute('aria-label', activeDictionary.showMorePreReleases);
+        moreLabel.textContent = preReleaseLoading
+          ? activeDictionary.loadingMorePreReleases
+          : activeDictionary.showMorePreReleases;
+        pageStatus.textContent = preReleaseLoadError || activeDictionary.showingPreReleases
+          .replace('{shown}', Math.min(preReleaseVisibleCount, preReleaseList.length))
+          .replace('{total}', preReleaseList.length);
       }
+
+      async function revealMorePreReleases() {
+        if (preReleaseLoading || !window.__releasesState) return;
+        const state = window.__releasesState;
+        if (preReleaseVisibleCount < state.preReleases.length) {
+          preReleaseVisibleCount = Math.min(state.preReleases.length, preReleaseVisibleCount + PRE_RELEASE_PAGE_SIZE);
+          preReleaseLoadError = '';
+          renderReleasesUI(state.stable, state.preReleases);
+          return;
+        }
+        if (!preReleaseHasMore) return;
+
+        preReleaseLoading = true;
+        preReleaseLoadError = '';
+        renderReleasesUI(state.stable, state.preReleases);
+        try {
+          const nextPage = preReleasePage + 1;
+          const raw = await ghJson(`${GH_API}/releases?per_page=50&page=${nextPage}`);
+          if (!Array.isArray(raw)) throw new Error('Unexpected GitHub releases response');
+          const olderPreReleases = raw.filter(r => !r.draft && r.prerelease).map(slimRelease);
+          const knownTags = new Set(state.preReleases.map(r => r.tag_name));
+          state.preReleases.push(...olderPreReleases.filter(r => !knownTags.has(r.tag_name)));
+          preReleasePage = nextPage;
+          preReleaseHasMore = raw.length >= 50;
+          preReleaseVisibleCount = Math.min(
+            state.preReleases.length,
+            preReleaseVisibleCount + PRE_RELEASE_PAGE_SIZE
+          );
+        } catch (error) {
+          console.error('Unable to load older pre-releases:', error);
+          preReleaseLoadError = activeDictionary.loadMorePreReleasesFailed;
+        } finally {
+          preReleaseLoading = false;
+          renderReleasesUI(state.stable, state.preReleases);
+        }
+      }
+
+      document.getElementById('prerelease-more-btn').addEventListener('click', revealMorePreReleases);
 
       /* ----------------------------------------------------------------------
          4b. NAVIGATION HIGHLIGHT (active pill follows clicks and scrolling)
