@@ -65,4 +65,13 @@ class LiveStreamSettingsTest {
     fun settingsRejectUnsupportedFrameRates() {
         LiveStreamSettings(fps = 61)
     }
+
+    @Test
+    fun legacyUsbOrdinalMigratesToUsbAdb() {
+        assertEquals(LiveConnectionMode.WIFI, liveConnectionModeFromOrdinal(0))
+        assertEquals(LiveConnectionMode.USB_ADB, liveConnectionModeFromOrdinal(1))
+        // Ordinal 2 was the removed legacy USB mode: migrate, don't fall back to Wi-Fi.
+        assertEquals(LiveConnectionMode.USB_ADB, liveConnectionModeFromOrdinal(2))
+        assertEquals(LiveConnectionMode.WIFI, liveConnectionModeFromOrdinal(99))
+    }
 }

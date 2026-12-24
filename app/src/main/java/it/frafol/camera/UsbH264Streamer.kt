@@ -25,7 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Wire format (one binary WebSocket message per packet):
  *  - config: [1][width u16][height u16][fps u8][SPS/PPS in Annex B]
  *  - frame:  [2 = key / 3 = delta][presentation time us i64][Annex B access unit]
- * The viewer page decodes with WebCodecs (`avc.format = "annexb"`).
+ *  - audio config: [19][sample_rate u32 BE][channels u8]
+ *  - audio frame:  [20][pts_us i64 BE][PCM s16le interleaved] (48 kHz)
+ *  - SetAudioEnabled, desktop -> phone: [21][0|1]
+ * The viewer page decodes with WebCodecs (`avc.format = "annexb"`); the Camera
+ * Link desktop companion uses the same connection for video and microphone audio.
  */
 class UsbH264Streamer(
     private val settings: LiveStreamSettings,
@@ -45,11 +49,15 @@ class UsbH264Streamer(
     @Volatile private var viewer: Viewer? = null
 
     /**
-     * Optional second consumer for encoded packets (the AOA transport).
-     * Receives config/frame packets exactly as the WebSocket viewer does;
-     * [force] marks packets that must not be dropped silently.
+     * Desktop SetAudioEnabled control ([21][0|1]) received on the companion
+     * WebSocket. The controller starts/stops microphone capture accordingly;
+     * audio is off until the desktop explicitly enables it.
      */
-    @Volatile var packetSink: ((packet: ByteArray, force: Boolean) -> Unit)? = null
+    @Volatile var onSetAudioEnabled: ((Boolean) -> Unit)? = null
+
+    // Last AudioConfig emitted by the capture, replayed to a viewer that
+    // (re)connects while audio is already running. Cleared when audio stops.
+    @Volatile private var audioConfigPacket: ByteArray? = null
 
     fun start() {
         check(running.compareAndSet(false, true)) { "USB encoder is already running" }
@@ -140,11 +148,26 @@ class UsbH264Streamer(
         releaseEncoder()
     }
 
-    /** Hands the last codec config to [packetSink], if one was already produced. */
-    fun replayConfig() {
-        val config = configBytes ?: return
-        packetSink?.invoke(usbConfigPacket(width, height, settings.fps, config), true)
-        requestKeyFrame()
+    /**
+     * Queues a microphone packet (AudioConfig id 19 / AudioFrame id 20) on the
+     * companion viewer's existing send queue. Audio frames are the first thing
+     * dropped under backpressure, ahead of any video packet.
+     */
+    fun enqueueAudioPacket(packet: ByteArray) {
+        if (packet.isEmpty()) return
+        when (packet[0].toInt() and 0xFF) {
+            USB_AUDIO_CONFIG_PACKET_ID -> {
+                audioConfigPacket = packet
+                viewer?.enqueueAudioConfig(packet)
+            }
+            USB_AUDIO_FRAME_PACKET_ID -> viewer?.enqueueAudioFrame(packet)
+        }
+    }
+
+    /** Forgets the audio config and drops queued audio (capture stopped). */
+    fun clearAudio() {
+        audioConfigPacket = null
+        viewer?.dropQueuedAudio()
     }
 
     fun viewerCount(): Int = if (viewer?.isOpen() == true) 1 else 0
@@ -175,6 +198,8 @@ class UsbH264Streamer(
         viewer = newViewer
         newViewer.start()
         configBytes?.let { newViewer.enqueueConfig(it) }
+        // Audio already running (reconnect): config precedes any audio frame.
+        audioConfigPacket?.let { newViewer.enqueueAudioConfig(it) }
         requestKeyFrame()
         onViewerCountChanged(1)
         return true
@@ -215,7 +240,6 @@ class UsbH264Streamer(
                         val config = if (csd1 != null) csd0 + csd1 else csd0
                         configBytes = config
                         viewer?.enqueueConfig(config)
-                        packetSink?.invoke(usbConfigPacket(width, height, settings.fps, config), true)
                     }
                 }
                 index >= 0 -> {
@@ -230,17 +254,10 @@ class UsbH264Streamer(
                                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                                     configBytes = data
                                     viewer?.enqueueConfig(data)
-                                    packetSink?.invoke(
-                                        usbConfigPacket(width, height, settings.fps, data), true
-                                    )
                                 } else {
                                     val keyFrame =
                                         info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                                     viewer?.enqueueFrame(keyFrame, info.presentationTimeUs, data)
-                                    packetSink?.invoke(
-                                        usbFramePacket(keyFrame, info.presentationTimeUs, data),
-                                        keyFrame
-                                    )
                                 }
                             }
                         }
@@ -265,8 +282,10 @@ class UsbH264Streamer(
         private val onClosed: (Viewer) -> Unit
     ) {
         private val open = AtomicBoolean(true)
-        private val queue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED_MESSAGES)
+        private val queue = ArrayBlockingQueue<QueuedMessage>(MAX_QUEUED_MESSAGES)
+        private val queueLock = Any()
         @Volatile private var awaitingKeyFrame = true
+        @Volatile private var audioConfigSent = false
 
         fun isOpen(): Boolean = open.get() && !socket.isClosed
 
@@ -279,26 +298,63 @@ class UsbH264Streamer(
 
         fun enqueueConfig(config: ByteArray) {
             awaitingKeyFrame = true
-            offer(usbConfigPacket(width, height, settings.fps, config), force = true)
+            offer(usbConfigPacket(width, height, settings.fps, config), force = true, kind = Kind.VIDEO)
         }
 
         fun enqueueFrame(keyFrame: Boolean, presentationTimeUs: Long, data: ByteArray) {
             if (awaitingKeyFrame && !keyFrame) return
             if (keyFrame) awaitingKeyFrame = false
             val packet = usbFramePacket(keyFrame, presentationTimeUs, data)
-            if (!offer(packet, force = keyFrame) && !keyFrame) {
+            if (!offer(packet, force = keyFrame, kind = Kind.VIDEO) && !keyFrame) {
                 // The viewer cannot keep up: drop deltas until the next keyframe instead of
                 // building up latency in the queue.
                 awaitingKeyFrame = true
             }
         }
 
-        private fun offer(packet: ByteArray, force: Boolean): Boolean {
-            val frame = webSocketFrame(0x2, packet)
-            if (queue.offer(frame)) return true
-            if (!force) return false
-            queue.clear()
-            return queue.offer(frame)
+        fun enqueueAudioConfig(packet: ByteArray): Boolean {
+            // Never evict video for the 6-byte config: if the queue is full of
+            // video, the next audio frame retries the config before itself.
+            val queued = offer(packet, force = true, kind = Kind.AUDIO_CONFIG)
+            if (queued) audioConfigSent = true
+            return queued
+        }
+
+        fun enqueueAudioFrame(packet: ByteArray) {
+            if (!audioConfigSent) {
+                val config = audioConfigPacket ?: return
+                if (!enqueueAudioConfig(config)) return // drop frame, retry config next chunk
+            }
+            // Backpressure drops audio first: offer() refuses audio frames when
+            // the queue is full instead of displacing video.
+            offer(packet, force = false, kind = Kind.AUDIO_FRAME)
+        }
+
+        fun dropQueuedAudio() {
+            synchronized(queueLock) {
+                queue.removeIf { it.kind == Kind.AUDIO_FRAME || it.kind == Kind.AUDIO_CONFIG }
+            }
+            audioConfigSent = false
+        }
+
+        private fun offer(packet: ByteArray, force: Boolean, kind: Kind): Boolean {
+            val message = QueuedMessage(webSocketFrame(0x2, packet), kind)
+            synchronized(queueLock) {
+                if (queue.offer(message)) return true
+                // Queue full. Audio frames yield to everything already queued.
+                if (kind == Kind.AUDIO_FRAME) return false
+                // Video (and the audio config) evict queued audio frames first,
+                // so backpressure drops audio before any video packet.
+                queue.removeIf { it.kind == Kind.AUDIO_FRAME }
+                if (queue.offer(message)) return true
+                if (!force) return false
+                // The audio config must not clear queued video; it is retried
+                // ahead of the next audio frame instead.
+                if (kind == Kind.AUDIO_CONFIG) return false
+                queue.clear()
+                audioConfigSent = false
+                return queue.offer(message)
+            }
         }
 
         fun close() {
@@ -315,13 +371,13 @@ class UsbH264Streamer(
                 return
             }
             while (open.get()) {
-                val frame = try {
+                val message = try {
                     queue.take()
                 } catch (_: InterruptedException) {
                     break
                 }
                 try {
-                    output.write(frame)
+                    output.write(message.frame)
                     output.flush()
                 } catch (_: Exception) {
                     break
@@ -357,7 +413,13 @@ class UsbH264Streamer(
                     }
                     when (opcode) {
                         0x8 -> break // close
-                        0x9 -> queue.offer(webSocketFrame(0xA, payload)) // ping -> pong
+                        0x9 -> synchronized(queueLock) { // ping -> pong
+                            queue.offer(QueuedMessage(webSocketFrame(0xA, payload), Kind.CONTROL))
+                        }
+                        // Companion control: SetAudioEnabled [21][0|1].
+                        0x2 -> parseSetAudioEnabled(payload)?.let { enabled ->
+                            try { onSetAudioEnabled?.invoke(enabled) } catch (_: Exception) {}
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -380,6 +442,10 @@ class UsbH264Streamer(
             }
         }
     }
+
+    private enum class Kind { VIDEO, AUDIO_CONFIG, AUDIO_FRAME, CONTROL }
+
+    private class QueuedMessage(val frame: ByteArray, val kind: Kind)
 
     companion object {
         private const val MAX_QUEUED_MESSAGES = 8

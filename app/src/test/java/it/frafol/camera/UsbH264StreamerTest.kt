@@ -2,6 +2,7 @@ package it.frafol.camera
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class UsbH264StreamerTest {
@@ -65,5 +66,35 @@ class UsbH264StreamerTest {
         var length = 0L
         for (i in 2..9) length = (length shl 8) or (large[i].toLong() and 0xFF)
         assertEquals(70_000L, length)
+    }
+
+    @Test
+    fun audioConfigPacketMatchesSharedProtocol() {
+        // [19][sample_rate u32 BE][channels u8]
+        assertArrayEquals(
+            byteArrayOf(19, 0, 0, 0xBB.toByte(), 0x80.toByte(), 1),
+            usbAudioConfigPacket(48_000, 1)
+        )
+    }
+
+    @Test
+    fun audioFramePacketMatchesSharedProtocol() {
+        // [20][pts_us i64 BE][PCM s16le interleaved]
+        val packet = usbAudioFramePacket(1_234_567_890L, byteArrayOf(1, 0, 0xFF.toByte(), 0x7F))
+        assertEquals(20, packet[0].toInt())
+        var pts = 0L
+        for (i in 1..8) pts = (pts shl 8) or (packet[i].toLong() and 0xFF)
+        assertEquals(1_234_567_890L, pts)
+        assertArrayEquals(byteArrayOf(1, 0, 0xFF.toByte(), 0x7F), packet.copyOfRange(9, packet.size))
+    }
+
+    @Test
+    fun setAudioEnabledParsing() {
+        assertEquals(true, parseSetAudioEnabled(byteArrayOf(21, 1)))
+        assertEquals(false, parseSetAudioEnabled(byteArrayOf(21, 0)))
+        assertNull(parseSetAudioEnabled(byteArrayOf(21, 2)))
+        assertNull(parseSetAudioEnabled(byteArrayOf(20, 1)))
+        assertNull(parseSetAudioEnabled(byteArrayOf(21)))
+        assertNull(parseSetAudioEnabled(ByteArray(0)))
     }
 }

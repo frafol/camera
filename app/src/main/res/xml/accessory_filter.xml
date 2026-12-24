@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Matches the strings the Camera Link desktop app sends during the AOA
-     handshake, so Android offers to open Camera for the accessory. -->
-<resources>
-    <usb-accessory manufacturer="frafol" model="Camera Link" version="1.0" />
-</resources>

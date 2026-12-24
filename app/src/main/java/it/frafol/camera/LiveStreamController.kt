@@ -51,7 +51,11 @@ class LiveStreamController(context: Context) {
     @Volatile private var server: LanStreamServer? = null
     @Volatile private var sessions: WebRtcSessionManager? = null
     @Volatile private var usbStreamer: UsbH264Streamer? = null
-    @Volatile private var aoaTransport: AoaTransport? = null
+    @Volatile private var usbAudioCapture: UsbAudioCapture? = null
+    // Desktop SetAudioEnabled state for the USB (ADB) microphone. Off by
+    // default: capture starts only when Camera Link explicitly enables it.
+    @Volatile private var usbAudioEnabledByDesktop = false
+    private val usbAudioLock = Any()
     @Volatile private var endpoint: LanStreamEndpoint? = null
     @Volatile private var activeSettings: LiveStreamSettings? = null
     @Volatile private var networkJob: Job? = null
@@ -108,7 +112,9 @@ class LiveStreamController(context: Context) {
         outputHeight: Int = settings.resolution.height
     ): Boolean {
         if (mutableStatus.value.isRunning || mutableStatus.value.isStarting) return false
-        // Microphone audio is a WebRTC (Wi-Fi) feature for now; USB carries video only.
+        // Wi-Fi audio is WebRTC and gated by the in-app toggle. USB (ADB) audio
+        // is separate: the desktop companion switches it with SetAudioEnabled,
+        // and a missing microphone permission never blocks the video.
         val audioEnabled = settings.audioEnabled &&
             settings.connectionMode == LiveConnectionMode.WIFI
         if (audioEnabled && !audioPermissionGranted) {
@@ -126,31 +132,10 @@ class LiveStreamController(context: Context) {
             val streamer: UsbH264Streamer?
             if (settings.connectionMode != LiveConnectionMode.WIFI) {
                 manager = null
-                streamer = UsbH264Streamer(settings, outputWidth, outputHeight) { count ->
-                    if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
-                        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
-                    }
-                }
+                streamer = createUsbStreamer(settings, outputWidth, outputHeight)
                 usbStreamer = streamer
                 streamer.start()
                 onUsbEncoderSurfaceChanged?.invoke(streamer.inputSurface)
-                if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                    // Camera Link desktop owns the other end of the cable; packets
-                    // go straight to the accessory stream, no HTTP server at all.
-                    val transport = AoaTransport(
-                        context = appContext,
-                        onViewerCountChanged = { count ->
-                            mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
-                        },
-                        onRequestKeyframe = { usbStreamer?.requestKeyFrame() },
-                        onSetBitrate = { bitrate -> usbStreamer?.updateBitrate(bitrate) }
-                    )
-                    aoaTransport = transport
-                    streamer.packetSink = transport::onPacket
-                    transport.start()
-                    // The config may have been produced before the sink was set.
-                    streamer.replayConfig()
-                }
             } else {
                 streamer = null
                 val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
@@ -171,9 +156,7 @@ class LiveStreamController(context: Context) {
                     mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                 }
             }
-            val localServer = if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                null
-            } else LanStreamServer(
+            val localServer = LanStreamServer(
                 port = settings.port,
                 createAnswer = manager?.let { it::createAnswer },
                 viewerCount = {
@@ -192,7 +175,7 @@ class LiveStreamController(context: Context) {
             )
             server = localServer
             sessions = manager
-            val localEndpoint = localServer?.start()
+            val localEndpoint = localServer.start()
             // Deliberately no VideoSource.adaptOutputFormat(): the camera session is already
             // negotiated at the selected resolution/FPS (the same configuration Video mode
             // records with), and the adapter's extra scaling and frame-rate limiting could
@@ -235,7 +218,7 @@ class LiveStreamController(context: Context) {
      * Phone rotated while a USB stream is running: the encoder surface has
      * fixed dimensions, so recreate it at the new output size. The new
      * streamer emits a fresh Config + keyframe, and desktop/OBS adopt the
-     * new aspect ratio. Applies to both AOA and ADB transports.
+     * new aspect ratio. The companion reconnects and re-enables audio if wanted.
      */
     @Synchronized
     fun onOutputDimensionsChanged(outputWidth: Int, outputHeight: Int) {
@@ -246,16 +229,58 @@ class LiveStreamController(context: Context) {
         restartUsbEncoder(settings, outputWidth, outputHeight)
     }
 
-    private fun restartUsbEncoder(settings: LiveStreamSettings, width: Int, height: Int) {
-        stopUsbStreamer(stopTransport = false)
-        try {
-            val replacement = UsbH264Streamer(settings, width, height) { count ->
-                if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
-                    mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+    private fun createUsbStreamer(
+        settings: LiveStreamSettings,
+        width: Int,
+        height: Int
+    ): UsbH264Streamer = UsbH264Streamer(settings, width, height) { count ->
+        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+        if (count == 0) {
+            // Companion gone (or encoder restarting): stop the microphone and
+            // forget the enable; a reconnect must send SetAudioEnabled again.
+            setUsbAudioEnabled(false)
+        }
+    }.also { streamer ->
+        streamer.onSetAudioEnabled = { enabled -> setUsbAudioEnabled(enabled) }
+    }
+
+    /**
+     * Applies the desktop SetAudioEnabled control for USB (ADB). Starting the
+     * capture emits AudioConfig before the first AudioFrame; if the microphone
+     * permission is missing or capture fails, video continues without audio.
+     */
+    private fun setUsbAudioEnabled(enabled: Boolean) {
+        synchronized(usbAudioLock) {
+            if (enabled) {
+                if (activeSettings?.connectionMode != LiveConnectionMode.USB_ADB &&
+                    usbStreamer == null
+                ) {
+                    return
                 }
+                val capture = usbAudioCapture ?: UsbAudioCapture(appContext) { packet ->
+                    usbStreamer?.enqueueAudioPacket(packet)
+                }.also { usbAudioCapture = it }
+                usbAudioEnabledByDesktop = capture.start()
+                if (!usbAudioEnabledByDesktop) {
+                    AppLog.w(
+                        "LiveStream",
+                        "Desktop enabled USB audio but capture could not start; video continues"
+                    )
+                }
+            } else {
+                usbAudioEnabledByDesktop = false
+                try { usbAudioCapture?.stop() } catch (_: Exception) {}
+                usbAudioCapture = null
+                usbStreamer?.clearAudio()
             }
+        }
+    }
+
+    private fun restartUsbEncoder(settings: LiveStreamSettings, width: Int, height: Int) {
+        stopUsbStreamer()
+        try {
+            val replacement = createUsbStreamer(settings, width, height)
             usbStreamer = replacement
-            aoaTransport?.let { replacement.packetSink = it::onPacket }
             replacement.start()
             onUsbEncoderSurfaceChanged?.invoke(replacement.inputSurface)
             replacement.requestKeyFrame()
@@ -269,6 +294,7 @@ class LiveStreamController(context: Context) {
     }
 
     fun updateSettings(settings: LiveStreamSettings) {
+        if (settings.connectionMode != LiveConnectionMode.USB_ADB) setUsbAudioEnabled(false)
         settingsStore.save(settings)
         if (mutableStatus.value.isRunning) activeSettings = settings
         sessions?.updateSettings(settings)
@@ -295,13 +321,10 @@ class LiveStreamController(context: Context) {
         )
     }
 
-    private fun stopUsbStreamer(stopTransport: Boolean = true) {
-        if (stopTransport) {
-            try { aoaTransport?.stop() } catch (_: Exception) {}
-            aoaTransport = null
-        }
+    private fun stopUsbStreamer() {
+        setUsbAudioEnabled(false)
         val streamer = usbStreamer ?: return
-        streamer.packetSink = null
+        streamer.onSetAudioEnabled = null
         usbStreamer = null
         // Detach the GL render target before the encoder surface is released.
         try { onUsbEncoderSurfaceChanged?.invoke(null) } catch (_: Exception) {}

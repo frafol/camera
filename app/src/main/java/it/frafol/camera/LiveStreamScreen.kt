@@ -86,7 +86,11 @@ fun LiveStreamScreen(
     ) == PackageManager.PERMISSION_GRANTED
     val audioPermissionRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted -> if (granted) onStart(true) }
+    ) { granted ->
+        // Denied microphone permission must not block the video: start anyway
+        // (USB audio then simply stays off when the desktop asks for it).
+        onStart(granted)
+    }
     val shape = RoundedCornerShape(28.dp)
 
     Box(modifier.fillMaxSize().background(Color(0xFF08090C)), contentAlignment = Alignment.Center) {
@@ -133,13 +137,7 @@ fun LiveStreamScreen(
                 }
                 if (status.isRunning) {
                     Text(
-                        status.address ?: tr(
-                            if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                                "USB · Camera Link"
-                            } else {
-                                "No local network address"
-                            }
-                        ),
+                        status.address ?: tr("No local network address"),
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold
@@ -154,25 +152,10 @@ fun LiveStreamScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                        Text(
-                            tr("Connected through the USB cable. Watch the preview in Camera Link on the computer, or add the Camera Link source in OBS."),
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            tr("No USB debugging and no tethering are used, so the computer keeps its own internet connection."),
-                            color = Color.White.copy(alpha = 0.62f),
-                            fontSize = 11.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    } else {
-                        Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
-                    }
+                    Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
                     if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
                         Text(
-                            tr("On the computer, run this once, then open the URL above in Chrome or Edge:"),
+                            tr("Open Camera Link on the computer and press Connect. Microphone audio is switched on from Camera Link. Or run this once and open the URL above in Chrome or Edge:"),
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -249,27 +232,17 @@ fun LiveStreamScreen(
                 } else {
                     Text(
                         tr(
-                            if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                                "Stream camera video to Camera Link or OBS on the computer through the USB cable."
-                            } else if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
-                                "Stream camera video to a browser on the computer through the USB cable."
+                            if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
+                                "Stream camera video and microphone audio to Camera Link or OBS on the computer through the USB cable."
                             } else {
                                 "Stream camera video to a browser or OBS on your local network."
                             }
                         ),
                         color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center
                     )
-                    if (settings.connectionMode == LiveConnectionMode.USB_AOA) {
-                        Text(
-                            tr("Open Camera Link on the computer and connect the cable. USB debugging can stay off; allow the accessory when Android asks."),
-                            color = Color.White.copy(alpha = 0.62f),
-                            fontSize = 11.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
                     if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
                         Text(
-                            tr("Connect the phone by USB with USB debugging enabled. No USB tethering: after starting, run the adb reverse command shown here on the computer."),
+                            tr("Enable USB debugging, connect the cable, start the transmission here, then press Connect in Camera Link on the computer. No USB tethering is used."),
                             color = Color.White.copy(alpha = 0.62f),
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center
@@ -284,9 +257,12 @@ fun LiveStreamScreen(
                     )
                     Button(
                         onClick = {
-                            if (settings.audioEnabled &&
-                                settings.connectionMode == LiveConnectionMode.WIFI &&
-                                !hasAudioPermission
+                            if (!hasAudioPermission &&
+                                ((settings.audioEnabled &&
+                                    settings.connectionMode == LiveConnectionMode.WIFI) ||
+                                    // USB audio is enabled later from Camera Link,
+                                    // so ask for the microphone permission up front.
+                                    settings.connectionMode == LiveConnectionMode.USB_ADB)
                             ) {
                                 audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             } else {
@@ -419,7 +395,7 @@ private fun LiveStreamSettingsControls(
         Text(
             tr(
                 if (settings.connectionMode != LiveConnectionMode.WIFI) {
-                    "Microphone audio (Wi-Fi only)"
+                    "Microphone audio (switched on from Camera Link)"
                 } else {
                     "Microphone audio"
                 }
