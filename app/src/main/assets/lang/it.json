@@ -490,5 +490,7 @@
   "Stream camera video and microphone audio to Camera Link or OBS on the computer through the USB cable.": "Trasmetti video e audio del microfono a Camera Link o OBS sul computer tramite il cavo USB.",
   "Enable USB debugging, connect the cable, start the transmission here, then press Connect in Camera Link on the computer. No USB tethering is used.": "Attiva il debug USB, collega il cavo, avvia la trasmissione qui, poi premi Connect in Camera Link sul computer. Non si usa il tethering USB.",
   "Microphone audio (switched on from Camera Link)": "Audio microfono (si attiva da Camera Link)",
-  "Could not start the live service": "Non è stato possibile avviare il servizio live"
+  "Could not start the live service": "Non è stato possibile avviare il servizio live",
+  "Update verification failed: this release has no SHA256SUMS.txt, so the download was not installed.": "Verifica aggiornamento fallita: questa release non ha SHA256SUMS.txt, quindi il download non è stato installato.",
+  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Verifica aggiornamento fallita: l'APK scaricato non corrisponde al suo checksum SHA-256, quindi non è stato installato."
 }

@@ -108,7 +108,7 @@ object UpdateUi {
                 phase = Phase.IDLE
                 throw e
             } catch (e: Exception) {
-                errorText = e.message ?: e.javaClass.simpleName
+                errorText = tr(e.message ?: e.javaClass.simpleName)
                 phase = Phase.ERROR
             }
         }

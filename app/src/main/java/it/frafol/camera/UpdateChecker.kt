@@ -14,6 +14,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Checks the latest stable GitHub release and prepares the APK matching this app's package id. */
 object UpdateChecker {
@@ -25,6 +26,7 @@ object UpdateChecker {
     private const val RELEASES_URL = "https://api.github.com/repos/frafol/camera/releases?per_page=100"
     // The APK passed 170 MB when the WebRTC native libraries landed; a 150 MB cap here
     // silently hid every newer release from both the update check and the version picker.
+    internal const val SUMS_ASSET_NAME = "SHA256SUMS.txt"
     internal const val MAX_APK_BYTES = 512L * 1024L * 1024L
 
     fun isEnabled(context: Context): Boolean =
@@ -46,7 +48,9 @@ object UpdateChecker {
         val notes: String,
         val prerelease: Boolean = false,
         /** GitHub asset identity: a release may replace an APK without changing its tag/version. */
-        val assetId: Long = 0L
+        val assetId: Long = 0L,
+        /** SHA256SUMS.txt asset of the same release; null on releases published before checksums. */
+        val sumsUrl: String? = null
     )
 
     sealed interface CheckResult {
@@ -98,6 +102,7 @@ object UpdateChecker {
                 }
                 val downloadUrl = asset?.optString("browser_download_url")
                     ?.takeIf { it.startsWith("https://") } ?: continue
+                val sumsUrl = findAssetUrl(assets, SUMS_ASSET_NAME)
                 val expectedSize = asset?.optLong("size", -1L) ?: -1L
                 if (expectedSize > MAX_APK_BYTES) continue
                 choices += release.optString("published_at") to UpdateInfo(
@@ -107,7 +112,8 @@ object UpdateChecker {
                     size = expectedSize,
                     notes = release.optString("body").trim().take(700),
                     prerelease = prerelease,
-                    assetId = asset?.optLong("id", 0L) ?: 0L
+                    assetId = asset?.optLong("id", 0L) ?: 0L,
+                    sumsUrl = sumsUrl
                 )
             }
             sortReleaseChoices(choices)
@@ -208,7 +214,8 @@ object UpdateChecker {
                     size = expectedSize,
                     notes = release.optString("body").trim().take(700),
                     prerelease = false,
-                    assetId = asset?.optLong("id", 0L) ?: 0L
+                    assetId = asset?.optLong("id", 0L) ?: 0L,
+                    sumsUrl = findAssetUrl(assets, SUMS_ASSET_NAME)
                 )
             )
         } catch (e: Exception) {
@@ -231,11 +238,21 @@ object UpdateChecker {
             // Version tags and sizes can remain equal across experimental builds. Key the cache by
             // GitHub's immutable asset ID so selecting a newer APK never reuses an older download.
             val assetKey = info.assetId.takeIf { it > 0L }?.toString() ?: System.currentTimeMillis().toString()
+            // Refuse unverified releases before spending the download: releases published
+            // before checksums existed stay listed, but their APK is never installed.
+            val sumsUrl = info.sumsUrl ?: throw IllegalStateException(MISSING_SUMS_ERROR)
+            val expectedSha256 = parseSha256Sums(fetchSums(sumsUrl), "Camera-${info.variant}.apk")
+                ?: throw IllegalStateException(MISSING_SUMS_ERROR)
             val apkFile = File(updatesDir, "$safeTag-${info.variant}-$assetKey.apk")
             if (!apkFile.isFile || apkFile.length() <= 0L || info.size > 0L && apkFile.length() != info.size) {
                 downloadApk(info.url, apkFile, info.size, onProgress)
             }
             onProgress(1f)
+
+            if (!verifySha256(apkFile, expectedSha256)) {
+                apkFile.delete()
+                throw IllegalStateException(CHECKSUM_MISMATCH_ERROR)
+            }
 
             // A manually selected experimental APK may keep the same versionCode. Let Android's
             // package installer decide whether it can replace the installed package.
@@ -348,6 +365,69 @@ object UpdateChecker {
             temp.delete()
         }
     }
+
+
+    // Error messages double as i18n keys: UpdateUi passes them through tr().
+    internal const val MISSING_SUMS_ERROR =
+        "Update verification failed: this release has no SHA256SUMS.txt, so the download was not installed."
+    internal const val CHECKSUM_MISMATCH_ERROR =
+        "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed."
+
+    private fun findAssetUrl(assets: org.json.JSONArray, name: String): String? {
+        for (i in 0 until assets.length()) {
+            val candidate = assets.optJSONObject(i) ?: continue
+            if (candidate.optString("name") == name) {
+                return candidate.optString("browser_download_url").takeIf { it.startsWith("https://") }
+            }
+        }
+        return null
+    }
+
+    private fun fetchSums(url: String): String {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Camera-Android-UpdateChecker")
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException(MISSING_SUMS_ERROR)
+            }
+            val bytes = connection.inputStream.use { it.readBytes() }
+            if (bytes.size > 64 * 1024) throw IllegalStateException(MISSING_SUMS_ERROR)
+            return String(bytes, Charsets.UTF_8)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** Parses sha256sum output (`<hex>  <name>` or `<hex> *<name>`) for [assetName]. */
+    internal fun parseSha256Sums(text: String, assetName: String): String? {
+        for (line in text.lineSequence()) {
+            val match = Regex("^([0-9a-fA-F]{64})[ \\t]+\\*?(.+?)\\s*$").matchEntire(line.trim()) ?: continue
+            val name = match.groupValues[2].trim().removePrefix("./").substringAfterLast('/')
+            if (name == assetName) return match.groupValues[1].lowercase()
+        }
+        return null
+    }
+
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun verifySha256(file: File, expectedHex: String): Boolean =
+        expectedHex.length == 64 && sha256Hex(file).equals(expectedHex, ignoreCase = true)
 
     private fun installedVersionCode(context: Context): Long =
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode

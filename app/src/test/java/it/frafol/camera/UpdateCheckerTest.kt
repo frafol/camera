@@ -1,7 +1,10 @@
 package it.frafol.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.io.File
 import org.junit.Test
 
 class UpdateCheckerTest {
@@ -53,6 +56,32 @@ class UpdateCheckerTest {
         // Release APKs passed 170 MB with the WebRTC native libraries; a smaller cap
         // hides every newer release from the update check and the version picker.
         assertTrue(UpdateChecker.MAX_APK_BYTES > 200L * 1024L * 1024L)
+    }
+
+    @Test
+    fun parsesSha256SumsForTheChosenVariant() {
+        val generic = "a".repeat(64)
+        val motorola = "B".repeat(64)
+        val text = "$generic  Camera-generic.apk\r\n$motorola *./Camera-motorola.apk\nnot a checksum line\n"
+        assertEquals(generic, UpdateChecker.parseSha256Sums(text, "Camera-generic.apk"))
+        assertEquals(motorola.lowercase(), UpdateChecker.parseSha256Sums(text, "Camera-motorola.apk"))
+        assertNull(UpdateChecker.parseSha256Sums(text, "Camera-samsung.apk"))
+        assertNull(UpdateChecker.parseSha256Sums("", "Camera-generic.apk"))
+    }
+
+    @Test
+    fun verifiesSha256AndRejectsMismatch() {
+        val file = File.createTempFile("camera-update", ".apk")
+        try {
+            file.writeText("abc")
+            val abcSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            assertEquals(abcSha256, UpdateChecker.sha256Hex(file))
+            assertTrue(UpdateChecker.verifySha256(file, abcSha256.uppercase()))
+            assertFalse(UpdateChecker.verifySha256(file, "0".repeat(64)))
+            assertFalse(UpdateChecker.verifySha256(file, "not-a-checksum"))
+        } finally {
+            file.delete()
+        }
     }
 
     private fun update(tag: String, prerelease: Boolean = false) =

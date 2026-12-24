@@ -490,5 +490,7 @@
   "USB (ADB) needs USB debugging and works with the Camera Link desktop app: no tethering, so the computer keeps its own internet connection. Neither option can provide physically zero latency.": "USB (ADB) wymaga debugowania USB i działa z aplikacją Camera Link na komputer: bez tetheringu, więc komputer zachowuje własne połączenie internetowe. Żadna z opcji nie może zapewnić fizycznie zerowego opóźnienia.",
   "USB (ADB, Camera Link)": "USB (ADB, Camera Link)",
   "USB with Camera Link": "USB z Camera Link",
-  "Wi-Fi (WebRTC)": "Wi-Fi (WebRTC)"
+  "Wi-Fi (WebRTC)": "Wi-Fi (WebRTC)",
+  "Update verification failed: this release has no SHA256SUMS.txt, so the download was not installed.": "Weryfikacja aktualizacji nie powiodła się: to wydanie nie ma pliku SHA256SUMS.txt, więc pobrany plik nie został zainstalowany.",
+  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Weryfikacja aktualizacji nie powiodła się: pobrany plik APK nie zgadza się z sumą kontrolną SHA-256, więc nie został zainstalowany."
 }
