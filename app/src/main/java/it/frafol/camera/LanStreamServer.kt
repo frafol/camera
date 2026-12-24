@@ -40,7 +40,7 @@ class LanStreamServer(
         check(!running.get()) { "LAN server is already running" }
         val address = LanAddressProvider.localIpv4(connectionMode)
             ?: throw IllegalStateException("No local IPv4 network is available")
-        // USB (ADB) binds loopback only: the computer reaches it through `adb reverse`,
+        // USB (ADB) binds loopback only: the computer reaches it through `adb forward`,
         // so nothing is exposed to the LAN and no tethering interface is involved.
         val bindAddress = if (connectionMode == LiveConnectionMode.USB_ADB) {
             InetAddress.getByName(LanAddressProvider.LOOPBACK_ADDRESS)

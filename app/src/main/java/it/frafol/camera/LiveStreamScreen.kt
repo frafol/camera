@@ -161,7 +161,7 @@ fun LiveStreamScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            "adb reverse tcp:${status.port ?: settings.port} tcp:${status.port ?: settings.port}",
+                            "adb forward tcp:${status.port ?: settings.port} tcp:${status.port ?: settings.port}",
                             color = Color(0xFF80E6A2),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
