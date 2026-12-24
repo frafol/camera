@@ -216,9 +216,9 @@ class LiveStreamController(context: Context) {
 
     /**
      * Phone rotated while a USB stream is running: the encoder surface has
-     * fixed dimensions, so recreate it at the new output size. The new
-     * streamer emits a fresh Config + keyframe, and desktop/OBS adopt the
-     * new aspect ratio. The companion reconnects and re-enables audio if wanted.
+     * fixed dimensions, so recreate the encoder at the new output size on
+     * the same streamer. The companion connection and audio stay up; it
+     * receives a fresh Config + keyframe and adopts the new aspect ratio.
      */
     @Synchronized
     fun onOutputDimensionsChanged(outputWidth: Int, outputHeight: Int) {
@@ -277,6 +277,20 @@ class LiveStreamController(context: Context) {
     }
 
     private fun restartUsbEncoder(settings: LiveStreamSettings, width: Int, height: Int) {
+        // In-place encoder restart keeps the viewer socket and microphone
+        // running across rotation/format changes; only fall back to a full
+        // streamer recreation if the in-place restart fails.
+        val existing = usbStreamer
+        if (existing != null) {
+            try {
+                try { onUsbEncoderSurfaceChanged?.invoke(null) } catch (_: Exception) {}
+                existing.restartEncoder(width, height)
+                onUsbEncoderSurfaceChanged?.invoke(existing.inputSurface)
+                return
+            } catch (error: Exception) {
+                AppLog.e("LiveStream", "In-place USB encoder restart failed, recreating", error)
+            }
+        }
         stopUsbStreamer()
         try {
             val replacement = createUsbStreamer(settings, width, height)

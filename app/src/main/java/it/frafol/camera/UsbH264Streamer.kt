@@ -37,8 +37,10 @@ class UsbH264Streamer(
     height: Int,
     private val onViewerCountChanged: (Int) -> Unit
 ) {
-    val width: Int = width.coerceAtLeast(2) / 2 * 2
-    val height: Int = height.coerceAtLeast(2) / 2 * 2
+    var width: Int = width.coerceAtLeast(2) / 2 * 2
+        private set
+    var height: Int = height.coerceAtLeast(2) / 2 * 2
+        private set
 
     private val running = AtomicBoolean(false)
     @Volatile private var encoder: MediaCodec? = null
@@ -61,6 +63,43 @@ class UsbH264Streamer(
 
     fun start() {
         check(running.compareAndSet(false, true)) { "USB encoder is already running" }
+        try {
+            startEncoder()
+        } catch (error: Exception) {
+            running.set(false)
+            releaseEncoder()
+            throw error
+        }
+    }
+
+    /**
+     * Recreates only the encoder at new dimensions (phone rotation) while
+     * keeping the same viewer socket and audio state: the companion stays
+     * connected and simply receives a fresh Config + keyframe at the new
+     * aspect ratio. Recreating the whole streamer used to close the viewer
+     * socket, forcing a manual reconnect on every rotation.
+     */
+    @Synchronized
+    fun restartEncoder(newWidth: Int, newHeight: Int) {
+        check(running.get()) { "USB encoder is not running" }
+        val thread = drainThread
+        drainThread = null
+        // Stop feeding the old codec before releasing it; the viewer and its
+        // queue (including audio) are deliberately left untouched.
+        releaseEncoder()
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(500) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        width = newWidth.coerceAtLeast(2) / 2 * 2
+        height = newHeight.coerceAtLeast(2) / 2 * 2
+        configBytes = null
+        startEncoder()
+        requestKeyFrame()
+    }
+
+    private fun startEncoder() {
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(
@@ -116,7 +155,6 @@ class UsbH264Streamer(
                 start()
             }
         } catch (error: Exception) {
-            running.set(false)
             releaseEncoder()
             throw error
         }
