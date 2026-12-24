@@ -324,6 +324,9 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         }
     }
 
+    /** The camera zooms by itself (logical camera): no synthetic scaling on top, or the picture shakes. */
+    @Volatile var nativeZoom = false
+
     fun setSoftwareZoom(z: Float) { swZoom = z.coerceIn(1f, 4f) }
     val softwareZoom: Float get() = swZoom
 
@@ -959,7 +962,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         when (mode) {
             Mode.NORMAL -> {
                 val sw = swZoom
-                val residualScale = if (TransitionTuning.zoomInterpolationEnabled && isPreview) {
+                val residualScale = if (TransitionTuning.zoomInterpolationEnabled && isPreview && !nativeZoom) {
                     (smoothRenderMag / (camMag.coerceAtLeast(0.05f) * sw)).coerceIn(0.82f, 1.28f)
                 } else 1f
                 drawLive(rot, residualScale * sw, 1f)
