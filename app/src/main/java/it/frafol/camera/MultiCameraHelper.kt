@@ -52,6 +52,8 @@ data class BackCameraPlan(
     val physicalEngineReady: Boolean = false,
     /** True when at least two distinct rear lens IDs are directly openable through CameraManager. */
     val photoEngineReady: Boolean = false,
+    /** Lenses in use that Android does not list: only Camera2 can open them, CameraX cannot bind them. */
+    val hiddenIds: Set<String> = emptySet(),
     val report: String
 ) {
     val continuousZoom: Boolean get() = logicalId != null
@@ -74,6 +76,46 @@ private data class BackInfo(
 
 object MultiCameraHelper {
     private const val TAG = "MultiCameraHelper"
+
+    /** The hidden-ID scan is enabled only in the it.frafol.camera build; other packages are unchanged. */
+    private val hiddenScanEnabled = BuildConfig.APPLICATION_ID == "it.frafol.camera"
+    private const val MAX_PROBED_ID = 127
+
+    /** Same optics and sensor = same physical lens exposed under a second ID. */
+    private fun lensSignature(c: CameraCharacteristics): String = listOf(
+        c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull(),
+        c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE),
+        c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.minOrNull()
+    ).joinToString("|")
+
+    /** Asks for the characteristics of IDs missing from cameraIdList and keeps the new rear lenses. */
+    private fun probeHiddenLenses(manager: CameraManager): List<Pair<String, CameraCharacteristics>> {
+        if (!hiddenScanEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return emptyList()
+        val listed = try { manager.cameraIdList.toList() } catch (_: Exception) { return emptyList() }
+        val known = mutableSetOf<String>()
+        val seen = mutableSetOf<String>()
+        listed.forEach { id ->
+            try {
+                val c = manager.getCameraCharacteristics(id)
+                known += id
+                known += c.physicalCameraIds
+                seen += lensSignature(c)
+                c.physicalCameraIds.forEach { seen += lensSignature(manager.getCameraCharacteristics(it)) }
+            } catch (_: Exception) {}
+        }
+        val found = mutableListOf<Pair<String, CameraCharacteristics>>()
+        for (n in 0..MAX_PROBED_ID) {
+            val id = n.toString()
+            if (id in known) continue
+            try {
+                val c = manager.getCameraCharacteristics(id)
+                if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+                if (isAuxiliarySensor(c) || !supportsPhoto(c) || c.physicalCameraIds.isNotEmpty()) continue
+                if (seen.add(lensSignature(c))) found += id to c
+            } catch (_: Exception) {}
+        }
+        return found
+    }
 
     fun formatZoomLabel(factor: Float): String {
         val r = (factor * 10f).roundToInt() / 10f
@@ -183,6 +225,17 @@ object MultiCameraHelper {
             Log.e(TAG, "Camera2 scan error", e)
         }
 
+        val hiddenBacks = probeHiddenLenses(manager).mapNotNull { (id, c) ->
+            val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
+            val mp = estimateMegaPixels(c)
+            // Same filters used for listed lenses: no unknown optics, no dedicated macro
+            if (focal <= 0f || (mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f) || id in excludedIds) return@mapNotNull null
+            val (zMin, zMax) = zoomRange(c)
+            val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+            report.append(String.format(Locale.US, "• ID %s (hidden): %.1f MP, focal %.2f mm (eq. %.1f mm)\n", id, mp, focal, equivalentFocal(c)))
+            BackInfo(id, focal, zMin, zMax, minFocus, emptySet(), mp, false, equivalentFocal(c), supports60(c), true)
+        }
+
         val logical = backs.filter { info ->
             info.id !in excludedIds &&
                 info.physical.size >= 2 &&
@@ -268,6 +321,13 @@ object MultiCameraHelper {
                 }
         }
 
+        hiddenBacks.forEach { b ->
+            if (rawSensors.none { it.id == b.id }) {
+                rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters, b.equivFocal)
+            }
+        }
+        backs += hiddenBacks
+
         val allHaveEquiv = rawSensors.isNotEmpty() && rawSensors.all { it.equiv > 0f }
         val wideSensor = (if (allHaveEquiv) rawSensors.filter { it.equiv in 20f..36f } else emptyList())
             .maxByOrNull { it.mp }
@@ -343,7 +403,12 @@ object MultiCameraHelper {
         // A sensor can be directly openable (enough for a JPEG capture) without exposing a 60 fps range.
         val listedIds = try { manager.cameraIdList.toSet() } catch (_: Exception) { emptySet() }
         val distinctLensIds = lensIds.values.distinct()
-        val listedLensIds = distinctLensIds.filter { it in listedIds }
+        val usedHiddenIds = hiddenBacks.map { it.id }.filter { hidden -> detectedLenses.any { it.id == hidden } }.toSet()
+        // With hidden lenses Camera2 must drive every lens, including unlisted physical children.
+        // If one cannot be opened, the existing CameraX fallback takes over.
+        val openableIds = if (usedHiddenIds.isEmpty()) listedIds
+            else listedIds + usedHiddenIds + logical?.physical.orEmpty()
+        val listedLensIds = distinctLensIds.filter { it in openableIds }
         val photoIds = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supportsPhoto == true }
         val photoEngineReady = distinctLensIds.size >= 2 && photoIds.size == distinctLensIds.size
         val ids60 = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supports60 == true }
@@ -383,6 +448,7 @@ object MultiCameraHelper {
             macroMinFocusDiopters = bestDiopters,
             physicalEngineReady = physicalEngineReady,
             photoEngineReady = photoEngineReady,
+            hiddenIds = usedHiddenIds,
             report = report.toString().trimEnd()
         )
     }

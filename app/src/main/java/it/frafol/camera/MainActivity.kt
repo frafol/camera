@@ -852,6 +852,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
     // as their minimum, so CameraX silently clamps an ultrawide request back to the main sensor.
     fun supportsNativeLensSwitching(): Boolean {
+        // CameraX cannot reach hidden lenses: use Camera2 in the modes that support it
+        if (cameraPlan.hiddenIds.isNotEmpty() && (captureMode == CaptureMode.PHOTO ||
+                captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE)) return false
         if (cameraPlan.logicalId == null || cameraPlan.lensIds.size < 2) return false
         val min = cameraPlan.logicalMinZoom
         val max = cameraPlan.logicalMaxZoom
@@ -1988,14 +1991,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return session
     }
 
-    fun makeCameraSelector(lens: LensType, front: Boolean, cameraIdOverride: String? = null): CameraSelector = when {
+    fun makeCameraSelector(lens: LensType, front: Boolean, cameraIdOverride: String? = null): CameraSelector {
+        // A hidden ID would match no CameraX camera: fall back to the main one
+        fun bindable(id: String?): String? = if (id != null && id in cameraPlan.hiddenIds) {
+            cameraPlan.logicalId ?: cameraPlan.lensIds[LensType.WIDE]?.takeIf { it !in cameraPlan.hiddenIds }
+        } else id
+        return when {
         front -> CameraSelector.DEFAULT_FRONT_CAMERA
         usesPhysicalSensorsVideo() -> MultiCameraHelper.buildSelectorForLens(
-            cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
+            bindable(cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE])
         )
         isLogicalCameraMode() -> MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
         cameraPlan.logicalId != null -> {
-            val sensorId = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE]
+            val sensorId = bindable(cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: cameraPlan.lensIds[LensType.WIDE])
             val physicalParent = cameraPlan.physicalParentId?.takeIf {
                 sensorId != null && sensorId in cameraPlan.logicalPhysicalIds
             }
@@ -2005,7 +2013,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 MultiCameraHelper.buildSelectorForLens(sensorId)
             }
         }
-        else -> MultiCameraHelper.buildSelectorForLens(cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId)
+        else -> MultiCameraHelper.buildSelectorForLens(bindable(cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId))
+        }
     }
 
     fun updateFpsLabel(range: Range<Int>?) {
