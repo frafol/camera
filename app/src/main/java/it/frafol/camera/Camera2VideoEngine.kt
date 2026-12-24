@@ -150,6 +150,7 @@ class Camera2VideoEngine(private val context: Context) {
     val isHoldCovered: Boolean get() = gl.holdCovered
     fun setDisplayMag(m: Float) = gl.setDisplayMag(m)
     fun setCameraMag(m: Float) = gl.setCameraMag(m)
+    fun setNativeZoom(native: Boolean) { gl.nativeZoom = native }
 
     /** Extra digital zoom (>= 1) for lenses whose hardware zoom cannot reach the next lens. */
     fun setSoftwareZoom(z: Float) = gl.setSoftwareZoom(z)
