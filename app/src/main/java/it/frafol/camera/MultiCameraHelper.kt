@@ -117,6 +117,32 @@ object MultiCameraHelper {
         return found
     }
 
+    /**
+     * Diagnostics only: unlisted rear logical cameras (groups of sensors), candidates for native lens
+     * switching. Characteristics being readable does not prove that the camera can be opened.
+     */
+    private fun hiddenLogicalReport(manager: CameraManager): String {
+        if (!hiddenScanEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return ""
+        val listed = try { manager.cameraIdList.toSet() } catch (_: Exception) { return "" }
+        val out = StringBuilder()
+        for (n in 0..MAX_PROBED_ID) {
+            val id = n.toString()
+            if (id in listed) continue
+            try {
+                val c = manager.getCameraCharacteristics(id)
+                if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+                if (c.physicalCameraIds.size < 2) continue
+                val (zMin, zMax) = zoomRange(c)
+                val sensors = c.physicalCameraIds.joinToString { pid ->
+                    val focal = try { equivalentFocal(manager.getCameraCharacteristics(pid)) } catch (_: Exception) { 0f }
+                    String.format(Locale.US, "%s (eq. %.1f mm)", pid, focal)
+                }
+                out.append(String.format(Locale.US, "• ID %s (hidden logical): zoom %.2f–%.2fx, physical [%s]\\n", id, zMin, zMax, sensors))
+            } catch (_: Exception) {}
+        }
+        return if (out.isEmpty()) "Hidden logical cameras: none\\n" else out.toString()
+    }
+
     fun formatZoomLabel(factor: Float): String {
         val r = (factor * 10f).roundToInt() / 10f
         return if (r == r.toInt().toFloat()) "${r.toInt()}x" else "${r}x"
@@ -224,6 +250,8 @@ object MultiCameraHelper {
         } catch (e: Exception) {
             Log.e(TAG, "Camera2 scan error", e)
         }
+
+        report.append(hiddenLogicalReport(manager))
 
         val hiddenBacks = probeHiddenLenses(manager).mapNotNull { (id, c) ->
             val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
