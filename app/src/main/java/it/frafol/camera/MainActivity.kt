@@ -2158,7 +2158,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val factor = if (id == cameraPlan.hiddenLogicalId ||
                 (captureMode == CaptureMode.LIVE && isLogicalCameraMode(liveSettings.fps))) 1f
             else cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
-        val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
+        // The logical camera takes HAL zoom values, which differ from the displayed ones when calibrated
+        val onHiddenLogical = id == cameraPlan.hiddenLogicalId
+        val ratio = (if (onHiddenLogical) displayToHal(startZoom) else startZoom / factor)
+            .coerceIn(cfg.zoomMin, cfg.zoomMax)
+        camera2Engine.setNativeZoom(onHiddenLogical)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
@@ -2227,7 +2231,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         minZoomRatio = cfg.zoomMin
         maxZoomRatio = cfg.zoomMax
-        zoomTargetRef[0] = ratio * factor
+        zoomTargetRef[0] = if (onHiddenLogical) halToDisplay(ratio) else ratio * factor
         zoomDisplayState.floatValue = zoomTargetRef[0]
         springCurrentLog[0] = ln(zoomTargetRef[0].coerceAtLeast(0.05f))
         springTargetLog[0] = springCurrentLog[0]
