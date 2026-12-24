@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * H.264-over-WebSocket transport for the USB LIVE mode.
  *
  * The phone only listens on 127.0.0.1. The computer reaches it through
- * `adb reverse tcp:<port> tcp:<port>`, so the stream travels over the USB cable without
+ * `adb forward tcp:<port> tcp:<port>`, so the stream travels over the USB cable without
  * USB tethering: no network interface is created on the computer, its default route and
  * internet connection are untouched, and the server is never exposed to the LAN.
  *

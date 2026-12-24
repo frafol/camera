@@ -6,7 +6,7 @@ import java.net.NetworkInterface
 object LanAddressProvider {
     /**
      * Address the viewer URL points at. Wi-Fi uses the phone's LAN address; USB (ADB) is
-     * loopback-only and reached from the computer through `adb reverse`, so it never
+     * loopback-only and reached from the computer through `adb forward`, so it never
      * depends on tethering or on any network interface.
      */
     fun localIpv4(mode: LiveConnectionMode = LiveConnectionMode.WIFI): String? {

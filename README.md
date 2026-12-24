@@ -48,13 +48,13 @@ On **Wi-Fi** the transport is WebRTC with host ICE candidates only (no STUN/TURN
 
 On **USB (ADB)** the stream works with the [Camera Link](https://github.com/frafol/camera-link) desktop app (Windows/macOS/Linux, with an OBS plugin): enable USB debugging on the phone, connect the cable, start Live in USB (ADB) mode, then press **Connect** in Camera Link. Selecting USB (ADB) in the app shows a short animated tutorial with those steps. Microphone audio (48 kHz PCM) travels on the same companion connection and is switched on or off from Camera Link; it stays off until the desktop enables it, and if microphone permission is denied the video continues without audio.
 
-There is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
+There is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; Camera Link sets up the forwarding automatically; for the browser viewer instead, the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
 
 ```bash
-adb reverse tcp:8765 tcp:8765
+adb forward tcp:8765 tcp:8765
 ```
 
-Then open the URL shown by the app in Chrome or Edge on the computer; the page receives the stream over a WebSocket and decodes it with WebCodecs, showing the decoded resolution and frame rate. USB mode serves one viewer (the Camera Link companion or a browser page). Rotating the phone mid-stream restarts the USB encoder at the new aspect ratio; the companion reconnects and re-enables audio if wanted. Because the server is loopback-only, the URL is useless to anyone who does not already have ADB access to the phone.
+Then open the URL shown by the app in Chrome or Edge on the computer; the page receives the stream over a WebSocket and decodes it with WebCodecs, showing the decoded resolution and frame rate. USB mode serves one viewer (the Camera Link companion or a browser page). Rotating the phone mid-stream restarts the USB encoder at the new aspect ratio on the same connection, keeping audio state. Because the server is loopback-only, the URL is useless to anyone who does not already have ADB access to the phone.
 
 The selected camera resolution and FPS are limited by the detected Camera2 outputs; supported choices vary by device. At 60 FPS, LIVE opens the same physical-sensor Camera2 route that Video mode uses for 60 FPS recording on phones where the logical camera cannot sustain it; 60 FPS is tested against the active sensor and may fall back to 30 FPS if that camera rejects the session. 4K is only offered when the camera advertises it. Lens changes keep the same viewer session, and the stream settings use separate persistent preferences from video recording.
 
@@ -62,7 +62,7 @@ The HTTP URL includes a random session token; share it only with trusted devices
 
 ### Troubleshooting
 
-- **No address or server error:** for Wi-Fi, connect both devices to the same LAN. For USB, connect the cable, enable USB debugging, authorize the computer, and run `adb reverse tcp:8765 tcp:8765` again (the forwarding is dropped when the cable is unplugged). Check that port 8765 is not already in use on the phone or the computer.
+- **No address or server error:** for Wi-Fi, connect both devices to the same LAN. For USB, connect the cable, enable USB debugging, authorize the computer, and run `adb forward tcp:8765 tcp:8765` again (the forwarding is dropped when the cable is unplugged). Check that port 8765 is not already in use on the phone or the computer.
 - **The page opens but has no video:** keep LIVE selected, press Start, allow the camera and (if enabled) microphone, and rescan the current QR code after a network change. On USB, use Chrome or Edge: the page needs a WebCodecs H.264 decoder.
 - **OBS is black:** verify the complete URL including its `token` query, use a Chromium-based Browser Source, and try a lower resolution/FPS or bitrate if the device cannot sustain the selected format. If OBS's embedded browser cannot decode the USB stream, use Wi-Fi or capture the Chrome window instead.
 - **A lens is missing:** camera IDs depend on the phone firmware and the installed application ID; inspect Settings > Advanced and try the package variant documented for that model.
