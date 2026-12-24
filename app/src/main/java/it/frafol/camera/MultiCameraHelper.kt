@@ -502,9 +502,17 @@ object MultiCameraHelper {
         )
         hiddenLogical?.let { report.append("Native switching: hidden logical ID ${it.first}\n") }
 
+        // For the Motorola package only, use Camera2 on the visible logical camera as well.
+        // If Camera2 cannot open it, the existing CameraX fallback remains available.
+        val camera2Logical = logical?.takeIf {
+            BuildConfig.APPLICATION_ID == "com.motorola.camera3" && visibleCovers && distinctLensIds.size >= 2
+        }
+        camera2Logical?.let { report.append("Camera2 engine on logical ID ${it.id}\n") }
+
         return BackCameraPlan(
-            hiddenLogicalId = hiddenLogical?.first,
-            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(it) } == true,
+            hiddenLogicalId = hiddenLogical?.first ?: camera2Logical?.id,
+            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(it) }
+                ?: (camera2Logical?.supports60 == true),
             logicalId = logical?.id,
             logicalMinZoom = logical?.minZoom ?: 1f,
             logicalMaxZoom = logical?.maxZoom ?: 1f,
