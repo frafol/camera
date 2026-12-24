@@ -54,6 +54,9 @@ data class BackCameraPlan(
     val photoEngineReady: Boolean = false,
     /** Lenses in use that Android does not list: only Camera2 can open them, CameraX cannot bind them. */
     val hiddenIds: Set<String> = emptySet(),
+    /** Unlisted logical camera covering every lens: native switching, reachable only through Camera2. */
+    val hiddenLogicalId: String? = null,
+    val hiddenLogicalSupports60: Boolean = false,
     val report: String
 ) {
     val continuousZoom: Boolean get() = logicalId != null
@@ -137,10 +140,37 @@ object MultiCameraHelper {
                     val focal = try { equivalentFocal(manager.getCameraCharacteristics(pid)) } catch (_: Exception) { 0f }
                     String.format(Locale.US, "%s (eq. %.1f mm)", pid, focal)
                 }
-                out.append(String.format(Locale.US, "• ID %s (hidden logical): zoom %.2f–%.2fx, physical [%s]\\n", id, zMin, zMax, sensors))
+                out.append(String.format(Locale.US, "• ID %s (hidden logical): zoom %.2f–%.2fx, physical [%s]\n", id, zMin, zMax, sensors))
             } catch (_: Exception) {}
         }
         return if (out.isEmpty()) "Hidden logical cameras: none\\n" else out.toString()
+    }
+
+    /** An unlisted rear logical camera that contains every lens in use and whose zoom range reaches them all. */
+    private fun findHiddenLogical(
+        manager: CameraManager,
+        lensIds: Set<String>,
+        lensFactors: List<Float>,
+        excludedIds: Set<String>
+    ): Pair<String, CameraCharacteristics>? {
+        if (!hiddenScanEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || lensIds.size < 2) return null
+        val listed = try { manager.cameraIdList.toSet() } catch (_: Exception) { return null }
+        val minFactor = lensFactors.minOrNull() ?: return null
+        val maxFactor = lensFactors.maxOrNull() ?: return null
+        val found = mutableListOf<Pair<String, CameraCharacteristics>>()
+        for (n in 0..MAX_PROBED_ID) {
+            val id = n.toString()
+            if (id in listed || id in excludedIds) continue
+            try {
+                val c = manager.getCameraCharacteristics(id)
+                if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+                if (!c.physicalCameraIds.containsAll(lensIds) || !supportsPhoto(c)) continue
+                val (zMin, zMax) = zoomRange(c)
+                if (zMin <= minFactor * 1.10f && zMax >= maxFactor * 0.90f) found += id to c
+            } catch (_: Exception) {}
+        }
+        // Fewest extra sensors (depth, mono) first
+        return found.minByOrNull { it.second.physicalCameraIds.size }
     }
 
     fun formatZoomLabel(factor: Float): String {
@@ -463,7 +493,18 @@ object MultiCameraHelper {
             bestDiopters = backs.firstOrNull { it.id == logical?.id }?.minFocusDiopters ?: 10f
         }
 
+        // Needed only when the visible logical camera cannot reach every lens by itself
+        val visibleCovers = logical != null && usedHiddenIds.isEmpty() &&
+            logical.minZoom <= (detectedLenses.minOfOrNull { it.zoomFactor } ?: 1f) * 1.10f &&
+            logical.maxZoom >= (detectedLenses.maxOfOrNull { it.zoomFactor } ?: 1f) * 0.90f
+        val hiddenLogical = if (visibleCovers) null else findHiddenLogical(
+            manager, distinctLensIds.toSet(), detectedLenses.map { it.zoomFactor }, excludedIds
+        )
+        hiddenLogical?.let { report.append("Native switching: hidden logical ID ${it.first}\n") }
+
         return BackCameraPlan(
+            hiddenLogicalId = hiddenLogical?.first,
+            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(it) } == true,
             logicalId = logical?.id,
             logicalMinZoom = logical?.minZoom ?: 1f,
             logicalMaxZoom = logical?.maxZoom ?: 1f,

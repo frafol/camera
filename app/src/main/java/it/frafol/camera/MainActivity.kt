@@ -851,7 +851,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // A logical camera is only a usable native lens switch when its advertised zoom range reaches
     // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
     // as their minimum, so CameraX silently clamps an ultrawide request back to the main sensor.
+    // Unlisted logical camera (native switching), driven by Camera2. Set to true when it fails to work.
+    var hiddenLogicalFailed by remember { mutableStateOf(false) }
+
+    fun usesHiddenLogical(liveTargetFps: Int? = null): Boolean {
+        if (cameraPlan.hiddenLogicalId == null || hiddenLogicalFailed || isFrontCamera) return false
+        val highFrameRate = when (captureMode) {
+            CaptureMode.PHOTO -> false
+            CaptureMode.VIDEO -> selectedFps == TargetFps.FPS_60
+            CaptureMode.LIVE -> (liveTargetFps ?: liveSettings.fps) >= 60
+            else -> return false
+        }
+        // At 60 FPS keep the physical sensors if the profile asks for them or the hardware lacks the range
+        return !highFrameRate ||
+            (cameraPlan.hiddenLogicalSupports60 && profile.camera2PhysicalEngine60 != true)
+    }
+
     fun supportsNativeLensSwitching(): Boolean {
+        if (usesHiddenLogical()) return true
         // CameraX cannot reach hidden lenses: use Camera2 in the modes that support it
         if (cameraPlan.hiddenIds.isNotEmpty() && (captureMode == CaptureMode.PHOTO ||
                 captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE)) return false
@@ -880,7 +897,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             ?: if (captureMode == CaptureMode.LIVE) liveSettings.fps else 30
         val highFrameRate = (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) ||
             (captureMode == CaptureMode.LIVE && targetFps >= 60)
-        return !isFrontCamera && !physicalEngineFailed &&
+        return !isFrontCamera && !physicalEngineFailed && !usesHiddenLogical(targetFps) &&
             (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) &&
             cameraPlan.lenses.size >= 2 && (
             !supportsNativeLensSwitching() ||
@@ -893,7 +910,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
     fun usesPhysicalSensorsPhoto(): Boolean =
         !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
-            cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
+            !usesHiddenLogical() && cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
     fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
@@ -2138,7 +2155,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             tex.setDefaultBufferSize(1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2)
             camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
         }
-        val factor = if (captureMode == CaptureMode.LIVE && isLogicalCameraMode(liveSettings.fps)) 1f
+        val factor = if (id == cameraPlan.hiddenLogicalId ||
+                (captureMode == CaptureMode.LIVE && isLogicalCameraMode(liveSettings.fps))) 1f
             else cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         val ratio = (startZoom / factor).coerceIn(cfg.zoomMin, cfg.zoomMax)
         camera2Engine.evCompensation = settings.evCompensation
@@ -2281,7 +2299,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                     val usePhysicalLens = !front && usesPhysicalSensorsVideo(liveSettings.fps)
-                    val requestedId = if (front) {
+                    val useHiddenLogical = !front && usesHiddenLogical(liveSettings.fps)
+                    val requestedId = if (useHiddenLogical) {
+                        cameraPlan.hiddenLogicalId
+                    } else if (front) {
                         manager.cameraIdList.firstOrNull { id ->
                             try {
                                 manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
@@ -2316,8 +2337,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         return@withLock
                     }
                     camera2Active = false
+                    if (useHiddenLogical) {
+                        hiddenLogicalFailed = true
+                        AppLog.w("CameraRoute", "Hidden logical camera $requestedId failed; using single sensors")
+                        scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
+                        return@withLock
+                    }
                     cameraError = tr("Unable to start the camera")
                     liveController.reportCameraError("Unable to start the camera")
+                    return@withLock
+                }
+
+                if (!front && usesHiddenLogical()) {
+                    val hiddenId = cameraPlan.hiddenLogicalId
+                    if (startCamera2(LensType.WIDE, startZoom, hiddenId)) {
+                        selectedLens = LensType.WIDE
+                        selectedLensId = hiddenId
+                        return@withLock
+                    }
+                    AppLog.w("CameraRoute", "Hidden logical camera $hiddenId failed; using single sensors")
+                    hiddenLogicalFailed = true
+                    camera2Engine.closeAll()
+                    camera2Active = false
+                    selectedLensId = null
+                    scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
                     return@withLock
                 }
 
@@ -2686,6 +2729,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveController.updateSettings(liveSettings)
                     }
                     try { camera2Engine.closeAll() } catch (_: Exception) {}
+                    if (usesHiddenLogical()) {
+                        hiddenLogicalFailed = true
+                        selectedLensId = null
+                    }
                     camera2Recording = false
                     isRecording = false
                     Toast.makeText(context, tr("Camera2: {0}. Restarting the camera.", msg), Toast.LENGTH_LONG).show()
@@ -2944,7 +2991,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val strength = settings.photoEnhanceStrength.factor
             val boostBase = if (enhance) 0f else settings.colorBoost.amount
             val activeId = camera2Engine.activeCameraId
-            val lensNow = cameraPlan.lensIds.entries.firstOrNull { it.value == activeId }?.key ?: selectedLens
+            val lensNow = if (activeId != null && activeId == cameraPlan.hiddenLogicalId) {
+                desiredCameraLens(zoomTargetRef[0])?.type ?: selectedLens
+            } else cameraPlan.lensIds.entries.firstOrNull { it.value == activeId }?.key ?: selectedLens
             val lensTuning = profile.lensTuning[lensNow]
             val lensExtra = (if (lensNow != LensType.WIDE) 0.30f else 0f) + (lensTuning?.colorBoostExtra ?: 0f)
             val multi = if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1
