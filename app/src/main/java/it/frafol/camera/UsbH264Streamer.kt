@@ -27,16 +27,29 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - frame:  [2 = key / 3 = delta][presentation time us i64][Annex B access unit]
  *  - audio config: [19][sample_rate u32 BE][channels u8]
  *  - audio frame:  [20][pts_us i64 BE][PCM s16le interleaved] (48 kHz)
+ *  - RequestKeyframe, desktop -> phone: [17]
+ *  - SetBitrate, desktop -> phone: [18][bitrate bps u32 BE]
  *  - SetAudioEnabled, desktop -> phone: [21][0|1]
  * The viewer page decodes with WebCodecs (`avc.format = "annexb"`); the Camera
  * Link desktop companion uses the same connection for video and microphone audio.
  */
 class UsbH264Streamer(
-    private val settings: LiveStreamSettings,
+    initialSettings: LiveStreamSettings,
     width: Int,
     height: Int,
     private val onViewerCountChanged: (Int) -> Unit
 ) {
+    /**
+     * Active encoder settings. Mutable: a format change restarts the
+     * encoder with new settings on the same streamer, and the desktop
+     * can retune the bitrate with SetBitrate. Keeping the constructor
+     * value forever (the old behaviour) meant a 30 -> 60 FPS switch
+     * restarted the encoder still configured for 30 FPS and the old
+     * bitrate, and the Config packet kept announcing 30 FPS.
+     */
+    @Volatile var settings: LiveStreamSettings = initialSettings
+        private set
+
     var width: Int = width.coerceAtLeast(2) / 2 * 2
         private set
     var height: Int = height.coerceAtLeast(2) / 2 * 2
@@ -80,8 +93,13 @@ class UsbH264Streamer(
      * socket, forcing a manual reconnect on every rotation.
      */
     @Synchronized
-    fun restartEncoder(newWidth: Int, newHeight: Int) {
+    fun restartEncoder(
+        newWidth: Int,
+        newHeight: Int,
+        newSettings: LiveStreamSettings = settings
+    ) {
         check(running.get()) { "USB encoder is not running" }
+        settings = newSettings
         val thread = drainThread
         drainThread = null
         // Stop feeding the old codec before releasing it; the viewer and its
@@ -211,9 +229,13 @@ class UsbH264Streamer(
     fun viewerCount(): Int = if (viewer?.isOpen() == true) 1 else 0
 
     fun updateBitrate(bitrateBps: Int) {
+        val clamped = bitrateBps.coerceIn(1_000_000, 50_000_000)
+        // Remember it so an encoder restart (rotation, format change)
+        // keeps the bitrate the desktop asked for.
+        settings = settings.copy(bitrateBps = clamped)
         try {
             encoder?.setParameters(Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps)
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped)
             })
         } catch (error: Exception) {
             AppLog.w("UsbH264Streamer", "Could not update encoder bitrate", error)
@@ -250,6 +272,21 @@ class UsbH264Streamer(
             })
         } catch (_: Exception) {
         }
+    }
+
+    @Volatile private var lastThrottledKeyFrameRequestMs = 0L
+
+    /**
+     * Keyframe request for drop recovery (viewer queue overflow,
+     * desktop RequestKeyframe): at most one every 300 ms, so a burst
+     * of drops cannot turn into a stream of huge keyframes that
+     * starves the queue further.
+     */
+    fun requestKeyFrameThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastThrottledKeyFrameRequestMs < 300) return
+        lastThrottledKeyFrameRequestMs = now
+        requestKeyFrame()
     }
 
     private fun releaseEncoder() {
@@ -344,9 +381,13 @@ class UsbH264Streamer(
             if (keyFrame) awaitingKeyFrame = false
             val packet = usbFramePacket(keyFrame, presentationTimeUs, data)
             if (!offer(packet, force = keyFrame, kind = Kind.VIDEO) && !keyFrame) {
-                // The viewer cannot keep up: drop deltas until the next keyframe instead of
-                // building up latency in the queue.
+                // The viewer cannot keep up: drop deltas until the next
+                // keyframe instead of building up latency in the queue,
+                // and ask the encoder for that keyframe right away.
+                // Waiting for the natural GOP froze the picture for up
+                // to 2 seconds after every overflow.
                 awaitingKeyFrame = true
+                requestKeyFrameThrottled()
             }
         }
 
@@ -385,13 +426,17 @@ class UsbH264Streamer(
                 // so backpressure drops audio before any video packet.
                 queue.removeIf { it.kind == Kind.AUDIO_FRAME }
                 if (queue.offer(message)) return true
-                if (!force) return false
                 // The audio config must not clear queued video; it is retried
                 // ahead of the next audio frame instead.
                 if (kind == Kind.AUDIO_CONFIG) return false
+                // Stale queued frames only add latency now: clear them
+                // so the resync keyframe is not stuck behind deltas the
+                // viewer can no longer use. For a dropped delta this
+                // still returns false; the caller marks the viewer as
+                // awaiting a keyframe and requests one.
                 queue.clear()
                 audioConfigSent = false
-                return queue.offer(message)
+                return if (force) queue.offer(message) else false
             }
         }
 
@@ -454,9 +499,18 @@ class UsbH264Streamer(
                         0x9 -> synchronized(queueLock) { // ping -> pong
                             queue.offer(QueuedMessage(webSocketFrame(0xA, payload), Kind.CONTROL))
                         }
-                        // Companion control: SetAudioEnabled [21][0|1].
-                        0x2 -> parseSetAudioEnabled(payload)?.let { enabled ->
-                            try { onSetAudioEnabled?.invoke(enabled) } catch (_: Exception) {}
+                        // Companion control packets. RequestKeyframe and
+                        // SetBitrate used to be silently ignored here,
+                        // so the desktop could neither resync after a
+                        // drop (it waited out the 2 s GOP) nor set the
+                        // encoder bitrate for the format.
+                        0x2 -> when {
+                            parseRequestKeyframe(payload) -> requestKeyFrameThrottled()
+                            parseSetBitrate(payload) != null ->
+                                updateBitrate(parseSetBitrate(payload)!!)
+                            else -> parseSetAudioEnabled(payload)?.let { enabled ->
+                                try { onSetAudioEnabled?.invoke(enabled) } catch (_: Exception) {}
+                            }
                         }
                     }
                 }
@@ -486,7 +540,11 @@ class UsbH264Streamer(
     private class QueuedMessage(val frame: ByteArray, val kind: Kind)
 
     companion object {
-        private const val MAX_QUEUED_MESSAGES = 8
+        // Half a second of 60 FPS video plus audio: absorbs writer
+        // stalls and keyframe spikes without dropping deltas. The old
+        // depth of 8 overflowed on any hiccup and froze the picture
+        // until the next keyframe.
+        private const val MAX_QUEUED_MESSAGES = 30
         private const val MAX_CLIENT_FRAME_BYTES = 64 * 1024
     }
 }
@@ -554,4 +612,17 @@ internal fun webSocketFrame(opcode: Int, payload: ByteArray): ByteArray {
     }
     payload.copyInto(frame, destinationOffset = headerSize)
     return frame
+}
+
+/** RequestKeyframe: [17]. True only for that exact control packet. */
+internal fun parseRequestKeyframe(payload: ByteArray): Boolean =
+    payload.size == 1 && (payload[0].toInt() and 0xFF) == 17
+
+/** SetBitrate: [18][bitrate bps u32 BE]. Null for anything else. */
+internal fun parseSetBitrate(payload: ByteArray): Int? {
+    if (payload.size < 5) return null
+    if ((payload[0].toInt() and 0xFF) != 18) return null
+    var value = 0L
+    for (i in 1..4) value = (value shl 8) or (payload[i].toLong() and 0xFF)
+    return value.coerceIn(1_000_000L, 50_000_000L).toInt()
 }
