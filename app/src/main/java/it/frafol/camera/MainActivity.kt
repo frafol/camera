@@ -3520,8 +3520,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         liveController.saveSettings(liveSettings)
         showLiveConnectionPicker = false
         showModesPage = false
-        if (mode == LiveConnectionMode.USB_AOA) {
-            // Plug-and-play still deserves a 20-second walkthrough the first time.
+        if (mode == LiveConnectionMode.USB_ADB) {
+            // USB (ADB) deserves a 20-second walkthrough the first time.
             usbTutorialStep = 0
             showUsbTutorial = true
         } else {
@@ -3904,7 +3904,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveController.start(liveSettings, audioPermissionGranted)
                     } else {
                         try {
-                            LiveStreamService.start(context, audioEnabled)
+                            // USB microphone capture can be switched on later by
+                            // Camera Link, so the foreground service needs the
+                            // microphone type whenever permission is granted.
+                            LiveStreamService.start(
+                                context,
+                                audioEnabled || (audioPermissionGranted &&
+                                    liveSettings.connectionMode == LiveConnectionMode.USB_ADB)
+                            )
                             liveController.onUsbEncoderSurfaceChanged = { surface ->
                                 camera2Engine.setLiveEncoderSurface(surface)
                             }
@@ -4837,7 +4844,7 @@ AnimatedVisibility(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(tr("Choose Wi-Fi for a local wireless stream, or USB for a wired stream through the cable."))
                         Text(
-                            tr("USB (Camera Link) is plug and play with the desktop app: no USB debugging and no tethering, so the computer keeps its own internet connection. USB (ADB) is the fallback and needs USB debugging. Neither option can provide physically zero latency."),
+                            tr("USB (ADB) needs USB debugging and works with the Camera Link desktop app: no tethering, so the computer keeps its own internet connection. Neither option can provide physically zero latency."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
@@ -4848,16 +4855,10 @@ AnimatedVisibility(
                             Text(tr("Wi-Fi (WebRTC)"), modifier = Modifier.fillMaxWidth())
                         }
                         TextButton(
-                            onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_AOA) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(tr("USB (Camera Link, plug and play)"), modifier = Modifier.fillMaxWidth())
-                        }
-                        TextButton(
                             onClick = { selectLiveConnectionMode(LiveConnectionMode.USB_ADB) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(tr("USB (ADB fallback)"), modifier = Modifier.fillMaxWidth())
+                            Text(tr("USB (ADB, Camera Link)"), modifier = Modifier.fillMaxWidth())
                         }
                     }
                 },
@@ -4869,14 +4870,14 @@ AnimatedVisibility(
 
         if (showUsbTutorial) {
             val tutorialSteps = listOf(
-                tr("Install Camera Link on your computer") to
-                    tr("Download it for Windows, macOS or Linux from github.com/frafol/camera-link and open it. It also installs the OBS plugin."),
+                tr("Turn on USB debugging") to
+                    tr("On the phone, enable USB debugging in Developer options, then authorize this computer when Android asks."),
                 tr("Connect the USB cable") to
-                    tr("Plug the phone into the computer with a data cable. USB debugging can stay off, and no tethering is used."),
-                tr("Allow the accessory") to
-                    tr("Camera Link switches the phone into accessory mode. When Android asks, allow Camera to use the USB accessory."),
-                tr("Watch here or in OBS") to
-                    tr("Press Start transmission, then watch the preview in Camera Link or add the Camera Link source in OBS.")
+                    tr("Plug the phone into the computer with a data cable. No tethering is used, so the computer keeps its own internet connection."),
+                tr("Start Live in USB (ADB) mode") to
+                    tr("In Camera, select LIVE, choose USB (ADB), then press Start transmission."),
+                tr("Press Connect in Camera Link") to
+                    tr("Open Camera Link on the computer and press Connect. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.")
             )
             val step = usbTutorialStep.coerceIn(0, tutorialSteps.lastIndex)
             val progress by animateFloatAsState(

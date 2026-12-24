@@ -12,10 +12,19 @@ enum class LiveConnectionMode {
     WIFI,
     // Same persisted ordinal as the old USB tethering mode: saved settings migrate to the
     // ADB-reverse transport, which needs no tethering and leaves the computer's network alone.
-    USB_ADB,
-    // Android Open Accessory transport for the Camera Link desktop app:
-    // plug-and-play USB with no debugging and no tethering.
-    USB_AOA
+    USB_ADB
+}
+
+/**
+ * Maps a persisted connection-mode ordinal to a current mode. Ordinal 2 was the
+ * removed legacy USB mode; those saved settings migrate to USB (ADB), the only
+ * USB transport left, instead of silently falling back to Wi-Fi.
+ */
+internal fun liveConnectionModeFromOrdinal(ordinal: Int): LiveConnectionMode = when (ordinal) {
+    LiveConnectionMode.WIFI.ordinal -> LiveConnectionMode.WIFI
+    // 1 = USB_ADB, 2 = legacy USB mode removed in 1.3.9.
+    LiveConnectionMode.USB_ADB.ordinal, 2 -> LiveConnectionMode.USB_ADB
+    else -> LiveConnectionMode.WIFI
 }
 
 data class LiveStreamSettings(
@@ -119,9 +128,9 @@ class LiveStreamSettingsStore(context: Context) {
             port = preferences.getInt("port", 8765).coerceIn(1024, 65535),
             audioEnabled = preferences.getBoolean("audioEnabled", false),
             lowLatency = preferences.getBoolean("lowLatency", true),
-            connectionMode = LiveConnectionMode.entries.getOrNull(
+            connectionMode = liveConnectionModeFromOrdinal(
                 preferences.getInt("connectionMode", LiveConnectionMode.WIFI.ordinal)
-            ) ?: LiveConnectionMode.WIFI
+            )
         )
     }
 

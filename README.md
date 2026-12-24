@@ -40,21 +40,21 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Live LAN Streaming
 
-1. Select **LIVE** and choose **Wi-Fi**, **USB (Camera Link)** or **USB (ADB fallback)**.
+1. Select **LIVE** and choose **Wi-Fi** or **USB (ADB)**.
 2. Choose a resolution and frame rate offered by the phone, then tap **Start transmission**. The app binds an HTTP viewer server to port 8765 and prints a tokenized URL. On Wi-Fi it also shows a QR code; copy the URL or scan the code from another device on the same network.
 3. Open the URL in Chrome, or in OBS add **Browser Source** and paste the URL. Set the Browser Source dimensions to match the selected stream resolution. The page itself contains only the full-screen video; it does not load external scripts, CDNs, cloud services or relays.
 
 On **Wi-Fi** the transport is WebRTC with host ICE candidates only (no STUN/TURN); the app sends frames from its active Camera2/OpenGL capture pipeline into libwebrtc and prefers the hardware H.264 encoder. Audio is off by default and can be enabled with microphone permission; if the browser blocks audio autoplay, tap the video once to enable it.
 
-On **USB (Camera Link)** the stream is plug and play with the [Camera Link](https://github.com/frafol/camera-link) desktop app (Windows/macOS/Linux, with an OBS plugin): it uses Android Open Accessory, the protocol Android Auto uses, so USB debugging stays off, there is no tethering and no network interface is created on the computer. Selecting it in the app shows a short tutorial. On Windows the first connection may ask for administrator approval once, to bind the accessory interface to Microsoft's WinUSB driver.
+On **USB (ADB)** the stream works with the [Camera Link](https://github.com/frafol/camera-link) desktop app (Windows/macOS/Linux, with an OBS plugin): enable USB debugging on the phone, connect the cable, start Live in USB (ADB) mode, then press **Connect** in Camera Link. Selecting USB (ADB) in the app shows a short animated tutorial with those steps. Microphone audio (48 kHz PCM) travels on the same companion connection and is switched on or off from Camera Link; it stays off until the desktop enables it, and if microphone permission is denied the video continues without audio.
 
-On **USB (ADB fallback)** there is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
+There is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
 
 ```bash
 adb reverse tcp:8765 tcp:8765
 ```
 
-Then open the URL shown by the app in Chrome or Edge on the computer; the page receives the stream over a WebSocket and decodes it with WebCodecs, showing the decoded resolution and frame rate. USB mode is video-only for now and serves one viewer. Start it with the phone already in the orientation you want to stream; rotating the phone mid-stream requires restarting the transmission. Because the server is loopback-only, the URL is useless to anyone who does not already have ADB access to the phone.
+Then open the URL shown by the app in Chrome or Edge on the computer; the page receives the stream over a WebSocket and decodes it with WebCodecs, showing the decoded resolution and frame rate. USB mode serves one viewer (the Camera Link companion or a browser page). Rotating the phone mid-stream restarts the USB encoder at the new aspect ratio; the companion reconnects and re-enables audio if wanted. Because the server is loopback-only, the URL is useless to anyone who does not already have ADB access to the phone.
 
 The selected camera resolution and FPS are limited by the detected Camera2 outputs; supported choices vary by device. At 60 FPS, LIVE opens the same physical-sensor Camera2 route that Video mode uses for 60 FPS recording on phones where the logical camera cannot sustain it; 60 FPS is tested against the active sensor and may fall back to 30 FPS if that camera rejects the session. 4K is only offered when the camera advertises it. Lens changes keep the same viewer session, and the stream settings use separate persistent preferences from video recording.
 
