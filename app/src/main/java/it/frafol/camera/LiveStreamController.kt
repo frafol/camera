@@ -284,7 +284,7 @@ class LiveStreamController(context: Context) {
         if (existing != null) {
             try {
                 try { onUsbEncoderSurfaceChanged?.invoke(null) } catch (_: Exception) {}
-                existing.restartEncoder(width, height)
+                existing.restartEncoder(width, height, settings)
                 onUsbEncoderSurfaceChanged?.invoke(existing.inputSurface)
                 return
             } catch (error: Exception) {

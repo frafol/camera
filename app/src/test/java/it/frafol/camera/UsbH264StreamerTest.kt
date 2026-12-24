@@ -89,6 +89,27 @@ class UsbH264StreamerTest {
     }
 
     @Test
+    fun requestKeyframeParsing() {
+        assertEquals(true, parseRequestKeyframe(byteArrayOf(17)))
+        assertEquals(false, parseRequestKeyframe(byteArrayOf(17, 0)))
+        assertEquals(false, parseRequestKeyframe(byteArrayOf(18)))
+        assertEquals(false, parseRequestKeyframe(ByteArray(0)))
+    }
+
+    @Test
+    fun setBitrateParsing() {
+        // [18][bitrate bps u32 BE]
+        assertEquals(36_000_000, parseSetBitrate(byteArrayOf(18, 0x02, 0x25, 0x51, 0x00)))
+        assertEquals(24_000_000, parseSetBitrate(byteArrayOf(18, 0x01, 0x6E, 0x36, 0x00)))
+        // Out-of-range requests are clamped to the encoder limits.
+        assertEquals(50_000_000, parseSetBitrate(byteArrayOf(18, 0x7F, 0x7F, 0x7F, 0x7F)))
+        assertEquals(1_000_000, parseSetBitrate(byteArrayOf(18, 0, 0, 0, 1)))
+        assertNull(parseSetBitrate(byteArrayOf(17, 0, 0, 0, 1)))
+        assertNull(parseSetBitrate(byteArrayOf(18, 0, 1)))
+        assertNull(parseSetBitrate(ByteArray(0)))
+    }
+
+    @Test
     fun setAudioEnabledParsing() {
         assertEquals(true, parseSetAudioEnabled(byteArrayOf(21, 1)))
         assertEquals(false, parseSetAudioEnabled(byteArrayOf(21, 0)))
