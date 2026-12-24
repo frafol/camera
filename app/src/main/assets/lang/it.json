@@ -83,7 +83,7 @@
   "VIDEO": "VIDEO",
   "LIVE": "LIVE",
   "LIVE STREAM": "DIRETTA LIVE",
-  "Starting local WebRTC server…": "Avvio del server WebRTC locale?",
+  "Starting local WebRTC server…": "Avvio del server WebRTC locale…",
   "TRANSMISSION ACTIVE": "TRASMISSIONE ATTIVA",
   "TRANSMISSION ERROR": "ERRORE DI TRASMISSIONE",
   "TRANSMISSION STOPPED": "TRASMISSIONE INTERROTTA",
@@ -106,7 +106,7 @@
   "Open stream on another device": "Apri lo streaming su un altro dispositivo",
   "Live stream QR code": "Codice QR dello streaming live",
   "Stream the camera to a local network with WebRTC": "Trasmetti la fotocamera sulla rete locale con WebRTC",
-  "Microphone permission is required for audio": "? necessario il permesso del microfono per l?audio",
+  "Microphone permission is required for audio": "È necessario il permesso del microfono per l'audio",
   "PORTRAIT": "RITRATTO",
   "MACRO": "MACRO",
   "Manual Focus": "Fuoco Manuale",
@@ -415,7 +415,7 @@
   "Update failed": "Aggiornamento non riuscito",
   "The app is up to date": "L’app è aggiornata",
   "Could not check for updates": "Impossibile controllare gli aggiornamenti",
-  "Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation.": "Controlla gli aggiornamenti stabili all'avvio e una volta al giorno in background. Riceverai una notifica quando sar? disponibile un aggiornamento. Non viene installato nulla senza la tua conferma.",
+  "Check for stable updates at startup and once a day in the background. A notification appears when an update is available. Nothing is installed without your confirmation.": "Controlla gli aggiornamenti stabili all'avvio e una volta al giorno in background. Riceverai una notifica quando sarà disponibile un aggiornamento. Non viene installato nulla senza la tua conferma.",
   "Smart noise reduction": "Riduzione rumore intelligente",
   "Uses ISO-aware, edge-preserving denoise for noisy photos. On-device AI protects the main subject's texture when available; the standard filter takes over if AI is unavailable. Clean low-ISO photos are left untouched.": "Riduce il rumore in base agli ISO preservando i bordi. Quando disponibile, l’IA sul dispositivo protegge la texture del soggetto principale; in caso contrario interviene il filtro standard. Le foto pulite a ISO bassi restano inalterate.",
   "Neural noise reduction": "Riduzione rumore neurale",
@@ -489,5 +489,6 @@
   "Open Camera Link on the computer and press Connect. Microphone audio is switched on from Camera Link. Or run this once and open the URL above in Chrome or Edge:": "Apri Camera Link sul computer e premi Connect. L'audio del microfono si attiva da Camera Link. Oppure esegui una volta questo comando e apri l'URL qui sopra in Chrome o Edge:",
   "Stream camera video and microphone audio to Camera Link or OBS on the computer through the USB cable.": "Trasmetti video e audio del microfono a Camera Link o OBS sul computer tramite il cavo USB.",
   "Enable USB debugging, connect the cable, start the transmission here, then press Connect in Camera Link on the computer. No USB tethering is used.": "Attiva il debug USB, collega il cavo, avvia la trasmissione qui, poi premi Connect in Camera Link sul computer. Non si usa il tethering USB.",
-  "Microphone audio (switched on from Camera Link)": "Audio microfono (si attiva da Camera Link)"
+  "Microphone audio (switched on from Camera Link)": "Audio microfono (si attiva da Camera Link)",
+  "Could not start the live service": "Non è stato possibile avviare il servizio live"
 }
