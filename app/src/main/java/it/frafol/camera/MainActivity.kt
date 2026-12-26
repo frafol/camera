@@ -957,6 +957,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     val logicalMode = isLogicalCameraMode()
     var isFlashOn by remember { mutableStateOf(false) }
+    // Flash unit on the currently bound lens (per-lens: ultra-wide/tele often have none)
+    var activeHasFlash by remember { mutableStateOf<Boolean?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showConfigs by remember { mutableStateOf(false) }
     var pendingConfigText by remember { mutableStateOf<String?>(null) }
@@ -2001,7 +2003,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 .setCaptureMode(priorityMode)
                 .setTargetRotation(deviceRotation)
                 .setJpegQuality(settings.jpegQuality)
-                .setFlashMode(if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+                .setFlashMode(if (isFlashOn && !isFrontCamera && FlashPolicy.singleFrameFlash(captureMode)) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
             if (settings.highResolution && !captureMode.usesFrameBurst) {
                 // Allow the sensor's full-resolution modes (e.g. 50 MP) instead of the default binned output
                 imageBuilder.setResolutionSelector(
@@ -2231,8 +2233,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.MACRO)
             camera.cameraControl.enableTorch(torchShouldBeOn)
         } catch (_: Exception) {}
-        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        imageCapture?.flashMode = if (isFlashOn && !isFrontCamera && FlashPolicy.singleFrameFlash(captureMode)) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
         activeCameraId = try { Camera2CameraInfo.from(camera.cameraInfo).cameraId } catch (_: Exception) { null }
+        activeHasFlash = try { camera.cameraInfo.hasFlashUnit() } catch (_: Exception) { null }
+            ?: caps.hasFlashFor(activeCameraId)
         applyProParametersToActiveCamera()
         applyDisplayZoom(startZoom)
         cameraError = null
@@ -2384,6 +2388,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         springCurrentLog[0] = ln(zoomTargetRef[0].coerceAtLeast(0.05f))
         springTargetLog[0] = springCurrentLog[0]
         activeCameraId = id
+        activeHasFlash = camera2Engine.hasFlashUnit(id) || caps.hasFlashFor(id)
         if (photoSession) selectedLensId = id
         if (!photoSession) {
             activeVideoRes = cfg.res
@@ -3002,6 +3007,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             .toMap()
     }
 
+    /** Torch on/off on whichever engine is active; used as flash assist for multi-frame modes. */
+    fun setFlashTorch(on: Boolean) {
+        try {
+            if (camera2Active) camera2Engine.setTorch(on)
+            else currentCamera?.cameraControl?.enableTorch(on)
+        } catch (_: Exception) {}
+    }
+
     fun runExtraModeShutter(mode: CaptureMode, capture: ImageCapture) {
         if (isProcessingNight) return
         val mirror = isFrontCamera && settings.mirrorFrontPhoto
@@ -3022,6 +3035,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         scope.launch {
             var evBackup: Int? = null
+            // Multi-frame modes cannot fire a per-frame flash without ruining the stack:
+            // light the whole burst with the torch instead of silently ignoring the toggle.
+            val torchAssist = isFlashOn && !isFrontCamera && FlashPolicy.torchAssist(mode) &&
+                activeHasFlash != false
+            if (torchAssist) { setFlashTorch(true); delay(300L) }
             try {
                 var savedUri: Uri? = null
                 var savedLabel = ""
@@ -3111,6 +3129,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } catch (t: Throwable) {
                 Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
             } finally {
+                if (torchAssist) setFlashTorch(false)
                 if (evBackup != null) {
                     try { ExtraModes.restoreEvIndex(context, camera, evBackup) } catch (_: Throwable) {}
                 }
@@ -3286,10 +3305,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             try { shutterSoundPlayer.play(MediaActionSound.SHUTTER_CLICK) } catch (_: Exception) {}
         }
         vibrate(30)
-        capture.flashMode = if (isFlashOn && !isFrontCamera && !captureMode.usesFrameBurst) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        capture.flashMode = if (isFlashOn && !isFrontCamera && FlashPolicy.singleFrameFlash(captureMode)) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
 
         if (captureMode.isExtraMode) {
-            capture.flashMode = ImageCapture.FLASH_MODE_OFF
+            // Square/Document are single-frame: keep the flash. Burst/HDR/long exposure
+            // get torch assist inside runExtraModeShutter instead of a per-frame flash.
+            if (FlashPolicy.torchAssist(captureMode)) capture.flashMode = ImageCapture.FLASH_MODE_OFF
             runExtraModeShutter(captureMode, capture)
             return
         }
@@ -3305,6 +3326,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val namePrefix = settings.filePrefix.photoPrefix
             val enhance = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
             scope.launch {
+                val torchAssist = isFlashOn && !isFrontCamera && activeHasFlash != false
+                if (torchAssist) { setFlashTorch(true); delay(300L) }
                 try {
                     val frames = ArrayList<NightProcessor.Frame>()
                     while (frames.size < nightTotal) {
@@ -3326,6 +3349,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                 } finally {
+                    if (torchAssist) setFlashTorch(false)
                     nightProcessing = false
                     isProcessingNight = false
                     nightShot = 0
@@ -3550,7 +3574,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Front camera "screen flash": the whole screen turns bright white (and at max brightness) around the shot
     fun executePhotoOrPortraitShutter() {
         val screenFlash = isFrontCamera && isFlashOn && !frontFlashActive &&
-            (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.PORTRAIT || captureMode == CaptureMode.PRO)
+            FlashPolicy.screenFlash(captureMode)
+        // Pro manual exposure sets AE OFF through Camera2 interop, which suppresses the
+        // CameraX flash sequence on many HALs: light the shot with the torch instead.
+        val proTorchFlash = !isFrontCamera && isFlashOn && captureMode == CaptureMode.PRO &&
+            pro.manualExposure && activeHasFlash != false && !camera2Active
+        if (proTorchFlash) {
+            scope.launch {
+                setFlashTorch(true)
+                try {
+                    delay(300L)
+                    executePhotoOrPortraitShutterNow()
+                    delay(700L)
+                } finally {
+                    setFlashTorch(false)
+                }
+            }
+            return
+        }
         if (!screenFlash) {
             executePhotoOrPortraitShutterNow()
             return
@@ -4586,19 +4627,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     onClick = {
                         if (isFrontCamera) {
                             // Front camera: artificial flash made by the screen, photos only
-                            if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.MACRO) {
+                            if (!FlashPolicy.screenFlash(captureMode)) {
                                 Toast.makeText(context, tr("Flash not available on the front camera"), Toast.LENGTH_SHORT).show()
                             } else {
                                 isFlashOn = !isFlashOn
                                 vibrate(14)
                             }
+                        } else if (activeHasFlash == false && !isFlashOn) {
+                            // This lens has no LED (common for ultra-wide/tele): say so
+                            // instead of toggling a flash that can never fire.
+                            Toast.makeText(context, tr("Flash not available on this lens"), Toast.LENGTH_SHORT).show()
                         } else {
                             isFlashOn = !isFlashOn
                             if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.MACRO) {
                                 if (camera2Active) camera2Engine.setTorch(isFlashOn)
                                 else try { currentCamera?.cameraControl?.enableTorch(isFlashOn) } catch (_: Exception) {}
                             } else {
-                                imageCapture?.flashMode = if (isFlashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+                                imageCapture?.flashMode = if (isFlashOn && FlashPolicy.singleFrameFlash(captureMode)) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
                             }
                             vibrate(14)
                         }

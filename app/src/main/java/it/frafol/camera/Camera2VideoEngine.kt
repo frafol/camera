@@ -740,6 +740,23 @@ class Camera2VideoEngine(private val context: Context) {
         return ok
     }
 
+    /** True when [id] or any of its physical children exposes a flash unit. */
+    fun hasFlashUnit(id: String?): Boolean {
+        if (id == null) return false
+        return try {
+            val c = manager.getCameraCharacteristics(id)
+            if (c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                c.physicalCameraIds.any { child ->
+                    try {
+                        manager.getCameraCharacteristics(child)
+                            .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    } catch (_: Exception) { false }
+                }
+            } else false
+        } catch (_: Exception) { false }
+    }
+
     /** Capture one full-resolution JPEG from the currently open physical sensor. */
     suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
         val dev = device ?: return null
@@ -792,10 +809,9 @@ class Camera2VideoEngine(private val context: Context) {
                         characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toSet() ?: emptySet()
                     val availableAe: Set<Int> =
                         characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toSet() ?: emptySet()
-                    val flashAvailable = flash && characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                    val useAlwaysFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH in availableAe
-                    val useAutoFlash = flashAvailable && CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH in availableAe
-                    val useManualSingleFlash = flashAvailable && !useAlwaysFlash && !useAutoFlash
+                    // Logical cameras may report no flash while a physical child has the LED
+                    // (and the other way round): check both before giving up on the flash.
+                    val flashAvailable = flash && hasFlashUnit(activeId)
                     val request = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -806,19 +822,26 @@ class Camera2VideoEngine(private val context: Context) {
                             else -> CaptureRequest.CONTROL_AF_MODE_OFF
                         }
                         set(CaptureRequest.CONTROL_AF_MODE, afMode)
-                        val aeMode = when {
-                            useAlwaysFlash -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
-                            useAutoFlash -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
-                            else -> CaptureRequest.CONTROL_AE_MODE_ON
-                        }
-                        set(CaptureRequest.CONTROL_AE_MODE, aeMode)
-                        set(CaptureRequest.FLASH_MODE, if (useManualSingleFlash) CaptureRequest.FLASH_MODE_SINGLE else CaptureRequest.FLASH_MODE_OFF)
                         set(CaptureRequest.JPEG_QUALITY, jpegQuality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, ((jpegOrientation % 360) + 360) % 360)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
                         }
                         applyProOptionsToBuilder(this)
+                        // Flash keys LAST: applyProOptionsToBuilder writes CONTROL_AE_MODE
+                        // (ON, or OFF for manual exposure) and used to overwrite the
+                        // ON_ALWAYS_FLASH set above it, so the flash never fired on the
+                        // direct Camera2 path. Manual exposure keeps AE OFF + SINGLE.
+                        val manualExposure = get(CaptureRequest.CONTROL_AE_MODE) ==
+                            CaptureRequest.CONTROL_AE_MODE_OFF
+                        val (aeMode, flashMode) = FlashPolicy.stillRequestModes(
+                            flashWanted = flash,
+                            flashAvailable = flashAvailable,
+                            availableAeModes = availableAe,
+                            manualExposure = manualExposure
+                        )
+                        set(CaptureRequest.CONTROL_AE_MODE, aeMode)
+                        set(CaptureRequest.FLASH_MODE, flashMode)
                         applyStillQualityOptions(this, characteristics, activeId)
                     }
                     s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {

@@ -16,6 +16,7 @@ import it.frafol.camera.AppLog as Log
 data class DeviceCapabilities(
     val hasFrontCamera: Boolean,
     val hasFlash: Boolean,
+    val flashCameraIds: Set<String> = emptySet(),
     val hasUltraWide: Boolean,
     val hasTelephoto: Boolean,
     val macroCapable: Boolean,
@@ -45,6 +46,9 @@ data class DeviceCapabilities(
             else -> true
         }
     }
+
+    /** Flash on this exact camera id (logical ids match when a physical child has the LED). */
+    fun hasFlashFor(cameraId: String?): Boolean = cameraId != null && cameraId in flashCameraIds
 
     fun supportsEdge(mode: EdgeEnhanceMode) = mode.camera2Mode < 0 || mode.camera2Mode in edgeModes
     fun supportsNoise(mode: NoiseReductionSetting) = mode.camera2Mode < 0 || mode.camera2Mode in noiseModes
@@ -141,9 +145,33 @@ data class DeviceCapabilities(
                     ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
             } catch (_: Exception) { false }
 
+            // Flash is per lens: the main camera may have the LED while the ultra-wide or
+            // tele does not (and some logical cameras report no flash although a physical
+            // child has one). Probe every back camera plus physical children.
+            val flashIds = buildSet {
+                try {
+                    for (id in manager.cameraIdList) {
+                        val c = manager.getCameraCharacteristics(id)
+                        if (c.get(CameraCharacteristics.LENS_FACING) !=
+                            CameraCharacteristics.LENS_FACING_BACK) continue
+                        val own = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                        val child = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                            c.physicalCameraIds.any { childId ->
+                                try {
+                                    manager.getCameraCharacteristics(childId)
+                                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                                } catch (_: Exception) { false }
+                            }
+                        } else false
+                        if (own || child) add(id)
+                    }
+                } catch (_: Exception) {}
+            }
+
             return DeviceCapabilities(
                 hasFrontCamera = hasFront,
-                hasFlash = main?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+                hasFlash = flashIds.isNotEmpty(),
+                flashCameraIds = flashIds,
                 hasUltraWide = plan.lensIds.containsKey(LensType.ULTRAWIDE) ||
                     (plan.continuousZoom && plan.logicalMinZoom < 0.9f),
                 hasTelephoto = plan.lensIds.containsKey(LensType.TELEPHOTO),
