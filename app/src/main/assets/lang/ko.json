@@ -89,6 +89,7 @@
   "Turn flash off": "플래시 끄기",
   "Turn flash on": "플래시 켜기",
   "Flash not available on the front camera": "전면 카메라에서는 플래시를 사용할 수 없습니다",
+  "Flash not available on this lens": "이 렌즈에서는 플래시를 사용할 수 없습니다",
   "Switch camera": "카메라 전환",
   "Stop the video before switching camera": "카메라를 전환하기 전에 동영상을 중지하세요",
   "REC": "녹화",

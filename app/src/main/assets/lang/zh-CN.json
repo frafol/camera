@@ -89,6 +89,7 @@
   "Turn flash off": "关闭闪光灯",
   "Turn flash on": "打开闪光灯",
   "Flash not available on the front camera": "前置摄像头不支持闪光灯",
+  "Flash not available on this lens": "此镜头不支持闪光灯",
   "Switch camera": "切换摄像头",
   "Stop the video before switching camera": "切换摄像头前请停止视频",
   "REC": "录制",

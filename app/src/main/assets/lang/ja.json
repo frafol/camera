@@ -89,6 +89,7 @@
   "Turn flash off": "フラッシュをオフ",
   "Turn flash on": "フラッシュをオン",
   "Flash not available on the front camera": "フロントカメラではフラッシュを使用できません",
+  "Flash not available on this lens": "このレンズではフラッシュを使用できません",
   "Switch camera": "カメラを切り替え",
   "Stop the video before switching camera": "カメラを切り替える前に動画を停止してください",
   "REC": "録画",
