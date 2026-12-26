@@ -4869,6 +4869,9 @@ AnimatedVisibility(
                         }
                     )
                 } else {
+                    // Equal-weight side slots keep the shutter exactly centered even
+                    // though the gallery slot (78dp with share) is wider than flip (56dp).
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     LatestPhotoDockButton(
                         photo = lastPhotoMedia,
                         description = tr("Gallery"),
@@ -4891,6 +4894,7 @@ AnimatedVisibility(
                             }
                         }
                     )
+                    }
                 }
                 if (captureMode != CaptureMode.LIVE && !starsMode) {
                 LaunchedEffect(shutterPressed, isRecording) {
@@ -4996,6 +5000,10 @@ AnimatedVisibility(
                 }
                 }
                 }
+                Box(
+                    if (captureMode == CaptureMode.LIVE) Modifier else Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
                 if (caps.hasFrontCamera) DockIconButton(
                     icon = Icons.Rounded.Cameraswitch,
                     description = tr("Switch camera"),
@@ -5019,6 +5027,7 @@ AnimatedVisibility(
                     }
                 )
                 else Spacer(Modifier.size(DockButtonSize))
+                }
             }
         }
 
