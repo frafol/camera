@@ -27,7 +27,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video and Live LAN Streaming. When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -37,6 +37,14 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 - **Controls and feedback:** volume keys as shutter or zoom, haptic feedback intensity, shutter sound, file name prefix, optional maximum screen brightness.
 - **Adaptive UI:** buttons and settings only appear if the hardware really exposes them.
 - **Sensor diagnostics:** Settings > Advanced shows the Camera2 IDs, focal lengths, physical sensors and the active engine, which is handy when adding a new phone.
+
+## Stars mode
+
+An augmented-reality sky map drawn **over the live camera preview** (no sky background): stars sized and colored by magnitude and spectral type, cyan constellation lines with a translucent figure silhouette, planets, Moon, Sun, cardinal points and a horizon line. It uses only the main 1x rear camera, full-screen with hidden system bars; every camera overlay (grid, level, zoom, flash, EV, dock, shutter) is suspended only while in this mode and your saved settings are untouched. Only the mode selector stays, at the very bottom.
+
+Orientation comes from the rotation-vector sensor with magnetic-declination correction; the projection uses the real focal length and sensor size of the 1x camera so drawn stars line up with the preview. Coarse location is requested only when entering the mode (or enter a city/coordinates manually). The object nearest the screen center is named automatically; tapping the name opens a web search for it. Works offline except for that search.
+
+Data and licenses: star catalog is a magnitude <= 6.0 subset of the [HYG Database](https://www.astronexus.com/projects/hyg) v4.2 by David Nash, CC BY-SA 4.0 (the bundled `stars.tsv` adaptation is distributed under the same license); constellation names, centers and lines come from [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn, BSD 3-Clause. See `app/src/main/assets/stars/ATTRIBUTION.txt`; regenerate with `tools/generate_stars_catalog.py`. Planet/Moon/Sun positions are computed on device from JPL approximate Keplerian elements. No code, images or data from Stellarium Mobile are used; the figure silhouettes are original shapes generated from the constellation outlines.
 
 ## Live LAN Streaming
 

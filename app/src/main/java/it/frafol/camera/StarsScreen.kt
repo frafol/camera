@@ -1,0 +1,593 @@
+package it.frafol.camera
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+
+/** True when the device can run Stars mode: rotation-vector sensor present. */
+fun starsSensorsAvailable(context: Context): Boolean {
+    val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
+    return sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
+}
+
+private data class SkyObject(
+    val id: String,
+    val displayName: String,
+    val searchQuery: String,
+    val raHours: Double,
+    val decDeg: Double,
+    val kind: Kind,
+    val magnitude: Double = 2.0,
+    val constellationCode: String? = null
+) { enum class Kind { CONSTELLATION, PLANET, MOON, SUN, STAR } }
+
+private data class Projected(val obj: SkyObject, val point: Offset, val altitudeDeg: Double)
+
+/**
+ * Stars overlay: drawn OVER the live camera preview only. No sky background, no
+ * horizon fill: stars, cyan constellation lines, a translucent original figure
+ * silhouette, white planet/star labels, red cardinal markers and a light horizon
+ * line. All camera overlays are suspended by the caller while this mode is active.
+ */
+@Composable
+fun StarsOverlay(
+    focalMm: Float,
+    sensorWidthMm: Float,
+    sensorHeightMm: Float,
+    streamAspect: Float,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var catalog by remember { mutableStateOf<StarsCatalog.Catalog?>(null) }
+    LaunchedEffect(Unit) {
+        catalog = withContext(Dispatchers.IO) { StarsCatalog.load(context) }
+    }
+
+    // --- Location: coarse permission requested only on entering this mode. ---
+    var latitude by remember { mutableStateOf<Double?>(null) }
+    var longitude by remember { mutableStateOf<Double?>(null) }
+    var showManualLocation by remember { mutableStateOf(false) }
+    var locationDenied by remember { mutableStateOf(false) }
+
+    fun applyLocation(loc: Location) {
+        latitude = loc.latitude
+        longitude = loc.longitude
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            readCoarseLocation(context)?.let(::applyLocation)
+                ?: run { showManualLocation = true }
+        } else {
+            locationDenied = true
+            showManualLocation = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            readCoarseLocation(context)?.let(::applyLocation)
+                ?: run { showManualLocation = true }
+        } else {
+            permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    // One coarse update while in the mode, then stop.
+    DisposableEffect(latitude == null) {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        var listener: LocationListener? = null
+        if (lm != null && granted && latitude == null) {
+            listener = LocationListener { loc -> applyLocation(loc) }
+            try {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 30_000L, 500f, listener)
+            } catch (_: Exception) { /* provider unavailable: manual entry stays */ }
+        }
+        onDispose { listener?.let { try { lm?.removeUpdates(it) } catch (_: Exception) {} } }
+    }
+
+    // --- Orientation: rotation vector, quaternion low-pass (anti-jitter, low lag). ---
+    val rotationMatrix = remember { FloatArray(9) { if (it % 4 == 0) 1f else 0f } }
+    var frameTick by remember { mutableLongStateOf(0L) }
+    var compassAccuracy by remember { mutableStateOf(SensorManager.SENSOR_STATUS_ACCURACY_HIGH) }
+    var calibrationHintUntil by remember { mutableLongStateOf(0L) }
+    DisposableEffect(Unit) {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        var smoothed: FloatArray? = null
+        var lastNs = 0L
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val q = FloatArray(4)
+                SensorManager.getQuaternionFromVector(q, event.values)
+                val prev = smoothed
+                if (prev == null) {
+                    smoothed = q
+                } else {
+                    // Slerp with a short time constant: removes jitter, negligible lag.
+                    val dtMs = if (lastNs == 0L) 16.0 else (event.timestamp - lastNs) / 1e6
+                    val alpha = (1.0 - kotlin.math.exp(-dtMs / 60.0)).toFloat().coerceIn(0.05f, 0.6f)
+                    var dot = prev[0] * q[0] + prev[1] * q[1] + prev[2] * q[2] + prev[3] * q[3]
+                    val sign = if (dot < 0) -1f else 1f
+                    dot = abs(dot).coerceIn(0f, 1f)
+                    val theta = kotlin.math.acos(dot)
+                    val sinTheta = sin(theta)
+                    val blended = FloatArray(4)
+                    if (sinTheta < 1e-4f) {
+                        for (i in 0..3) blended[i] = prev[i] + alpha * (sign * q[i] - prev[i])
+                    } else {
+                        val a = sin((1 - alpha) * theta) / sinTheta
+                        val b = sin(alpha * theta) / sinTheta
+                        for (i in 0..3) blended[i] = a * prev[i] + b * sign * q[i]
+                    }
+                    val norm = sqrt(blended.sumOf { (it * it).toDouble() }).toFloat()
+                    if (norm > 0f) for (i in 0..3) blended[i] /= norm
+                    smoothed = blended
+                }
+                lastNs = event.timestamp
+                val s = smoothed ?: q
+                // Quaternion (w,x,y,z) -> rotation matrix, same convention as Android.
+                val w = s[0]; val x = s[1]; val y = s[2]; val z = s[3]
+                rotationMatrix[0] = 1 - 2 * (y * y + z * z)
+                rotationMatrix[1] = 2 * (x * y - z * w)
+                rotationMatrix[2] = 2 * (x * z + y * w)
+                rotationMatrix[3] = 2 * (x * y + z * w)
+                rotationMatrix[4] = 1 - 2 * (x * x + z * z)
+                rotationMatrix[5] = 2 * (y * z - x * w)
+                rotationMatrix[6] = 2 * (x * z - y * w)
+                rotationMatrix[7] = 2 * (y * z + x * w)
+                rotationMatrix[8] = 1 - 2 * (x * x + y * y)
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                compassAccuracy = accuracy
+                if (accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
+                    calibrationHintUntil = System.currentTimeMillis() + 8_000L
+                }
+            }
+        }
+        if (sm != null && sensor != null) {
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+        }
+        onDispose { sm?.unregisterListener(listener) }
+    }
+    // Redraw at display rate only while this overlay is composed.
+    LaunchedEffect(Unit) {
+        while (isActive) withFrameMillis { frameTick = it }
+    }
+
+    val lat = latitude
+    val lon = longitude
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var selectedProjected by remember { mutableStateOf<Projected?>(null) }
+    val labelAlpha by animateFloatAsState(
+        targetValue = if (selectedProjected != null) 1f else 0f, label = "starsLabelAlpha"
+    )
+
+    Box(modifier.fillMaxSize()) {
+        val cat = catalog
+        if (cat != null && lat != null && lon != null) {
+            Canvas(
+                Modifier.fillMaxSize().pointerInput(selectedId) {
+                    detectTapGestures { tap ->
+                        val sel = selectedProjected ?: return@detectTapGestures
+                        val minTarget = 48.dp.toPx()
+                        if (hypot(tap.x - sel.point.x, tap.y - sel.point.y) <= maxOf(minTarget, size.width * 0.15f)) {
+                            openSkySearch(context, sel.obj.searchQuery)
+                        }
+                    }
+                }
+            ) {
+                @Suppress("UNUSED_EXPRESSION") frameTick // redraw each frame
+                val now = System.currentTimeMillis()
+                val lst = StarsAstro.lstDeg(now, lon)
+                val declination = GeomagneticField(
+                    lat.toFloat(), lon.toFloat(), 0f, now
+                ).declination.toDouble()
+                val fx = StarsAstro.focalPixels(
+                    focalMm, sensorWidthMm, sensorHeightMm, streamAspect, size.width, size.height
+                )
+                fun projectRaDec(ra: Double, dec: Double): Pair<Offset, Double>? {
+                    val altAz = StarsAstro.equatorialToAltAz(ra, dec, lat, lst)
+                    val enu = StarsAstro.trueToMagneticEnu(StarsAstro.altAzToEnu(altAz), declination)
+                    val dev = StarsAstro.worldToDevice(enu, rotationMatrix)
+                    val p = StarsAstro.project(dev, size.width, size.height, fx, fx)
+                    return if (p.inFront) Offset(p.x, p.y) to altAz.altitudeDeg else null
+                }
+                fun onScreen(o: Offset, margin: Float = 80f) =
+                    o.x in -margin..size.width + margin && o.y in -margin..size.height + margin
+
+                // Horizon line + cardinal points (light overlay only, no fill).
+                val horizonPoints = (0..72).mapNotNull { i ->
+                    val az = i * 5.0
+                    val enu = StarsAstro.trueToMagneticEnu(
+                        StarsAstro.altAzToEnu(StarsAstro.AltAz(0.0, az)), declination
+                    )
+                    val dev = StarsAstro.worldToDevice(enu, rotationMatrix)
+                    val p = StarsAstro.project(dev, size.width, size.height, fx, fx)
+                    if (p.inFront) Offset(p.x, p.y) else null
+                }
+                for (i in 0 until horizonPoints.size - 1) {
+                    val a = horizonPoints[i]; val b = horizonPoints[i + 1]
+                    if (hypot(a.x - b.x, a.y - b.y) < size.width) {
+                        drawLine(Color.White.copy(alpha = 0.35f), a, b, strokeWidth = 1.5f)
+                    }
+                }
+                val cardinals = listOf(
+                    "N" to 0.0, "NE" to 45.0, "E" to 90.0, "SE" to 135.0,
+                    "S" to 180.0, "SW" to 225.0, "W" to 270.0, "NW" to 315.0
+                )
+                for ((label, az) in cardinals) {
+                    val enu = StarsAstro.trueToMagneticEnu(
+                        StarsAstro.altAzToEnu(StarsAstro.AltAz(0.0, az)), declination
+                    )
+                    val dev = StarsAstro.worldToDevice(enu, rotationMatrix)
+                    val p = StarsAstro.project(dev, size.width, size.height, fx, fx)
+                    if (p.inFront && onScreen(Offset(p.x, p.y), 0f)) {
+                        drawCircle(Color(0xFFE57373), radius = 4f, center = Offset(p.x, p.y - 34f))
+                        drawContext.canvas.nativeCanvas.drawText(
+                            tr(label), p.x, p.y,
+                            android.graphics.Paint().apply {
+                                color = android.graphics.Color.rgb(229, 115, 115)
+                                textSize = 44f; textAlign = android.graphics.Paint.Align.CENTER
+                                isFakeBoldText = true; setShadowLayer(6f, 0f, 0f, android.graphics.Color.BLACK)
+                            }
+                        )
+                    }
+                }
+
+                // Constellation artwork (original translucent silhouette from the
+                // figure outline) + cyan lines; highlighted at center.
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val candidates = mutableListOf<Projected>()
+                for (con in cat.constellations) {
+                    val projectedLines = con.lines.map { poly ->
+                        poly.mapNotNull { (ra, dec) -> projectRaDec(ra, dec)?.first }
+                    }
+                    val vertices = projectedLines.flatten().filter { onScreen(it, 200f) }
+                    if (vertices.isEmpty()) continue
+                    val isSelected = selectedId == "con:${con.code}"
+                    if (vertices.size >= 3) {
+                        val hull = convexHull(vertices)
+                        if (hull.size >= 3) {
+                            val path = Path().apply {
+                                moveTo(hull[0].x, hull[0].y)
+                                hull.drop(1).forEach { lineTo(it.x, it.y) }
+                                close()
+                            }
+                            drawPath(
+                                path,
+                                Color(0xFFB0BEC5).copy(alpha = if (isSelected) 0.20f else 0.07f)
+                            )
+                        }
+                    }
+                    for (poly in projectedLines) {
+                        for (i in 0 until poly.size - 1) {
+                            drawLine(
+                                Color(0xFF80DEEA).copy(alpha = if (isSelected) 0.95f else 0.45f),
+                                poly[i], poly[i + 1],
+                                strokeWidth = if (isSelected) 2.6f else 1.6f
+                            )
+                        }
+                    }
+                    projectRaDec(con.centerRaHours, con.centerDecDeg)?.let { (pt, alt) ->
+                        if (onScreen(pt, 0f)) {
+                            candidates += Projected(
+                                SkyObject(
+                                    id = "con:${con.code}",
+                                    displayName = tr(con.name),
+                                    searchQuery = tr("{0} constellation", tr(con.name)),
+                                    raHours = con.centerRaHours, decDeg = con.centerDecDeg,
+                                    kind = SkyObject.Kind.CONSTELLATION,
+                                    constellationCode = con.code
+                                ), pt, alt
+                            )
+                        }
+                    }
+                }
+
+                // Stars.
+                for (star in cat.stars) {
+                    val (pt, alt) = projectRaDec(star.raHours, star.decDeg) ?: continue
+                    if (!onScreen(pt, 20f)) continue
+                    val dim = if (alt < 0) 0.25f else 1f
+                    val color = Color(StarsAstro.starColorArgb(star.colorIndex))
+                    val radius = StarsAstro.starRadiusPx(star.magnitude, density.density)
+                    if (star.magnitude < 2.0) {
+                        drawCircle(color.copy(alpha = 0.18f * dim), radius * 2.6f, pt)
+                    }
+                    drawCircle(color.copy(alpha = dim), radius, pt)
+                    if (star.name.isNotEmpty() && star.magnitude <= 2.5 && onScreen(pt, 0f)) {
+                        candidates += Projected(
+                            SkyObject(
+                                id = "star:${star.name}", displayName = tr(star.name),
+                                searchQuery = tr("{0} star", tr(star.name)),
+                                raHours = star.raHours, decDeg = star.decDeg,
+                                kind = SkyObject.Kind.STAR, magnitude = star.magnitude
+                            ), pt, alt
+                        )
+                    }
+                }
+
+                // Sun, Moon, planets.
+                val bodies = mutableListOf<SkyObject>()
+                StarsAstro.sunRaDec(now).let {
+                    bodies += SkyObject("sun", tr("Sun"), tr("{0} star", tr("Sun")),
+                        it.raHours, it.decDeg, SkyObject.Kind.SUN, -26.0)
+                }
+                StarsAstro.moonRaDec(now).let {
+                    bodies += SkyObject("moon", tr("Moon"), tr("Moon"),
+                        it.raHours, it.decDeg, SkyObject.Kind.MOON, -12.0)
+                }
+                for (name in StarsAstro.planetNames) {
+                    val rd = StarsAstro.planetRaDec(name, now) ?: continue
+                    bodies += SkyObject(
+                        "planet:$name", tr(name), tr("{0} planet", tr(name)),
+                        rd.raHours, rd.decDeg, SkyObject.Kind.PLANET,
+                        StarsAstro.planetMagnitude(name)
+                    )
+                }
+                for (body in bodies) {
+                    val (pt, alt) = projectRaDec(body.raHours, body.decDeg) ?: continue
+                    if (!onScreen(pt, 40f)) continue
+                    val dim = if (alt < 0) 0.3f else 1f
+                    when (body.kind) {
+                        SkyObject.Kind.SUN -> {
+                            drawCircle(Color(0xFFFFF59D).copy(alpha = 0.35f * dim), 34f, pt)
+                            drawCircle(Color(0xFFFFEE58).copy(alpha = dim), 16f, pt)
+                        }
+                        SkyObject.Kind.MOON -> {
+                            drawCircle(Color(0xFFECEFF1).copy(alpha = 0.30f * dim), 26f, pt)
+                            drawCircle(Color(0xFFFAFAFA).copy(alpha = dim), 13f, pt)
+                        }
+                        else -> {
+                            drawCircle(Color.White.copy(alpha = 0.20f * dim), 14f, pt)
+                            drawCircle(Color.White.copy(alpha = dim), 5.5f, pt)
+                        }
+                    }
+                    if (onScreen(pt, 0f)) candidates += Projected(body, pt, alt)
+                }
+
+                // Center selection with hysteresis; one name at a time.
+                val radius = size.width * 0.15f
+                val chosenId = StarsAstro.selectCenter(
+                    candidates.map {
+                        StarsAstro.CenterCandidate(
+                            it.obj.id, hypot(it.point.x - center.x, it.point.y - center.y)
+                        )
+                    }, selectedId, radius
+                )
+                if (chosenId != selectedId) {
+                    selectedId = chosenId
+                }
+                selectedProjected = candidates.firstOrNull { it.obj.id == chosenId }
+
+                // Name label: constellation = letterspaced cyan uppercase centered on
+                // the figure; planet/star/Moon/Sun = white above the object.
+                selectedProjected?.let { sel ->
+                    if (labelAlpha > 0.01f) {
+                        val isCon = sel.obj.kind == SkyObject.Kind.CONSTELLATION
+                        val text = if (isCon) sel.obj.displayName.uppercase(Locale.ROOT)
+                            .toCharArray().joinToString(" ") else sel.obj.displayName
+                        val paint = android.graphics.Paint().apply {
+                            color = if (isCon) android.graphics.Color.rgb(128, 222, 234)
+                                else android.graphics.Color.WHITE
+                            textSize = if (isCon) 46f else 44f
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            isFakeBoldText = !isCon
+                            alpha = (labelAlpha * 255).toInt()
+                            setShadowLayer(8f, 0f, 0f, android.graphics.Color.BLACK)
+                        }
+                        val y = if (isCon) sel.point.y else sel.point.y - 36f
+                        drawContext.canvas.nativeCanvas.drawText(text, sel.point.x, y, paint)
+                    }
+                }
+            }
+        }
+
+        if (System.currentTimeMillis() < calibrationHintUntil) {
+            Text(
+                tr("Compass accuracy is low: move the phone in a figure-8 to calibrate"),
+                color = Color.White, fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp, start = 24.dp, end = 24.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
+        if (lat == null && !showManualLocation) {
+            Text(
+                tr("Waiting for location..."),
+                color = Color.White, fontSize = 15.sp,
+                modifier = Modifier.align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+        }
+    }
+
+    if (showManualLocation) {
+        ManualLocationDialog(
+            denied = locationDenied,
+            onDismiss = { showManualLocation = false },
+            onConfirm = { la, lo ->
+                latitude = la; longitude = lo; showManualLocation = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ManualLocationDialog(
+    denied: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Double, Double) -> Unit
+) {
+    val context = LocalContext.current
+    var city by remember { mutableStateOf("") }
+    var latText by remember { mutableStateOf("") }
+    var lonText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Location for Stars mode")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (denied) tr("Location permission was denied. Enter a city or coordinates to align the sky.")
+                    else tr("Enter a city or coordinates to align the sky.")
+                )
+                OutlinedTextField(city, { city = it }, label = { Text(tr("City")) }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(latText, { latText = it }, label = { Text(tr("Latitude")) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(lonText, { lonText = it }, label = { Text(tr("Longitude")) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                }
+                error?.let { Text(it, color = Color(0xFFE57373)) }
+                Text(
+                    tr("Star data: HYG Database (CC BY-SA 4.0). Constellation lines: d3-celestial (BSD)."),
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val la = latText.replace(',', '.').toDoubleOrNull()
+                val lo = lonText.replace(',', '.').toDoubleOrNull()
+                when {
+                    la != null && lo != null && la in -90.0..90.0 && lo in -180.0..180.0 ->
+                        onConfirm(la, lo)
+                    city.isNotBlank() -> {
+                        val found = try {
+                            @Suppress("DEPRECATION")
+                            Geocoder(context, Locale.getDefault())
+                                .getFromLocationName(city, 1)?.firstOrNull()
+                        } catch (_: Exception) { null }
+                        if (found != null) onConfirm(found.latitude, found.longitude)
+                        else error = tr("City not found. Enter coordinates instead.")
+                    }
+                    else -> error = tr("Enter a city or valid coordinates.")
+                }
+            }) { Text(tr("Use this location")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } }
+    )
+}
+
+private fun readCoarseLocation(context: Context): Location? {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    if (ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) != PackageManager.PERMISSION_GRANTED
+    ) return null
+    return try {
+        listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { provider ->
+                try { lm.getLastKnownLocation(provider) } catch (_: Exception) { null }
+            }
+            .maxByOrNull { it.time }
+    } catch (_: Exception) { null }
+}
+
+private fun openSkySearch(context: Context, query: String) {
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val lang = I18n.current.substringBefore('-')
+    val url = "https://www.google.com/search?q=$encoded&hl=$lang"
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Exception) { /* no browser: nothing to do */ }
+}
+
+/** Andrew monotone chain convex hull, for the original figure silhouette. */
+private fun convexHull(points: List<Offset>): List<Offset> {
+    val pts = points.distinct().sortedWith(compareBy({ it.x }, { it.y }))
+    if (pts.size < 3) return pts
+    fun cross(o: Offset, a: Offset, b: Offset) =
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    val lower = mutableListOf<Offset>()
+    for (p in pts) {
+        while (lower.size >= 2 && cross(lower[lower.size - 2], lower.last(), p) <= 0) {
+            lower.removeAt(lower.size - 1)
+        }
+        lower.add(p)
+    }
+    val upper = mutableListOf<Offset>()
+    for (p in pts.asReversed()) {
+        while (upper.size >= 2 && cross(upper[upper.size - 2], upper.last(), p) <= 0) {
+            upper.removeAt(upper.size - 1)
+        }
+        upper.add(p)
+    }
+    return lower.dropLast(1) + upper.dropLast(1)
+}
