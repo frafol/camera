@@ -107,6 +107,7 @@ fun FullProSettingsScreen(
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
     onResetCalibratedFactors: () -> Unit,
+    onOpenConfigs: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1202,6 +1203,26 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        SettingsGroupCard(tr("Configs")) {
+                            Text(
+                                tr("Named presets, selective export/import and GCam config import."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenConfigs() },
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    tr("Open Configs"),
+                                    modifier = Modifier.padding(14.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                                )
+                            }
+                        }
                         UpdateCheckerCard()
                         LanguageCard()
                         DeviceCheckCard(remember { DeviceChecker.run(context) })

@@ -406,7 +406,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        captureConfigIntent(intent)
         handleUpdateNotificationIntent(intent)
+    }
+
+    private fun captureConfigIntent(intent: android.content.Intent?) {
+        if (intent?.action == android.content.Intent.ACTION_VIEW && intent.data != null) {
+            it.frafol.camera.config.ConfigIntents.pendingUri = intent.data
+        }
     }
 
     private fun handleUpdateNotificationIntent(intent: android.content.Intent?) {
@@ -456,6 +463,7 @@ class MainActivity : ComponentActivity() {
         }
 
         I18n.init(this)
+        captureConfigIntent(intent)
         requestHighRefreshRate()
 
         setContent {
@@ -940,8 +948,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val logicalMode = isLogicalCameraMode()
     var isFlashOn by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showConfigs by remember { mutableStateOf(false) }
+    var pendingConfigText by remember { mutableStateOf<String?>(null) }
     var showModesPage by remember { mutableStateOf(false) }
     val pro = remember { ProControls(context) }
+    LaunchedEffect(it.frafol.camera.config.ConfigIntents.pendingUri) {
+        val uri = it.frafol.camera.config.ConfigIntents.pendingUri ?: return@LaunchedEffect
+        it.frafol.camera.config.ConfigIntents.pendingUri = null
+        pendingConfigText = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                it.frafol.camera.config.ConfigStore(context).readUri(uri)
+            }
+        }.getOrNull()
+        if (pendingConfigText != null) { showSettings = false; showConfigs = true }
+    }
     var proRanges by remember { mutableStateOf(ProRanges.DEFAULT) }
     var isSwitchingLens by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
@@ -5252,6 +5272,7 @@ AnimatedVisibility(
                     TransitionTuning.save(context)
                     applyDisplayZoom(1f, true)
                 },
+                onOpenConfigs = { showSettings = false; showConfigs = true },
                 onDismiss = {
                     showSettings = false
                     if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
@@ -5259,6 +5280,21 @@ AnimatedVisibility(
                     }
                 }
             )
+            }
+        }
+        if (showConfigs) {
+            SystemTheme {
+                it.frafol.camera.config.ConfigScreen(
+                    targets = it.frafol.camera.config.ConfigTargets(
+                        context = context, settings = settings, pro = pro, caps = caps, profile = profile,
+                        live = { liveSettings },
+                        setLive = { liveSettings = it; liveController.updateSettings(it) }
+                    ),
+                    initialImportText = pendingConfigText,
+                    onConsumeInitialImport = { pendingConfigText = null },
+                    onApplied = { applyProParametersToActiveCamera() },
+                    onDismiss = { showConfigs = false }
+                )
             }
         }
     }
