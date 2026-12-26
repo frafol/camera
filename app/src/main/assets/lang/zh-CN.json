@@ -806,5 +806,7 @@
   "Tone curve midtones": "色调曲线中间调",
   "Tone curve shadows": "色调曲线阴影",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "数值按镜头和模式分别保存。中性数值不会改变任何内容，也没有任何开销。",
-  "White balance (Kelvin, 0 = auto)": "白平衡（Kelvin，0 = 自动）"
+  "White balance (Kelvin, 0 = auto)": "白平衡（Kelvin，0 = 自动）",
+  "Camera Link pairing code": "Camera Link 配对码",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "在电脑的 Camera Link 中点击通过 Wi-Fi 连接，输入此 IP、端口和代码。无需 ADB 配对。"
 }

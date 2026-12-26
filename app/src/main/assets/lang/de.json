@@ -806,5 +806,7 @@
   "Tone curve midtones": "Tonkurve Mitteltöne",
   "Tone curve shadows": "Tonkurve Schatten",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "Die Werte sind je Objektiv und Modus getrennt. Neutrale Werte ändern nichts und kosten nichts.",
-  "White balance (Kelvin, 0 = auto)": "Weißabgleich (Kelvin, 0 = automatisch)"
+  "White balance (Kelvin, 0 = auto)": "Weißabgleich (Kelvin, 0 = automatisch)",
+  "Camera Link pairing code": "Camera-Link-Kopplungscode",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Drücke in Camera Link auf dem Computer auf Über WLAN verbinden und gib IP, Port und Code ein. Keine ADB-Kopplung nötig."
 }

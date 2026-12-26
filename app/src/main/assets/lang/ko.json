@@ -806,5 +806,7 @@
   "Tone curve midtones": "톤 곡선 중간톤",
   "Tone curve shadows": "톤 곡선 그림자",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "값은 렌즈별, 모드별로 구분됩니다. 중립 값은 아무것도 변경하지 않으며 비용도 들지 않습니다.",
-  "White balance (Kelvin, 0 = auto)": "화이트 밸런스 (Kelvin, 0 = 자동)"
+  "White balance (Kelvin, 0 = auto)": "화이트 밸런스 (Kelvin, 0 = 자동)",
+  "Camera Link pairing code": "Camera Link 페어링 코드",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "컴퓨터의 Camera Link에서 Wi-Fi로 연결을 누르고 이 IP, 포트, 코드를 입력하세요. ADB 페어링이 필요 없습니다."
 }

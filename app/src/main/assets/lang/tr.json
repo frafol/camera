@@ -806,5 +806,7 @@
   "Tone curve midtones": "Ton eğrisi orta tonları",
   "Tone curve shadows": "Ton eğrisi gölgeleri",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "Değerler lens ve moda göre ayrıdır. Nötr değerler hiçbir şeyi değiştirmez ve hiçbir maliyeti yoktur.",
-  "White balance (Kelvin, 0 = auto)": "Beyaz dengesi (Kelvin, 0 = otomatik)"
+  "White balance (Kelvin, 0 = auto)": "Beyaz dengesi (Kelvin, 0 = otomatik)",
+  "Camera Link pairing code": "Camera Link eşleştirme kodu",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Bilgisayardaki Camera Link'te Wi-Fi ile bağlan'a basın ve IP, bağlantı noktası ve kodu girin. ADB eşleştirmesi gerekmez."
 }

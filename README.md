@@ -157,6 +157,14 @@ import/export cover it.
 
 On **Wi-Fi** the transport is WebRTC with host ICE candidates only (no STUN/TURN); the app sends frames from its active Camera2/OpenGL capture pipeline into libwebrtc and prefers the hardware H.264 encoder. Audio is off by default and can be enabled with microphone permission; if the browser blocks audio autoplay, tap the video once to enable it.
 
+On **Wi-Fi with Camera Link desktop** there is no ADB wireless pairing: the
+integrated Live Wi-Fi server also serves the companion H.264 stream, and the
+app shows a per-session 6-digit pairing code next to the IP and port. In
+Camera Link press **Connect via Wi-Fi**, enter IP, port and code; preview,
+OBS and microphone audio (switched from the desktop) work as over USB.
+Wrong codes are rate-limited with a lockout, and the code changes every
+session. Browser WebRTC viewers keep working at the same time.
+
 On **USB (ADB)** the stream works with the [Camera Link](https://github.com/frafol/camera-link) desktop app (Windows/macOS/Linux, with an OBS plugin): enable USB debugging on the phone, connect the cable, start Live in USB (ADB) mode, then press **Connect** in Camera Link. Selecting USB (ADB) in the app shows a short animated tutorial with those steps. Microphone audio (48 kHz PCM) travels on the same companion connection and is switched on or off from Camera Link; it stays off until the desktop enables it, and if microphone permission is denied the video continues without audio.
 
 There is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; Camera Link sets up the forwarding automatically; for the browser viewer instead, the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):

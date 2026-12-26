@@ -31,7 +31,9 @@ data class LiveStreamStatus(
     val resolution: LiveStreamResolution = LiveStreamResolution.FHD_1080,
     val fps: Int = 30,
     val bitrateBps: Int = 8_000_000,
-    val error: String? = null
+    val error: String? = null,
+    /** Wi-Fi pairing code for Camera Link desktop, per session. */
+    val pairingCode: String? = null
 )
 
 class LiveStreamController(context: Context) {
@@ -57,6 +59,7 @@ class LiveStreamController(context: Context) {
     @Volatile private var usbAudioEnabledByDesktop = false
     private val usbAudioLock = Any()
     @Volatile private var endpoint: LanStreamEndpoint? = null
+    @Volatile private var pairingCode: PairingCode? = null
     @Volatile private var activeSettings: LiveStreamSettings? = null
     @Volatile private var networkJob: Job? = null
 
@@ -129,15 +132,17 @@ class LiveStreamController(context: Context) {
         )
         return try {
             val manager: WebRtcSessionManager?
-            val streamer: UsbH264Streamer?
+            // The companion H.264 streamer runs in both modes: over USB
+            // (ADB) it is the only transport; over Wi-Fi it serves the
+            // Camera Link desktop app on the integrated Live Wi-Fi
+            // server (pairing-code protected) alongside WebRTC viewers.
+            val streamer = createUsbStreamer(settings, outputWidth, outputHeight)
+            usbStreamer = streamer
+            streamer.start()
+            onUsbEncoderSurfaceChanged?.invoke(streamer.inputSurface)
             if (settings.connectionMode != LiveConnectionMode.WIFI) {
                 manager = null
-                streamer = createUsbStreamer(settings, outputWidth, outputHeight)
-                usbStreamer = streamer
-                streamer.start()
-                onUsbEncoderSurfaceChanged?.invoke(streamer.inputSurface)
             } else {
-                streamer = null
                 val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
                 val cameraTrack = videoTrack ?: throw IllegalStateException("Camera video track is unavailable")
                 if (audioEnabled && audioTrack == null) {
@@ -156,6 +161,11 @@ class LiveStreamController(context: Context) {
                     mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                 }
             }
+            pairingCode = if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                PairingCode()
+            } else {
+                null
+            }
             val localServer = LanStreamServer(
                 port = settings.port,
                 createAnswer = manager?.let { it::createAnswer },
@@ -171,7 +181,8 @@ class LiveStreamController(context: Context) {
                     )
                 },
                 connectionMode = settings.connectionMode,
-                usbStreamer = { usbStreamer }
+                usbStreamer = { usbStreamer },
+                pairingCode = pairingCode
             )
             server = localServer
             sessions = manager
@@ -190,7 +201,8 @@ class LiveStreamController(context: Context) {
                 port = localEndpoint?.port,
                 resolution = settings.resolution,
                 fps = settings.fps,
-                bitrateBps = settings.bitrateBps
+                bitrateBps = settings.bitrateBps,
+                pairingCode = pairingCode?.code
             )
             if (settings.connectionMode == LiveConnectionMode.WIFI) {
                 watchNetworkAddress(settings.connectionMode)
@@ -380,8 +392,10 @@ class LiveStreamController(context: Context) {
             url = null,
             port = null,
             connectedViewers = 0,
-            error = null
+            error = null,
+            pairingCode = null
         )
+        pairingCode = null
     }
 
     @Synchronized

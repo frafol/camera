@@ -806,5 +806,7 @@
   "Tone curve midtones": "トーンカーブの中間調",
   "Tone curve shadows": "トーンカーブのシャドウ",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "値はレンズごと、モードごとに分かれています。中立の値は変更も負荷も生じません。",
-  "White balance (Kelvin, 0 = auto)": "ホワイトバランス（Kelvin、0 = 自動）"
+  "White balance (Kelvin, 0 = auto)": "ホワイトバランス（Kelvin、0 = 自動）",
+  "Camera Link pairing code": "Camera Link ペアリングコード",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "コンピューターの Camera Link で Wi-Fi で接続を押し、この IP、ポート、コードを入力してください。ADB ペアリングは不要です。"
 }
