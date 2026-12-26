@@ -798,6 +798,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (sharePhotoId == shownForPhoto) sharePhotoId = null
     }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
+    var recordingElapsedSeconds by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
     var selectedRes by remember { mutableStateOf(settings.lastVideoRes) }
@@ -1226,6 +1227,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun desiredCameraLens(displayZoom: Float): CameraLens? {
         val list = cameraPlan.lenses
+        // Macro stays on the close-focus sensor at every magnification.
+        if (captureMode == CaptureMode.MACRO) {
+            return list.firstOrNull { it.type == macroLensNow() } ?: list.firstOrNull()
+        }
         if (list.isEmpty()) return null
         // Switch at the physical sensor's 1x boundary, not 95% of it.
         // A dedicated tele sensor cannot produce display zoom below its optical
@@ -1534,6 +1539,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, pro.focusRatio.coerceIn(0f, 1f) * proRanges.minFocusDiopters)
                 }
             }
+            // EV in the same interop submission: on some front HALs the CameraX
+            // index alone is dropped when options are replaced afterwards.
+            try {
+                val expState = cam.cameraInfo.exposureState
+                val range = expState.exposureCompensationRange
+                val step = expState.exposureCompensationStep.toFloat()
+                if (step > 0f && range.upper > range.lower) {
+                    val idx = (settings.evCompensation / step).roundToInt().coerceIn(range.lower, range.upper)
+                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, idx)
+                    android.util.Log.i("EV", "front=$isFrontCamera range=${range.lower}..${range.upper} step=$step ev=${settings.evCompensation} idx=$idx")
+                }
+            } catch (_: Exception) {}
             // setCaptureRequestOptions replaces every option: keep the sub-1.0x crop if it is active
             subOneCropRect[0]?.let { opts.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, it) }
             c2Ctrl.setCaptureRequestOptions(opts.build())
@@ -1579,8 +1596,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val evAppliedRef = remember { floatArrayOf(Float.NaN) }
     var evActivityKey by remember { mutableLongStateOf(0L) }
 
-    fun evBounds(): Pair<Float, Float> =
-        if (caps.evMax > caps.evMin) caps.evMin to caps.evMax else 0f to 0f
+    fun evBounds(): Pair<Float, Float> {
+        // Bounds of the ACTIVE camera: front HALs can advertise a different
+        // (even asymmetric) compensation range than the main rear camera.
+        try {
+            val expState = currentCamera?.cameraInfo?.exposureState
+            if (expState != null) {
+                val range = expState.exposureCompensationRange
+                val step = expState.exposureCompensationStep.toFloat()
+                if (step > 0f && range.upper > range.lower) {
+                    return (range.lower * step).coerceAtLeast(-3f) to (range.upper * step).coerceAtMost(3f)
+                }
+            }
+        } catch (_: Exception) {}
+        return if (caps.evMax > caps.evMin) caps.evMin to caps.evMax else 0f to 0f
+    }
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyEvOnly() {
@@ -2763,7 +2793,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 Toast.makeText(context, tr("Microphone not authorized: video without audio"), Toast.LENGTH_LONG).show()
             }
             camera2Recording = true
-            recordingStartTime = System.currentTimeMillis()
+            recordingStartTime = SystemClock.elapsedRealtime(); recordingElapsedSeconds = 0L
             vibrate(30)
             camera2StartJob = scope.launch {
                 val ok = camera2Engine.startRecording(settings.audioEnabled && mic, settings)
@@ -2797,7 +2827,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         try {
             vibrate(30)
-            recordingStartTime = System.currentTimeMillis()
+            recordingStartTime = SystemClock.elapsedRealtime(); recordingElapsedSeconds = 0L
             var pending = capture.output.prepareRecording(context, output)
             if (settings.audioEnabled && hasMicrophone) pending = pending.withAudioEnabled()
             activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
@@ -3457,7 +3487,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             if (camera2Active || camera2Recording) {
                 camera2StartJob?.join()
                 if (camera2Engine.recording) {
-                    val el = System.currentTimeMillis() - recordingStartTime
+                    val el = SystemClock.elapsedRealtime() - recordingStartTime
                     if (el < 800) delay(800 - el)
                     val uri = camera2Engine.stopRecording()
                     vibrate(25)
@@ -3471,7 +3501,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 isRecording = false
                 return@launch
             }
-            val elapsed = System.currentTimeMillis() - recordingStartTime
+            val elapsed = SystemClock.elapsedRealtime() - recordingStartTime
             if (elapsed < 800) delay(800 - elapsed)
             try {
                 activeRecording?.stop()
@@ -4486,6 +4516,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
+        // Recording elapsed timer, ticking from the monotonic start stamp
+        LaunchedEffect(isRecording, recordingStartTime) {
+            if (!isRecording || recordingStartTime == 0L) return@LaunchedEffect
+            while (true) {
+                recordingElapsedSeconds =
+                    ((SystemClock.elapsedRealtime() - recordingStartTime) / 1000L).coerceAtLeast(0L)
+                delay(250)
+            }
+        }
+
         // Blinking REC badge
         AnimatedVisibility(
             visible = isRecording,
@@ -4507,7 +4547,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(Modifier.size(8.dp).scale(pulseAlpha).clip(CircleShape).background(Color.White))
-                    Text("${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${tr("REC")} • ${formatRecordingElapsed(recordingElapsedSeconds)} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -4640,7 +4680,7 @@ AnimatedVisibility(
 
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
-                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE),
+                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.PRO || captureMode == CaptureMode.NIGHT || captureMode.isExtraMode),
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
@@ -4651,6 +4691,7 @@ AnimatedVisibility(
                     zoomState = zoomDisplayState,
                     lenses = dynamicLenses,
                     onLensClick = { lens ->
+                        if (isProcessingNight) return@LensButtonsRow
                         vibrate(18)
                         // Do not mark the destination as active before the camera session
                         // has actually switched. pushZoom/switchLens compare against the
@@ -5125,6 +5166,13 @@ AnimatedVisibility(
 
 // ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
 
+private fun formatRecordingElapsed(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0L)
+    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+    else String.format(Locale.US, "%02d:%02d", m, sec)
+}
+
 @Composable
 private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier = Modifier) {
     val z = zoomState.floatValue
@@ -5370,7 +5418,7 @@ private fun MacroHudControls(
                         shape = RoundedCornerShape(50)
                     ) {
                         Text(
-                            String.format(Locale.US, "%.1fx", mult),
+                            String.format(Locale.US, "%.1fx", mult * baseFactor),
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             color = if (sel) Color.Black else Color.White,
                             fontSize = 11.sp,

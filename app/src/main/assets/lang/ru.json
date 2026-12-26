@@ -492,5 +492,7 @@
   "USB with Camera Link": "USB с Camera Link",
   "Wi-Fi (WebRTC)": "Wi-Fi (WebRTC)",
   "Update verification failed: this release has no SHA256SUMS.txt, so the download was not installed.": "Проверка обновления не пройдена: в этом выпуске нет SHA256SUMS.txt, поэтому загрузка не была установлена.",
-  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Проверка обновления не пройдена: загруженный APK не соответствует контрольной сумме SHA-256, поэтому он не был установлен."
+  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Проверка обновления не пройдена: загруженный APK не соответствует контрольной сумме SHA-256, поэтому он не был установлен.",
+  "Hide Pro controls": "Скрыть элементы управления Pro",
+  "Show Pro controls": "Показать элементы управления Pro"
 }

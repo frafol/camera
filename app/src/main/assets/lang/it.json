@@ -492,5 +492,7 @@
   "Microphone audio (switched on from Camera Link)": "Audio microfono (si attiva da Camera Link)",
   "Could not start the live service": "Non è stato possibile avviare il servizio live",
   "Update verification failed: this release has no SHA256SUMS.txt, so the download was not installed.": "Verifica aggiornamento fallita: questa release non ha SHA256SUMS.txt, quindi il download non è stato installato.",
-  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Verifica aggiornamento fallita: l'APK scaricato non corrisponde al suo checksum SHA-256, quindi non è stato installato."
+  "Update verification failed: the downloaded APK does not match its SHA-256 checksum, so it was not installed.": "Verifica aggiornamento fallita: l'APK scaricato non corrisponde al suo checksum SHA-256, quindi non è stato installato.",
+  "Hide Pro controls": "Nascondi controlli Pro",
+  "Show Pro controls": "Mostra controlli Pro"
 }
