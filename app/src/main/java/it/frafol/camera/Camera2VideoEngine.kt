@@ -201,11 +201,8 @@ class Camera2VideoEngine(private val context: Context) {
         VideoRes.HD_720 -> 720
     }
 
-    private fun bitrateFor(res: VideoRes, fps: Int) = when (res) {
-        VideoRes.UHD_4K -> if (fps >= 60) 70_000_000 else 45_000_000
-        VideoRes.FHD_1080 -> if (fps >= 60) 24_000_000 else 16_000_000
-        VideoRes.HD_720 -> if (fps >= 60) 14_000_000 else 9_000_000
-    }
+    private fun bitrateFor(res: VideoRes, fps: Int) =
+        VideoTuning.defaultBitrateBps(heightOf(res), fps)
 
     fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
         val strict = negotiate(id, preferred, targetFps, true)
@@ -539,6 +536,21 @@ class Camera2VideoEngine(private val context: Context) {
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
         }
         if (torchOn && config?.highSpeed != true) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+        if (!stillCaptureEnabled) {
+            // Real-time ISP noise reduction + mild edge: the HIGH_QUALITY still pipeline can
+            // stall 4K recording, while leaving NR/edge to chance can amplify grain.
+            try {
+                val c = manager.getCameraCharacteristics(cameraId ?: "")
+                fun avail(key: CameraCharacteristics.Key<IntArray>) = c.get(key)?.toSet().orEmpty()
+                if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in
+                    avail(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)) {
+                    b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                }
+                if (CaptureRequest.EDGE_MODE_FAST in avail(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)) {
+                    b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                }
+            } catch (_: Exception) {}
+        }
         applyProOptionsToBuilder(b)
         return b
     }

@@ -1531,6 +1531,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (caps.aeLockAvailable) {
                     opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, settings.lockAeDuringRec && isRecording)
                 }
+                // setCaptureRequestOptions replaces every option, so re-apply the tight AE FPS
+                // pin here or any settings change silently restores the broad [15,30] range and
+                // 4K recording lags again when the light changes.
+                try {
+                    val ranges = Camera2CameraInfo.from(cam.cameraInfo).getCameraCharacteristic(
+                        CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
+                    )?.toList().orEmpty()
+                    val target = if (selectedFps == TargetFps.FPS_60) 60 else 30
+                    val range = VideoTuning.chooseAeFpsRange(ranges.map { it.lower..it.upper }, target)
+                        ?: if (target == 60) VideoTuning.chooseAeFpsRange(ranges.map { it.lower..it.upper }, 30) else null
+                    range?.let {
+                        opts.setCaptureRequestOption(
+                            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.first, it.last)
+                        )
+                    }
+                } catch (_: Exception) {}
             }
             if (captureMode == CaptureMode.MACRO && macroManualFocusEnabled) {
                 val maxDiopters = cameraPlan.macroMinFocusDiopters.coerceAtLeast(10f)
@@ -1717,10 +1733,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 ?.toList().orEmpty()
 
             fun chooseRange(target: Int): Range<Int>? =
-                ranges.firstOrNull { it.lower == target && it.upper == target }
-                    ?: ranges.filter { it.lower >= target && it.upper >= target }
-                        .minWithOrNull(compareBy<Range<Int>> { it.lower - target }.thenBy { it.upper - it.lower })
-                    ?: ranges.filter { it.contains(target) }.maxByOrNull { it.lower }
+                VideoTuning.chooseAeFpsRange(ranges.map { it.lower..it.upper }, target)
+                    ?.let { Range(it.first, it.last) }
 
             val requested = if (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) 60 else 30
             val range = chooseRange(requested) ?: (if (requested == 60) chooseRange(30) else null)
@@ -1763,20 +1777,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     /**
-     * CameraX video path (30 fps / logical camera / front): the GL denoise only exists on the Camera2 engine,
-     * so when "Video denoise" is on we ask the ISP for its best noise reduction instead.
+     * CameraX video path (30 fps / logical camera / front). Pin the same tight AE FPS range as the
+     * preview on the recording use case too: otherwise a light change lets AE lengthen the exposure
+     * and the 4K cadence collapses. Noise reduction uses the FAST (real-time) ISP path; the
+     * HIGH_QUALITY path is a still-photo pipeline and can itself stall 4K recording. Edge FAST
+     * avoids extra sharpening amplifying grain.
      */
     @OptIn(ExperimentalCamera2Interop::class)
     fun configureVideoDenoise(builder: VideoCapture.Builder<Recorder>, cameraInfo: CameraInfo?) {
-        if (cameraInfo == null || !settings.videoDenoise) return
+        if (cameraInfo == null) return
         try {
-            val modes = Camera2CameraInfo.from(cameraInfo)
-                .getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-            if (modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true) {
-                Camera2Interop.Extender(builder).setCaptureRequestOption(
-                    CaptureRequest.NOISE_REDUCTION_MODE,
-                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            val camera2Info = Camera2CameraInfo.from(cameraInfo)
+            val extender = Camera2Interop.Extender(builder)
+            val ranges = camera2Info.getCameraCharacteristic(
+                CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
+            )?.toList().orEmpty()
+            val target = if (selectedFps == TargetFps.FPS_60) 60 else 30
+            val range = VideoTuning.chooseAeFpsRange(ranges.map { it.lower..it.upper }, target)
+                ?: if (target == 60) VideoTuning.chooseAeFpsRange(ranges.map { it.lower..it.upper }, 30) else null
+            range?.let {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.first, it.last)
                 )
+            }
+            if (settings.videoDenoise) {
+                val modes = camera2Info.getCameraCharacteristic(
+                    CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+                )
+                val nr = when {
+                    modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) == true ->
+                        CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                    modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true ->
+                        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    else -> null
+                }
+                nr?.let { extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+            }
+            val edgeModes = camera2Info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+            if (edgeModes?.contains(CaptureRequest.EDGE_MODE_FAST) == true) {
+                extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
             }
         } catch (_: Exception) {}
     }
@@ -1842,7 +1881,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     )
                 )
             }
-            settings.videoBitrateMode.bps.takeIf { it > 0 }?.let { recorderBuilder.setTargetVideoEncodingBitRate(it) }
+            // "Auto" used to leave the bitrate to the recorder default, which can starve 4K and
+            // look like grain. Always set an explicit, resolution-scaled target.
+            val targetBitrate = settings.videoBitrateMode.bps.takeIf { it > 0 }
+                ?: VideoTuning.defaultBitrateBps(
+                    when (selectedRes) {
+                        VideoRes.UHD_4K -> 2160
+                        VideoRes.FHD_1080 -> 1080
+                        VideoRes.HD_720 -> 720
+                    },
+                    if (selectedFps == TargetFps.FPS_60) 60 else 30
+                )
+            recorderBuilder.setTargetVideoEncodingBitRate(targetBitrate)
             val recorder = recorderBuilder.build()
             val videoCaptureBuilder = VideoCapture.Builder(recorder)
             configureVideoDenoise(videoCaptureBuilder, cameraInfo)
@@ -4819,6 +4869,9 @@ AnimatedVisibility(
                         }
                     )
                 } else {
+                    // Equal-weight side slots keep the shutter exactly centered even
+                    // though the gallery slot (78dp with share) is wider than flip (56dp).
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     LatestPhotoDockButton(
                         photo = lastPhotoMedia,
                         description = tr("Gallery"),
@@ -4841,6 +4894,7 @@ AnimatedVisibility(
                             }
                         }
                     )
+                    }
                 }
                 if (captureMode != CaptureMode.LIVE && !starsMode) {
                 LaunchedEffect(shutterPressed, isRecording) {
@@ -4946,6 +5000,10 @@ AnimatedVisibility(
                 }
                 }
                 }
+                Box(
+                    if (captureMode == CaptureMode.LIVE) Modifier else Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
                 if (caps.hasFrontCamera) DockIconButton(
                     icon = Icons.Rounded.Cameraswitch,
                     description = tr("Switch camera"),
@@ -4969,6 +5027,7 @@ AnimatedVisibility(
                     }
                 )
                 else Spacer(Modifier.size(DockButtonSize))
+                }
             }
         }
 
