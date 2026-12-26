@@ -1,5 +1,6 @@
 package it.frafol.camera
 
+import it.frafol.camera.tuning.TuningMath
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -1604,14 +1605,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     opts.setCaptureRequestOption(CaptureRequest.HOT_PIXEL_MODE,
                         if (tv.hotPixel) CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY else CaptureRequest.HOT_PIXEL_MODE_OFF)
                     if (tv.toneActive) {
-                        val lut = it.frafol.camera.tuning.TuningMath.toneLut(tv)
+                        val lut = TuningMath.toneLut(tv)
                         val curve = FloatArray(33 * 2)
                         for (i in 0..32) { curve[i * 2] = i / 32f; curve[i * 2 + 1] = lut[i * 255 / 32] / 255f }
                         opts.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
                         opts.setCaptureRequestOption(CaptureRequest.TONEMAP_CURVE, android.hardware.camera2.params.TonemapCurve(curve, curve, curve))
                     }
                     if (tv.wbKelvin > 0 || tv.wbR != 1f || tv.wbG != 1f || tv.wbB != 1f) {
-                        val kg = it.frafol.camera.tuning.TuningMath.kelvinGains(tv.wbKelvin)
+                        val kg = TuningMath.kelvinGains(tv.wbKelvin)
                         opts.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
                         opts.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
                         opts.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS,
@@ -4017,10 +4018,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val proActive = (captureMode == CaptureMode.PRO || live) && pro.lookActive
             val matrix = when {
                 tuning.bakeActive && proActive -> {
-                    val a = android.graphics.ColorMatrix(it.frafol.camera.tuning.TuningMath.previewMatrix(tuning))
+                    val a = android.graphics.ColorMatrix(TuningMath.previewMatrix(tuning))
                     a.postConcat(pro.colorMatrix()); a
                 }
-                tuning.bakeActive -> android.graphics.ColorMatrix(it.frafol.camera.tuning.TuningMath.previewMatrix(tuning))
+                tuning.bakeActive -> android.graphics.ColorMatrix(TuningMath.previewMatrix(tuning))
                 proActive && !live -> pro.colorMatrix()
                 else -> null
             }

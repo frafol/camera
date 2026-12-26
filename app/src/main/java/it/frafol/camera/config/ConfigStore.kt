@@ -3,6 +3,8 @@ package it.frafol.camera.config
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import it.frafol.camera.BuildConfig
 import it.frafol.camera.TransitionTuning
 import java.io.File

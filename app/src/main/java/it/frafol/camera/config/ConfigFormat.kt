@@ -173,7 +173,7 @@ internal class JsonParser(private val s: String) {
                     if (i >= s.length) break
                     when (val e = s[i++]) {
                         '"' -> sb.append('"'); '\\' -> sb.append('\\'); '/' -> sb.append('/')
-                        'b' -> sb.append('\b'); 'f' -> sb.append(''); 'n' -> sb.append('\n')
+                        'b' -> sb.append('\b'); 'f' -> sb.append('\u000C'); 'n' -> sb.append('\n')
                         'r' -> sb.append('\r'); 't' -> sb.append('\t')
                         'u' -> {
                             if (i + 4 > s.length) throw ConfigFormatException("Bad unicode escape")
