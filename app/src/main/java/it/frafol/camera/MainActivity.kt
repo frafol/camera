@@ -952,6 +952,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var pendingConfigText by remember { mutableStateOf<String?>(null) }
     var showModesPage by remember { mutableStateOf(false) }
     val pro = remember { ProControls(context) }
+    val tuningStore = remember { it.frafol.camera.tuning.ImageTuningStore(context).also { it.migrateProLook(pro) } }
+    fun tuningNow() = tuningStore.get(
+        it.frafol.camera.tuning.ImageTuningStore.lensOf(isFrontCamera, selectedLens),
+        it.frafol.camera.tuning.ImageTuningStore.modeOf(captureMode)
+    )
     LaunchedEffect(it.frafol.camera.config.ConfigIntents.pendingUri) {
         val uri = it.frafol.camera.config.ConfigIntents.pendingUri ?: return@LaunchedEffect
         it.frafol.camera.config.ConfigIntents.pendingUri = null
@@ -1497,7 +1502,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- APPLYING PRO & MACRO PARAMETERS (EV, AWB, COLOR, MANUAL FOCUS) ----
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyProParametersToActiveCamera() {
-        camera2Engine.evCompensation = settings.evCompensation
+        camera2Engine.evCompensation = settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv else 0f
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
@@ -1518,7 +1523,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val range = expState.exposureCompensationRange
             val step = expState.exposureCompensationStep.toFloat()
             if (step > 0f && range.upper > range.lower) {
-                val idx = (settings.evCompensation / step).roundToInt().coerceIn(range.lower, range.upper)
+                val idx = ((settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv else 0f) / step).roundToInt().coerceIn(range.lower, range.upper)
                 cam.cameraControl.setExposureCompensationIndex(idx)
             }
         } catch (_: Exception) {}
@@ -1585,6 +1590,48 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (pro.manualFocus && proRanges.minFocusDiopters > 0f) {
                     opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                     opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, pro.focusRatio.coerceIn(0f, 1f) * proRanges.minFocusDiopters)
+                }
+            }
+            // Image tuning Camera2 keys for the active lens/mode slot (neutral = untouched).
+            run {
+                val tv = tuningNow()
+                if (!tv.isNeutral) {
+                    if (tv.ispEdge.camera2Mode >= 0 && caps.supportsEdge(tv.ispEdge))
+                        opts.setCaptureRequestOption(CaptureRequest.EDGE_MODE, tv.ispEdge.camera2Mode)
+                    if (tv.ispNoise.camera2Mode >= 0 && caps.supportsNoise(tv.ispNoise))
+                        opts.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, tv.ispNoise.camera2Mode)
+                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, tv.antiBanding.camera2Mode)
+                    opts.setCaptureRequestOption(CaptureRequest.HOT_PIXEL_MODE,
+                        if (tv.hotPixel) CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY else CaptureRequest.HOT_PIXEL_MODE_OFF)
+                    if (tv.toneActive) {
+                        val lut = it.frafol.camera.tuning.TuningMath.toneLut(tv)
+                        val curve = FloatArray(33 * 2)
+                        for (i in 0..32) { curve[i * 2] = i / 32f; curve[i * 2 + 1] = lut[i * 255 / 32] / 255f }
+                        opts.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                        opts.setCaptureRequestOption(CaptureRequest.TONEMAP_CURVE, android.hardware.camera2.params.TonemapCurve(curve, curve, curve))
+                    }
+                    if (tv.wbKelvin > 0 || tv.wbR != 1f || tv.wbG != 1f || tv.wbB != 1f) {
+                        val kg = it.frafol.camera.tuning.TuningMath.kelvinGains(tv.wbKelvin)
+                        opts.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+                        opts.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                        opts.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS,
+                            android.hardware.camera2.params.RggbChannelVector(kg[0] * tv.wbR, kg[1] * tv.wbG, kg[1] * tv.wbG, kg[2] * tv.wbB))
+                    }
+                    try {
+                        val chars = Camera2CameraInfo.from(cam.cameraInfo)
+                        val active = chars.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                        fun region(mode: it.frafol.camera.tuning.MeteringMode): Array<android.hardware.camera2.params.MeteringRectangle>? {
+                            if (active == null || mode == it.frafol.camera.tuning.MeteringMode.MATRIX) return null
+                            val frac = if (mode == it.frafol.camera.tuning.MeteringMode.SPOT) 0.12f else 0.4f
+                            val w = (active.width() * frac).toInt(); val h = (active.height() * frac).toInt()
+                            return arrayOf(android.hardware.camera2.params.MeteringRectangle(
+                                active.left + (active.width() - w) / 2, active.top + (active.height() - h) / 2, w, h, 1000))
+                        }
+                        val maxAe = chars.getCameraCharacteristic(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+                        val maxAf = chars.getCameraCharacteristic(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+                        if (maxAe > 0) region(tv.aeMetering)?.let { opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, it) }
+                        if (maxAf > 0) region(tv.afMetering)?.let { opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_REGIONS, it) }
+                    } catch (_: Exception) {}
                 }
             }
             // setCaptureRequestOptions replaces every option: keep the sub-1.0x crop if it is active
@@ -2949,7 +2996,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val enhance = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
         val camera = currentCamera
         val trails = settings.longExposureStyle == LongExposureStyle.TRAILS
-        val evRange = minOf(2f, minOf(caps.evMax, -caps.evMin)).coerceAtLeast(0f)
+        val evRange = (minOf(2f, minOf(caps.evMax, -caps.evMin)) * tuningNow().hdrStrength).coerceAtLeast(0f)
         isProcessingNight = true
         nightProcessing = false
         nightShot = 0
@@ -3087,7 +3134,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } else cameraPlan.lensIds.entries.firstOrNull { it.value == activeId }?.key ?: selectedLens
             val lensTuning = profile.lensTuning[lensNow]
             val lensExtra = (if (lensNow != LensType.WIDE) 0.30f else 0f) + (lensTuning?.colorBoostExtra ?: 0f)
-            val multi = if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1
+            val multi = maxOf(if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1, if (!isFlashOn) tuningNow().mergedFrames else 1)
             val sharpenAmount = lensTuning?.sharpen ?: 0f
             val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
             if (multi > 1) {
@@ -3238,7 +3285,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             isProcessingNight = true
             nightProcessing = false
             nightShot = 0
-            nightTotal = NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
+            nightTotal = tuningNow().nightFrames.takeIf { it > 0 } ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
             val quality = settings.jpegQuality
             val namePrefix = settings.filePrefix.photoPrefix
@@ -3963,27 +4010,47 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             applyProParametersToActiveCamera()
         }
     }
-    LaunchedEffect(captureMode, liveCapturePrepared) {
-        if (captureMode != CaptureMode.PRO && captureMode != CaptureMode.LIVE) {
-            camera2Engine.setLiveLook(null, 0f, 0f)
-            applyLiveLook(null, previewView, camera2ViewHolder[0])
-            return@LaunchedEffect
-        }
+    LaunchedEffect(captureMode, liveCapturePrepared, tuningStore.version, isFrontCamera, selectedLens) {
+        val tuning = tuningNow()
         snapshotFlow { pro.lookKey() }.collect {
             val live = captureMode == CaptureMode.LIVE
-            applyLiveLook(pro.takeIf { !live }, previewView, camera2ViewHolder[0])
+            val proActive = (captureMode == CaptureMode.PRO || live) && pro.lookActive
+            val matrix = when {
+                tuning.bakeActive && proActive -> {
+                    val a = android.graphics.ColorMatrix(it.frafol.camera.tuning.TuningMath.previewMatrix(tuning))
+                    a.postConcat(pro.colorMatrix()); a
+                }
+                tuning.bakeActive -> android.graphics.ColorMatrix(it.frafol.camera.tuning.TuningMath.previewMatrix(tuning))
+                proActive && !live -> pro.colorMatrix()
+                else -> null
+            }
+            val paint = matrix?.let { android.graphics.Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(it) } }
+            for (view in listOf(previewView, camera2ViewHolder[0])) {
+                if (view == null) continue
+                if (paint != null && !live) view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
+                else if (view.layerType != android.view.View.LAYER_TYPE_NONE) view.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+            }
             camera2Engine.setLiveLook(
-                if (live && liveCapturePrepared && pro.lookActive) pro.colorMatrixValues() else null,
-                if (live && liveCapturePrepared) pro.vignette else 0f,
-                if (live && liveCapturePrepared) pro.grain else 0f
+                if (live && liveCapturePrepared && (proActive || tuning.bakeActive))
+                    (matrix?.array ?: pro.colorMatrixValues()) else null,
+                if (live && liveCapturePrepared) maxOf(pro.vignette, tuning.vignette) else 0f,
+                if (live && liveCapturePrepared) maxOf(pro.grain, tuning.grain) else 0f
             )
         }
     }
     LaunchedEffect(capturedMedia) {
         val media = capturedMedia ?: return@LaunchedEffect
         val uri = media.uri
-        if (captureMode == CaptureMode.PRO && !media.isVideo && uri != null && pro.bakeLook && pro.lookActive) {
-            withContext(Dispatchers.IO) { ProLookBaker.bake(context, uri, pro, settings.jpegQuality) }
+        if (!media.isVideo && uri != null) {
+            val tuning = tuningNow()
+            if (tuning.bakeActive) {
+                withContext(Dispatchers.IO) {
+                    it.frafol.camera.tuning.TuningBaker.bake(context, uri, tuning, settings.jpegQuality)
+                }
+            }
+            if (captureMode == CaptureMode.PRO && pro.bakeLook && pro.lookActive) {
+                withContext(Dispatchers.IO) { ProLookBaker.bake(context, uri, pro, settings.jpegQuality) }
+            }
         }
     }
     DisposableEffect(isRecording, liveStatus.isStarting, liveStatus.isRunning) {
@@ -5273,6 +5340,7 @@ AnimatedVisibility(
                     applyDisplayZoom(1f, true)
                 },
                 onOpenConfigs = { showSettings = false; showConfigs = true },
+                tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false
                     if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
@@ -5288,7 +5356,8 @@ AnimatedVisibility(
                     targets = it.frafol.camera.config.ConfigTargets(
                         context = context, settings = settings, pro = pro, caps = caps, profile = profile,
                         live = { liveSettings },
-                        setLive = { liveSettings = it; liveController.updateSettings(it) }
+                        setLive = { liveSettings = it; liveController.updateSettings(it) },
+                        tuning = tuningStore
                     ),
                     initialImportText = pendingConfigText,
                     onConsumeInitialImport = { pendingConfigText = null },

@@ -35,7 +35,8 @@ class ConfigTargets(
     val caps: DeviceCapabilities,
     val profile: DeviceProfile,
     val live: () -> LiveStreamSettings,
-    val setLive: (LiveStreamSettings) -> Unit
+    val setLive: (LiveStreamSettings) -> Unit,
+    val tuning: it.frafol.camera.tuning.ImageTuningStore? = null
 )
 
 class ConfigEntry(
@@ -104,11 +105,11 @@ private fun entry(
  * (sub-one zoom guard), file paths and personal data.
  */
 object ConfigRegistry {
-    val SECTIONS = listOf("photo", "video", "pro", "interface", "live", "transition")
+    val SECTIONS = listOf("photo", "video", "pro", "interface", "live", "transition", "tuning")
     fun sectionLabel(section: String): String = tr(
         when (section) {
             "photo" -> "Photo"; "video" -> "Video"; "pro" -> "Pro & Color"
-            "interface" -> "Interface"; "live" -> "Live"; else -> "Transition tuning"
+            "interface" -> "Interface"; "live" -> "Live"; "tuning" -> "Image tuning"; else -> "Transition tuning"
         }
     )
 
@@ -303,7 +304,73 @@ object ConfigRegistry {
             get = { t -> ConfigValue.Bool(TransitionTuning.subFrameZoomInterp) }, set = { t, it -> TransitionTuning.subFrameZoomInterp = (it as ConfigValue.Bool).value }),
         entry("transition", "performanceMode", "Performance mode", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,
             get = { t -> ConfigValue.Bool(TransitionTuning.performanceMode) }, set = { t, it -> TransitionTuning.performanceMode = (it as ConfigValue.Bool).value })
-    )
+    ) + tuningEntries()
+
+    /** Every image-tuning parameter, per lens and per mode: tuning.<lens>.<mode>.<param>. */
+    private fun tuningEntries(): List<ConfigEntry> {
+        val out = mutableListOf<ConfigEntry>()
+        for (lens in it.frafol.camera.tuning.TuningLens.entries) for (mode in it.frafol.camera.tuning.TuningMode.entries) {
+            fun f(param: String, label: String, range: ClosedFloatingPointRange<Float>, def: Float,
+                  get: (it.frafol.camera.tuning.TuningValues) -> Float,
+                  set: (it.frafol.camera.tuning.TuningValues, Float) -> it.frafol.camera.tuning.TuningValues) {
+                out += entry("tuning", "tuning.${lens.name}.${mode.name}.$param", label, ConfigType.FloatIn(range), ConfigValue.FloatV(def), deviceSpecific = lens != it.frafol.camera.tuning.TuningLens.MAIN,
+                    get = { t -> ConfigValue.FloatV(t.tuning?.let { s -> get(s.get(lens, mode)) } ?: def) },
+                    set = { t, it2 -> t.tuning?.let { s -> s.set(lens, mode, set(s.get(lens, mode), (it2 as ConfigValue.FloatV).value)) } })
+            }
+            fun i(param: String, label: String, range: IntRange, def: Int,
+                  get: (it.frafol.camera.tuning.TuningValues) -> Int,
+                  set: (it.frafol.camera.tuning.TuningValues, Int) -> it.frafol.camera.tuning.TuningValues) {
+                out += entry("tuning", "tuning.${lens.name}.${mode.name}.$param", label, ConfigType.IntIn(range), ConfigValue.IntV(def), deviceSpecific = lens != it.frafol.camera.tuning.TuningLens.MAIN,
+                    get = { t -> ConfigValue.IntV(t.tuning?.let { s -> get(s.get(lens, mode)) } ?: def) },
+                    set = { t, it2 -> t.tuning?.let { s -> s.set(lens, mode, set(s.get(lens, mode), (it2 as ConfigValue.IntV).value)) } })
+            }
+            fun e(param: String, label: String, names: List<String>, def: String,
+                  get: (it.frafol.camera.tuning.TuningValues) -> String,
+                  set: (it.frafol.camera.tuning.TuningValues, String) -> it.frafol.camera.tuning.TuningValues) {
+                out += entry("tuning", "tuning.${lens.name}.${mode.name}.$param", label, ConfigType.EnumNames(names), ConfigValue.EnumV(def), deviceSpecific = lens != it.frafol.camera.tuning.TuningLens.MAIN,
+                    get = { t -> ConfigValue.EnumV(t.tuning?.let { s -> get(s.get(lens, mode)) } ?: def) },
+                    set = { t, it2 -> t.tuning?.let { s -> s.set(lens, mode, set(s.get(lens, mode), (it2 as ConfigValue.EnumV).name)) } })
+            }
+            f("saturation", "Saturation", -1f..1f, 0f, { it.saturation }, { v, x -> v.copy(saturation = x) })
+            f("vibrance", "Vibrance", -1f..1f, 0f, { it.vibrance }, { v, x -> v.copy(vibrance = x) })
+            f("contrast", "Contrast", -1f..1f, 0f, { it.contrast }, { v, x -> v.copy(contrast = x) })
+            f("brightness", "Brightness", -1f..1f, 0f, { it.brightness }, { v, x -> v.copy(brightness = x) })
+            f("gamma", "Gamma", -1f..1f, 0f, { it.gamma }, { v, x -> v.copy(gamma = x) })
+            f("highlights", "Highlights", -1f..1f, 0f, { it.highlights }, { v, x -> v.copy(highlights = x) })
+            f("shadows", "Shadows", -1f..1f, 0f, { it.shadows }, { v, x -> v.copy(shadows = x) })
+            f("blackPoint", "Black point", 0f..0.5f, 0f, { it.blackPoint }, { v, x -> v.copy(blackPoint = x) })
+            f("whitePoint", "White point", 0f..0.5f, 0f, { it.whitePoint }, { v, x -> v.copy(whitePoint = x) })
+            f("curveShadow", "Tone curve shadows", 0f..0.6f, 0.25f, { it.curveShadow }, { v, x -> v.copy(curveShadow = x) })
+            f("curveMid", "Tone curve midtones", 0.2f..0.8f, 0.5f, { it.curveMid }, { v, x -> v.copy(curveMid = x) })
+            f("curveHighlight", "Tone curve highlights", 0.4f..1f, 0.75f, { it.curveHighlight }, { v, x -> v.copy(curveHighlight = x) })
+            f("warmth", "Warmth", -1f..1f, 0f, { it.warmth }, { v, x -> v.copy(warmth = x) })
+            f("tint", "Tint", -1f..1f, 0f, { it.tint }, { v, x -> v.copy(tint = x) })
+            i("wbKelvin", "White balance (Kelvin, 0 = auto)", 0..10000, 0, { it.wbKelvin }, { v, x -> v.copy(wbKelvin = x) })
+            f("wbR", "Red gain", 0.5f..2f, 1f, { it.wbR }, { v, x -> v.copy(wbR = x) })
+            f("wbG", "Green gain", 0.5f..2f, 1f, { it.wbG }, { v, x -> v.copy(wbG = x) })
+            f("wbB", "Blue gain", 0.5f..2f, 1f, { it.wbB }, { v, x -> v.copy(wbB = x) })
+            f("sharpness", "Sharpness", -1f..2f, 0f, { it.sharpness }, { v, x -> v.copy(sharpness = x) })
+            f("sharpRadius", "Sharpness radius", 0.5f..3f, 1f, { it.sharpRadius }, { v, x -> v.copy(sharpRadius = x) })
+            f("lumaNr", "Luma noise reduction", 0f..1f, 0f, { it.lumaNr }, { v, x -> v.copy(lumaNr = x) })
+            f("chromaNr", "Chroma noise reduction", 0f..1f, 0f, { it.chromaNr }, { v, x -> v.copy(chromaNr = x) })
+            e("ispEdge", "ISP edge mode", EdgeEnhanceMode.entries.map { it.name }, "DEVICE_DEFAULT", { it.ispEdge.name }, { v, x -> v.copy(ispEdge = EdgeEnhanceMode.valueOf(x)) })
+            e("ispNoise", "ISP noise mode", NoiseReductionSetting.entries.map { it.name }, "DEVICE_DEFAULT", { it.ispNoise.name }, { v, x -> v.copy(ispNoise = NoiseReductionSetting.valueOf(x)) })
+            f("vignette", "Vignette", 0f..1f, 0f, { it.vignette }, { v, x -> v.copy(vignette = x) })
+            f("grain", "Grain", 0f..1f, 0f, { it.grain }, { v, x -> v.copy(grain = x) })
+            f("fade", "Fade", 0f..1f, 0f, { it.fade }, { v, x -> v.copy(fade = x) })
+            i("mergedFrames", "Merged frames", 1..15, 1, { it.mergedFrames }, { v, x -> v.copy(mergedFrames = x) })
+            f("hdrStrength", "HDR strength", 0f..2f, 1f, { it.hdrStrength }, { v, x -> v.copy(hdrStrength = x) })
+            f("nightExposureEv", "Night exposure (EV)", -2f..2f, 0f, { it.nightExposureEv }, { v, x -> v.copy(nightExposureEv = x) })
+            i("nightFrames", "Night frames (0 = auto)", 0..30, 0, { it.nightFrames }, { v, x -> v.copy(nightFrames = x) })
+            e("antiBanding", "Anti-banding", it.frafol.camera.tuning.AntiBanding.entries.map { it.name }, "AUTO", { it.antiBanding.name }, { v, x -> v.copy(antiBanding = it.frafol.camera.tuning.AntiBanding.valueOf(x)) })
+            out += entry("tuning", "tuning.${lens.name}.${mode.name}.hotPixel", "Hot pixel correction", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = lens != it.frafol.camera.tuning.TuningLens.MAIN,
+                get = { t -> ConfigValue.Bool(t.tuning?.get(lens, mode)?.hotPixel ?: true) },
+                set = { t, it2 -> t.tuning?.let { s -> s.set(lens, mode, s.get(lens, mode).copy(hotPixel = (it2 as ConfigValue.Bool).value)) } })
+            e("aeMetering", "AE metering", it.frafol.camera.tuning.MeteringMode.entries.map { it.name }, "MATRIX", { it.aeMetering.name }, { v, x -> v.copy(aeMetering = it.frafol.camera.tuning.MeteringMode.valueOf(x)) })
+            e("afMetering", "AF metering", it.frafol.camera.tuning.MeteringMode.entries.map { it.name }, "MATRIX", { it.afMetering.name }, { v, x -> v.copy(afMetering = it.frafol.camera.tuning.MeteringMode.valueOf(x)) })
+        }
+        return out
+    }
     private val byKey = entries.associateBy { it.key }
     fun find(key: String): ConfigEntry? = byKey[key]
 

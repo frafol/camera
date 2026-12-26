@@ -72,17 +72,12 @@ object GCamImport {
         },
         GCamMapping(Regex("pref_audio_zoom_key|pref_imax_audio_enabled_key"), "audioEnabled", MappingQuality.APPROXIMATE, "Audio zoom flag, not a microphone switch") { bool01(it) },
         // --- Exact scale: AGC (BigKaka) float lib values, 1.0 = neutral. Applies to Pro look. ---
-        GCamMapping(Regex("lib_saturation2?_key_p\\d+_\\d+"), "saturation", MappingQuality.EXACT, "Pro look saturation (AGC float, 1.0 neutral)") { scaled(it) },
-        GCamMapping(Regex("lib_sharpness\\d?_key_p\\d+_\\d+"), "edgeMode", MappingQuality.APPROXIMATE, "Sharpness mapped to edge enhancement") { v ->
-            floatKey(v)?.let {
-                when {
-                    it < 0.9f -> ConfigValue.EnumV("OFF"); it <= 1.15f -> ConfigValue.EnumV("NATURAL")
-                    else -> ConfigValue.EnumV("HIGH_QUALITY")
-                }
-            }
+        GCamMapping(Regex("lib_saturation2?_key_p\\d+_\\d+"), "tuning.MAIN.PHOTO.saturation", MappingQuality.EXACT, "Image tuning saturation, main lens photo (AGC float, 1.0 neutral)") { scaled(it) },
+        GCamMapping(Regex("lib_sharpness\\d?_key_p\\d+_\\d+"), "tuning.MAIN.PHOTO.sharpness", MappingQuality.APPROXIMATE, "Image tuning sharpness, main lens photo (AGC float, 1.0 neutral)") { v ->
+            floatKey(v)?.let { ConfigValue.FloatV((it - 1f).coerceIn(-1f, 2f)) }
         },
         // --- Approximate: documented direction, anchored scale ---
-        GCamMapping(Regex("lib_contrast_2_key_p\\d+_\\d+"), "contrast", MappingQuality.APPROXIMATE, "Pro look contrast (AGC contrast2, anchored at 0.46)") { v ->
+        GCamMapping(Regex("lib_contrast_2_key_p\\d+_\\d+"), "tuning.MAIN.PHOTO.contrast", MappingQuality.APPROXIMATE, "Image tuning contrast, main lens photo (AGC contrast2, anchored at 0.46)") { v ->
             floatKey(v)?.let { ConfigValue.FloatV(((it - 0.46f) / 0.46f).coerceIn(-1f, 1f)) }
         },
         GCamMapping(Regex("lib_(denoise|luma_[ab]|chroma_[ab])_key(_p\\d+_\\d+)?"), "noiseReduction", MappingQuality.APPROXIMATE, "Denoise strength mapped to noise reduction mode") { v ->
@@ -93,7 +88,7 @@ object GCamImport {
                 }
             }
         },
-        GCamMapping(Regex("lib_saturation2?_key"), "saturation", MappingQuality.APPROXIMATE, "Pro look saturation (legacy integer, /1000)") { v ->
+        GCamMapping(Regex("lib_saturation2?_key"), "tuning.MAIN.PHOTO.saturation", MappingQuality.APPROXIMATE, "Image tuning saturation, main lens photo (legacy integer, /1000)") { v ->
             // Legacy 7.x/8.1 integer steps of 125 (1000 = 1.0). Hex/OFF patch values never match.
             v.toIntOrNull()?.takeIf { it in 375..2000 && it % 125 == 0 }
                 ?.let { ConfigValue.FloatV((it / 1000f - 1f).coerceIn(-1f, 1f)) }
