@@ -806,5 +806,7 @@
   "Tone curve midtones": "الدرجات المتوسطة لمنحنى الدرجات اللونية",
   "Tone curve shadows": "ظلال منحنى الدرجات اللونية",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "القيم منفصلة لكل عدسة ولكل وضع. القيم المحايدة لا تغير شيئًا ولا تكلف شيئًا.",
-  "White balance (Kelvin, 0 = auto)": "توازن اللون الأبيض (Kelvin، 0 = تلقائي)"
+  "White balance (Kelvin, 0 = auto)": "توازن اللون الأبيض (Kelvin، 0 = تلقائي)",
+  "Camera Link pairing code": "رمز إقران Camera Link",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "في Camera Link على الكمبيوتر اضغط الاتصال عبر Wi-Fi وأدخل IP والمنفذ والرمز. لا حاجة لإقران ADB."
 }

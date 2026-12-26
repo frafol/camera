@@ -153,6 +153,29 @@ fun LiveStreamScreen(
                         )
                     }
                     Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                    if (settings.connectionMode == LiveConnectionMode.WIFI &&
+                        status.pairingCode != null
+                    ) {
+                        Text(
+                            tr("Camera Link pairing code"),
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            status.pairingCode,
+                            color = Color(0xFF80E6A2),
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            tr("In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed."),
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     if (settings.connectionMode == LiveConnectionMode.USB_ADB) {
                         Text(
                             tr("Open Camera Link on the computer and press Connect. Microphone audio is switched on from Camera Link. Or run this once and open the URL above in Chrome or Edge:"),
@@ -258,11 +281,10 @@ fun LiveStreamScreen(
                     Button(
                         onClick = {
                             if (!hasAudioPermission &&
-                                ((settings.audioEnabled &&
-                                    settings.connectionMode == LiveConnectionMode.WIFI) ||
-                                    // USB audio is enabled later from Camera Link,
-                                    // so ask for the microphone permission up front.
-                                    settings.connectionMode == LiveConnectionMode.USB_ADB)
+                                (settings.audioEnabled ||
+                                    // Companion audio is enabled later from
+                                    // Camera Link, so ask up front.
+                                    true)
                             ) {
                                 audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             } else {

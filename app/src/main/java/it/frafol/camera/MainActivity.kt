@@ -4145,8 +4145,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             // microphone type whenever permission is granted.
                             LiveStreamService.start(
                                 context,
-                                audioEnabled || (audioPermissionGranted &&
-                                    liveSettings.connectionMode == LiveConnectionMode.USB_ADB)
+                                audioEnabled || audioPermissionGranted
                             )
                             liveController.onUsbEncoderSurfaceChanged = { surface ->
                                 camera2Engine.setLiveEncoderSurface(surface)

@@ -806,5 +806,7 @@
   "Tone curve midtones": "Середні тони тонової кривої",
   "Tone curve shadows": "Тіні тонової кривої",
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "Значення розділені за об'єктивами та режимами. Нейтральні значення нічого не змінюють і нічого не коштують.",
-  "White balance (Kelvin, 0 = auto)": "Баланс білого (Kelvin, 0 = автоматично)"
+  "White balance (Kelvin, 0 = auto)": "Баланс білого (Kelvin, 0 = автоматично)",
+  "Camera Link pairing code": "Код сполучення Camera Link",
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "У Camera Link на комп'ютері натисніть Підключитися через Wi-Fi і введіть IP, порт і код. Сполучення ADB не потрібне."
 }
