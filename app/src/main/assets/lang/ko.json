@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "화이트 밸런스 (Kelvin, 0 = 자동)",
   "Camera Link pairing code": "Camera Link 페어링 코드",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "컴퓨터의 Camera Link에서 Wi-Fi로 연결을 누르고 이 IP, 포트, 코드를 입력하세요. ADB 페어링이 필요 없습니다.",
-  "Point the phone up and hold still to lock the compass": "나침반을 고정하려면 휴대전화를 위로 향하고 가만히 있으세요"
+  "Point the phone up and hold still to lock the compass": "나침반을 고정하려면 휴대전화를 위로 향하고 가만히 있으세요",
+  "Unnamed star": "이름 없는 별",
+  "Tap again to search": "검색하려면 다시 탭하세요"
 }

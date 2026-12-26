@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Баланс белого (Kelvin, 0 = автоматически)",
   "Camera Link pairing code": "Код сопряжения Camera Link",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "В Camera Link на компьютере нажмите Подключиться по Wi-Fi и введите IP, порт и код. Сопряжение ADB не нужно.",
-  "Point the phone up and hold still to lock the compass": "Направьте телефон вверх и не двигайтесь, чтобы зафиксировать компас"
+  "Point the phone up and hold still to lock the compass": "Направьте телефон вверх и не двигайтесь, чтобы зафиксировать компас",
+  "Unnamed star": "Безымянная звезда",
+  "Tap again to search": "Нажмите ещё раз для поиска"
 }

@@ -233,6 +233,63 @@ class StarsAstroTest {
         assertEquals(null, StarsAstro.nearestTapIndex(emptyList(), 168f))
     }
 
+    @Test fun preciseStarTapSelectsThenSecondTapSearches() {
+        val cands = listOf(
+            StarsAstro.TapCandidate("star:vega", StarsAstro.TapKind.STAR, 20f),
+            // Constellation line passes even closer under the finger: the
+            // precise star must still win over the figure.
+            StarsAstro.TapCandidate("con:Lyr", StarsAstro.TapKind.CONSTELLATION, 0f)
+        )
+        val first = StarsAstro.resolveTap(cands, 74f, 168f, null)
+        assertEquals(StarsAstro.TapActionType.SELECT, first.type)
+        assertEquals("star:vega", first.id)
+        val second = StarsAstro.resolveTap(cands, 74f, 168f, "star:vega")
+        assertEquals(StarsAstro.TapActionType.OPEN_SEARCH, second.type)
+        assertEquals("star:vega", second.id)
+        // Tapping a different precise star moves the selection, no search.
+        val other = StarsAstro.resolveTap(
+            listOf(StarsAstro.TapCandidate("star:deneb", StarsAstro.TapKind.STAR, 10f)),
+            74f, 168f, "star:vega"
+        )
+        assertEquals(StarsAstro.TapActionType.SELECT, other.type)
+        assertEquals("star:deneb", other.id)
+    }
+
+    @Test fun tapElsewhereInConstellationSearchesConstellation() {
+        // Star 120px away is not a precise tap; figure under finger wins.
+        val cands = listOf(
+            StarsAstro.TapCandidate("star:vega", StarsAstro.TapKind.STAR, 120f),
+            StarsAstro.TapCandidate("con:Lyr", StarsAstro.TapKind.CONSTELLATION, 30f)
+        )
+        val action = StarsAstro.resolveTap(cands, 74f, 168f, "star:vega")
+        assertEquals(StarsAstro.TapActionType.OPEN_SEARCH, action.type)
+        assertEquals("con:Lyr", action.id)
+    }
+
+    @Test fun tapEmptySkyClearsSelection() {
+        val cands = listOf(
+            StarsAstro.TapCandidate("star:vega", StarsAstro.TapKind.STAR, 400f),
+            StarsAstro.TapCandidate("con:Lyr", StarsAstro.TapKind.CONSTELLATION, 300f)
+        )
+        assertEquals(
+            StarsAstro.TapActionType.CLEAR,
+            StarsAstro.resolveTap(cands, 74f, 168f, "star:vega").type
+        )
+        assertEquals(
+            StarsAstro.TapActionType.CLEAR,
+            StarsAstro.resolveTap(emptyList(), 74f, 168f, null).type
+        )
+    }
+
+    @Test fun starDesignationProperBayerFlamsteedUnnamed() {
+        assertEquals("Vega", StarsAstro.starDesignation("Vega", "Alp", "3", "Lyr"))
+        assertEquals("\u03b1 Lyr", StarsAstro.starDesignation("", "Alp", "3", "Lyr"))
+        assertEquals("\u03b1\u00b9 Cen", StarsAstro.starDesignation("", "Alp-1", "", "Cen"))
+        assertEquals("\u03bc Ori", StarsAstro.starDesignation("", "Mu", "", "Ori"))
+        assertEquals("58 Ori", StarsAstro.starDesignation("", "", "58", "Ori"))
+        assertEquals("", StarsAstro.starDesignation("", "", "", "Ori"))
+    }
+
     @Test fun segmentsAndArtworkClippedToViewport() {
         val seg = StarsAstro.clipSegmentToRect(-500f, 1200f, 1500f, 1200f, 1080f, 2400f)!!
         assertEquals(0f, seg.ax, 0.01f)

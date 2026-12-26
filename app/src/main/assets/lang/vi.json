@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Cân bằng trắng (Kelvin, 0 = tự động)",
   "Camera Link pairing code": "Mã ghép nối Camera Link",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Trong Camera Link trên máy tính, nhấn Kết nối qua Wi-Fi và nhập IP, cổng và mã này. Không cần ghép nối ADB.",
-  "Point the phone up and hold still to lock the compass": "Hướng điện thoại lên trên và giữ yên để khóa la bàn"
+  "Point the phone up and hold still to lock the compass": "Hướng điện thoại lên trên và giữ yên để khóa la bàn",
+  "Unnamed star": "Ngôi sao không tên",
+  "Tap again to search": "Chạm lại để tìm kiếm"
 }

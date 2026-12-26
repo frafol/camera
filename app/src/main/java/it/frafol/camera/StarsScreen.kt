@@ -97,6 +97,9 @@ private data class Projected(
 /** Latest projected candidates, read by the tap handler outside composition. */
 private class TapCandidates { var list: List<Projected> = emptyList() }
 
+/** Star/body selected by a precise tap; label follows it every frame. */
+private class TapSelection { var id: String? = null }
+
 /**
  * Stars overlay: drawn OVER the live camera preview only. No sky background, no
  * horizon fill: stars, cyan constellation lines, a translucent original figure
@@ -252,6 +255,7 @@ fun StarsOverlay(
     val labelSelector = remember { StarsAstro.CenterLabelSelector() }
     var selectedProjected by remember { mutableStateOf<Projected?>(null) }
     val tapCandidates = remember { TapCandidates() }
+    val tapSelection = remember { TapSelection() }
     val labelAlpha by animateFloatAsState(
         targetValue = if (selectedProjected != null) 1f else 0f, label = "starsLabelAlpha"
     )
@@ -262,11 +266,14 @@ fun StarsOverlay(
             Canvas(
                 Modifier.fillMaxSize().pointerInput(Unit) {
                     detectTapGestures { tap ->
-                        // Tap is independent of the center label: nearest object
-                        // within 64dp of the touch opens its search.
+                        // Precise tap on a star selects it and shows its name;
+                        // tapping it again opens its search. A tap elsewhere on
+                        // a constellation figure opens the constellation. Empty
+                        // sky clears the selection. Center names auto-appear
+                        // regardless, as before.
                         val list = tapCandidates.list
-                        val distances = list.map { cand ->
-                            if (cand.figureLines.isEmpty()) {
+                        val candidates = list.map { cand ->
+                            val distance = if (cand.figureLines.isEmpty()) {
                                 hypot(tap.x - cand.point.x, tap.y - cand.point.y)
                             } else {
                                 StarsAstro.nearestFigureDistancePx(
@@ -276,9 +283,33 @@ fun StarsOverlay(
                                     }
                                 )
                             }
+                            StarsAstro.TapCandidate(
+                                cand.obj.id,
+                                when (cand.obj.kind) {
+                                    SkyObject.Kind.CONSTELLATION ->
+                                        StarsAstro.TapKind.CONSTELLATION
+                                    SkyObject.Kind.STAR -> StarsAstro.TapKind.STAR
+                                    else -> StarsAstro.TapKind.BODY
+                                },
+                                distance
+                            )
                         }
-                        val idx = StarsAstro.nearestTapIndex(distances, 64.dp.toPx())
-                        if (idx != null) openSkySearch(context, list[idx].obj.searchQuery)
+                        val action = StarsAstro.resolveTap(
+                            candidates, 28.dp.toPx(), 64.dp.toPx(), tapSelection.id
+                        )
+                        when (action.type) {
+                            StarsAstro.TapActionType.SELECT -> tapSelection.id = action.id
+                            StarsAstro.TapActionType.CLEAR -> tapSelection.id = null
+                            StarsAstro.TapActionType.OPEN_SEARCH -> {
+                                val target = list.firstOrNull { it.obj.id == action.id }
+                                if (target != null) {
+                                    if (target.obj.kind == SkyObject.Kind.CONSTELLATION) {
+                                        tapSelection.id = null
+                                    }
+                                    openSkySearch(context, target.obj.searchQuery)
+                                }
+                            }
+                        }
                     }
                 }
             ) {
@@ -355,6 +386,7 @@ fun StarsOverlay(
                 // figure outline) + cyan lines; highlighted at center.
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val candidates = mutableListOf<Projected>()
+                val tapList = mutableListOf<Projected>()
                 for (con in cat.constellations) {
                     val projectedLines = con.lines.map { poly ->
                         poly.map { (ra, dec) -> projectRaDec(ra, dec)?.first }
@@ -414,7 +446,7 @@ fun StarsOverlay(
                                 vertices.minByOrNull {
                                     hypot(it.x - center.x, it.y - center.y)
                                 } ?: pt
-                            candidates += Projected(
+                            val conProjected = Projected(
                                 SkyObject(
                                     id = "con:${con.code}",
                                     displayName = tr(con.name),
@@ -426,6 +458,8 @@ fun StarsOverlay(
                                 centerDistancePx = figDist,
                                 figureLines = projectedLines
                             )
+                            candidates += conProjected
+                            tapList += conProjected
                         }
                     }
                 }
@@ -441,15 +475,27 @@ fun StarsOverlay(
                         drawCircle(color.copy(alpha = 0.18f * dim), radius * 2.6f, pt)
                     }
                     drawCircle(color.copy(alpha = dim), radius, pt)
-                    if (star.name.isNotEmpty() && star.magnitude <= 2.5 && alt > -2.0 && onScreen(pt, 0f)) {
-                        candidates += Projected(
+                    if (alt > -2.0 && onScreen(pt, 0f)) {
+                        // Every on-screen star is precisely tappable, named or
+                        // not; only bright named ones join center auto-labels.
+                        val starProjected = Projected(
                             SkyObject(
-                                id = "star:${star.name}", displayName = tr(star.name),
-                                searchQuery = tr("{0} star", tr(star.name)),
+                                id = "star:${star.raHours},${star.decDeg}",
+                                displayName = star.designation.ifEmpty { tr("Unnamed star") },
+                                searchQuery = if (star.designation.isNotEmpty()) {
+                                    tr("{0} star", star.designation)
+                                } else {
+                                    "star RA ${star.raHours}h Dec ${star.decDeg}"
+                                },
                                 raHours = star.raHours, decDeg = star.decDeg,
-                                kind = SkyObject.Kind.STAR, magnitude = star.magnitude
+                                kind = SkyObject.Kind.STAR, magnitude = star.magnitude,
+                                constellationCode = star.constellation
                             ), pt, alt
                         )
+                        tapList += starProjected
+                        if (star.name.isNotEmpty() && star.magnitude <= 2.5) {
+                            candidates += starProjected
+                        }
                     }
                 }
 
@@ -489,7 +535,11 @@ fun StarsOverlay(
                             drawCircle(Color.White.copy(alpha = dim), 5.5f, pt)
                         }
                     }
-                    if (onScreen(pt, 0f) && alt > -2.0) candidates += Projected(body, pt, alt)
+                    if (onScreen(pt, 0f) && alt > -2.0) {
+                        val bodyProjected = Projected(body, pt, alt)
+                        candidates += bodyProjected
+                        tapList += bodyProjected
+                    }
                 }
 
                 // Center selection with hysteresis + short dwell; one name at
@@ -512,12 +562,12 @@ fun StarsOverlay(
                     selectedId = chosenId
                 }
                 selectedProjected = candidates.firstOrNull { it.obj.id == chosenId }
-                tapCandidates.list = candidates
+                tapCandidates.list = tapList
 
                 // Name label: constellation = letterspaced cyan uppercase centered on
                 // the figure; planet/star/Moon/Sun = white above the object.
                 selectedProjected?.let { sel ->
-                    if (labelAlpha > 0.01f) {
+                    if (labelAlpha > 0.01f && sel.obj.id != tapSelection.id) {
                         val isCon = sel.obj.kind == SkyObject.Kind.CONSTELLATION
                         val text = if (isCon) sel.obj.displayName.uppercase(Locale.ROOT)
                             .toCharArray().joinToString(" ") else sel.obj.displayName
@@ -533,6 +583,32 @@ fun StarsOverlay(
                         val y = if (isCon) sel.point.y else sel.point.y - 36f
                         drawContext.canvas.nativeCanvas.drawText(text, sel.point.x, y, paint)
                     }
+                }
+
+                // Precisely tapped star/body: ring + name follows it; a second
+                // precise tap on it opens the browser search.
+                tapList.firstOrNull { it.obj.id == tapSelection.id }?.let { sel ->
+                    drawCircle(
+                        Color(0xFF80DEEA), radius = 30f, center = sel.point,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
+                    )
+                    val magText = if (sel.obj.kind == SkyObject.Kind.STAR) {
+                        " \u00b7 mag " + String.format(Locale.US, "%.1f", sel.obj.magnitude)
+                    } else ""
+                    val paint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.WHITE
+                        textSize = 46f
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        isFakeBoldText = true
+                        setShadowLayer(8f, 0f, 0f, android.graphics.Color.BLACK)
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        sel.obj.displayName + magText, sel.point.x, sel.point.y - 48f, paint
+                    )
+                    paint.apply { textSize = 34f; isFakeBoldText = false; alpha = 200 }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        tr("Tap again to search"), sel.point.x, sel.point.y + 72f, paint
+                    )
                 }
             }
         }

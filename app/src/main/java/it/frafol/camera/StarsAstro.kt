@@ -692,6 +692,78 @@ object StarsAstro {
         return if (distancesPx[i] <= maxDistancePx) i else null
     }
 
+    private val bayerGreek = mapOf(
+        "Alp" to "\u03b1", "Bet" to "\u03b2", "Gam" to "\u03b3", "Del" to "\u03b4",
+        "Eps" to "\u03b5", "Zet" to "\u03b6", "Eta" to "\u03b7", "The" to "\u03b8",
+        "Iot" to "\u03b9", "Kap" to "\u03ba", "Lam" to "\u03bb", "Mu" to "\u03bc",
+        "Nu" to "\u03bd", "Xi" to "\u03be", "Omi" to "\u03bf", "Pi" to "\u03c0",
+        "Rho" to "\u03c1", "Sig" to "\u03c3", "Tau" to "\u03c4", "Ups" to "\u03c5",
+        "Phi" to "\u03c6", "Chi" to "\u03c7", "Psi" to "\u03c8", "Ome" to "\u03c9"
+    )
+
+    /**
+     * Honest display designation for a catalog star: proper name if it has one,
+     * else Bayer (Greek letter + constellation code, e.g. "\u03b1 Lyr"), else
+     * Flamsteed number ("58 Ori"), else empty (unnamed: caller shows magnitude).
+     * Never invents a name the catalog does not carry.
+     */
+    fun starDesignation(
+        properName: String, bayer: String, flamsteed: String, constellationCode: String
+    ): String {
+        if (properName.isNotBlank()) return properName.trim()
+        if (bayer.isNotBlank()) {
+            val parts = bayer.trim().split('-')
+            val letter = bayerGreek[parts[0]] ?: parts[0]
+            val suffix = parts.getOrNull(1)?.map { c ->
+                when (c) {
+                    '1' -> '\u00b9'; '2' -> '\u00b2'; '3' -> '\u00b3'
+                    else -> c
+                }
+            }?.joinToString("").orEmpty()
+            return "$letter$suffix $constellationCode".trim()
+        }
+        if (flamsteed.isNotBlank()) return "${flamsteed.trim()} $constellationCode".trim()
+        return ""
+    }
+
+    // ---- Tap hit testing: precise star first, constellation figure second ----
+
+    enum class TapKind { STAR, BODY, CONSTELLATION }
+
+    data class TapCandidate(val id: String, val kind: TapKind, val distancePx: Float)
+
+    enum class TapActionType { SELECT, OPEN_SEARCH, CLEAR }
+
+    data class TapAction(val type: TapActionType, val id: String? = null)
+
+    /**
+     * Resolve a tap. A precise tap on a star/body (within [preciseRadiusPx])
+     * wins over any constellation figure under the finger: first tap selects
+     * it (name label), tapping the same star again opens its search. A tap
+     * elsewhere on a constellation figure (within [figureRadiusPx] of its
+     * lines) opens the constellation search. A tap on empty sky clears the
+     * selection. Constellation center names are unaffected.
+     */
+    fun resolveTap(
+        candidates: List<TapCandidate>,
+        preciseRadiusPx: Float,
+        figureRadiusPx: Float,
+        selectedId: String?
+    ): TapAction {
+        val precise = candidates
+            .filter { it.kind != TapKind.CONSTELLATION && it.distancePx <= preciseRadiusPx }
+            .minByOrNull { it.distancePx }
+        if (precise != null) {
+            return if (precise.id == selectedId) TapAction(TapActionType.OPEN_SEARCH, precise.id)
+            else TapAction(TapActionType.SELECT, precise.id)
+        }
+        val figure = candidates
+            .filter { it.kind == TapKind.CONSTELLATION && it.distancePx <= figureRadiusPx }
+            .minByOrNull { it.distancePx }
+        if (figure != null) return TapAction(TapActionType.OPEN_SEARCH, figure.id)
+        return TapAction(TapActionType.CLEAR)
+    }
+
     /** Star radius in px from magnitude: brighter = larger, clamped. */
     fun starRadiusPx(magnitude: Double, densityScale: Float = 1f): Float {
         val r = (3.4 - 0.55 * magnitude).coerceIn(0.7, 4.2)

@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "ホワイトバランス（Kelvin、0 = 自動）",
   "Camera Link pairing code": "Camera Link ペアリングコード",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "コンピューターの Camera Link で Wi-Fi で接続を押し、この IP、ポート、コードを入力してください。ADB ペアリングは不要です。",
-  "Point the phone up and hold still to lock the compass": "コンパスを固定するため、電話を上に向けて静止してください"
+  "Point the phone up and hold still to lock the compass": "コンパスを固定するため、電話を上に向けて静止してください",
+  "Unnamed star": "名前のない星",
+  "Tap again to search": "もう一度タップして検索"
 }
