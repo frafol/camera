@@ -808,5 +808,6 @@
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "मान प्रत्येक लेंस और प्रत्येक मोड के लिए अलग हैं। तटस्थ मान कुछ भी नहीं बदलते और उनकी कोई लागत नहीं होती।",
   "White balance (Kelvin, 0 = auto)": "व्हाइट बैलेंस (Kelvin, 0 = स्वचालित)",
   "Camera Link pairing code": "Camera Link पेयरिंग कोड",
-  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "कंप्यूटर पर Camera Link में Wi-Fi से कनेक्ट करें दबाएँ और IP, पोर्ट और कोड डालें। ADB पेयरिंग ज़रूरी नहीं।"
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "कंप्यूटर पर Camera Link में Wi-Fi से कनेक्ट करें दबाएँ और IP, पोर्ट और कोड डालें। ADB पेयरिंग ज़रूरी नहीं।",
+  "Point the phone up and hold still to lock the compass": "कंपास लॉक करने के लिए फ़ोन ऊपर की ओर रखें और स्थिर रहें"
 }

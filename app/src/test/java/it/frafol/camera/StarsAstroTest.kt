@@ -89,7 +89,7 @@ class StarsAstroTest {
         assertEquals("a", StarsAstro.selectCenter(listOf(a, b), "a", radius))
         // b clearly closer: switch.
         assertEquals("b", StarsAstro.selectCenter(
-            listOf(a, StarsAstro.CenterCandidate("b", 60f)), "a", radius))
+            listOf(a, StarsAstro.CenterCandidate("b", 50f)), "a", radius))
         // Current left the area: switch to the one inside.
         assertEquals("b", StarsAstro.selectCenter(
             listOf(StarsAstro.CenterCandidate("a", 300f), b), "a", radius))
@@ -183,5 +183,103 @@ class StarsAstroTest {
         // Chord streaking far beyond the screen diagonal.
         assertFalse(StarsAstro.shouldDrawSegment(-5000f, 0f, 5000f, 2400f, 1080f, 2400f))
         assertFalse(StarsAstro.shouldDrawSegment(Float.NaN, 0f, 10f, 10f, 1080f, 2400f))
+    }
+
+    @Test fun labelDwellStopsZenithNameJumping() {
+        // Field video: names jumped ACQUARIO -> Markab -> CRATERE within
+        // seconds pointing up. A rival must win continuously for the dwell
+        // time, and a shown name is kept for the minimum show time.
+        val sel = StarsAstro.CenterLabelSelector()
+        fun c(id: String, d: Float) = StarsAstro.CenterCandidate(id, d)
+        assertEquals(null, sel.update(listOf(c("con:AQR", 20f)), 160f, 0L))
+        assertEquals("con:AQR", sel.update(listOf(c("con:AQR", 20f)), 160f, 700L))
+        // Rival much closer, but shown name is inside its minimum show time.
+        assertEquals("con:AQR", sel.update(
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 900L))
+        // Rival keeps winning past min-show: still needs its own dwell.
+        assertEquals("con:AQR", sel.update(
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_200L))
+        assertEquals("con:AQR", sel.update(
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_600L))
+        assertEquals("star:Markab", sel.update(
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_900L))
+        // One-frame dropout does not blank the label; sustained absence does.
+        assertEquals("star:Markab", sel.update(emptyList(), 160f, 4_500L))
+        assertEquals(null, sel.update(emptyList(), 160f, 5_000L))
+    }
+
+    @Test fun centerRadiusShrinksNearZenith() {
+        assertEquals(1f, StarsAstro.centerRadiusScale(30.0), 0.001f)
+        assertEquals(1f, StarsAstro.centerRadiusScale(60.0), 0.001f)
+        assertTrue(StarsAstro.centerRadiusScale(75.0) < 0.85f)
+        assertEquals(0.55f, StarsAstro.centerRadiusScale(90.0), 0.001f)
+    }
+
+    @Test fun segmentsAndArtworkClippedToViewport() {
+        val seg = StarsAstro.clipSegmentToRect(-500f, 1200f, 1500f, 1200f, 1080f, 2400f)!!
+        assertEquals(0f, seg.ax, 0.01f)
+        assertEquals(1080f, seg.bx, 0.01f)
+        assertEquals(null, StarsAstro.clipSegmentToRect(-500f, -500f, -100f, -100f, 1080f, 2400f))
+        val poly = StarsAstro.clipPolygonToRect(
+            listOf(-500f to 0f, 1500f to 0f, 1500f to 3000f, -500f to 3000f), 1080f, 2400f
+        )
+        assertTrue(poly.isNotEmpty())
+        assertTrue(poly.all { it.first in 0f..1080f && it.second in 0f..2400f })
+    }
+
+    private fun axisAngle(ax: Double, ay: Double, az: Double, deg: Double): FloatArray {
+        val half = deg * StarsAstro.DEG / 2
+        val s = sin(half)
+        return floatArrayOf(cos(half).toFloat(), (ax * s).toFloat(),
+            (ay * s).toFloat(), (az * s).toFloat())
+    }
+
+    @Test fun quaternionProductMatchesMatrixComposition() {
+        val a = axisAngle(0.0, 0.0, 1.0, 40.0)
+        val b = axisAngle(1.0, 0.0, 0.0, -70.0)
+        val ab = StarsAstro.quaternionToMatrix(StarsAstro.multiplyQuaternions(a, b))
+        val ma = StarsAstro.quaternionToMatrix(a)
+        val mb = StarsAstro.quaternionToMatrix(b)
+        for (r in 0..2) for (c in 0..2) {
+            var expected = 0f
+            for (k in 0..2) expected += ma[r * 3 + k] * mb[k * 3 + c]
+            assertEquals(expected, ab[r * 3 + c], 1e-5f)
+        }
+    }
+
+    @Test fun magneticStepCannotFlipGameAlignedMap() {
+        // Simulate: phone pointing up, magnetic heading steps 120 degrees in
+        // one sample (indoor interference). Game-aligned orientation must
+        // move by at most the capped drift correction, not flip.
+        val align = StarsAstro.GameAlignment()
+        val game = axisAngle(1.0, 0.0, 0.0, 175.0) // camera near zenith
+        val magnetic = axisAngle(0.0, 0.0, 1.0, 30.0)
+        val first = align.update(game, magnetic, 16.0)!!
+        assertEquals(0.0, StarsAstro.quaternionAngleDeg(first, magnetic), 0.1)
+        val flippedMagnetic = StarsAstro.multiplyQuaternions(
+            axisAngle(0.0, 0.0, 1.0, 120.0), magnetic
+        )
+        var out = first
+        repeat(220) { out = align.update(game, flippedMagnetic, 16.0)!! }
+        assertTrue(align.isLocked)
+        assertTrue(
+            "moved ${StarsAstro.quaternionAngleDeg(first, out)} deg",
+            StarsAstro.quaternionAngleDeg(first, out) < 2.0
+        )
+    }
+
+    @Test fun orientationFilterRejectsSingleStepOutlier() {
+        val filter = StarsAstro.OrientationFilter()
+        val base = axisAngle(1.0, 0.0, 0.0, 170.0)
+        filter.update(base, 0L)
+        val jumped = StarsAstro.multiplyQuaternions(
+            axisAngle(0.0, 0.0, 1.0, 90.0), base
+        )
+        // One bad sample: held.
+        val held = filter.update(jumped, 20L)
+        assertTrue(StarsAstro.quaternionAngleDeg(base, held) < 5.0)
+        // Back to normal: no snap.
+        val back = filter.update(base, 40L)
+        assertTrue(StarsAstro.quaternionAngleDeg(base, back) < 5.0)
     }
 }

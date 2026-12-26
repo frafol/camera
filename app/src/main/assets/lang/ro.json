@@ -808,5 +808,6 @@
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "Valorile sunt separate pentru fiecare obiectiv și mod. Valorile neutre nu schimbă nimic și nu costă nimic.",
   "White balance (Kelvin, 0 = auto)": "Balans de alb (Kelvin, 0 = automat)",
   "Camera Link pairing code": "Cod de asociere Camera Link",
-  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "În Camera Link pe computer apasă Conectare prin Wi-Fi și introdu IP, portul și codul. Fără asociere ADB."
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "În Camera Link pe computer apasă Conectare prin Wi-Fi și introdu IP, portul și codul. Fără asociere ADB.",
+  "Point the phone up and hold still to lock the compass": "Îndreaptă telefonul în sus și stai nemișcat pentru a fixa busola"
 }

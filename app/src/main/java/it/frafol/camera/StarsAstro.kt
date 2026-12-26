@@ -109,6 +109,171 @@ object StarsAstro {
         )
     }
 
+    /** Quaternion conjugate (inverse for unit quaternions), (w,x,y,z). */
+    fun conjugateQuaternion(q: FloatArray): FloatArray =
+        floatArrayOf(q[0], -q[1], -q[2], -q[3])
+
+    /**
+     * Hamilton product a*b: applies b first, then a (matrix Ra * Rb), matching
+     * [quaternionToMatrix] composition.
+     */
+    fun multiplyQuaternions(a: FloatArray, b: FloatArray): FloatArray {
+        val aw = a[0]; val ax = a[1]; val ay = a[2]; val az = a[3]
+        val bw = b[0]; val bx = b[1]; val by = b[2]; val bz = b[3]
+        return floatArrayOf(
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw
+        )
+    }
+
+    /** Angle in degrees between two orientations, sign-insensitive. */
+    fun quaternionAngleDeg(a: FloatArray, b: FloatArray): Double {
+        val dot = abs(
+            a[0].toDouble() * b[0] + a[1].toDouble() * b[1] +
+                a[2].toDouble() * b[2] + a[3].toDouble() * b[3]
+        ).coerceIn(0.0, 1.0)
+        return 2.0 * kotlin.math.acos(dot) / DEG
+    }
+
+    /**
+     * Aligns the magnetometer-free game rotation vector to true heading.
+     * Indoors (steel, wiring, speakers) the magnetic heading inside
+     * TYPE_ROTATION_VECTOR can step by tens of degrees in one sample, worst
+     * pointing up where heading is around the near-vertical camera axis: the
+     * map flips to constellations on the other side of the sky (field video:
+     * ACQUARIO -> CENTAURO -> Markab within seconds). The game vector is
+     * gyro/accelerometer only and cannot step like that; it only drifts
+     * slowly. So: capture the world correction once from the magnetic
+     * vector, then track with the game vector, re-aligning very slowly
+     * (capped, only below 60 degrees camera altitude) to cancel drift.
+     */
+    class GameAlignment {
+        private var correction: FloatArray? = null
+        private var alignSum: FloatArray? = null
+        private var alignSamples = 0
+        private var alignMs = 0.0
+
+        /** True once the initial reference heading has been locked. */
+        var isLocked = false
+            private set
+
+        /** Feed paired samples; returns aligned orientation or null pre-align. */
+        fun update(
+            gameQ: FloatArray?, magneticQ: FloatArray?, dtMs: Double
+        ): FloatArray? {
+            if (gameQ == null) return magneticQ
+            val corr = correction
+            if (corr == null || !isLocked) {
+                if (magneticQ == null) return corr?.let {
+                    multiplyQuaternions(it, gameQ)
+                }
+                // Initial reference lock (like Stellarium asking to point the
+                // phone up first): average the world correction over the
+                // first samples while the user holds still, instead of
+                // trusting one magnetic sample that may already be disturbed.
+                // Provisional correction is used meanwhile; lock after ~25
+                // samples or 3 s, whichever comes first.
+                val sample = multiplyQuaternions(
+                    magneticQ, conjugateQuaternion(gameQ)
+                )
+                val sum = alignSum
+                // Disturbance rejection while locking: a correction sample
+                // far from the running average is a magnetic step, not the
+                // reference heading; ignore it (timeout still locks).
+                if (sum != null && alignSamples >= 1 &&
+                    quaternionAngleDeg(correction ?: sample, sample) > 20.0
+                ) {
+                    alignMs += dtMs
+                    if (alignMs >= 3_000.0) isLocked = true
+                    return multiplyQuaternions(correction!!, gameQ)
+                }
+                if (sum == null) {
+                    alignSum = sample.copyOf()
+                } else {
+                    val dot = sum[0] * sample[0] + sum[1] * sample[1] +
+                        sum[2] * sample[2] + sum[3] * sample[3]
+                    val sign = if (dot < 0) -1f else 1f
+                    for (i in 0..3) sum[i] += sign * sample[i]
+                }
+                alignSamples++
+                alignMs += dtMs
+                val acc = alignSum!!
+                val len = kotlin.math.sqrt(
+                    (acc[0] * acc[0] + acc[1] * acc[1] +
+                        acc[2] * acc[2] + acc[3] * acc[3]).toDouble()
+                ).toFloat().coerceAtLeast(1e-6f)
+                correction = FloatArray(4) { acc[it] / len }
+                if (alignSamples >= 25 || alignMs >= 3_000.0) isLocked = true
+                return multiplyQuaternions(correction!!, gameQ)
+            }
+            var aligned = multiplyQuaternions(corr, gameQ)
+            // Slow drift re-alignment toward the magnetic heading: at most
+            // ~0.5 deg/s, and never near the zenith where magnetic heading
+            // is the noisy part. A magnetic step therefore cannot flip the
+            // map; it can only nudge it over many seconds.
+            if (magneticQ != null && abs(cameraAltitudeDeg(aligned)) < 60.0) {
+                val angle = quaternionAngleDeg(aligned, magneticQ)
+                if (angle > 0.01) {
+                    val maxStep = 0.5 * (dtMs / 1000.0)
+                    val alpha = (maxStep / angle).coerceIn(0.0, 0.02).toFloat()
+                    if (alpha > 0f) {
+                        aligned = blendQuaternions(aligned, magneticQ, alpha)
+                        correction = multiplyQuaternions(
+                            aligned, conjugateQuaternion(gameQ)
+                        )
+                    }
+                }
+            }
+            return aligned
+        }
+    }
+
+    /**
+     * Smoothing + outlier gate for orientation samples. A single sample that
+     * steps implausibly far from the smoothed orientation (magnetic flip,
+     * sensor glitch) is held back; only a run of consistent samples near the
+     * new orientation re-acquires, so one bad sample never streaks the map.
+     */
+    class OrientationFilter {
+        private var smoothed: FloatArray? = null
+        private var outlier: FloatArray? = null
+        private var outlierCount = 0
+        private var lastMs = 0L
+
+        fun update(q: FloatArray, nowMs: Long): FloatArray {
+            val prev = smoothed
+            if (prev == null) {
+                smoothed = q; lastMs = nowMs; return q
+            }
+            val dtMs = (nowMs - lastMs).coerceIn(1L, 250L).toDouble()
+            val stepDeg = quaternionAngleDeg(prev, q)
+            // Hand rotation tops out far below this per-sample rate at game
+            // delay; a bigger instantaneous step is a sensor/magnetic jump.
+            val maxStepDeg = 30.0 + 360.0 * (dtMs / 1000.0)
+            if (stepDeg > maxStepDeg) {
+                val held = outlier
+                outlierCount = if (held != null &&
+                    quaternionAngleDeg(held, q) < 15.0
+                ) outlierCount + 1 else 1
+                outlier = q
+                if (outlierCount < 8) return prev
+                // Sustained, consistent new orientation: re-acquire.
+                smoothed = q; outlier = null; outlierCount = 0; lastMs = nowMs
+                return q
+            }
+            outlier = null; outlierCount = 0
+            var alpha = (1.0 - kotlin.math.exp(-dtMs / 60.0)).toFloat()
+                .coerceIn(0.05f, 0.6f)
+            alpha = (alpha * zenithDampingFactor(cameraAltitudeDeg(prev)))
+                .toFloat().coerceAtLeast(0.01f)
+            val out = blendQuaternions(prev, q, alpha)
+            smoothed = out; lastMs = nowMs
+            return out
+        }
+    }
+
     /**
      * Altitude the rear camera points at, degrees. Camera forward is device -z;
      * its world up component is -r[8]. Near +90 the phone points at the zenith,
@@ -196,6 +361,83 @@ object StarsAstro {
     ): Boolean {
         if (!ax.isFinite() || !ay.isFinite() || !bx.isFinite() || !by.isFinite()) return false
         return hypot((bx - ax).toDouble(), (by - ay).toDouble()) <= hypot(widthPx.toDouble(), heightPx.toDouble())
+    }
+
+    data class ClippedSegment(val ax: Float, val ay: Float, val bx: Float, val by: Float)
+
+    /**
+     * Liang-Barsky clip of a segment to the viewport rectangle. Constellation
+     * edges whose endpoints project far off screen (figure partly behind the
+     * camera near the zenith) must be cut at the screen edge, never drawn as
+     * long chords streaking across the map. Null when fully outside.
+     */
+    fun clipSegmentToRect(
+        ax: Float, ay: Float, bx: Float, by: Float, widthPx: Float, heightPx: Float
+    ): ClippedSegment? {
+        if (!ax.isFinite() || !ay.isFinite() || !bx.isFinite() || !by.isFinite()) return null
+        val dx = bx - ax
+        val dy = by - ay
+        var t0 = 0f
+        var t1 = 1f
+        // p[i] * t <= q[i] for left, right, top, bottom.
+        val p = floatArrayOf(-dx, dx, -dy, dy)
+        val q = floatArrayOf(ax, widthPx - ax, ay, heightPx - ay)
+        for (i in 0..3) {
+            if (p[i] == 0f) {
+                if (q[i] < 0f) return null
+            } else {
+                val r = q[i] / p[i]
+                if (p[i] < 0f) {
+                    if (r > t1) return null
+                    if (r > t0) t0 = r
+                } else {
+                    if (r < t0) return null
+                    if (r < t1) t1 = r
+                }
+            }
+        }
+        return ClippedSegment(ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy)
+    }
+
+    /**
+     * Sutherland-Hodgman clip of a polygon (artwork silhouette hull) to the
+     * viewport. A hull built from a partly off-screen figure otherwise fills a
+     * huge polygon across the whole preview.
+     */
+    fun clipPolygonToRect(
+        points: List<Pair<Float, Float>>, widthPx: Float, heightPx: Float
+    ): List<Pair<Float, Float>> {
+        var poly = points.filter { it.first.isFinite() && it.second.isFinite() }
+        // Clip against x >= 0, x <= width, y >= 0, y <= height in turn.
+        val edges: List<(Pair<Float, Float>) -> Boolean> = listOf(
+            { it.first >= 0f }, { it.first <= widthPx },
+            { it.second >= 0f }, { it.second <= heightPx }
+        )
+        val intersect: List<(Pair<Float, Float>, Pair<Float, Float>) -> Pair<Float, Float>> = listOf(
+            { a, b -> val t = a.first / (a.first - b.first); 0f to a.second + t * (b.second - a.second) },
+            { a, b -> val t = (widthPx - a.first) / (b.first - a.first); widthPx to a.second + t * (b.second - a.second) },
+            { a, b -> val t = a.second / (a.second - b.second); a.first + t * (b.first - a.first) to 0f },
+            { a, b -> val t = (heightPx - a.second) / (b.second - a.second); a.first + t * (b.first - a.first) to heightPx }
+        )
+        for (e in edges.indices) {
+            if (poly.isEmpty()) break
+            val inside = edges[e]
+            val out = mutableListOf<Pair<Float, Float>>()
+            var prev = poly.last()
+            var prevIn = inside(prev)
+            for (cur in poly) {
+                val curIn = inside(cur)
+                if (curIn) {
+                    if (!prevIn) out += intersect[e](prev, cur)
+                    out += cur
+                } else if (prevIn) {
+                    out += intersect[e](prev, cur)
+                }
+                prev = cur; prevIn = curIn
+            }
+            poly = out
+        }
+        return poly
     }
 
     fun focalPixels(
@@ -325,22 +567,88 @@ object StarsAstro {
 
     /**
      * Pick the object to name: closest to center within [radiusPx]. Keep the current
-     * one unless it left [radiusPx]*1.25 or a rival is clearly closer (< 70% of its
+     * one unless it left [radiusPx]*1.6 or a rival is much closer (< 55% of its
      * distance), so labels do not flicker between neighbours.
      */
     fun selectCenter(
         candidates: List<CenterCandidate>, currentId: String?, radiusPx: Float
     ): String? {
-        val sorted = candidates.filter { it.distancePx <= radiusPx * 1.25f }
+        val sorted = candidates.filter { it.distancePx <= radiusPx * 1.6f }
             .sortedBy { it.distancePx }
         val best = sorted.firstOrNull { it.distancePx <= radiusPx }
         val current = sorted.firstOrNull { it.id == currentId }
         if (current != null) {
             if (best == null || best.id == current.id) return current.id
-            if (best.distancePx < current.distancePx * 0.7f) return best.id
+            if (best.distancePx < current.distancePx * 0.55f) return best.id
             return current.id
         }
         return best?.id
+    }
+
+    /**
+     * Effective center-selection radius: near the zenith the projected map
+     * swings fast and many constellation centers sweep through the middle in
+     * seconds (field video: ACQUARIO -> Markab -> CRATERE -> CORONA AUSTRALE),
+     * so shrink the entry radius as camera altitude rises past 60 degrees.
+     */
+    fun centerRadiusScale(cameraAltitudeDeg: Double): Float {
+        val t = ((abs(cameraAltitudeDeg) - 60.0) / 25.0).coerceIn(0.0, 1.0)
+        val smooth = t * t * (3.0 - 2.0 * t)
+        return (1.0 - 0.45 * smooth).toFloat()
+    }
+
+    /**
+     * Stateful center-label selector with dwell time. A new name must stay the
+     * hysteresis winner continuously for [entryDwellMs] before it replaces the
+     * shown one, and a shown name is kept at least [minShowMs] unless it leaves
+     * the keep radius entirely. This stops the label (and with it the
+     * highlighted constellation artwork) jumping between neighbours while the
+     * phone points up and the map sweeps.
+     */
+    class CenterLabelSelector(
+        private val entryDwellMs: Long = 650L,
+        private val minShowMs: Long = 1_400L
+    ) {
+        var shownId: String? = null
+            private set
+        private companion object { const val CLEARING = "\u0000clearing" }
+        private var shownSinceMs = 0L
+        private var pendingId: String? = null
+        private var pendingSinceMs = 0L
+
+        fun update(
+            candidates: List<CenterCandidate>, radiusPx: Float, nowMs: Long
+        ): String? {
+            val winner = selectCenter(candidates, shownId, radiusPx)
+            val shown = shownId
+            if (winner == shown) {
+                pendingId = null
+                return shown
+            }
+            // Shown object gone from the keep radius: clear after a short grace
+            // so a one-frame projection dropout does not blank the label.
+            if (winner == null) {
+                if (pendingId != CLEARING) {
+                    pendingId = CLEARING; pendingSinceMs = nowMs
+                }
+                if (nowMs - pendingSinceMs >= 400L) {
+                    shownId = null; shownSinceMs = nowMs; pendingId = null
+                }
+                return shownId
+            }
+            if (shown != null && nowMs - shownSinceMs < minShowMs) {
+                pendingId = null
+                return shown
+            }
+            if (pendingId != winner) {
+                pendingId = winner; pendingSinceMs = nowMs
+                return shown
+            }
+            if (nowMs - pendingSinceMs >= entryDwellMs) {
+                shownId = winner; shownSinceMs = nowMs; pendingId = null
+            }
+            return shownId
+        }
     }
 
     /** Star radius in px from magnitude: brighter = larger, clamped. */
