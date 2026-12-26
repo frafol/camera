@@ -39,6 +39,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -198,6 +208,7 @@ class ProControls(context: Context) {
     var showHistogram by mutableStateOf(prefs.getBoolean("showHistogram", true))
     var showZebra by mutableStateOf(prefs.getBoolean("showZebra", false))
     var showPeaking by mutableStateOf(prefs.getBoolean("showPeaking", false))
+    var panelExpanded by mutableStateOf(prefs.getBoolean("panelExpanded", true))
 
     val lookActive: Boolean
         get() = abs(brightness) > 0.001f || abs(contrast) > 0.001f || abs(saturation) > 0.001f ||
@@ -227,7 +238,7 @@ class ProControls(context: Context) {
             .putFloat("brightness", brightness).putFloat("contrast", contrast).putFloat("saturation", saturation)
             .putFloat("warmth", warmth).putFloat("tint", tint).putFloat("fade", fade)
             .putFloat("vignette", vignette).putFloat("grain", grain).putBoolean("bakeLook", bakeLook)
-            .putBoolean("showHistogram", showHistogram).putBoolean("showZebra", showZebra).putBoolean("showPeaking", showPeaking)
+            .putBoolean("showHistogram", showHistogram).putBoolean("showZebra", showZebra).putBoolean("showPeaking", showPeaking).putBoolean("panelExpanded", panelExpanded)
             .apply()
     }
 }
@@ -504,6 +515,7 @@ fun ProHudControls(
     liveMode: Boolean = false
 ) {
     var tab by remember { mutableStateOf(ProTab.MANUAL) }
+    val expanded = liveMode || pro.panelExpanded
     val glass = LocalLiquidGlass.current
     val shape = RoundedCornerShape(18.dp)
     val primary = MaterialTheme.colorScheme.primary
@@ -514,6 +526,23 @@ fun ProHudControls(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (!liveMode) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                IconButton(onClick = { pro.panelExpanded = !pro.panelExpanded; pro.save(); onHaptic() }) {
+                    Icon(
+                        if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = tr(if (expanded) "Hide Pro controls" else "Show Pro controls"),
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ProTab.entries.filter { !liveMode || it == ProTab.MANUAL || it == ProTab.LOOK }.forEach { t ->
                 val sel = t == tab
@@ -538,6 +567,8 @@ fun ProHudControls(
             ProTab.LOOK -> LookTab(pro, onHaptic)
             ProTab.TOOLS -> if (!liveMode) ToolsTab(pro, settings)
             ProTab.FORMAT -> if (!liveMode) FormatTab(settings, onFormatChanged)
+        }
+        }
         }
     }
 }
