@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.frafol.camera.DeviceCapabilities
@@ -140,10 +142,30 @@ fun ImageTuningContent(store: ImageTuningStore, caps: DeviceCapabilities) {
         if (mode == TuningMode.VIDEO) Text(
             tr("In Video, ISP and white-balance controls apply to the recording; colour and effects are preview-only."),
             fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { store.copyToAll(lens, mode) }) { Text(tr("Copy to all"), fontSize = 12.sp) }
-            OutlinedButton(onClick = { store.resetSlot(lens, mode) }) { Text(tr("Reset this slot"), fontSize = 12.sp) }
-            OutlinedButton(onClick = { store.resetAll() }) { Text(tr("Reset all tuning"), fontSize = 12.sp) }
+        // Two equal-width buttons plus a full-width one below: three intrinsic-width
+        // buttons in one row squeeze the last label (long in several languages) into
+        // a narrow column that wraps character by character into a huge empty pill.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { store.copyToAll(lens, mode) },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Text(tr("Copy to all"), fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            }
+            OutlinedButton(
+                onClick = { store.resetSlot(lens, mode) },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Text(tr("Reset this slot"), fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            }
+        }
+        OutlinedButton(onClick = { store.resetAll() }, modifier = Modifier.fillMaxWidth()) {
+            Text(tr("Reset all tuning"), fontSize = 12.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
         // Named looks
         var lookName by remember { mutableStateOf("") }
