@@ -97,16 +97,83 @@ object StarsAstro {
         r[2] * v.x + r[5] * v.y + r[8] * v.z
     )
 
+    // ---- Orientation quaternions (w, x, y, z), zenith-stable ----
+
+    /** Row-major device->world rotation matrix from a unit quaternion (w,x,y,z). */
+    fun quaternionToMatrix(q: FloatArray): FloatArray {
+        val w = q[0]; val x = q[1]; val y = q[2]; val z = q[3]
+        return floatArrayOf(
+            1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+            2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)
+        )
+    }
+
+    /**
+     * Altitude the rear camera points at, degrees. Camera forward is device -z;
+     * its world up component is -r[8]. Near +90 the phone points at the zenith,
+     * where any azimuth/roll decomposition flips: callers must stay in
+     * quaternion/matrix space there instead of extracting heading angles.
+     */
+    fun cameraAltitudeDeg(q: FloatArray): Double {
+        val up = -(1.0 - 2.0 * (q[1].toDouble() * q[1] + q[2].toDouble() * q[2]))
+        return asin(up.coerceIn(-1.0, 1.0)) / DEG
+    }
+
+    /**
+     * Smoothing multiplier near the zenith. Pointing almost straight up, the
+     * magnetometer heading around the (near-vertical) camera axis gets noisy and
+     * tiny tilts swing the map; damping the blend from 70 to 85 degrees of camera
+     * altitude keeps azimuth/roll continuous instead of glitching, at the cost of
+     * a little extra lag only while aimed at the zenith.
+     */
+    fun zenithDampingFactor(cameraAltitudeDeg: Double): Double {
+        val t = ((abs(cameraAltitudeDeg) - 70.0) / 15.0).coerceIn(0.0, 1.0)
+        val smooth = t * t * (3.0 - 2.0 * t)
+        return 1.0 - 0.78 * smooth
+    }
+
+    /**
+     * Slerp between unit quaternions with sign continuity: q and -q are the same
+     * rotation, so flip [next] into [prev]'s hemisphere first or the blend spins
+     * the long way around (a visible map flip, worst near the zenith).
+     */
+    fun blendQuaternions(prev: FloatArray, next: FloatArray, alpha: Float): FloatArray {
+        val a = alpha.coerceIn(0f, 1f)
+        var dot = prev[0] * next[0] + prev[1] * next[1] + prev[2] * next[2] + prev[3] * next[3]
+        val sign = if (dot < 0) -1f else 1f
+        dot = abs(dot).coerceIn(0f, 1f)
+        val theta = kotlin.math.acos(dot)
+        val sinTheta = sin(theta)
+        val out = FloatArray(4)
+        if (sinTheta < 1e-4f) {
+            for (i in 0..3) out[i] = prev[i] + a * (sign * next[i] - prev[i])
+        } else {
+            val wa = sin((1 - a) * theta) / sinTheta
+            val wb = sin(a * theta) / sinTheta
+            for (i in 0..3) out[i] = wa * prev[i] + wb * sign * next[i]
+        }
+        val norm = sqrt(out.sumOf { (it * it).toDouble() }).toFloat()
+        if (norm > 0f) for (i in 0..3) out[i] /= norm
+        return out
+    }
+
     data class ScreenPoint(val x: Float, val y: Float, val inFront: Boolean)
 
     /**
      * Pinhole projection of a device-frame direction. Rear camera looks along -z,
      * screen right is +x, screen up is +y. [fxPx]/[fyPx] are focal lengths in pixels
      * for the displayed (cropped) preview.
+     *
+     * Directions within ~2 degrees of the camera plane are reported not-in-front:
+     * dividing by a near-zero forward component explodes coordinates to huge
+     * values, and line segments to those points streak across the map (the
+     * zenith glitch when the horizon/figures cross the camera plane). The real
+     * preview field of view is far narrower, so nothing visible is lost.
      */
     fun project(device: Vec3, widthPx: Float, heightPx: Float, fxPx: Float, fyPx: Float): ScreenPoint {
         val forward = -device.z
-        if (forward <= 1e-6) return ScreenPoint(0f, 0f, false)
+        if (forward <= 0.035) return ScreenPoint(0f, 0f, false)
         val x = widthPx / 2f + (device.x / forward).toFloat() * fxPx
         val y = heightPx / 2f - (device.y / forward).toFloat() * fyPx
         return ScreenPoint(x, y, true)
@@ -118,6 +185,19 @@ object StarsAstro {
      * crops it to [streamAspect] (width/height, e.g. 0.75 for 4:3), then the stream
      * is scaled to fill [screenW]x[screenH], cropping the overflow.
      */
+    /**
+     * Whether a projected line segment is safe to draw. Segments longer than the
+     * screen diagonal are chords across the camera plane (one endpoint wrapped
+     * around behind the phone), not real figure/horizon edges: skip them instead
+     * of streaking a line across the whole map.
+     */
+    fun shouldDrawSegment(
+        ax: Float, ay: Float, bx: Float, by: Float, widthPx: Float, heightPx: Float
+    ): Boolean {
+        if (!ax.isFinite() || !ay.isFinite() || !bx.isFinite() || !by.isFinite()) return false
+        return hypot((bx - ax).toDouble(), (by - ay).toDouble()) <= hypot(widthPx.toDouble(), heightPx.toDouble())
+    }
+
     fun focalPixels(
         focalMm: Float, sensorWidthMm: Float, sensorHeightMm: Float,
         streamAspect: Float, screenW: Float, screenH: Float
