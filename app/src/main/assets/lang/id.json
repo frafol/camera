@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Keseimbangan putih (Kelvin, 0 = otomatis)",
   "Camera Link pairing code": "Kode pemasangan Camera Link",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Di Camera Link pada komputer tekan Hubungkan via Wi-Fi dan masukkan IP, port, dan kode ini. Tanpa pemasangan ADB.",
-  "Point the phone up and hold still to lock the compass": "Arahkan ponsel ke atas dan diam untuk mengunci kompas"
+  "Point the phone up and hold still to lock the compass": "Arahkan ponsel ke atas dan diam untuk mengunci kompas",
+  "Unnamed star": "Bintang tanpa nama",
+  "Tap again to search": "Ketuk lagi untuk mencari"
 }

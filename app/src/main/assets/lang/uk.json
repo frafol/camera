@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Баланс білого (Kelvin, 0 = автоматично)",
   "Camera Link pairing code": "Код сполучення Camera Link",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "У Camera Link на комп'ютері натисніть Підключитися через Wi-Fi і введіть IP, порт і код. Сполучення ADB не потрібне.",
-  "Point the phone up and hold still to lock the compass": "Спрямуйте телефон угору і не рухайтеся, щоб зафіксувати компас"
+  "Point the phone up and hold still to lock the compass": "Спрямуйте телефон угору і не рухайтеся, щоб зафіксувати компас",
+  "Unnamed star": "Безіменна зірка",
+  "Tap again to search": "Торкніться ще раз для пошуку"
 }

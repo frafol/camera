@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "व्हाइट बैलेंस (Kelvin, 0 = स्वचालित)",
   "Camera Link pairing code": "Camera Link पेयरिंग कोड",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "कंप्यूटर पर Camera Link में Wi-Fi से कनेक्ट करें दबाएँ और IP, पोर्ट और कोड डालें। ADB पेयरिंग ज़रूरी नहीं।",
-  "Point the phone up and hold still to lock the compass": "कंपास लॉक करने के लिए फ़ोन ऊपर की ओर रखें और स्थिर रहें"
+  "Point the phone up and hold still to lock the compass": "कंपास लॉक करने के लिए फ़ोन ऊपर की ओर रखें और स्थिर रहें",
+  "Unnamed star": "अनाम तारा",
+  "Tap again to search": "खोजने के लिए फिर से टैप करें"
 }

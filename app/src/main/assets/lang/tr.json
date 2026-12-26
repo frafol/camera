@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Beyaz dengesi (Kelvin, 0 = otomatik)",
   "Camera Link pairing code": "Camera Link eşleştirme kodu",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Bilgisayardaki Camera Link'te Wi-Fi ile bağlan'a basın ve IP, bağlantı noktası ve kodu girin. ADB eşleştirmesi gerekmez.",
-  "Point the phone up and hold still to lock the compass": "Pusulayı kilitlemek için telefonu yukarı tut ve hareketsiz kal"
+  "Point the phone up and hold still to lock the compass": "Pusulayı kilitlemek için telefonu yukarı tut ve hareketsiz kal",
+  "Unnamed star": "İsimsiz yıldız",
+  "Tap again to search": "Aramak için tekrar dokunun"
 }

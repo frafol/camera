@@ -12,7 +12,10 @@ object StarsCatalog {
 
     data class Star(
         val raHours: Double, val decDeg: Double, val magnitude: Double,
-        val colorIndex: Double, val constellation: String, val name: String
+        val colorIndex: Double, val constellation: String, val name: String,
+        val bayer: String = "", val flamsteed: String = "",
+        /** Proper name, else Bayer/Flamsteed designation, else empty. */
+        val designation: String = name
     )
 
     data class Constellation(
@@ -43,11 +46,17 @@ object StarsCatalog {
             val ra = p[0].toDoubleOrNull() ?: return@mapNotNull null
             val dec = p[1].toDoubleOrNull() ?: return@mapNotNull null
             val mag = p[2].toDoubleOrNull() ?: return@mapNotNull null
+            val proper = p.getOrNull(8)?.trim().orEmpty()
+            val bayer = p.getOrNull(6)?.trim().orEmpty()
+            val flamsteed = p.getOrNull(7)?.trim().orEmpty()
             Star(
                 raHours = ra, decDeg = dec, magnitude = mag,
                 colorIndex = p[3].toDoubleOrNull() ?: 0.4,
                 constellation = p[5],
-                name = p.getOrNull(8)?.trim().orEmpty()
+                name = proper,
+                bayer = bayer,
+                flamsteed = flamsteed,
+                designation = StarsAstro.starDesignation(proper, bayer, flamsteed, p[5])
             )
         }.toList()
 

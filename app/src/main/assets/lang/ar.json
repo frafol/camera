@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "توازن اللون الأبيض (Kelvin، 0 = تلقائي)",
   "Camera Link pairing code": "رمز إقران Camera Link",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "في Camera Link على الكمبيوتر اضغط الاتصال عبر Wi-Fi وأدخل IP والمنفذ والرمز. لا حاجة لإقران ADB.",
-  "Point the phone up and hold still to lock the compass": "وجّه الهاتف لأعلى وابقَ ثابتًا لقفل البوصلة"
+  "Point the phone up and hold still to lock the compass": "وجّه الهاتف لأعلى وابقَ ثابتًا لقفل البوصلة",
+  "Unnamed star": "نجم بلا اسم",
+  "Tap again to search": "انقر مرة أخرى للبحث"
 }

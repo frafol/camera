@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "Witbalans (Kelvin, 0 = automatisch)",
   "Camera Link pairing code": "Camera Link-koppelcode",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "Druk in Camera Link op de computer op Verbinden via Wi-Fi en voer dit IP, poort en code in. Geen ADB-koppeling nodig.",
-  "Point the phone up and hold still to lock the compass": "Richt de telefoon omhoog en houd stil om het kompas vast te zetten"
+  "Point the phone up and hold still to lock the compass": "Richt de telefoon omhoog en houd stil om het kompas vast te zetten",
+  "Unnamed star": "Naamloze ster",
+  "Tap again to search": "Tik opnieuw om te zoeken"
 }

@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "白平衡（Kelvin，0 = 自动）",
   "Camera Link pairing code": "Camera Link 配对码",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "在电脑的 Camera Link 中点击通过 Wi-Fi 连接，输入此 IP、端口和代码。无需 ADB 配对。",
-  "Point the phone up and hold still to lock the compass": "将手机朝上并保持静止以锁定指南针"
+  "Point the phone up and hold still to lock the compass": "将手机朝上并保持静止以锁定指南针",
+  "Unnamed star": "无名恒星",
+  "Tap again to search": "再次点按以搜索"
 }

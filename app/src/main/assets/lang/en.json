@@ -810,5 +810,7 @@
   "White balance (Kelvin, 0 = auto)": "White balance (Kelvin, 0 = auto)",
   "Camera Link pairing code": "Camera Link pairing code",
   "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.",
-  "Point the phone up and hold still to lock the compass": "Point the phone up and hold still to lock the compass"
+  "Point the phone up and hold still to lock the compass": "Point the phone up and hold still to lock the compass",
+  "Unnamed star": "Unnamed star",
+  "Tap again to search": "Tap again to search"
 }
