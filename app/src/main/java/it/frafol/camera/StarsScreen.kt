@@ -175,34 +175,44 @@ fun StarsOverlay(
     var frameTick by remember { mutableLongStateOf(0L) }
     var compassAccuracy by remember { mutableStateOf(SensorManager.SENSOR_STATUS_ACCURACY_HIGH) }
     var calibrationHintUntil by remember { mutableLongStateOf(0L) }
+    var aligningReference by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        var smoothed: FloatArray? = null
-        var lastNs = 0L
+        val magneticSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        // Magnetometer-free tracking, aligned once to magnetic heading: indoors
+        // the magnetic heading steps by tens of degrees (worst pointing up) and
+        // flipped the map to far-apart constellations. Game vector cannot step.
+        val gameSensor = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        val alignment = StarsAstro.GameAlignment()
+        val filter = StarsAstro.OrientationFilter()
+        var lastMagneticQ: FloatArray? = null
+        var lastGameMs = 0L
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val q = FloatArray(4)
                 SensorManager.getQuaternionFromVector(q, event.values)
-                val prev = smoothed
-                if (prev == null) {
-                    smoothed = q
-                } else {
-                    // Slerp with a short time constant: removes jitter, negligible
-                    // lag. Near the zenith (camera pointing up) damp harder: the
-                    // heading around the near-vertical camera axis is noisy there
-                    // and undamped azimuth/roll swings glitch the map.
-                    val dtMs = if (lastNs == 0L) 16.0 else (event.timestamp - lastNs) / 1e6
-                    var alpha = (1.0 - kotlin.math.exp(-dtMs / 60.0)).toFloat().coerceIn(0.05f, 0.6f)
-                    alpha = (alpha * StarsAstro.zenithDampingFactor(
-                        StarsAstro.cameraAltitudeDeg(prev)
-                    )).toFloat().coerceAtLeast(0.01f)
-                    smoothed = StarsAstro.blendQuaternions(prev, q, alpha)
+                val nowMs = event.timestamp / 1_000_000L
+                val aligned: FloatArray? = when (event.sensor.type) {
+                    Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                        val dt = if (lastGameMs == 0L) 16.0
+                            else (nowMs - lastGameMs).toDouble()
+                        lastGameMs = nowMs
+                        alignment.update(q, lastMagneticQ, dt)
+                    }
+                    else -> {
+                        lastMagneticQ = q
+                        // Without a game vector, magnetic is all we have; the
+                        // outlier gate in the filter still rejects steps.
+                        if (gameSensor == null) q else null
+                    }
                 }
-                lastNs = event.timestamp
-                val s = smoothed ?: q
-                // Quaternion (w,x,y,z) -> rotation matrix, same convention as Android.
-                StarsAstro.quaternionToMatrix(s).copyInto(rotationMatrix)
+                if (aligned != null) {
+                    if (alignment.isLocked && aligningReference) {
+                        aligningReference = false
+                    }
+                    val s = filter.update(aligned, nowMs)
+                    StarsAstro.quaternionToMatrix(s).copyInto(rotationMatrix)
+                }
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
                 compassAccuracy = accuracy
@@ -211,8 +221,13 @@ fun StarsOverlay(
                 }
             }
         }
-        if (sm != null && sensor != null) {
-            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+        if (sm != null) {
+            magneticSensor?.let {
+                sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME)
+            }
+            gameSensor?.let {
+                sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME)
+            }
         }
         onDispose { sm?.unregisterListener(listener) }
     }
@@ -224,6 +239,7 @@ fun StarsOverlay(
     val lat = latitude
     val lon = longitude
     var selectedId by remember { mutableStateOf<String?>(null) }
+    val labelSelector = remember { StarsAstro.CenterLabelSelector() }
     var selectedProjected by remember { mutableStateOf<Projected?>(null) }
     val labelAlpha by animateFloatAsState(
         targetValue = if (selectedProjected != null) 1f else 0f, label = "starsLabelAlpha"
@@ -278,7 +294,15 @@ fun StarsOverlay(
                     val a = horizonPoints[i] ?: continue
                     val b = horizonPoints[i + 1] ?: continue
                     if (StarsAstro.shouldDrawSegment(a.x, a.y, b.x, b.y, size.width, size.height)) {
-                        drawLine(Color.White.copy(alpha = 0.35f), a, b, strokeWidth = 1.5f)
+                        StarsAstro.clipSegmentToRect(
+                            a.x, a.y, b.x, b.y, size.width, size.height
+                        )?.let { seg ->
+                            drawLine(
+                                Color.White.copy(alpha = 0.35f),
+                                Offset(seg.ax, seg.ay), Offset(seg.bx, seg.by),
+                                strokeWidth = 1.5f
+                            )
+                        }
                     }
                 }
                 val cardinals = listOf(
@@ -317,7 +341,11 @@ fun StarsOverlay(
                     if (vertices.isEmpty()) continue
                     val isSelected = selectedId == "con:${con.code}"
                     if (vertices.size >= 3) {
-                        val hull = convexHull(vertices)
+                        // Clip the silhouette to the viewport: a hull from a
+                        // partly off-screen figure must not fill the preview.
+                        val hull = StarsAstro.clipPolygonToRect(
+                            convexHull(vertices).map { it.x to it.y }, size.width, size.height
+                        ).map { Offset(it.first, it.second) }
                         if (hull.size >= 3) {
                             val path = Path().apply {
                                 moveTo(hull[0].x, hull[0].y)
@@ -338,15 +366,18 @@ fun StarsOverlay(
                                     a.x, a.y, b.x, b.y, size.width, size.height
                                 )
                             ) continue
+                            val seg = StarsAstro.clipSegmentToRect(
+                                a.x, a.y, b.x, b.y, size.width, size.height
+                            ) ?: continue
                             drawLine(
                                 Color(0xFF80DEEA).copy(alpha = if (isSelected) 0.95f else 0.45f),
-                                a, b,
+                                Offset(seg.ax, seg.ay), Offset(seg.bx, seg.by),
                                 strokeWidth = if (isSelected) 2.6f else 1.6f
                             )
                         }
                     }
                     projectRaDec(con.centerRaHours, con.centerDecDeg)?.let { (pt, alt) ->
-                        if (onScreen(pt, 0f)) {
+                        if (onScreen(pt, 0f) && alt > -2.0) {
                             candidates += Projected(
                                 SkyObject(
                                     id = "con:${con.code}",
@@ -372,7 +403,7 @@ fun StarsOverlay(
                         drawCircle(color.copy(alpha = 0.18f * dim), radius * 2.6f, pt)
                     }
                     drawCircle(color.copy(alpha = dim), radius, pt)
-                    if (star.name.isNotEmpty() && star.magnitude <= 2.5 && onScreen(pt, 0f)) {
+                    if (star.name.isNotEmpty() && star.magnitude <= 2.5 && alt > -2.0 && onScreen(pt, 0f)) {
                         candidates += Projected(
                             SkyObject(
                                 id = "star:${star.name}", displayName = tr(star.name),
@@ -420,17 +451,23 @@ fun StarsOverlay(
                             drawCircle(Color.White.copy(alpha = dim), 5.5f, pt)
                         }
                     }
-                    if (onScreen(pt, 0f)) candidates += Projected(body, pt, alt)
+                    if (onScreen(pt, 0f) && alt > -2.0) candidates += Projected(body, pt, alt)
                 }
 
-                // Center selection with hysteresis; one name at a time.
-                val radius = size.width * 0.15f
-                val chosenId = StarsAstro.selectCenter(
+                // Center selection with hysteresis + dwell; one name at a time.
+                // Near the zenith shrink the entry radius: centers sweep through
+                // the middle fast there and names must not jump every second.
+                val cameraAltDeg = Math.toDegrees(
+                    kotlin.math.asin((-rotationMatrix[8]).toDouble().coerceIn(-1.0, 1.0))
+                )
+                val radius = size.width * 0.15f *
+                    StarsAstro.centerRadiusScale(cameraAltDeg)
+                val chosenId = labelSelector.update(
                     candidates.map {
                         StarsAstro.CenterCandidate(
                             it.obj.id, hypot(it.point.x - center.x, it.point.y - center.y)
                         )
-                    }, selectedId, radius
+                    }, radius, now
                 )
                 if (chosenId != selectedId) {
                     selectedId = chosenId
@@ -460,7 +497,15 @@ fun StarsOverlay(
             }
         }
 
-        if (System.currentTimeMillis() < calibrationHintUntil) {
+        if (aligningReference) {
+            Text(
+                tr("Point the phone up and hold still to lock the compass"),
+                color = Color.White, fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp, start = 24.dp, end = 24.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        } else if (System.currentTimeMillis() < calibrationHintUntil) {
             Text(
                 tr("Compass accuracy is low: move the phone in a figure-8 to calibrate"),
                 color = Color.White, fontSize = 14.sp,

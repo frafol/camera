@@ -808,5 +808,6 @@
   "Values are separate per lens and per mode. Neutral values change nothing and cost nothing.": "Os valores são separados por lente e por modo. Valores neutros não alteram nada e não custam nada.",
   "White balance (Kelvin, 0 = auto)": "Balanço de branco (Kelvin, 0 = automático)",
   "Camera Link pairing code": "Código de emparelhamento Camera Link",
-  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "No Camera Link no computador prima Ligar por Wi-Fi e introduza IP, porta e código. Sem emparelhamento ADB."
+  "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed.": "No Camera Link no computador prima Ligar por Wi-Fi e introduza IP, porta e código. Sem emparelhamento ADB.",
+  "Point the phone up and hold still to lock the compass": "Aponte o telefone para cima e fique parado para fixar a bússola"
 }
