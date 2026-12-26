@@ -85,7 +85,17 @@ private data class SkyObject(
     val constellationCode: String? = null
 ) { enum class Kind { CONSTELLATION, PLANET, MOON, SUN, STAR } }
 
-private data class Projected(val obj: SkyObject, val point: Offset, val altitudeDeg: Double)
+private data class Projected(
+    val obj: SkyObject, val point: Offset, val altitudeDeg: Double,
+    // Distance used for center selection: for constellations the nearest
+    // figure point, not the geometric center. Null = distance of [point].
+    val centerDistancePx: Float? = null,
+    // Figure polylines for tap distance; empty for point objects.
+    val figureLines: List<List<Offset?>> = emptyList()
+)
+
+/** Latest projected candidates, read by the tap handler outside composition. */
+private class TapCandidates { var list: List<Projected> = emptyList() }
 
 /**
  * Stars overlay: drawn OVER the live camera preview only. No sky background, no
@@ -241,6 +251,7 @@ fun StarsOverlay(
     var selectedId by remember { mutableStateOf<String?>(null) }
     val labelSelector = remember { StarsAstro.CenterLabelSelector() }
     var selectedProjected by remember { mutableStateOf<Projected?>(null) }
+    val tapCandidates = remember { TapCandidates() }
     val labelAlpha by animateFloatAsState(
         targetValue = if (selectedProjected != null) 1f else 0f, label = "starsLabelAlpha"
     )
@@ -249,13 +260,25 @@ fun StarsOverlay(
         val cat = catalog
         if (cat != null && lat != null && lon != null) {
             Canvas(
-                Modifier.fillMaxSize().pointerInput(selectedId) {
+                Modifier.fillMaxSize().pointerInput(Unit) {
                     detectTapGestures { tap ->
-                        val sel = selectedProjected ?: return@detectTapGestures
-                        val minTarget = 48.dp.toPx()
-                        if (hypot(tap.x - sel.point.x, tap.y - sel.point.y) <= maxOf(minTarget, size.width * 0.15f)) {
-                            openSkySearch(context, sel.obj.searchQuery)
+                        // Tap is independent of the center label: nearest object
+                        // within 64dp of the touch opens its search.
+                        val list = tapCandidates.list
+                        val distances = list.map { cand ->
+                            if (cand.figureLines.isEmpty()) {
+                                hypot(tap.x - cand.point.x, tap.y - cand.point.y)
+                            } else {
+                                StarsAstro.nearestFigureDistancePx(
+                                    tap.x, tap.y,
+                                    cand.figureLines.map { poly ->
+                                        poly.map { pt -> pt?.let { it.x to it.y } }
+                                    }
+                                )
+                            }
                         }
+                        val idx = StarsAstro.nearestTapIndex(distances, 64.dp.toPx())
+                        if (idx != null) openSkySearch(context, list[idx].obj.searchQuery)
                     }
                 }
             ) {
@@ -377,7 +400,20 @@ fun StarsOverlay(
                         }
                     }
                     projectRaDec(con.centerRaHours, con.centerDecDeg)?.let { (pt, alt) ->
-                        if (onScreen(pt, 0f) && alt > -2.0) {
+                        if (alt > -2.0) {
+                            // Figure may cover the center while its geometric
+                            // center is off-screen: select by nearest figure
+                            // point and label there if needed.
+                            val figDist = StarsAstro.nearestFigureDistancePx(
+                                center.x, center.y,
+                                projectedLines.map { poly ->
+                                    poly.map { v -> v?.let { it.x to it.y } }
+                                }
+                            )
+                            val labelPoint = if (onScreen(pt, 0f)) pt else
+                                vertices.minByOrNull {
+                                    hypot(it.x - center.x, it.y - center.y)
+                                } ?: pt
                             candidates += Projected(
                                 SkyObject(
                                     id = "con:${con.code}",
@@ -386,7 +422,9 @@ fun StarsOverlay(
                                     raHours = con.centerRaHours, decDeg = con.centerDecDeg,
                                     kind = SkyObject.Kind.CONSTELLATION,
                                     constellationCode = con.code
-                                ), pt, alt
+                                ), labelPoint, alt,
+                                centerDistancePx = figDist,
+                                figureLines = projectedLines
                             )
                         }
                     }
@@ -454,18 +492,19 @@ fun StarsOverlay(
                     if (onScreen(pt, 0f) && alt > -2.0) candidates += Projected(body, pt, alt)
                 }
 
-                // Center selection with hysteresis + dwell; one name at a time.
-                // Near the zenith shrink the entry radius: centers sweep through
-                // the middle fast there and names must not jump every second.
+                // Center selection with hysteresis + short dwell; one name at
+                // a time. Generous radius (25% of width, mildly shrunk near
+                // the zenith) so names actually appear while moving.
                 val cameraAltDeg = Math.toDegrees(
                     kotlin.math.asin((-rotationMatrix[8]).toDouble().coerceIn(-1.0, 1.0))
                 )
-                val radius = size.width * 0.15f *
+                val radius = size.width * 0.25f *
                     StarsAstro.centerRadiusScale(cameraAltDeg)
                 val chosenId = labelSelector.update(
                     candidates.map {
                         StarsAstro.CenterCandidate(
-                            it.obj.id, hypot(it.point.x - center.x, it.point.y - center.y)
+                            it.obj.id, it.centerDistancePx
+                                ?: hypot(it.point.x - center.x, it.point.y - center.y)
                         )
                     }, radius, now
                 )
@@ -473,6 +512,7 @@ fun StarsOverlay(
                     selectedId = chosenId
                 }
                 selectedProjected = candidates.firstOrNull { it.obj.id == chosenId }
+                tapCandidates.list = candidates
 
                 // Name label: constellation = letterspaced cyan uppercase centered on
                 // the figure; planet/star/Moon/Sun = white above the object.

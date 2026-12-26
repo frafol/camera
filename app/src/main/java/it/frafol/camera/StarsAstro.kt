@@ -594,7 +594,7 @@ object StarsAstro {
     fun centerRadiusScale(cameraAltitudeDeg: Double): Float {
         val t = ((abs(cameraAltitudeDeg) - 60.0) / 25.0).coerceIn(0.0, 1.0)
         val smooth = t * t * (3.0 - 2.0 * t)
-        return (1.0 - 0.45 * smooth).toFloat()
+        return (1.0 - 0.20 * smooth).toFloat()
     }
 
     /**
@@ -606,8 +606,8 @@ object StarsAstro {
      * phone points up and the map sweeps.
      */
     class CenterLabelSelector(
-        private val entryDwellMs: Long = 650L,
-        private val minShowMs: Long = 1_400L
+        private val entryDwellMs: Long = 250L,
+        private val minShowMs: Long = 900L
     ) {
         var shownId: String? = null
             private set
@@ -649,6 +649,47 @@ object StarsAstro {
             }
             return shownId
         }
+    }
+
+    /** Distance from a point to a segment, all in pixels. */
+    fun distancePointToSegmentPx(
+        px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float
+    ): Float {
+        val dx = bx - ax; val dy = by - ay
+        val len2 = dx * dx + dy * dy
+        val t = if (len2 == 0f) 0f else
+            (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
+        val cx = ax + t * dx; val cy = ay + t * dy
+        return kotlin.math.hypot(px - cx, py - cy)
+    }
+
+    /**
+     * Nearest distance from ([px],[py]) to a figure made of polylines: a
+     * constellation covering the screen center counts even when its geometric
+     * center is far away or off-screen.
+     */
+    fun nearestFigureDistancePx(
+        px: Float, py: Float, polylines: List<List<Pair<Float, Float>?>>
+    ): Float {
+        var best = Float.MAX_VALUE
+        for (poly in polylines) {
+            for (i in poly.indices) {
+                val a = poly[i] ?: continue
+                best = minOf(best, kotlin.math.hypot(px - a.first, py - a.second))
+                val b = poly.getOrNull(i + 1) ?: continue
+                best = minOf(best, distancePointToSegmentPx(
+                    px, py, a.first, a.second, b.first, b.second))
+            }
+        }
+        return best
+    }
+
+    /** Index of the candidate nearest a tap within [maxDistancePx], or null. */
+    fun nearestTapIndex(
+        distancesPx: List<Float>, maxDistancePx: Float
+    ): Int? {
+        val i = distancesPx.indices.minByOrNull { distancesPx[it] } ?: return null
+        return if (distancesPx[i] <= maxDistancePx) i else null
     }
 
     /** Star radius in px from magnitude: brighter = larger, clamped. */

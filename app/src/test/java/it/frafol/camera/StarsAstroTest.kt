@@ -192,17 +192,18 @@ class StarsAstroTest {
         val sel = StarsAstro.CenterLabelSelector()
         fun c(id: String, d: Float) = StarsAstro.CenterCandidate(id, d)
         assertEquals(null, sel.update(listOf(c("con:AQR", 20f)), 160f, 0L))
-        assertEquals("con:AQR", sel.update(listOf(c("con:AQR", 20f)), 160f, 700L))
+        assertEquals(null, sel.update(listOf(c("con:AQR", 20f)), 160f, 200L))
+        assertEquals("con:AQR", sel.update(listOf(c("con:AQR", 20f)), 160f, 300L))
         // Rival much closer, but shown name is inside its minimum show time.
         assertEquals("con:AQR", sel.update(
-            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 900L))
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 600L))
         // Rival keeps winning past min-show: still needs its own dwell.
         assertEquals("con:AQR", sel.update(
-            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_200L))
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 1_300L))
         assertEquals("con:AQR", sel.update(
-            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_600L))
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 1_500L))
         assertEquals("star:Markab", sel.update(
-            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 2_900L))
+            listOf(c("con:AQR", 150f), c("star:Markab", 10f)), 160f, 1_600L))
         // One-frame dropout does not blank the label; sustained absence does.
         assertEquals("star:Markab", sel.update(emptyList(), 160f, 4_500L))
         assertEquals(null, sel.update(emptyList(), 160f, 5_000L))
@@ -211,8 +212,25 @@ class StarsAstroTest {
     @Test fun centerRadiusShrinksNearZenith() {
         assertEquals(1f, StarsAstro.centerRadiusScale(30.0), 0.001f)
         assertEquals(1f, StarsAstro.centerRadiusScale(60.0), 0.001f)
-        assertTrue(StarsAstro.centerRadiusScale(75.0) < 0.85f)
-        assertEquals(0.55f, StarsAstro.centerRadiusScale(90.0), 0.001f)
+        assertTrue(StarsAstro.centerRadiusScale(75.0) < 0.95f)
+        assertEquals(0.80f, StarsAstro.centerRadiusScale(90.0), 0.001f)
+    }
+
+    @Test fun figureDistanceUsesNearestSegmentNotGeometricCenter() {
+        // Figure line passes through screen center (540,1200) while its
+        // geometric center is far off-screen: distance must be ~0.
+        val lines = listOf(listOf(0f to 1200f, 1080f to 1200f))
+        assertEquals(0f, StarsAstro.nearestFigureDistancePx(540f, 1200f, lines), 0.01f)
+        assertEquals(100f, StarsAstro.nearestFigureDistancePx(540f, 1300f, lines), 0.01f)
+        // Broken polyline: null vertex splits segments, no phantom chord.
+        val broken = listOf(listOf(0f to 0f, null, 1080f to 2400f))
+        assertTrue(StarsAstro.nearestFigureDistancePx(540f, 1200f, broken) > 500f)
+    }
+
+    @Test fun tapSelectsNearestWithin64dpOnly() {
+        assertEquals(1, StarsAstro.nearestTapIndex(listOf(300f, 40f, 90f), 168f))
+        assertEquals(null, StarsAstro.nearestTapIndex(listOf(300f, 400f), 168f))
+        assertEquals(null, StarsAstro.nearestTapIndex(emptyList(), 168f))
     }
 
     @Test fun segmentsAndArtworkClippedToViewport() {
