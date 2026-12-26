@@ -126,6 +126,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Cast
@@ -293,7 +294,8 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     HDR("HDR", 7),
     BURST("Burst", 8),
     LONG_EXPOSURE("Long exposure", 9),
-    DOCUMENT("Document", 10);
+    DOCUMENT("Document", 10),
+    STARS("Stars", 13);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -798,7 +800,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (sharePhotoId == shownForPhoto) sharePhotoId = null
     }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
-    var recordingElapsedSeconds by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
     var selectedRes by remember { mutableStateOf(settings.lastVideoRes) }
@@ -825,7 +826,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val caps = remember(cameraPlan) {
         DeviceCapabilities.probe(context, cameraPlan, profile).also { settings.sanitize(it) }
     }
-    val availableModes = remember(caps) { CaptureMode.entries.filter { caps.isModeAvailable(it, profile) } }
+    val starsAvailable = remember(cameraPlan) {
+        starsSensorsAvailable(context) &&
+            (cameraPlan.lensIds.containsKey(LensType.WIDE) || cameraPlan.logicalId != null)
+    }
+    val availableModes = remember(caps, starsAvailable) {
+        CaptureMode.entries.filter {
+            caps.isModeAvailable(it, profile) && (it != CaptureMode.STARS || starsAvailable)
+        }
+    }
     LaunchedEffect(caps) {
         if (selectedRes !in caps.supportedResolutions) {
             val pick = if (VideoRes.FHD_1080 in caps.supportedResolutions) VideoRes.FHD_1080
@@ -840,6 +849,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var selectedLens by remember { mutableStateOf(LensType.WIDE) }
     var selectedLensId by remember { mutableStateOf<String?>(null) }
     var isFrontCamera by remember { mutableStateOf(false) }
+    // Lens/front/zoom snapshot taken when entering Stars, restored on leaving it.
+    var preStarsState by remember { mutableStateOf<Triple<Boolean, LensType, Float>?>(null) }
 
     // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
@@ -1021,12 +1032,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun livePreviewAspect(): Float {
         val portraitAspect = when {
         captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
+        captureMode == CaptureMode.STARS -> {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels.toFloat() / dm.heightPixels.toFloat()
+        }
         captureMode == CaptureMode.SQUARE -> 1f
         settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9 -> 9f / 16f
         else -> 3f / 4f
         }
         return portraitAspect
     }
+    val starsMode = captureMode == CaptureMode.STARS
     val previewAspect = livePreviewAspect()
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
@@ -1227,10 +1243,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun desiredCameraLens(displayZoom: Float): CameraLens? {
         val list = cameraPlan.lenses
-        // Macro stays on the close-focus sensor at every magnification.
-        if (captureMode == CaptureMode.MACRO) {
-            return list.firstOrNull { it.type == macroLensNow() } ?: list.firstOrNull()
-        }
         if (list.isEmpty()) return null
         // Switch at the physical sensor's 1x boundary, not 95% of it.
         // A dedicated tele sensor cannot produce display zoom below its optical
@@ -1469,7 +1481,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
-        camera2Engine.videoAspect43 = captureMode != CaptureMode.LIVE &&
+        camera2Engine.videoAspect43 = captureMode != CaptureMode.LIVE && !starsMode &&
             settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         val manualControlsAvailable = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE
         camera2Engine.manualExposureEnabled = manualControlsAvailable && pro.manualExposure
@@ -1539,18 +1551,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, pro.focusRatio.coerceIn(0f, 1f) * proRanges.minFocusDiopters)
                 }
             }
-            // EV in the same interop submission: on some front HALs the CameraX
-            // index alone is dropped when options are replaced afterwards.
-            try {
-                val expState = cam.cameraInfo.exposureState
-                val range = expState.exposureCompensationRange
-                val step = expState.exposureCompensationStep.toFloat()
-                if (step > 0f && range.upper > range.lower) {
-                    val idx = (settings.evCompensation / step).roundToInt().coerceIn(range.lower, range.upper)
-                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, idx)
-                    android.util.Log.i("EV", "front=$isFrontCamera range=${range.lower}..${range.upper} step=$step ev=${settings.evCompensation} idx=$idx")
-                }
-            } catch (_: Exception) {}
             // setCaptureRequestOptions replaces every option: keep the sub-1.0x crop if it is active
             subOneCropRect[0]?.let { opts.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, it) }
             c2Ctrl.setCaptureRequestOptions(opts.build())
@@ -1596,21 +1596,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val evAppliedRef = remember { floatArrayOf(Float.NaN) }
     var evActivityKey by remember { mutableLongStateOf(0L) }
 
-    fun evBounds(): Pair<Float, Float> {
-        // Bounds of the ACTIVE camera: front HALs can advertise a different
-        // (even asymmetric) compensation range than the main rear camera.
-        try {
-            val expState = currentCamera?.cameraInfo?.exposureState
-            if (expState != null) {
-                val range = expState.exposureCompensationRange
-                val step = expState.exposureCompensationStep.toFloat()
-                if (step > 0f && range.upper > range.lower) {
-                    return (range.lower * step).coerceAtLeast(-3f) to (range.upper * step).coerceAtMost(3f)
-                }
-            }
-        } catch (_: Exception) {}
-        return if (caps.evMax > caps.evMin) caps.evMin to caps.evMax else 0f to 0f
-    }
+    fun evBounds(): Pair<Float, Float> =
+        if (caps.evMax > caps.evMin) caps.evMin to caps.evMax else 0f to 0f
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyEvOnly() {
@@ -2154,7 +2141,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 id = id,
                 preferred = requestedResolution,
                 targetFps = reqFps,
-                allowFpsFallback = captureMode != CaptureMode.LIVE && !supportsNativeLensSwitching()
+                allowFpsFallback = captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
             )
         }) ?: run {
             if (photoSession && camera2Active) {
@@ -2793,7 +2780,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 Toast.makeText(context, tr("Microphone not authorized: video without audio"), Toast.LENGTH_LONG).show()
             }
             camera2Recording = true
-            recordingStartTime = SystemClock.elapsedRealtime(); recordingElapsedSeconds = 0L
+            recordingStartTime = System.currentTimeMillis()
             vibrate(30)
             camera2StartJob = scope.launch {
                 val ok = camera2Engine.startRecording(settings.audioEnabled && mic, settings)
@@ -2827,7 +2814,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         try {
             vibrate(30)
-            recordingStartTime = SystemClock.elapsedRealtime(); recordingElapsedSeconds = 0L
+            recordingStartTime = System.currentTimeMillis()
             var pending = capture.output.prepareRecording(context, output)
             if (settings.audioEnabled && hasMicrophone) pending = pending.withAudioEnabled()
             activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
@@ -3487,7 +3474,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             if (camera2Active || camera2Recording) {
                 camera2StartJob?.join()
                 if (camera2Engine.recording) {
-                    val el = SystemClock.elapsedRealtime() - recordingStartTime
+                    val el = System.currentTimeMillis() - recordingStartTime
                     if (el < 800) delay(800 - el)
                     val uri = camera2Engine.stopRecording()
                     vibrate(25)
@@ -3501,7 +3488,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 isRecording = false
                 return@launch
             }
-            val elapsed = SystemClock.elapsedRealtime() - recordingStartTime
+            val elapsed = System.currentTimeMillis() - recordingStartTime
             if (elapsed < 800) delay(800 - elapsed)
             try {
                 activeRecording?.stop()
@@ -3517,6 +3504,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Registers the action for the physical Volume keys
     DisposableEffect(captureMode, settings.volumeKeyAction) {
         registerVolumeHandler { isVolumeUp ->
+            // Stars mode: volume keys must not take pictures or zoom (overlay-only suspension).
+            if (captureMode == CaptureMode.STARS) return@registerVolumeHandler true
             when (settings.volumeKeyAction) {
                 VolumeKeyAction.DISABLED -> false
                 VolumeKeyAction.SHUTTER -> {
@@ -3537,6 +3526,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun changeCaptureMode(newMode: CaptureMode) {
         if (captureMode == newMode || recordingActive() || isProcessingNight) return
         val leavingLive = captureMode == CaptureMode.LIVE && newMode != CaptureMode.LIVE
+        if (newMode == CaptureMode.STARS && captureMode != CaptureMode.STARS) {
+            preStarsState = Triple(isFrontCamera, selectedLens, zoomTargetRef[0])
+        }
+        val leavingStars = captureMode == CaptureMode.STARS && newMode != CaptureMode.STARS
         captureMode = newMode
         if (leavingLive) {
             liveController.stop()
@@ -3568,9 +3561,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 targetZoom = 1.0f
                 activePortraitAperture = settings.portraitAperture
             }
+            CaptureMode.STARS -> {
+                // Main 1x rear camera only: no lens switching, flip or zoom in Stars.
+                isFrontCamera = false
+                targetLens = LensType.WIDE
+                selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                targetZoom = 1.0f
+            }
             CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.PRO,
             CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
-                if (isFrontCamera) {
+                val restore = if (leavingStars) preStarsState else null
+                if (restore != null) {
+                    isFrontCamera = restore.first
+                    targetLens = if (restore.first) LensType.WIDE else restore.second
+                    selectedLensId = if (restore.first) null else cameraPlan.lensIds[restore.second]
+                    targetZoom = restore.third
+                    preStarsState = null
+                } else if (isFrontCamera) {
                     targetLens = LensType.WIDE
                     selectedLensId = null
                     targetZoom = 1f
@@ -4050,7 +4057,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Direct Camera2/OpenGL preview for independently exposed physical sensors (Photo and Video)
-        if (camera2Active && captureMode != CaptureMode.LIVE) {
+        if (camera2Active && captureMode != CaptureMode.LIVE && !starsMode) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
                 val h = maxHeight
@@ -4178,12 +4185,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Composition grid
-        if (captureMode != CaptureMode.LIVE) {
+        if (captureMode != CaptureMode.LIVE && !starsMode) {
             CompositionGridOverlay(gridStyle = settings.gridStyle, previewAspect = previewAspect)
         }
 
         // Gyroscope horizon level
-        if (settings.horizonLevelEnabled && captureMode != CaptureMode.LIVE) {
+        if (settings.horizonLevelEnabled && captureMode != CaptureMode.LIVE && !starsMode) {
             HorizonLevelOverlay(
                 rollDegrees = rollDegrees,
                 orientationDegrees = levelReferenceDegrees
@@ -4191,7 +4198,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Top/bottom gradient
-        if (captureMode != CaptureMode.LIVE) {
+        if (captureMode != CaptureMode.LIVE && !starsMode) {
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
@@ -4205,7 +4212,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Touch gestures: tap-to-focus, pinch-to-zoom and exposure
-        if (captureMode != CaptureMode.LIVE) {
+        if (captureMode != CaptureMode.LIVE && !starsMode) {
             Box(
                 modifier = Modifier.fillMaxSize().pointerInput(previewView, currentCamera) {
                     val touchSlop = viewConfiguration.touchSlop
@@ -4278,7 +4285,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Quick EV slider on the side
-        if (captureMode != CaptureMode.LIVE && settings.showEvHud && caps.evMax > caps.evMin) {
+        if (captureMode != CaptureMode.LIVE && !starsMode && settings.showEvHud && caps.evMax > caps.evMin) {
             val (evLo, evHi) = evBounds()
             QuickEvSideHud(
                 evValue = settings.evCompensation,
@@ -4301,7 +4308,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Autofocus ring on touch
-        if (captureMode != CaptureMode.LIVE && focusMarkerVisible && focusPosition != null) {
+        if (captureMode != CaptureMode.LIVE && !starsMode && focusMarkerVisible && focusPosition != null) {
             val markerScale by animateFloatAsState(
                 targetValue = if (focusMarkerVisible) 1f else 0.82f,
                 animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
@@ -4361,8 +4368,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             exit = fadeOut(tween(320))
         ) { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f))) }
 
-        // Material top bar
-        Row(
+        // Material top bar (suspended in Stars mode)
+        if (!starsMode) Row(
             // Buttons sit in the black band above the preview; the mode info replaces the old "Camera" title
             modifier = Modifier.align(Alignment.TopCenter).widthIn(max = compactUiWidth).fillMaxWidth()
                 .statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 0.dp),
@@ -4388,6 +4395,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.BURST -> "${tr("BURST")} • ${settings.burstLength.count} ${tr("photos")}"
                             CaptureMode.LONG_EXPOSURE -> "${tr("LONG EXPOSURE")} • ${settings.longExposureStyle.label} • ${settings.longExposureLength.frames} ${tr("frames")}"
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
+                            CaptureMode.STARS -> tr("STARS")
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -4403,7 +4411,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxLines = 2
                     )
                 }
-                if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.LIVE) {
+                if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.LIVE && !starsMode) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(6.dp)
@@ -4516,16 +4524,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
         }
 
-        // Recording elapsed timer, ticking from the monotonic start stamp
-        LaunchedEffect(isRecording, recordingStartTime) {
-            if (!isRecording || recordingStartTime == 0L) return@LaunchedEffect
-            while (true) {
-                recordingElapsedSeconds =
-                    ((SystemClock.elapsedRealtime() - recordingStartTime) / 1000L).coerceAtLeast(0L)
-                delay(250)
-            }
-        }
-
         // Blinking REC badge
         AnimatedVisibility(
             visible = isRecording,
@@ -4547,7 +4545,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(Modifier.size(8.dp).scale(pulseAlpha).clip(CircleShape).background(Color.White))
-                    Text("${tr("REC")} • ${formatRecordingElapsed(recordingElapsedSeconds)} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -4584,7 +4582,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 ZoomBadgeMode.WHILE_ZOOMING -> isActivelyZooming
                 ZoomBadgeMode.HIDDEN -> false
             }
-            if (showBadge && captureMode != CaptureMode.LIVE) {
+            if (showBadge && captureMode != CaptureMode.LIVE && !starsMode) {
                 ZoomIndicatorBadge(
                     zoomState = zoomDisplayState,
                     modifier = Modifier.align(Alignment.Center).padding(top = 68.dp)
@@ -4592,8 +4590,53 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
+        // Stars overlay over the live preview (no sky background).
+        if (starsMode) {
+            val mainLens = cameraPlan.lenses.firstOrNull { it.type == LensType.WIDE }
+            val sensorSize = remember(cameraPlan) {
+                try {
+                    val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                    val id = cameraPlan.lensIds[LensType.WIDE] ?: cameraPlan.logicalId
+                    id?.let {
+                        cm.getCameraCharacteristics(it)
+                            .get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                    }
+                } catch (_: Exception) { null }
+            }
+            StarsOverlay(
+                focalMm = mainLens?.focalLength ?: 0f,
+                sensorWidthMm = sensorSize?.width ?: 0f,
+                sensorHeightMm = sensorSize?.height ?: 0f,
+                streamAspect = 0.75f
+            )
+            // Immersive system bars only while in Stars; restored on leaving.
+            DisposableEffect(Unit) {
+                val window = (context as? android.app.Activity)?.window
+                val controller = window?.let {
+                    androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+                }
+                controller?.systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                onDispose { controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+            }
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .navigationBarsPadding().padding(bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ModeSelector(
+                    modes = availableModes,
+                    selectedMode = captureMode,
+                    rotationDeg = uiRotationDegrees,
+                    onModeSelected = { requestCaptureMode(it) },
+                    onOpenModes = { showModesPage = true }
+                )
+            }
+        }
+
         // Bottom panel
-        Column(
+        if (!starsMode) Column(
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = compactUiWidth).fillMaxWidth()
                 .navigationBarsPadding()
                 .background(
@@ -4680,7 +4723,7 @@ AnimatedVisibility(
 
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
-                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.PRO || captureMode == CaptureMode.NIGHT || captureMode.isExtraMode),
+                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE),
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
@@ -4691,7 +4734,6 @@ AnimatedVisibility(
                     zoomState = zoomDisplayState,
                     lenses = dynamicLenses,
                     onLensClick = { lens ->
-                        if (isProcessingNight) return@LensButtonsRow
                         vibrate(18)
                         // Do not mark the destination as active before the camera session
                         // has actually switched. pushZoom/switchLens compare against the
@@ -4800,7 +4842,7 @@ AnimatedVisibility(
                         }
                     )
                 }
-                if (captureMode != CaptureMode.LIVE) {
+                if (captureMode != CaptureMode.LIVE && !starsMode) {
                 LaunchedEffect(shutterPressed, isRecording) {
                     if (shutterPressed && !isRecording) { delay(1500); shutterPressed = false }
                 }
@@ -4930,7 +4972,7 @@ AnimatedVisibility(
             }
         }
 
-        if (captureMode != CaptureMode.LIVE) {
+        if (captureMode != CaptureMode.LIVE && !starsMode) {
             CapturedMediaCard(
                 media = capturedMedia,
                 onExpired = { id -> if (capturedMedia?.id == id) capturedMedia = null },
@@ -5070,7 +5112,7 @@ AnimatedVisibility(
             )
         }
 
-        if (cameraError != null && captureMode != CaptureMode.LIVE) {
+        if (cameraError != null && captureMode != CaptureMode.LIVE && !starsMode) {
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 color = Color(0xE51B1B22), shape = RoundedCornerShape(18.dp)
@@ -5165,13 +5207,6 @@ AnimatedVisibility(
 }
 
 // ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
-
-private fun formatRecordingElapsed(totalSeconds: Long): String {
-    val s = totalSeconds.coerceAtLeast(0L)
-    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
-    else String.format(Locale.US, "%02d:%02d", m, sec)
-}
 
 @Composable
 private fun ZoomIndicatorBadge(zoomState: MutableFloatState, modifier: Modifier = Modifier) {
@@ -5418,7 +5453,7 @@ private fun MacroHudControls(
                         shape = RoundedCornerShape(50)
                     ) {
                         Text(
-                            String.format(Locale.US, "%.1fx", mult * baseFactor),
+                            String.format(Locale.US, "%.1fx", mult),
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             color = if (sel) Color.Black else Color.White,
                             fontSize = 11.sp,
@@ -5837,6 +5872,7 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.LONG_EXPOSURE -> Icons.Rounded.Timelapse
     CaptureMode.DOCUMENT -> Icons.Rounded.DocumentScanner
     CaptureMode.PRO -> Icons.Rounded.Tune
+    CaptureMode.STARS -> Icons.Rounded.AutoAwesome
 }
 
 /**
