@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,7 +79,8 @@ private enum class SettingsTab(private val titleKey: String, val icon: ImageVect
     VIDEO("Video", Icons.Rounded.Videocam),
     PRO("Pro & Color", Icons.Rounded.Exposure),
     ADVANCED("Advanced", Icons.Rounded.Memory),
-    OTHER("Other", Icons.Rounded.Tune);
+    TUNING("Image tuning", Icons.Rounded.Tune),
+    OTHER("Other", Icons.Rounded.Settings);
     val title: String get() = tr(titleKey)
 }
 
@@ -107,6 +109,8 @@ fun FullProSettingsScreen(
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
     onResetCalibratedFactors: () -> Unit,
+    onOpenConfigs: () -> Unit = {},
+    tuningStore: it.frafol.camera.tuning.ImageTuningStore? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1112,6 +1116,13 @@ fun FullProSettingsScreen(
                         }
                     }
 
+                    SettingsTab.TUNING -> {
+                        if (tuningStore != null) {
+                            SettingsGroupCard(tr("Image tuning")) {
+                                it.frafol.camera.tuning.ImageTuningContent(tuningStore, caps)
+                            }
+                        }
+                    }
                     SettingsTab.OTHER -> {
                         SettingsGroupCard(tr("VIEWFINDER & COMPOSITION TOOLS")) {
                             SettingsGroupLabel(tr("Composition Grid"))
@@ -1202,6 +1213,26 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        SettingsGroupCard(tr("Configs")) {
+                            Text(
+                                tr("Named presets, selective export/import and GCam config import."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenConfigs() },
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    tr("Open Configs"),
+                                    modifier = Modifier.padding(14.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                                )
+                            }
+                        }
                         UpdateCheckerCard()
                         LanguageCard()
                         DeviceCheckCard(remember { DeviceChecker.run(context) })

@@ -46,6 +46,109 @@ Orientation comes from the rotation-vector sensor with magnetic-declination corr
 
 Data and licenses: star catalog is a magnitude <= 6.0 subset of the [HYG Database](https://www.astronexus.com/projects/hyg) v4.2 by David Nash, CC BY-SA 4.0 (the bundled `stars.tsv` adaptation is distributed under the same license); constellation names, centers and lines come from [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn, BSD 3-Clause. See `app/src/main/assets/stars/ATTRIBUTION.txt`; regenerate with `tools/generate_stars_catalog.py`. Planet/Moon/Sun positions are computed on device from JPL approximate Keplerian elements. No code, images or data from Stellarium Mobile are used; the figure silhouettes are original shapes generated from the constellation outlines.
 
+## Configs: presets, selective export/import, GCam import
+
+Settings > Other > **Configs** is the only entry point. You can save named presets
+(load, rename, duplicate, delete), restore the device-profile defaults, export or
+share a config, and import one. Opening a `.camcfg` file from another app opens
+the import screen directly. Import/export use the system file picker (Storage
+Access Framework); sharing uses the app FileProvider. No extra storage permission.
+
+Before exporting **and** before importing, a checklist grouped by section
+(photo, video, pro, interface, live, transition tuning, image tuning) lets you tick every
+single setting, with section checkboxes (partial state), Select all and
+Deselect all. Import shows current and new values side by side; unsupported
+items are disabled with the reason, and only ticked items are applied,
+atomically and without restarting the app. Values that are specific to another
+phone model start unchecked, and Select all only selects compatible items.
+The last import can be undone from the Configs screen.
+
+### The .camcfg format
+
+Versioned, human-readable JSON. Enums are stored by name, never by ordinal.
+
+```json
+{
+  "schemaVersion": 1,
+  "appVersion": "1.6.0",
+  "createdAt": "2026-12-26T00:00:00Z",
+  "name": "Night street",
+  "author": "optional",
+  "description": "optional",
+  "phoneModel": "Motorola Edge 60 Pro",
+  "deviceProfileId": "motorola_edge_60_pro",
+  "settings": {
+    "photo": { "jpegQuality": 97, "gridStyle": "THIRDS" },
+    "pro": { "saturation": 0.25 }
+  }
+}
+```
+
+One registry (`config/ConfigRegistry.kt`) defines every exportable setting with
+its type, default and range, and drives export, import and tests. Never
+exported: stream URLs, tokens, addresses and the live port, updater state,
+diagnostic logs, setup/language state, learned calibration data, file paths or
+personal data. Imported files are treated as untrusted: 512 KB size limit,
+type/range validation, unknown keys ignored and listed.
+
+### GCam XML import
+
+GCam `.xml` configs (Android SharedPreferences `<map>` format) are accepted in
+the same import flow and checklist. Only keys whose meaning **and** scale are
+verified from real config files or mod documentation are mapped; each mapping
+is labelled exact or approximate in the checklist, and every unmapped key is
+listed as ignored. Referenced `.so` libraries, LUTs or files are never loaded,
+and XML DTDs/external entities are rejected.
+
+| GCam key | Maps to | Quality | Conversion |
+|---|---|---|---|
+| `pref_qjpg_key`, `pref_quality_jpg_key` | JPEG quality | exact | percent, direct |
+| `pref_camera_hdr_plus_key` | Ultra HDR | exact | on/auto -> on, off -> off |
+| `pref_video_resolution` | Video resolution | exact | `RES_2160P/1080P/720P` |
+| `pref_video_fps_*_key` | Video frame rate | exact | `FPS_30/60` |
+| `pref_video_aspect_ratio` | Video aspect ratio | exact | `SIXTEEN_BY_NINE`, `FOUR_BY_THREE` |
+| `pref_camera_picturesize_back_key` | Photo aspect ratio | exact | derived from `WxH` |
+| `lib_saturation*_key_p<profile>_<lens>` (AGC) | Image tuning saturation (main/photo) | exact | float, 1.0 neutral -> -1..1 |
+| `lib_contrast_2_key_p<profile>_<lens>` (AGC) | Image tuning contrast (main/photo) | approximate | anchored at 0.46 |
+| `lib_sharpness*_key_p<profile>_<lens>` (AGC) | Image tuning sharpness (main/photo) | approximate | float, 1.0 neutral -> -1..2 |
+| `lib_denoise/luma/chroma_key*` | Noise reduction | approximate | float bands -> Minimal/Fast/High |
+| `lib_saturation_key` (legacy integer) | Image tuning saturation (main/photo) | approximate | steps of 125, /1000 |
+| `pref_camera_grid_lines_mode` | Grid | approximate | 0 -> none, >0 -> 3x3 |
+| `pref_exposure_option_available_key` | Exposure compensation | approximate | EV, clamped by validation |
+| `pref_audio_zoom_key` | Record audio | approximate | flag, not a microphone switch |
+
+Not mapped, on purpose: BSG/MGC `pref_lib_*` patch indices (~3000/60000),
+LMC/Shamim hex ARM patch values and `OFF` sentinels, warmth/CCT gains (no
+verified Kelvin scale), timer (not persisted in GCam XML), and the many
+libgcam tuning indices with no equivalent here. Guessing those scales would
+produce wrong settings, so they are reported as ignored instead. Saturation,
+contrast and sharpness land in Image tuning (main lens, Photo), as the checklist notes say.
+
+## Image tuning
+
+Settings > **Image tuning** holds GCam-style controls with separate values per
+lens (0.5x, 1x, tele, front) and per mode (Photo, Night, Portrait, Video),
+plus named looks, copy-to-all and reset per slider, section or everything.
+Neutral values change nothing and add no processing cost.
+
+Color and tone: saturation, vibrance, contrast, brightness, gamma,
+highlights, shadows, black/white points, a draggable tone-curve editor,
+warmth, tint and manual white balance (Kelvin plus RGB gains). Detail:
+sharpness amount/radius, luma/chroma noise reduction and ISP edge/noise
+modes (only modes the phone exposes are shown). Effects: vignette, grain,
+fade. Capture: merged frame count, HDR strength, night exposure/frames,
+anti-banding, hot-pixel correction and AE/AF metering.
+
+Tone and white balance also go through Camera2 (`TONEMAP_CURVE`, colour
+correction gains with AWB off) where the HAL accepts them; the same math is
+baked into saved photos and shown on the live preview, so preview and photo
+match. In Video, ISP/white-balance controls apply to the recording while
+colour and effects are preview-only, and the screen says so. Existing Pro
+look values are migrated into a named look and the main/photo slot without
+being removed from Pro mode. Every tuning parameter is in the config
+registry (`tuning.<lens>.<mode>.<param>`), so presets and selective
+import/export cover it.
+
 ## Live LAN Streaming
 
 1. Select **LIVE** and choose **Wi-Fi** or **USB (ADB)**.

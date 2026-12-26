@@ -54,6 +54,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Opening a .camcfg (or GCam .xml) from another app opens the import screen. -->
+            <intent-filter android:label="Camera config">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:pathPattern=".*\\.camcfg" />
+                <data android:pathPattern=".*\\..*\\.camcfg" />
+                <data android:pathPattern=".*\\..*\\..*\\.camcfg" />
+            </intent-filter>
         </activity>
         <service
             android:name=".PhotoProcessingService"
