@@ -1,8 +1,11 @@
 package it.frafol.camera
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.GeomagneticField
 import android.hardware.Sensor
@@ -59,11 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.net.URLEncoder
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -104,6 +103,19 @@ fun StarsOverlay(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    // No screen rotation in Stars: pointing the phone up makes the physical
+    // orientation ambiguous and any rotation flip remaps the whole sky. Lock
+    // portrait for the mode and restore the previous setting on leaving.
+    DisposableEffect(Unit) {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper && ctx !is Activity) ctx = ctx.baseContext
+        val activity = ctx as? Activity
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        onDispose {
+            if (activity != null && previous != null) activity.requestedOrientation = previous
+        }
+    }
     var catalog by remember { mutableStateOf<StarsCatalog.Catalog?>(null) }
     LaunchedEffect(Unit) {
         catalog = withContext(Dispatchers.IO) { StarsCatalog.load(context) }
@@ -176,39 +188,21 @@ fun StarsOverlay(
                 if (prev == null) {
                     smoothed = q
                 } else {
-                    // Slerp with a short time constant: removes jitter, negligible lag.
+                    // Slerp with a short time constant: removes jitter, negligible
+                    // lag. Near the zenith (camera pointing up) damp harder: the
+                    // heading around the near-vertical camera axis is noisy there
+                    // and undamped azimuth/roll swings glitch the map.
                     val dtMs = if (lastNs == 0L) 16.0 else (event.timestamp - lastNs) / 1e6
-                    val alpha = (1.0 - kotlin.math.exp(-dtMs / 60.0)).toFloat().coerceIn(0.05f, 0.6f)
-                    var dot = prev[0] * q[0] + prev[1] * q[1] + prev[2] * q[2] + prev[3] * q[3]
-                    val sign = if (dot < 0) -1f else 1f
-                    dot = abs(dot).coerceIn(0f, 1f)
-                    val theta = kotlin.math.acos(dot)
-                    val sinTheta = sin(theta)
-                    val blended = FloatArray(4)
-                    if (sinTheta < 1e-4f) {
-                        for (i in 0..3) blended[i] = prev[i] + alpha * (sign * q[i] - prev[i])
-                    } else {
-                        val a = sin((1 - alpha) * theta) / sinTheta
-                        val b = sin(alpha * theta) / sinTheta
-                        for (i in 0..3) blended[i] = a * prev[i] + b * sign * q[i]
-                    }
-                    val norm = sqrt(blended.sumOf { (it * it).toDouble() }).toFloat()
-                    if (norm > 0f) for (i in 0..3) blended[i] /= norm
-                    smoothed = blended
+                    var alpha = (1.0 - kotlin.math.exp(-dtMs / 60.0)).toFloat().coerceIn(0.05f, 0.6f)
+                    alpha = (alpha * StarsAstro.zenithDampingFactor(
+                        StarsAstro.cameraAltitudeDeg(prev)
+                    )).toFloat().coerceAtLeast(0.01f)
+                    smoothed = StarsAstro.blendQuaternions(prev, q, alpha)
                 }
                 lastNs = event.timestamp
                 val s = smoothed ?: q
                 // Quaternion (w,x,y,z) -> rotation matrix, same convention as Android.
-                val w = s[0]; val x = s[1]; val y = s[2]; val z = s[3]
-                rotationMatrix[0] = 1 - 2 * (y * y + z * z)
-                rotationMatrix[1] = 2 * (x * y - z * w)
-                rotationMatrix[2] = 2 * (x * z + y * w)
-                rotationMatrix[3] = 2 * (x * y + z * w)
-                rotationMatrix[4] = 1 - 2 * (x * x + z * z)
-                rotationMatrix[5] = 2 * (y * z - x * w)
-                rotationMatrix[6] = 2 * (x * z - y * w)
-                rotationMatrix[7] = 2 * (y * z + x * w)
-                rotationMatrix[8] = 1 - 2 * (x * x + y * y)
+                StarsAstro.quaternionToMatrix(s).copyInto(rotationMatrix)
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
                 compassAccuracy = accuracy
@@ -269,7 +263,7 @@ fun StarsOverlay(
                     o.x in -margin..size.width + margin && o.y in -margin..size.height + margin
 
                 // Horizon line + cardinal points (light overlay only, no fill).
-                val horizonPoints = (0..72).mapNotNull { i ->
+                val horizonPoints = (0..72).map { i ->
                     val az = i * 5.0
                     val enu = StarsAstro.trueToMagneticEnu(
                         StarsAstro.altAzToEnu(StarsAstro.AltAz(0.0, az)), declination
@@ -279,8 +273,11 @@ fun StarsOverlay(
                     if (p.inFront) Offset(p.x, p.y) else null
                 }
                 for (i in 0 until horizonPoints.size - 1) {
-                    val a = horizonPoints[i]; val b = horizonPoints[i + 1]
-                    if (hypot(a.x - b.x, a.y - b.y) < size.width) {
+                    // Keep breaks where the horizon passes behind the camera:
+                    // joining across them streaks a chord over the map.
+                    val a = horizonPoints[i] ?: continue
+                    val b = horizonPoints[i + 1] ?: continue
+                    if (StarsAstro.shouldDrawSegment(a.x, a.y, b.x, b.y, size.width, size.height)) {
                         drawLine(Color.White.copy(alpha = 0.35f), a, b, strokeWidth = 1.5f)
                     }
                 }
@@ -313,9 +310,10 @@ fun StarsOverlay(
                 val candidates = mutableListOf<Projected>()
                 for (con in cat.constellations) {
                     val projectedLines = con.lines.map { poly ->
-                        poly.mapNotNull { (ra, dec) -> projectRaDec(ra, dec)?.first }
+                        poly.map { (ra, dec) -> projectRaDec(ra, dec)?.first }
                     }
-                    val vertices = projectedLines.flatten().filter { onScreen(it, 200f) }
+                    val vertices = projectedLines.flatten().filterNotNull()
+                        .filter { onScreen(it, 200f) }
                     if (vertices.isEmpty()) continue
                     val isSelected = selectedId == "con:${con.code}"
                     if (vertices.size >= 3) {
@@ -334,9 +332,15 @@ fun StarsOverlay(
                     }
                     for (poly in projectedLines) {
                         for (i in 0 until poly.size - 1) {
+                            val a = poly[i] ?: continue
+                            val b = poly[i + 1] ?: continue
+                            if (!StarsAstro.shouldDrawSegment(
+                                    a.x, a.y, b.x, b.y, size.width, size.height
+                                )
+                            ) continue
                             drawLine(
                                 Color(0xFF80DEEA).copy(alpha = if (isSelected) 0.95f else 0.45f),
-                                poly[i], poly[i + 1],
+                                a, b,
                                 strokeWidth = if (isSelected) 2.6f else 1.6f
                             )
                         }

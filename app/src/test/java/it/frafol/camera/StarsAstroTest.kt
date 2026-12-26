@@ -6,6 +6,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 class StarsAstroTest {
 
@@ -108,5 +111,77 @@ class StarsAstroTest {
         ))
         assertEquals(1, cons.size)
         assertEquals(2, cons[0].lines.size)
+    }
+
+    @Test fun zenithDampingEngagesOnlyPointingUp() {
+        assertEquals(1.0, StarsAstro.zenithDampingFactor(0.0), 1e-9)
+        assertEquals(1.0, StarsAstro.zenithDampingFactor(70.0), 1e-9)
+        assertTrue(StarsAstro.zenithDampingFactor(80.0) < 0.7)
+        assertEquals(0.22, StarsAstro.zenithDampingFactor(85.0), 1e-9)
+        assertEquals(0.22, StarsAstro.zenithDampingFactor(90.0), 1e-9)
+        // Monotonic: no step the map could jump on.
+        var prev = 1.0
+        for (alt in 70..90) {
+            val f = StarsAstro.zenithDampingFactor(alt.toDouble())
+            assertTrue(f <= prev + 1e-9)
+            prev = f
+        }
+    }
+
+    @Test fun quaternionBlendSignContinuity() {
+        // q and -q are the same rotation: blending must stay put, not spin around.
+        val q = floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f)
+        val neg = floatArrayOf(-0.5f, -0.5f, -0.5f, -0.5f)
+        val blended = StarsAstro.blendQuaternions(q, neg, 0.5f)
+        for (i in 0..3) assertEquals(q[i].toDouble(), blended[i].toDouble(), 1e-6)
+    }
+
+    @Test fun cameraAltitudeAtZenith() {
+        // Rotation about the device x axis: 90 deg = upright, camera at the
+        // horizon; 180 deg = screen face-down, camera pointing at the zenith.
+        fun pitchQ(deg: Double): FloatArray {
+            val half = deg * StarsAstro.DEG / 2
+            return floatArrayOf(cos(half).toFloat(), sin(half).toFloat(), 0f, 0f)
+        }
+        assertEquals(0.0, StarsAstro.cameraAltitudeDeg(pitchQ(90.0)), 0.01)
+        assertEquals(45.0, StarsAstro.cameraAltitudeDeg(pitchQ(135.0)), 0.01)
+        assertEquals(90.0, StarsAstro.cameraAltitudeDeg(pitchQ(180.0)), 0.01)
+    }
+
+    @Test fun projectionContinuousAcrossZenith() {
+        // Sweep the camera through the zenith (pitch 170 -> 190 deg, camera
+        // altitude 80 -> 90 -> 80) tracking a
+        // star near the zenith: projected position must move smoothly, with no
+        // flip or jump, the whole way across.
+        val starEnu = StarsAstro.altAzToEnu(StarsAstro.AltAz(88.0, 10.0))
+        var prevX = Float.NaN; var prevY = Float.NaN
+        for (alt in 170..190) {
+            val half = alt * StarsAstro.DEG / 2
+            val q = floatArrayOf(cos(half).toFloat(), sin(half).toFloat(), 0f, 0f)
+            val dev = StarsAstro.worldToDevice(starEnu, StarsAstro.quaternionToMatrix(q))
+            val p = StarsAstro.project(dev, 1080f, 2400f, 900f, 900f)
+            assertTrue("alt=$alt in front", p.inFront)
+            assertTrue(p.x.isFinite() && p.y.isFinite())
+            if (!prevX.isNaN()) {
+                val jump = hypot((p.x - prevX).toDouble(), (p.y - prevY).toDouble())
+                assertTrue("alt=$alt jump=$jump", jump < 80.0)
+            }
+            prevX = p.x; prevY = p.y
+        }
+    }
+
+    @Test fun nearPlaneDirectionsNotProjected() {
+        // Almost parallel to the camera plane: coordinates would explode.
+        assertFalse(StarsAstro.project(
+            StarsAstro.Vec3(1.0, 0.0, -0.01), 1080f, 2400f, 900f, 900f).inFront)
+        assertTrue(StarsAstro.project(
+            StarsAstro.Vec3(0.1, 0.0, -1.0), 1080f, 2400f, 900f, 900f).inFront)
+    }
+
+    @Test fun segmentChordsRejected() {
+        assertTrue(StarsAstro.shouldDrawSegment(100f, 100f, 300f, 400f, 1080f, 2400f))
+        // Chord streaking far beyond the screen diagonal.
+        assertFalse(StarsAstro.shouldDrawSegment(-5000f, 0f, 5000f, 2400f, 1080f, 2400f))
+        assertFalse(StarsAstro.shouldDrawSegment(Float.NaN, 0f, 10f, 10f, 1080f, 2400f))
     }
 }

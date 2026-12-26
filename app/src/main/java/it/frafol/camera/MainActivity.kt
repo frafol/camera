@@ -660,6 +660,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     @Suppress("DEPRECATION")
     val displayRotation = (context as? Activity)?.windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
     var deviceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    // Stars locks rotation entirely (see the captureMode effect below): pointing
+    // the phone up makes the physical orientation ambiguous and a bucket flip
+    // would rotate icons/target rotation and remap the sky.
+    val starsRotationLock = remember { mutableStateOf(false) }
     val rollDegrees = remember { mutableFloatStateOf(0f) }
     var levelReferenceDegrees by remember { mutableFloatStateOf(0f) }
     DisposableEffect(context) {
@@ -667,6 +671,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         var pendingSinceMs = 0L
         val orientationListener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
+                if (starsRotationLock.value) {
+                    rollDegrees.floatValue = 0f
+                    pendingRotation = null
+                    return
+                }
                 if (orientation == ORIENTATION_UNKNOWN) {
                     // A phone lying face-up has no meaningful in-plane gravity; keep the level
                     // centered instead of leaving the last tilt frozen on screen.
@@ -1069,6 +1078,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return portraitAspect
     }
     val starsMode = captureMode == CaptureMode.STARS
+    LaunchedEffect(captureMode) {
+        starsRotationLock.value = captureMode == CaptureMode.STARS
+        if (captureMode == CaptureMode.STARS) deviceRotation = Surface.ROTATION_0
+    }
     val previewAspect = livePreviewAspect()
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
