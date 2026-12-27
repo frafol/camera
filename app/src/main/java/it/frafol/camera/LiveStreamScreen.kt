@@ -153,9 +153,7 @@ fun LiveStreamScreen(
                         )
                     }
                     Text(tr("Port {0}", status.port ?: settings.port), color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
-                    if (settings.connectionMode == LiveConnectionMode.WIFI &&
-                        status.pairingCode != null
-                    ) {
+                    if (status.pairingCode != null) {
                         Text(
                             tr("Camera Link pairing code"),
                             color = Color.White.copy(alpha = 0.72f),
@@ -170,7 +168,13 @@ fun LiveStreamScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            tr("In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed."),
+                            tr(
+                                if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                                    "In Camera Link on the computer press Connect via Wi-Fi and enter this IP, port and code. No ADB pairing needed."
+                                } else {
+                                    "In Camera Link on the computer press Connect and enter this code the first time; later connections from the same computer are trusted automatically. Update Camera Link if it does not ask for a code."
+                                }
+                            ),
                             color = Color.White.copy(alpha = 0.62f),
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center

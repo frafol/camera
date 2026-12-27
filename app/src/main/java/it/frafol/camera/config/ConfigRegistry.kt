@@ -102,8 +102,9 @@ private fun entry(
 /**
  * The single registry of exportable settings, used by export, import and tests.
  * Deliberately absent (never exported): live port and any stream URL/token/address,
- * updater state, diagnostic logs, setup/language state, learned calibration data
- * (sub-one zoom guard), file paths and personal data.
+ * Camera Link pairing state (session code, trusted device ids/names and token
+ * hashes), updater state, diagnostic logs, setup/language state, learned
+ * calibration data (sub-one zoom guard), file paths and personal data.
  */
 object ConfigRegistry {
     val SECTIONS = listOf("photo", "video", "pro", "interface", "live", "transition", "tuning")

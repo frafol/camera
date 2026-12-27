@@ -7189,7 +7189,7 @@ AnimatedVisibility(
                 tr("Start Live in USB (ADB) mode") to
                     tr("In Camera, select LIVE, choose USB (ADB), then press Start transmission."),
                 tr("Press Connect in Camera Link") to
-                    tr("Open Camera Link on the computer and press Connect. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.")
+                    tr("Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.")
             )
             val step = usbTutorialStep.coerceIn(0, tutorialSteps.lastIndex)
             val progress by animateFloatAsState(

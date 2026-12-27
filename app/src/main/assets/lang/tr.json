@@ -978,5 +978,13 @@
   "60 FPS is not available with LOG 10-bit at this resolution": "Bu çözünürlükte LOG 10 bit ile 60 FPS kullanılamıyor",
   "This resolution is not available with LOG 10-bit": "Bu çözünürlük LOG 10 bit ile kullanılamıyor",
   "LOG preview LUT": "LOG önizleme LUT'u",
-  "Lock exposure ISO and white balance": "Pozlama ISO ve beyaz dengesini kilitle"
+  "Lock exposure ISO and white balance": "Pozlama ISO ve beyaz dengesini kilitle",
+  "In Camera Link on the computer press Connect and enter this code the first time; later connections from the same computer are trusted automatically. Update Camera Link if it does not ask for a code.": "Bilgisayardaki Camera Link'te Bağlan'a basın ve ilk seferde bu kodu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Kod istemiyorsa Camera Link'i güncelleyin.",
+  "CAMERA LINK PAIRING": "CAMERA LINK EŞLEŞTİRME",
+  "Trusted Camera Link computers: {0}": "Güvenilen Camera Link bilgisayarları: {0}",
+  "A computer paired with the 6-digit Live code (USB or Wi-Fi) is trusted for later connections. Revoking forgets every trusted computer; each one must enter the session code again. The phone stores only a hash of each trust token, never the token itself.": "6 haneli Live koduyla (USB veya Wi-Fi) eşleştirilen bir bilgisayara sonraki bağlantılarda güvenilir. İptal etmek güvenilen her bilgisayarı unutur; her birinin oturum kodunu yeniden girmesi gerekir. Telefon her güven belirtecinin yalnızca karmasını saklar, belirtecin kendisini asla saklamaz.",
+  "Revoke trusted Camera Link computers": "Güvenilen Camera Link bilgisayarlarını iptal et",
+  "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Güvenilen her Camera Link bilgisayarı iptal edilsin mi? Oturum eşleştirme koduna yeniden ihtiyaç duyacaklar.",
+  "Revoke all": "Tümünü iptal et",
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Bilgisayarda Camera Link'i açın ve Bağlan'a basın. İlk seferde telefonda gösterilen 6 haneli eşleştirme kodunu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Önizlemeyi orada izleyin veya OBS'ye Camera Link kaynağını ekleyin; mikrofon sesi Camera Link'ten açılır."
 }

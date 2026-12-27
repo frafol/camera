@@ -380,6 +380,22 @@ session. Browser WebRTC viewers keep working at the same time.
 
 On **USB (ADB)** the stream works with the [Camera Link](https://github.com/frafol/camera-link) desktop app (Windows/macOS/Linux, with an OBS plugin): enable USB debugging on the phone, connect the cable, start Live in USB (ADB) mode, then press **Connect** in Camera Link. Selecting USB (ADB) in the app shows a short animated tutorial with those steps. Microphone audio (48 kHz PCM) travels on the same companion connection and is switched on or off from Camera Link; it stays off until the desktop enables it, and if microphone permission is denied the video continues without audio.
 
+**Camera Link pairing (USB and Wi-Fi).** The companion connection is not
+trusted just because it arrives through `adb forward` loopback or the LAN:
+any local app could reach it while the forward is active. Every Live
+session therefore shows a fresh 6-digit pairing code on the phone, in USB
+mode as well as Wi-Fi. Enter it in Camera Link the first time; the phone
+then issues that computer a trusted token (sent as the first packet of the
+connection), and later connections from the same computer are accepted
+automatically, over USB or Wi-Fi, without typing the code again. Five
+wrong codes lock pairing for 60 seconds. The phone stores only a SHA-256
+hash of each token, with the computer's device id, name and pairing date,
+in private preferences; **Settings > Other > Camera Link Pairing** shows
+how many computers are trusted and can revoke them all, after which each
+computer must enter the session code again. An older Camera Link that does
+not ask for a code is refused: update Camera Link and enter the code shown
+on the phone. The token-protected browser viewer is unchanged.
+
 There is no tethering and no network interface is created on the computer, so its internet connection and default route are untouched. The phone listens on `127.0.0.1` only and encodes H.264 with `MediaCodec`; Camera Link sets up the forwarding automatically; for the browser viewer instead, the computer reaches it through the cable with one command (USB debugging must be enabled on the phone, and the Android platform-tools installed on the computer):
 
 ```bash

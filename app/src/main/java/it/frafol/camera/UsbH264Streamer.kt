@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - RequestKeyframe, desktop -> phone: [17]
  *  - SetBitrate, desktop -> phone: [18][bitrate bps u32 BE]
  *  - SetAudioEnabled, desktop -> phone: [21][0|1]
+ *  - trusted token, phone -> desktop, first packet after a code pairing
+ *    only: [22][base64url token UTF-8] (see CompanionPairing)
  * The viewer page decodes with WebCodecs (`avc.format = "annexb"`); the Camera
  * Link desktop companion uses the same connection for video and microphone audio.
  */
@@ -245,9 +247,16 @@ class UsbH264Streamer(
     /**
      * Takes over [socket] after the WebSocket handshake response has been written.
      * Only one viewer is served; a second connection is rejected by the caller.
+     * [initialPacket] (the type-22 trusted token after a code pairing) is
+     * queued before the viewer is published or started, so it is always the
+     * first packet on the connection, ahead of Config and any frame.
      */
     @Synchronized
-    fun attachViewer(socket: Socket, input: BufferedInputStream): Boolean {
+    fun attachViewer(
+        socket: Socket,
+        input: BufferedInputStream,
+        initialPacket: ByteArray? = null
+    ): Boolean {
         if (!running.get() || viewer?.isOpen() == true) return false
         val newViewer = Viewer(socket, input) {
             if (viewer === it) {
@@ -255,6 +264,7 @@ class UsbH264Streamer(
                 onViewerCountChanged(0)
             }
         }
+        initialPacket?.let { newViewer.enqueueFirst(it) }
         viewer = newViewer
         newViewer.start()
         configBytes?.let { newViewer.enqueueConfig(it) }
@@ -371,6 +381,11 @@ class UsbH264Streamer(
             Thread({ readLoop() }, "LiveUsbViewerReader").apply { isDaemon = true; start() }
         }
 
+        /** Queues [packet] ahead of everything else (trusted token, type 22). */
+        fun enqueueFirst(packet: ByteArray) {
+            offer(packet, force = true, kind = Kind.CONTROL)
+        }
+
         fun enqueueConfig(config: ByteArray) {
             awaitingKeyFrame = true
             offer(usbConfigPacket(width, height, settings.fps, config), force = true, kind = Kind.VIDEO)
@@ -431,10 +446,11 @@ class UsbH264Streamer(
                 if (kind == Kind.AUDIO_CONFIG) return false
                 // Stale queued frames only add latency now: clear them
                 // so the resync keyframe is not stuck behind deltas the
-                // viewer can no longer use. For a dropped delta this
-                // still returns false; the caller marks the viewer as
-                // awaiting a keyframe and requests one.
-                queue.clear()
+                // viewer can no longer use. Control packets (the type-22
+                // trusted token, pongs) are never evicted. For a dropped
+                // delta this still returns false; the caller marks the
+                // viewer as awaiting a keyframe and requests one.
+                queue.removeIf { it.kind != Kind.CONTROL }
                 audioConfigSent = false
                 return if (force) queue.offer(message) else false
             }

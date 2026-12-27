@@ -32,7 +32,7 @@ data class LiveStreamStatus(
     val fps: Int = 30,
     val bitrateBps: Int = 8_000_000,
     val error: String? = null,
-    /** Wi-Fi pairing code for Camera Link desktop, per session. */
+    /** Pairing code for Camera Link desktop (USB and Wi-Fi), per session. */
     val pairingCode: String? = null
 )
 
@@ -161,11 +161,12 @@ class LiveStreamController(context: Context) {
                     mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
                 }
             }
-            pairingCode = if (settings.connectionMode == LiveConnectionMode.WIFI) {
-                PairingCode()
-            } else {
-                null
-            }
+            // A fresh code every Live session, on both transports: USB
+            // (ADB) loopback is reachable by any local app on the computer
+            // while the forward is active, so Camera Link pairs with this
+            // code once and then uses the trusted token it was issued.
+            val sessionPairingCode = PairingCode()
+            pairingCode = sessionPairingCode
             val localServer = LanStreamServer(
                 port = settings.port,
                 createAnswer = manager?.let { it::createAnswer },
@@ -182,7 +183,10 @@ class LiveStreamController(context: Context) {
                 },
                 connectionMode = settings.connectionMode,
                 usbStreamer = { usbStreamer },
-                pairingCode = pairingCode
+                companionAuth = CompanionAuth(
+                    sessionPairingCode,
+                    PrefsTrustedDeviceStore(appContext)
+                )
             )
             server = localServer
             sessions = manager
