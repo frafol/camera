@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Angle maximal du verrouillage d'horizon",
   "Dual recording PiP corner": "Coin PiP de l'enregistrement double",
   "Dual recording PiP size": "Taille PiP de l'enregistrement double",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Touchez pour annuler",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "S'applique à Photo et Portrait. Touchez le compte à rebours ou appuyez à nouveau sur le déclencheur pour annuler.",
   "HORIZON LOCK & DUAL RECORDING": "VERROUILLAGE D'HORIZON ET ENREGISTREMENT DOUBLE",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Le verrouillage d'horizon maintient l'horizon à niveau en vidéo en contre-pivotant le cadre et en recadrant ; les grands angles recadrent davantage. Caméra arrière uniquement.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Le verrouillage d'horizon maintient l'horizon à niveau sur un tour complet de 360° en contre-pivotant le cadre dans un recadrage inscrit fixe (environ 2,0x en 9:16) ; le champ de vision et la résolution effective sont donc réduits. Les angles plus petits recadrent moins mais cessent de corriger au-delà. Caméra arrière uniquement.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Caméra avant en plein écran avec l'arrière dans la petite fenêtre. Le bouton de permutation en mode Double les inverse, aussi pendant l'enregistrement. L'enregistrement double est limité à 1080p30.",
   "no rotation sensor detected": "aucun capteur de rotation détecté"
 }

@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "होराइज़न लॉक अधिकतम कोण",
   "Dual recording PiP corner": "डुअल रिकॉर्डिंग PiP कोना",
   "Dual recording PiP size": "डुअल रिकॉर्डिंग PiP आकार",
@@ -848,7 +849,7 @@
   "Tap to cancel": "रद्द करने के लिए टैप करें",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "फ़ोटो और पोर्ट्रेट पर लागू। रद्द करने के लिए काउंटडाउन टैप करें या शटर फिर दबाएँ।",
   "HORIZON LOCK & DUAL RECORDING": "होराइज़न लॉक और डुअल रिकॉर्डिंग",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "होराइज़न लॉक फ़्रेम को उल्टा घुमाकर और क्रॉप करके वीडियो में क्षितिज समतल रखता है; बड़े कोण अधिक क्रॉप करते हैं। केवल रियर कैमरा।",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "होराइज़न लॉक फ़्रेम को एक निश्चित अंतर्लिखित क्रॉप (9:16 में लगभग 2.0x) के भीतर उल्टा घुमाकर पूरे 360° घुमाव में क्षितिज समतल रखता है, इसलिए दृश्य क्षेत्र और प्रभावी रिज़ॉल्यूशन कम होते हैं; छोटे कोण कम क्रॉप करते हैं लेकिन उनसे आगे सुधार बंद कर देते हैं। केवल रियर कैमरा।",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "फ़्रंट कैमरा फ़ुलस्क्रीन, रियर छोटी विंडो में। डुअल मोड का स्वैप बटन रिकॉर्डिंग के दौरान भी इन्हें बदलता है। डुअल रिकॉर्डिंग 1080p30 तक सीमित है।",
   "no rotation sensor detected": "कोई रोटेशन सेंसर नहीं मिला"
 }

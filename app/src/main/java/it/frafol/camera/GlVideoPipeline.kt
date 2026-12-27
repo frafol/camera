@@ -352,7 +352,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private var horizonFixedCropMaxRollDeg = -1f
 
     fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) {
-        horizonMaxRollDeg = maxRollDeg.coerceIn(0f, HorizonMath.MAX_ROLL_DEG)
+        horizonMaxRollDeg = maxRollDeg.coerceIn(0f, HorizonMath.FULL_ROLL_DEG)
         horizonEnabled = enabled
         if (!enabled) {
             horizonTargetRollDeg = 0f
@@ -952,7 +952,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             // 35 ms time constant on top of the sensor smoothing: steady
             // horizon without a rubber-band feel while walking.
             val alpha = 1f - exp(-dtSec / 0.035f)
-            horizonSmoothedRollDeg = HorizonMath.smoothRoll(
+            horizonSmoothedRollDeg = HorizonMath.smoothRollUnwrapped(
                 horizonSmoothedRollDeg,
                 HorizonMath.clampRoll(horizonTargetRollDeg, horizonMaxRollDeg),
                 alpha

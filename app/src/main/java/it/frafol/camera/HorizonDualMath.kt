@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Pure math for Horizon Lock and Dual recording: no Android types, unit-testable.
@@ -26,9 +27,12 @@ import kotlin.math.sin
  *   pre-cropped by the *fixed*
  *   [HorizonMath.fixedCropScale] for the maximum correction angle, so the
  *   rotated frame still covers the whole output rectangle (no black corners)
- *   at any roll up to the clamp. The crop never follows the current roll:
- *   a per-frame crop made the zoom pump in and out while rotating (1.8.0
- *   field report), so only the counter-rotation moves, never the scale.
+ *   at any corrected roll. The default 360-degree setting uses the constant
+ *   inscribed crop that covers every angle, so a complete turn stays level
+ *   with no zoom pumping: only the counter-rotation moves, never the scale.
+ *   That crop is the honest trade-off of full-turn levelling (about 2.04x
+ *   in 9:16, hence lower field of view and effective resolution); the
+ *   smaller angle settings keep a permanently wider frame.
  * - Orientation is locked to portrait for the whole mode (like Stars):
  *   roll is measured against the locked portrait bucket, never re-based to
  *   the nearest 90-degree bucket. Re-basing snapped the correction from
@@ -36,13 +40,36 @@ import kotlin.math.sin
  *   camera view (1.8.0 field report).
  */
 object HorizonMath {
-    /** Hard limit of the correction, whatever the setting says. */
-    const val MAX_ROLL_DEG = 30f
+    /** Full-turn correction: roll is unwrapped, never saturated. */
+    const val FULL_ROLL_DEG = 360f
 
-    fun clampRoll(rollDeg: Float, maxDeg: Float = MAX_ROLL_DEG): Float {
+    /** Backwards-compatible name for the default (full-turn) limit. */
+    const val MAX_ROLL_DEG = FULL_ROLL_DEG
+
+    /**
+     * Correction for [rollDeg] under a maximum-angle setting. Below 180
+     * degrees the normalized roll saturates at the limit; at the 360-degree
+     * setting the unwrapped roll passes through unchanged, so turning the
+     * phone through landscape, upside down and back to portrait keeps the
+     * horizon level for the whole turn instead of saturating at +/-30
+     * degrees and letting the image rotate with the phone (field report).
+     */
+    fun clampRoll(rollDeg: Float, maxDeg: Float = FULL_ROLL_DEG): Float {
         if (!rollDeg.isFinite()) return 0f
-        val limit = maxDeg.coerceIn(0f, MAX_ROLL_DEG)
-        return rollDeg.coerceIn(-limit, limit)
+        val limit = maxDeg.coerceIn(0f, FULL_ROLL_DEG)
+        if (limit >= 180f) return rollDeg
+        return normalizeDeg(rollDeg).coerceIn(-limit, limit)
+    }
+
+    /**
+     * Continue [previousUnwrappedDeg] with a fresh normalized sample:
+     * 179 -> -179 unwraps to 181, and a complete turn accumulates to 360
+     * instead of snapping across the +/-180 seam at upside-down.
+     */
+    fun unwrapRoll(previousUnwrappedDeg: Float, normalizedDeg: Float): Float {
+        if (!normalizedDeg.isFinite()) return previousUnwrappedDeg
+        if (!previousUnwrappedDeg.isFinite()) return normalizeDeg(normalizedDeg)
+        return previousUnwrappedDeg + normalizeDeg(normalizedDeg - previousUnwrappedDeg)
     }
 
     /** Normalize an angle to (-180, 180]. */
@@ -72,9 +99,9 @@ object HorizonMath {
 
     /**
      * Roll against the orientation locked at mode entry (portrait), in
-     * (-180, 180]. Rotating the phone into landscape reads as ~90 and the
-     * correction simply saturates at the clamp: no bucket flip, no snap of
-     * the whole frame, and returning to portrait resumes from the same base.
+     * (-180, 180]. Rotating the phone into landscape reads as ~90 and upside
+     * down as ~180: no bucket flip and no snap of the whole frame. Callers
+     * unwrap successive samples with [unwrapRoll] for a continuous turn.
      */
     fun rollForLockedOrientation(
         rollDeg: Float,
@@ -147,33 +174,60 @@ object HorizonMath {
      */
     fun cropScale(width: Int, height: Int, rollDeg: Float): Float {
         if (width <= 0 || height <= 0) return 1f
-        val rad = abs(clampRoll(rollDeg)).toDouble() * PI / 180.0
-        val c = cos(rad)
-        val s = sin(rad)
+        val rad = rollDeg.toDouble() * PI / 180.0
+        val c = abs(cos(rad))
+        val s = abs(sin(rad))
         val w = width.toDouble()
         val h = height.toDouble()
         return max((w * c + h * s) / w, (w * s + h * c) / h).toFloat().coerceAtLeast(1f)
     }
 
     /**
+     * Constant inscribed crop covering *every* roll angle for [aspect]:
+     * sqrt(1 + max(aspect, 1/aspect)^2), the output diagonal over its short
+     * side. About 2.04x in 9:16 (and 16:9): full-turn levelling therefore
+     * costs field of view and effective resolution, declared in Settings.
+     */
+    fun inscribedCropScaleForAspect(aspect: Float): Float {
+        if (!aspect.isFinite() || aspect <= 0f) return 1f
+        val a = aspect.toDouble()
+        val ratio = max(a, 1.0 / a)
+        return sqrt(1.0 + ratio * ratio).toFloat()
+    }
+
+    /**
      * The one crop scale Horizon Lock uses for a whole session: computed once
      * from the output aspect and the *maximum* correction angle, then locked.
-     * It covers every roll up to [maxRollDeg] (the correction is clamped
-     * there), so the scale is constant across angles and only the
-     * counter-rotation moves. A smaller maximum angle in Settings therefore
-     * also means a permanently wider frame.
+     * It is the maximum of [cropScale] over every angle up to [maxRollDeg]
+     * (for 360 degrees, the inscribed crop), so the scale is constant across
+     * angles and only the counter-rotation moves. A smaller maximum angle in
+     * Settings therefore also means a permanently wider frame.
      */
-    fun fixedCropScale(width: Int, height: Int, maxRollDeg: Float): Float =
-        cropScale(width, height, maxRollDeg.coerceIn(0f, MAX_ROLL_DEG))
+    fun fixedCropScale(width: Int, height: Int, maxRollDeg: Float): Float {
+        if (width <= 0 || height <= 0) return 1f
+        return fixedCropScaleForAspect(width.toFloat() / height, maxRollDeg)
+    }
 
     /** Aspect-only form of [fixedCropScale] (the scale is size-invariant). */
     fun fixedCropScaleForAspect(aspect: Float, maxRollDeg: Float): Float {
         if (!aspect.isFinite() || aspect <= 0f) return 1f
-        val rad = maxRollDeg.coerceIn(0f, MAX_ROLL_DEG).toDouble() * PI / 180.0
-        val c = cos(rad)
-        val s = sin(rad)
+        val limit = maxRollDeg.coerceIn(0f, FULL_ROLL_DEG)
+        if (limit >= 180f) return inscribedCropScaleForAspect(aspect)
         val a = aspect.toDouble()
-        return max(c + s / a, a * s + c).toFloat().coerceAtLeast(1f)
+        // cropScale terms cos t + sin t / a and a sin t + cos t peak at
+        // atan(1/a) and atan(a); the fixed crop is their max up to the limit.
+        fun term(angleDeg: Double): Double {
+            val rad = angleDeg * PI / 180.0
+            return max(cos(rad) + sin(rad) / a, a * sin(rad) + cos(rad))
+        }
+        val peak1 = kotlin.math.atan(1.0 / a) * 180.0 / PI
+        val peak2 = kotlin.math.atan(a) * 180.0 / PI
+        return maxOf(
+            term(0.0),
+            term(limit.toDouble()),
+            term(minOf(limit.toDouble(), peak1)),
+            term(minOf(limit.toDouble(), peak2))
+        ).toFloat().coerceAtLeast(1f)
     }
 
     /**
@@ -184,6 +238,19 @@ object HorizonMath {
         val a = alpha.coerceIn(0f, 1f)
         val delta = normalizeDeg(targetDeg - currentDeg)
         return normalizeDeg(currentDeg + delta * a)
+    }
+
+    /**
+     * Smoothing for unwrapped roll: the target is first unwrapped next to
+     * [currentDeg], then lerped without normalizing, so smoothing through
+     * 180/270/360 degrees is continuous and never snaps across the seam.
+     */
+    fun smoothRollUnwrapped(currentDeg: Float, targetDeg: Float, alpha: Float): Float {
+        if (!currentDeg.isFinite()) return targetDeg
+        if (!targetDeg.isFinite()) return currentDeg
+        val a = alpha.coerceIn(0f, 1f)
+        val target = unwrapRoll(currentDeg, targetDeg)
+        return currentDeg + (target - currentDeg) * a
     }
 }
 
@@ -208,7 +275,8 @@ enum class DualPipSize(private val labelKey: String, val widthFraction: Float) {
 enum class HorizonMaxRoll(private val labelKey: String, val degrees: Float) {
     DEG_10("10°", 10f),
     DEG_20("20°", 20f),
-    DEG_30("30°", 30f);
+    DEG_30("30°", 30f),
+    FULL_360("360°", 360f);
     val label: String get() = tr(labelKey)
 }
 
@@ -451,5 +519,77 @@ object DualLensRouting {
         val option = logicalOptions.firstOrNull { it.concurrent && it.reaches(zoom) }
             ?: return null
         return Route.Logical(option.id, option.ratioFor(zoom), guaranteed = true)
+    }
+}
+
+/**
+ * Dual start/transition policy.
+ *
+ * Field report: Dual intermittently failed with "Camera not available"
+ * (front+rear rejected) and sometimes worked, depending on how fast the
+ * previous mode released its camera. Dual therefore opens only the main
+ * 1x rear camera (no ultra-wide/tele lens switching in this mode), mode
+ * transitions are serialized by the caller under the bind mutex while the
+ * previous CameraX/Camera2/Dual devices are awaited closed, and a
+ * CAMERA_IN_USE / disconnect refusal is retried with backoff after the
+ * partial concurrent sessions have been cleaned up and awaited closed.
+ */
+object DualTransitionLogic {
+    enum class OpenFailure { IN_USE, DISCONNECTED, CONFIGURE_FAILED, OTHER }
+
+    /** Backoff before each retry round after a transient refusal. */
+    val retryDelaysMs: List<Long> = listOf(250L, 500L, 1_000L, 2_000L)
+
+    fun shouldRetry(failure: OpenFailure?): Boolean =
+        failure == OpenFailure.IN_USE || failure == OpenFailure.DISCONNECTED
+
+    /**
+     * Ordered start attempts: stream size and open order combinations for
+     * one round. Retry rounds repeat the same combinations after backoff;
+     * a refused combination never leaves a partial session behind.
+     */
+    data class Attempt(val maxWidth: Int, val maxHeight: Int, val frontFirst: Boolean)
+
+    val attemptsPerRound: List<Attempt> = listOf(
+        Attempt(1920, 1080, frontFirst = false),
+        Attempt(1920, 1080, frontFirst = true),
+        Attempt(1280, 720, frontFirst = false),
+        Attempt(1280, 720, frontFirst = true)
+    )
+
+    /** Total rounds: the first try plus one per backoff delay. */
+    val maxRounds: Int get() = retryDelaysMs.size + 1
+
+    fun delayBeforeRound(round: Int): Long =
+        if (round <= 0) 0L else retryDelaysMs.getOrElse(round - 1) { retryDelaysMs.last() }
+
+    /**
+     * Rear candidates for Dual: main 1x only. The concurrent physical main
+     * sensor first, then a concurrent logical camera pinned at zoom ratio
+     * 1.0 (its main lens). Ultra-wide and telephoto sensors are never
+     * opened in Dual, and there is no lens switching to break concurrency.
+     */
+    fun mainRearCandidates(
+        lenses: List<CameraLens>,
+        concurrentRearIds: Set<String>,
+        logicalOptions: List<DualLensRouting.LogicalOption>
+    ): List<DualLensRouting.Route> {
+        val out = mutableListOf<DualLensRouting.Route>()
+        lenses
+            .filter { it.id in concurrentRearIds && it.zoomFactor in 0.9f..1.1f }
+            .sortedBy { kotlin.math.abs(it.zoomFactor - 1f) }
+            .forEach {
+                out += DualLensRouting.Route.Physical(
+                    it.id, zoomRatio = 1f, guaranteed = true, reachable = true
+                )
+            }
+        logicalOptions
+            .filter { it.concurrent && it.id in concurrentRearIds && it.reaches(1f) }
+            .forEach {
+                out += DualLensRouting.Route.Logical(
+                    it.id, zoomRatio = 1f, guaranteed = true, reachable = true
+                )
+            }
+        return out.distinctBy { it.cameraId }
     }
 }

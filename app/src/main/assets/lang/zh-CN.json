@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "地平线锁定最大角度",
   "Dual recording PiP corner": "双摄录制画中画位置",
   "Dual recording PiP size": "双摄录制画中画大小",
@@ -848,7 +849,7 @@
   "Tap to cancel": "点按取消",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "适用于照片和人像。点按倒计时或再次按快门取消。",
   "HORIZON LOCK & DUAL RECORDING": "地平线锁定与双摄录制",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "地平线锁定通过反向旋转并裁切画面，在视频中保持地平线水平；角度越大裁切越多。仅后置摄像头。",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "地平线锁定通过在固定内切裁剪（9:16 时约 2.0 倍）内反向旋转画面，在完整的 360° 转动中保持地平线水平，因此视野和有效分辨率较低；较小的角度裁剪更少，但超过该角度后会停止校正。仅后置摄像头。",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "前置摄像头全屏，后置在小窗口中。双摄模式的交换按钮可互换两者，录制中也可以。双摄录制限制为 1080p30。",
   "no rotation sensor detected": "未检测到旋转传感器"
 }

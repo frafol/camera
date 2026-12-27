@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Unghi maxim blocare orizont",
   "Dual recording PiP corner": "Colț PiP înregistrare duală",
   "Dual recording PiP size": "Dimensiune PiP înregistrare duală",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Atinge pentru anulare",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Se aplică la Foto și Portret. Atinge numărătoarea inversă sau apasă din nou declanșatorul pentru anulare.",
   "HORIZON LOCK & DUAL RECORDING": "BLOCARE ORIZONT ȘI ÎNREGISTRARE DUALĂ",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Blocarea orizontului menține orizontul nivelat în video contrarotind cadrul și decupând; unghiurile mai mari decupează mai mult. Doar camera din spate.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Blocarea orizontului menține orizontul nivelat pe o rotație completă de 360°, contrarotind cadrul într-o decupare înscrisă fixă (aproximativ 2,0x în 9:16), deci câmpul vizual și rezoluția efectivă sunt mai mici; unghiurile mai mici decupează mai puțin, dar opresc corecția dincolo de ele. Doar camera din spate.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Camera frontală pe tot ecranul cu cea din spate în fereastra mică. Butonul de schimbare în modul Dual le inversează, și în timpul înregistrării. Înregistrarea duală este limitată la 1080p30.",
   "no rotation sensor detected": "niciun senzor de rotație detectat"
 }

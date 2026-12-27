@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Максимальный угол блокировки горизонта",
   "Dual recording PiP corner": "Угол PiP двойной записи",
   "Dual recording PiP size": "Размер PiP двойной записи",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Нажмите, чтобы отменить",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Применяется к Фото и Портрету. Нажмите на обратный отсчёт или снова на спуск, чтобы отменить.",
   "HORIZON LOCK & DUAL RECORDING": "БЛОКИРОВКА ГОРИЗОНТА И ДВОЙНАЯ ЗАПИСЬ",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Блокировка горизонта держит горизонт ровным в видео, поворачивая кадр в обратную сторону и обрезая его; большие углы обрезают сильнее. Только основная камера.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Блокировка горизонта сохраняет горизонт ровным при полном повороте на 360°, контрвращая кадр внутри фиксированного вписанного кропа (около 2,0x в 9:16), поэтому поле зрения и эффективное разрешение ниже; меньшие углы кропят меньше, но перестают исправлять за их пределами. Только задняя камера.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Фронтальная камера на весь экран, основная — в маленьком окне. Кнопка обмена в режиме Двойная меняет их местами, в том числе во время записи. Двойная запись ограничена 1080p30.",
   "no rotation sensor detected": "датчик вращения не обнаружен"
 }

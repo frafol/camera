@@ -234,8 +234,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
     var videoDenoise by mutableStateOf(prefs.getBoolean("videoDenoise", profile.defBool("videoDenoise", false)))
     var videoDenoiseStrength by mutableStateOf(enumPref("videoDenoiseStrength", EnhanceStrength.MEDIUM))
-    /** Horizon Lock mode: maximum roll angle it will correct. */
-    var horizonMaxRoll by mutableStateOf(enumPref("horizonMaxRoll", HorizonMaxRoll.DEG_30))
+    /**
+     * Horizon Lock mode: maximum roll angle it will correct. V2 key so the
+     * full-turn 360-degree default replaces the old 30-degree saturation
+     * instead of silently keeping it from earlier versions.
+     */
+    var horizonMaxRoll by mutableStateOf(enumPref("horizonMaxRollV2", HorizonMaxRoll.FULL_360))
     /** Dual recording: PiP window corner and size, and which camera is fullscreen. */
     var dualPipCorner by mutableStateOf(enumPref("dualPipCorner", DualPipCorner.TOP_RIGHT))
     var dualPipSize by mutableStateOf(enumPref("dualPipSize", DualPipSize.MEDIUM))
@@ -343,7 +347,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("liquidGlassMotion", liquidGlassMotion)
             .putInt("gridStyle", gridStyle.ordinal)
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
-            .putInt("horizonMaxRoll", horizonMaxRoll.ordinal)
+            .putInt("horizonMaxRollV2", horizonMaxRoll.ordinal)
             .putInt("dualPipCorner", dualPipCorner.ordinal)
             .putInt("dualPipSize", dualPipSize.ordinal)
             .putBoolean("dualMainFront", dualMainFront)
@@ -409,7 +413,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         liquidGlassMotion = true
         gridStyle = GridStyle.NONE
         horizonLevelEnabled = true
-        horizonMaxRoll = HorizonMaxRoll.DEG_30
+        horizonMaxRoll = HorizonMaxRoll.FULL_360
         dualPipCorner = DualPipCorner.TOP_RIGHT
         dualPipSize = DualPipSize.MEDIUM
         dualMainFront = false
