@@ -89,6 +89,10 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val uHorizonSin = GLES20.glGetUniformLocation(id, "uHorizonSin")
         val uHorizonAspect = GLES20.glGetUniformLocation(id, "uHorizonAspect")
         val uHorizonCrop = GLES20.glGetUniformLocation(id, "uHorizonCrop")
+        val uHyperShift = GLES20.glGetUniformLocation(id, "uHyperShift")
+        val uHyperCos = GLES20.glGetUniformLocation(id, "uHyperCos")
+        val uHyperSin = GLES20.glGetUniformLocation(id, "uHyperSin")
+        val uHyperCrop = GLES20.glGetUniformLocation(id, "uHyperCrop")
     }
 
     private data class StreamLook(val matrix: FloatArray, val vignette: Float, val grain: Float)
@@ -198,6 +202,13 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     // selector input is the frame sensor timestamp (SurfaceTexture timestamp,
     // cross-checked against CaptureResult.SENSOR_TIMESTAMP when available).
     @Volatile private var timelapseGate: ((Long) -> Long?)? = null
+    // Hyperlapse gyro stabilization: per-selected-frame correction computed
+    // from the gyro trajectory (see Hyperlapse.kt), applied in the vertex
+    // shader inside a fixed crop. Preview shows the same correction.
+    @Volatile private var hyperlapseEnabled = false
+    @Volatile private var hyperShiftX = 0f
+    @Volatile private var hyperShiftY = 0f
+    @Volatile private var hyperRollDeg = 0f
     private val sensorTimestamps = java.util.concurrent.ConcurrentLinkedQueue<Long>()
     private var frameSensorTimestampNs = 0L
     @Volatile var awaitingStream = false
@@ -436,6 +447,22 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         if (gate == null) sensorTimestamps.clear()
     }
 
+    fun setHyperlapseStabilization(enabled: Boolean) {
+        hyperlapseEnabled = enabled
+        if (!enabled) {
+            hyperShiftX = 0f
+            hyperShiftY = 0f
+            hyperRollDeg = 0f
+        }
+    }
+
+    /** Correction for the next selected frame; set from the gate callback. */
+    fun setHyperlapseCorrection(correction: HyperlapseCorrection) {
+        hyperShiftX = correction.shiftX
+        hyperShiftY = correction.shiftY
+        hyperRollDeg = correction.rollDeg
+    }
+
     /** CaptureResult.SENSOR_TIMESTAMP values from the Camera2 callback. */
     fun noteSensorTimestamp(sensorTimestampNs: Long) {
         if (timelapseGate == null || sensorTimestampNs <= 0L) return
@@ -558,6 +585,8 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             attribute vec4 aPos; attribute vec2 aTex; uniform mat4 uStm; uniform float uScale;
             uniform float uHorizonCos; uniform float uHorizonSin;
             uniform float uHorizonAspect; uniform float uHorizonCrop;
+            uniform vec2 uHyperShift; uniform float uHyperCos;
+            uniform float uHyperSin; uniform float uHyperCrop;
             varying vec2 vTex; varying vec2 vCenter;
             void main() {
                 gl_Position = aPos;
@@ -566,7 +595,9 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                 vec2 r = vec2(uHorizonCos * d.x - uHorizonSin * d.y,
                               uHorizonSin * d.x + uHorizonCos * d.y);
                 r.x /= uHorizonAspect;
-                vec2 t = r / (uScale * uHorizonCrop) + vec2(0.5);
+                vec2 hr = vec2(uHyperCos * r.x - uHyperSin * r.y,
+                               uHyperSin * r.x + uHyperCos * r.y);
+                vec2 t = hr / (uScale * uHorizonCrop * uHyperCrop) + vec2(0.5) + uHyperShift;
                 vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
                 vCenter = (uStm * vec4(0.5, 0.5, 0.0, 1.0)).xy;
             }
@@ -1152,6 +1183,30 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                 if (horizonActive) HorizonMath.shaderAspectForRotation(horizonAspect, rotDeg) else 1f
             )
             GLES20.glUniform1f(p.uHorizonCrop, if (horizonActive) horizonCrop.coerceAtLeast(1f) else 1f)
+        }
+        // Hyperlapse correction is preview+recorder only, like Horizon Lock.
+        val hyperActive = hyperlapseEnabled && !statPass && !streamRenderPass
+        if (p.uHyperCrop >= 0) {
+            if (hyperActive) {
+                // aTex axes rotate with the quad: rotate the shift into
+                // texture space so it always moves the upright image.
+                val (sx, sy) = when (((rotDeg % 360) + 360) % 360) {
+                    90 -> hyperShiftY to -hyperShiftX
+                    180 -> -hyperShiftX to -hyperShiftY
+                    270 -> -hyperShiftY to hyperShiftX
+                    else -> hyperShiftX to hyperShiftY
+                }
+                GLES20.glUniform2f(p.uHyperShift, sx, sy)
+                val rad = hyperRollDeg.toDouble() * Math.PI / 180.0
+                GLES20.glUniform1f(p.uHyperCos, kotlin.math.cos(rad).toFloat())
+                GLES20.glUniform1f(p.uHyperSin, kotlin.math.sin(rad).toFloat())
+                GLES20.glUniform1f(p.uHyperCrop, HyperlapseMath.CROP_SCALE)
+            } else {
+                GLES20.glUniform2f(p.uHyperShift, 0f, 0f)
+                GLES20.glUniform1f(p.uHyperCos, 1f)
+                GLES20.glUniform1f(p.uHyperSin, 0f)
+                GLES20.glUniform1f(p.uHyperCrop, 1f)
+            }
         }
         GLES20.glUniform1f(p.uAlpha, alpha)
         GLES20.glUniform1f(p.uBlur, blur)

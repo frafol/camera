@@ -908,5 +908,13 @@
   "1 hour": "ساعة واحدة",
   "2 hours": "ساعتان",
   "6 hours": "6 ساعات",
-  "Undo shot": "تراجع عن اللقطة"
+  "Undo shot": "تراجع عن اللقطة",
+  "Hyperlapse": "هايبرلابس",
+  "HYPERLAPSE": "هايبرلابس",
+  "Timelapse style": "نمط التصوير المتقطع",
+  "Hyperlapse speed": "سرعة الهايبرلابس",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "يأخذ الهايبرلابس 15 إطارًا في الثانية عند 2x أو 10 إطارات عند 3x ويثبّت اللقطة المتحركة بالجيروسكوب داخل قص بنسبة 12٪. إذا تعذّرت محاذاة الطوابع الزمنية للهاتف، يُستخدم فقط تثبيت OIS/EIS الخاص بالهاتف ويُعلمك التطبيق بذلك.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "التثبيت الجيروسكوبي غير متاح: OIS/EIS الهاتف فقط",
+  "Hyperlapse saved to Gallery": "تم حفظ الهايبرلابس في المعرض",
+  "Gyro stabilization, 12% crop": "تثبيت جيروسكوبي، قص 12٪"
 }

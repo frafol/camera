@@ -908,5 +908,13 @@
   "1 hour": "1 oră",
   "2 hours": "2 ore",
   "6 hours": "6 ore",
-  "Undo shot": "Anulează fotografia"
+  "Undo shot": "Anulează fotografia",
+  "Hyperlapse": "Hyperlapse",
+  "HYPERLAPSE": "HYPERLAPSE",
+  "Timelapse style": "Stil timelapse",
+  "Hyperlapse speed": "Viteza hyperlapse",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Hyperlapse eșantionează 15 fps la 2x sau 10 fps la 3x și stabilizează filmarea în mișcare cu giroscopul într-un decupaj de 12%. Dacă marcajele de timp ale telefonului nu pot fi aliniate, se folosește doar stabilizarea OIS/EIS a telefonului, iar aplicația anunță acest lucru.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Stabilizarea giroscopică nu este disponibilă: doar OIS/EIS al telefonului",
+  "Hyperlapse saved to Gallery": "Hyperlapse salvat în galerie",
+  "Gyro stabilization, 12% crop": "Stabilizare giroscopică, decupaj 12%"
 }

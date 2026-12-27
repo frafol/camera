@@ -140,6 +140,10 @@ class Camera2VideoEngine(private val context: Context) {
     // Adaptive exposure keeps AE running (sunsets) but still locks AWB/focus.
     @Volatile private var timelapseActive = false
     @Volatile private var timelapseAdaptiveExposure = false
+    // Hyperlapse: gyro shader stabilization when timestamps align, otherwise
+    // the phone OIS/EIS only (honest fallback, declared in the UI).
+    @Volatile private var hyperlapseActive = false
+    @Volatile private var hyperlapseGyroStabilization = false
     @Volatile private var timelapseLocked = false
     @Volatile private var timelapseFocusDistance: Float? = null
     private var timelapseStableFrames = 0
@@ -151,8 +155,33 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setRecorder(surface, 0)
     }
 
-    fun beginTimelapse(adaptiveExposure: Boolean) {
+    /**
+     * SENSOR_INFO_TIMESTAMP_SOURCE of the active camera, or null when no
+     * camera is open. Hyperlapse gyro stabilization needs REALTIME so gyro
+     * timestamps and SENSOR_TIMESTAMP share the elapsed-realtime base.
+     */
+    fun sensorTimestampSource(): Int? {
+        val id = cameraId ?: return null
+        return try {
+            manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun setHyperlapseCorrection(correction: HyperlapseCorrection) =
+        gl.setHyperlapseCorrection(correction)
+
+    fun beginTimelapse(
+        adaptiveExposure: Boolean,
+        hyperlapse: Boolean = false,
+        gyroStabilization: Boolean = false
+    ) {
         timelapseAdaptiveExposure = adaptiveExposure
+        hyperlapseActive = hyperlapse
+        hyperlapseGyroStabilization = hyperlapse && gyroStabilization
+        gl.setHyperlapseStabilization(hyperlapseGyroStabilization)
         timelapseLocked = false
         timelapseFocusDistance = null
         timelapseStableFrames = 0
@@ -162,6 +191,9 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     fun endTimelapse() {
+        hyperlapseActive = false
+        hyperlapseGyroStabilization = false
+        gl.setHyperlapseStabilization(false)
         timelapseActive = false
         timelapseLocked = false
         timelapseFocusDistance = null
@@ -529,6 +561,26 @@ class Camera2VideoEngine(private val context: Context) {
                 StabilizationSetting.AUTO -> {
                     if (oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
                         b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    }
+                }
+            }
+            if (hyperlapseActive) {
+                if (hyperlapseGyroStabilization) {
+                    // Shader stabilization owns the trajectory: EIS would
+                    // fight it with its own crop, OIS stays as-is.
+                    if (eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
+                        b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    }
+                    if (oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
+                        b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    }
+                } else {
+                    // Timestamps not alignable: phone OIS/EIS only.
+                    if (oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
+                        b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    }
+                    if (eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true) {
+                        b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
                     }
                 }
             }
@@ -1217,6 +1269,9 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun closeAll() {
+        hyperlapseActive = false
+        hyperlapseGyroStabilization = false
+        gl.setHyperlapseStabilization(false)
         timelapseActive = false
         timelapseLocked = false
         gl.setTimelapseGate(null)

@@ -908,5 +908,13 @@
   "1 hour": "1 jam",
   "2 hours": "2 jam",
   "6 hours": "6 jam",
-  "Undo shot": "Urungkan foto"
+  "Undo shot": "Urungkan foto",
+  "Hyperlapse": "Hyperlapse",
+  "HYPERLAPSE": "HYPERLAPSE",
+  "Timelapse style": "Gaya timelapse",
+  "Hyperlapse speed": "Kecepatan hyperlapse",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Hyperlapse mengambil sampel 15 fps pada 2x atau 10 fps pada 3x dan menstabilkan rekaman bergerak dengan giroskop dalam potongan 12%. Jika stempel waktu ponsel tidak dapat disejajarkan, hanya stabilisasi OIS/EIS ponsel yang digunakan dan aplikasi memberitahukannya.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Stabilisasi giroskop tidak tersedia: hanya OIS/EIS ponsel",
+  "Hyperlapse saved to Gallery": "Hyperlapse disimpan ke galeri",
+  "Gyro stabilization, 12% crop": "Stabilisasi giroskop, potongan 12%"
 }

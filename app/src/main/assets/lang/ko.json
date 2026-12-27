@@ -908,5 +908,13 @@
   "1 hour": "1시간",
   "2 hours": "2시간",
   "6 hours": "6시간",
-  "Undo shot": "이전 촬영 취소"
+  "Undo shot": "이전 촬영 취소",
+  "Hyperlapse": "하이퍼랩스",
+  "HYPERLAPSE": "하이퍼랩스",
+  "Timelapse style": "타임랩스 스타일",
+  "Hyperlapse speed": "하이퍼랩스 속도",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "하이퍼랩스는 2x에서 15fps, 3x에서 10fps로 샘플링하고 12% 크롭 안에서 자이로스코프로 이동 촬영을 안정화합니다. 휴대전화 타임스탬프를 정렬할 수 없으면 휴대전화 OIS/EIS 안정화만 사용되며 앱이 이를 알립니다.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "자이로 안정화를 사용할 수 없음: 휴대전화 OIS/EIS만 사용",
+  "Hyperlapse saved to Gallery": "하이퍼랩스가 갤러리에 저장됨",
+  "Gyro stabilization, 12% crop": "자이로 안정화, 12% 크롭"
 }

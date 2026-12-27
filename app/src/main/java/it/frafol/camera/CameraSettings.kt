@@ -264,6 +264,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var timelapseMaxDuration by mutableStateOf(enumPref("timelapseMaxDuration", TimelapseMaxDuration.OFF))
     var timelapseCodec by mutableStateOf(enumPref("timelapseCodec", TimelapseCodec.H264))
     var timelapseAdaptiveExposure by mutableStateOf(prefs.getBoolean("timelapseAdaptiveExposure", false))
+    var timelapseStyle by mutableStateOf(enumPref("timelapseStyle", TimelapseStyle.TIMELAPSE))
+    var hyperlapseSpeed by mutableStateOf(enumPref("hyperlapseSpeed", HyperlapseSpeed.X2))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -378,6 +380,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("timelapseMaxDuration", timelapseMaxDuration.ordinal)
             .putInt("timelapseCodec", timelapseCodec.ordinal)
             .putBoolean("timelapseAdaptiveExposure", timelapseAdaptiveExposure)
+            .putInt("timelapseStyle", timelapseStyle.ordinal)
+            .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
             .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
@@ -450,6 +454,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         timelapseMaxDuration = TimelapseMaxDuration.OFF
         timelapseCodec = TimelapseCodec.H264
         timelapseAdaptiveExposure = false
+        timelapseStyle = TimelapseStyle.TIMELAPSE
+        hyperlapseSpeed = HyperlapseSpeed.X2
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
         appDiagnosticsEnabled = false

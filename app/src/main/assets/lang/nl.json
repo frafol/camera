@@ -908,5 +908,13 @@
   "1 hour": "1 uur",
   "2 hours": "2 uur",
   "6 hours": "6 uur",
-  "Undo shot": "Foto ongedaan maken"
+  "Undo shot": "Foto ongedaan maken",
+  "Hyperlapse": "Hyperlapse",
+  "HYPERLAPSE": "HYPERLAPSE",
+  "Timelapse style": "Timelapse-stijl",
+  "Hyperlapse speed": "Hyperlapse-snelheid",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Hyperlapse bemonstert 15 fps bij 2x of 10 fps bij 3x en stabiliseert de bewegende opname met de gyroscoop binnen een crop van 12%. Als de tijdstempels van de telefoon niet uitgelijnd kunnen worden, wordt alleen de OIS/EIS-stabilisatie van de telefoon gebruikt en zegt de app dat.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Gyro-stabilisatie niet beschikbaar: alleen OIS/EIS van de telefoon",
+  "Hyperlapse saved to Gallery": "Hyperlapse opgeslagen in galerij",
+  "Gyro stabilization, 12% crop": "Gyro-stabilisatie, 12% crop"
 }

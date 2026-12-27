@@ -908,5 +908,13 @@
   "1 hour": "1小时",
   "2 hours": "2小时",
   "6 hours": "6小时",
-  "Undo shot": "撤销拍摄"
+  "Undo shot": "撤销拍摄",
+  "Hyperlapse": "延时移动摄影",
+  "HYPERLAPSE": "延时移动摄影",
+  "Timelapse style": "延时摄影样式",
+  "Hyperlapse speed": "延时移动摄影速度",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "延时移动摄影在 2x 时采样 15 fps、3x 时采样 10 fps，并在 12% 裁切内用陀螺仪稳定移动拍摄。如果手机时间戳无法对齐，则仅使用手机的 OIS/EIS 防抖，应用会明确提示。",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "陀螺仪防抖不可用：仅使用手机 OIS/EIS",
+  "Hyperlapse saved to Gallery": "延时移动摄影已保存到相册",
+  "Gyro stabilization, 12% crop": "陀螺仪防抖，12% 裁切"
 }

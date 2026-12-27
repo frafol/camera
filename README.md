@@ -103,8 +103,15 @@ the second camera.
   partial wake lock and a notification Stop action that finalizes a readable
   MP4; the screen can be dimmed from the HUD. Free storage and battery are
   checked before starting.
-- Hyperlapse (gyro-stabilized moving timelapse) is a separate phase 2 and is
-  not part of this version.
+- **Hyperlapse** style (same mode, chip in the HUD or Settings): moving
+  timelapse at 2x (15 fps effective capture) or 3x (10 fps), output still
+  30 fps MP4 without audio. Gyroscope samples are integrated into an
+  orientation trajectory, low-pass smoothed (0.6 s time constant), and each
+  selected frame is rotated in the GL shader toward the smoothed trajectory
+  inside a fixed 12% crop, using the frame's own `SENSOR_TIMESTAMP`. That
+  alignment needs `SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`; when the HAL
+  reports UNKNOWN (or there is no gyroscope), gyro stabilization is not
+  faked: only the phone OIS/EIS runs and the app says so on start.
 
 ## Photosphere 360
 

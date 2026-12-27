@@ -908,5 +908,13 @@
   "1 hour": "1 घंटा",
   "2 hours": "2 घंटे",
   "6 hours": "6 घंटे",
-  "Undo shot": "फ़ोटो पूर्ववत करें"
+  "Undo shot": "फ़ोटो पूर्ववत करें",
+  "Hyperlapse": "हाइपरलैप्स",
+  "HYPERLAPSE": "हाइपरलैप्स",
+  "Timelapse style": "टाइमलैप्स शैली",
+  "Hyperlapse speed": "हाइपरलैप्स गति",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "हाइपरलैप्स 2x पर 15 fps या 3x पर 10 fps सैंपल करता है और 12% क्रॉप के भीतर जाइरोस्कोप से चलती शॉट को स्थिर करता है। यदि फ़ोन के टाइमस्टैम्प संरेखित नहीं हो सकते, तो केवल फ़ोन का OIS/EIS स्थिरीकरण उपयोग होता है और ऐप यह बताता है।",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "जाइरो स्थिरीकरण उपलब्ध नहीं: केवल फ़ोन OIS/EIS",
+  "Hyperlapse saved to Gallery": "हाइपरलैप्स गैलरी में सहेजा गया",
+  "Gyro stabilization, 12% crop": "जाइरो स्थिरीकरण, 12% क्रॉप"
 }

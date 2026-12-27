@@ -908,5 +908,13 @@
   "1 hour": "1 giờ",
   "2 hours": "2 giờ",
   "6 hours": "6 giờ",
-  "Undo shot": "Hoàn tác ảnh"
+  "Undo shot": "Hoàn tác ảnh",
+  "Hyperlapse": "Hyperlapse",
+  "HYPERLAPSE": "HYPERLAPSE",
+  "Timelapse style": "Kiểu timelapse",
+  "Hyperlapse speed": "Tốc độ hyperlapse",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Hyperlapse lấy mẫu 15 fps ở 2x hoặc 10 fps ở 3x và ổn định cảnh quay di chuyển bằng con quay hồi chuyển trong khung cắt 12%. Nếu dấu thời gian của điện thoại không thể căn chỉnh, chỉ dùng ổn định OIS/EIS của điện thoại và ứng dụng sẽ thông báo.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Ổn định con quay không khả dụng: chỉ OIS/EIS của điện thoại",
+  "Hyperlapse saved to Gallery": "Đã lưu hyperlapse vào thư viện",
+  "Gyro stabilization, 12% crop": "Ổn định con quay, cắt 12%"
 }

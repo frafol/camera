@@ -908,5 +908,13 @@
   "1 hour": "1 godzina",
   "2 hours": "2 godziny",
   "6 hours": "6 godzin",
-  "Undo shot": "Cofnij zdjęcie"
+  "Undo shot": "Cofnij zdjęcie",
+  "Hyperlapse": "Hyperlapse",
+  "HYPERLAPSE": "HYPERLAPSE",
+  "Timelapse style": "Styl timelapse",
+  "Hyperlapse speed": "Prędkość hyperlapse",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Hyperlapse próbkuje 15 fps przy 2x lub 10 fps przy 3x i stabilizuje ujęcie w ruchu żyroskopem w obrębie 12% przycięcia. Jeśli znaczników czasu telefonu nie da się wyrównać, używana jest tylko stabilizacja OIS/EIS telefonu, a aplikacja o tym informuje.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Stabilizacja żyroskopowa niedostępna: tylko OIS/EIS telefonu",
+  "Hyperlapse saved to Gallery": "Hyperlapse zapisany w galerii",
+  "Gyro stabilization, 12% crop": "Stabilizacja żyroskopowa, przycięcie 12%"
 }

@@ -908,5 +908,13 @@
   "1 hour": "1 час",
   "2 hours": "2 часа",
   "6 hours": "6 часов",
-  "Undo shot": "Отменить снимок"
+  "Undo shot": "Отменить снимок",
+  "Hyperlapse": "Гиперлапс",
+  "HYPERLAPSE": "ГИПЕРЛАПС",
+  "Timelapse style": "Стиль таймлапса",
+  "Hyperlapse speed": "Скорость гиперлапса",
+  "Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so.": "Гиперлапс снимает 15 кадров/с при 2x или 10 кадров/с при 3x и стабилизирует движущуюся съёмку гироскопом внутри 12% обрезки. Если метки времени телефона нельзя выровнять, используется только стабилизация OIS/EIS телефона, и приложение об этом сообщает.",
+  "Gyro stabilization unavailable: using phone OIS/EIS only": "Гироскопическая стабилизация недоступна: только OIS/EIS телефона",
+  "Hyperlapse saved to Gallery": "Гиперлапс сохранён в галерею",
+  "Gyro stabilization, 12% crop": "Гироскопическая стабилизация, обрезка 12%"
 }

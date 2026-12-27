@@ -1064,6 +1064,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var timelapseStartElapsedMs by remember { mutableLongStateOf(0L) }
     var timelapseDimmed by remember { mutableStateOf(false) }
     var timelapseStopRequested by remember { mutableStateOf(false) }
+    // Hyperlapse (Timelapse style): gyro trajectory stabilization when the
+    // camera timestamps align with the gyro clock, OIS/EIS only otherwise.
+    val hyperlapseGyro = remember { HyperlapseGyroRecorder(context) }
+    var hyperlapseGyroActive by remember { mutableStateOf(false) }
     var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
@@ -3298,8 +3302,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 ).show()
                 return
             }
+            val hyperlapse = settings.timelapseStyle == TimelapseStyle.HYPERLAPSE
+            val gyroAlignable = hyperlapse && hyperlapseGyro.hasGyroscope &&
+                HyperlapseMath.timestampsAlignable(camera2Engine.sensorTimestampSource())
             val selector = TimelapseFrameSelector(
-                intervalNs = settings.timelapseInterval.intervalNs,
+                intervalNs = if (hyperlapse) settings.hyperlapseSpeed.intervalNs
+                    else settings.timelapseInterval.intervalNs,
                 maxDurationNs = settings.timelapseMaxDuration.seconds?.times(1_000_000_000L)
             )
             timelapseFrames = 0L
@@ -3315,9 +3323,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } catch (error: Exception) {
                 AppLog.w("Timelapse", "Foreground service start failed", error)
             }
-            camera2Engine.beginTimelapse(settings.timelapseAdaptiveExposure)
+            hyperlapseGyroActive = gyroAlignable && hyperlapseGyro.start()
+            if (hyperlapse && !hyperlapseGyroActive) {
+                Toast.makeText(
+                    context,
+                    tr("Gyro stabilization unavailable: using phone OIS/EIS only"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            camera2Engine.beginTimelapse(
+                adaptiveExposure = settings.timelapseAdaptiveExposure,
+                hyperlapse = hyperlapse,
+                gyroStabilization = hyperlapseGyroActive
+            )
             camera2Engine.setTimelapseEncoder(surface) { sensorTimestampNs ->
                 val pts = selector.offer(sensorTimestampNs)
+                if (pts != null && hyperlapseGyroActive) {
+                    camera2Engine.setHyperlapseCorrection(
+                        hyperlapseGyro.stabilizer.correctionAt(sensorTimestampNs)
+                    )
+                }
                 if (selector.frameCount != timelapseFrames) {
                     timelapseFrames = selector.frameCount
                 }
@@ -4195,11 +4220,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 timelapseStopRequested = false
                 // Detach the GL gate first so no frame races the EOS signal.
                 camera2Engine.endTimelapse()
+                hyperlapseGyro.stop()
+                hyperlapseGyroActive = false
                 val uri = withContext(Dispatchers.IO) { timelapseEngine.stop() }
                 TimelapseService.stop(context)
                 vibrate(25)
                 if (uri != null) {
-                    capturedMedia = CapturedMedia(uri, true, tr("Timelapse saved to Gallery"))
+                    capturedMedia = CapturedMedia(
+                        uri, true,
+                        tr(
+                            if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                "Hyperlapse saved to Gallery"
+                            } else {
+                                "Timelapse saved to Gallery"
+                            }
+                        )
+                    )
                 } else {
                     Toast.makeText(context, tr("Timelapse not completed"), Toast.LENGTH_SHORT).show()
                 }
@@ -5295,7 +5331,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
-                            CaptureMode.TIMELAPSE -> "${tr("TIMELAPSE")} • ${settings.timelapseInterval.label} • ${activeVideoRes.label} • 30 FPS"
+                            CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
+                            } else {
+                                "${tr("TIMELAPSE")} • ${settings.timelapseInterval.label} • ${activeVideoRes.label} • 30 FPS"
+                            }
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -5782,7 +5822,56 @@ AnimatedVisibility(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TimelapseInterval.entries.forEach { interval ->
+                        TimelapseStyle.entries.forEach { style ->
+                            val selected = settings.timelapseStyle == style
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                    settings.timelapseStyle = style
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                            HyperlapseSpeed.entries.forEach { speed ->
+                                val selected = settings.hyperlapseSpeed == speed
+                                Surface(
+                                    modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                        settings.hyperlapseSpeed = speed
+                                        settings.save()
+                                        vibrate(12)
+                                    },
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                        else Color(0xC81B1B22),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                                ) {
+                                    Text(
+                                        text = speed.label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        } else TimelapseInterval.entries.forEach { interval ->
                             val selected = settings.timelapseInterval == interval
                             Surface(
                                 modifier = Modifier.clickable(enabled = !timelapseRecording) {
@@ -5819,6 +5908,9 @@ AnimatedVisibility(
                                             TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
                                         )
                                     )
+                            } else if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                tr("30 fps MP4, no audio") + " • " +
+                                    tr("Gyro stabilization, 12% crop")
                             } else {
                                 tr("30 fps MP4, no audio") + " • " +
                                     settings.timelapseCodec.label + " • " +

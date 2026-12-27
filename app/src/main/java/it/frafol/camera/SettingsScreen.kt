@@ -789,6 +789,32 @@ fun FullProSettingsScreen(
                         }
 
                         SettingsGroupCard(tr("TIMELAPSE")) {
+                            SettingsGroupLabel(tr("Timelapse style"))
+                            SegmentedOptionsRow(
+                                options = TimelapseStyle.entries.map { it.label },
+                                selectedIndex = settings.timelapseStyle.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseStyle = TimelapseStyle.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Hyperlapse speed"))
+                            SegmentedOptionsRow(
+                                options = HyperlapseSpeed.entries.map { it.label },
+                                selectedIndex = settings.hyperlapseSpeed.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.hyperlapseSpeed = HyperlapseSpeed.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
                             SettingsGroupLabel(tr("Timelapse interval"))
                             SegmentedOptionsRow(
                                 options = TimelapseInterval.entries.map { it.label },
