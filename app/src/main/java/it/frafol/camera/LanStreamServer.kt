@@ -131,7 +131,13 @@ class LanStreamServer(
                 // Companion (Camera Link desktop): loopback-only over
                 // USB (ADB) with no code; over the integrated Wi-Fi
                 // server only with the per-session pairing code header.
+                // Browsers always send Origin on WebSocket handshakes and
+                // Camera Link never does, so any Origin here is a web page
+                // trying to reach the stream through adb forward / LAN:
+                // reject it even in USB mode. (The token-protected browser
+                // viewer on /usb-stream is unaffected.)
                 val companionRequest = method == "GET" && target == "/companion" &&
+                    companionOriginAllowed(headers["origin"]) &&
                     (connectionMode == LiveConnectionMode.USB_ADB ||
                         (connectionMode == LiveConnectionMode.WIFI &&
                             pairingCode?.verify(headers["x-pairing-code"]) == true))
@@ -224,6 +230,12 @@ class LanStreamServer(
                 try { client.close() } catch (_: Exception) {}
             }
         }
+    }
+
+    companion object {
+        /** Camera Link sends no Origin; browsers always do. */
+        internal fun companionOriginAllowed(origin: String?): Boolean =
+            origin.isNullOrBlank()
     }
 
     private fun usbViewerPage(): String = """

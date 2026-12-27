@@ -432,14 +432,23 @@ object UpdateChecker {
     private fun installedVersionCode(context: Context): Long =
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
 
-    private fun variantForPackage(packageName: String): String? = when (packageName) {
-        "it.frafol.camera" -> "generic"
-        "com.motorola.camera3" -> "motorola"
-        "org.codeaurora.snapcam" -> "snapcam"
-        "com.samsung.android.scan3d" -> "samsung"
-        "com.ss.android.ugc.aweme" -> "aweme"
-        else -> null
-    }
+    internal fun variantForPackage(packageName: String): String? =
+        RELEASE_VARIANTS[packageName]
+
+    /**
+     * Every variant the release workflow publishes, package name to asset
+     * suffix. UpdateCheckerTest parses the workflow matrix and fails if
+     * this map and the workflow drift apart: a missing entry silently
+     * strands that variant without updates.
+     */
+    internal val RELEASE_VARIANTS: Map<String, String> = mapOf(
+        "it.frafol.camera" to "generic",
+        "com.motorola.camera3" to "motorola",
+        "org.codeaurora.snapcam" to "snapcam",
+        "com.samsung.android.scan3d" to "samsung",
+        "com.samsung.android.ruler" to "samsung-ruler",
+        "com.ss.android.ugc.aweme" to "aweme"
+    )
 
     private fun parseVersion(value: String): List<Int>? {
         val match = Regex("^v?(\\d+(?:\\.\\d+){0,3})(?:[-+].*)?$").matchEntire(value.trim()) ?: return null

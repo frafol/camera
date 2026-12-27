@@ -5475,6 +5475,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    // Returning from background with the Activity still
+                    // alive never re-runs LaunchedEffect(Unit).
+                    SlowMotionInterpolationService.resumePending(context)
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
                         needsCameraRefreshOnResume = false
                         scope.launch {

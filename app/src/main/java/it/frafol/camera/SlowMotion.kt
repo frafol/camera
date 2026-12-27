@@ -968,7 +968,16 @@ class SlowMotionInterpolationService : Service() {
          * the app is in the foreground; the original is already saved in
          * the gallery either way. Returns true when the service started.
          */
-        fun start(context: Context, source: Uri, captureFps: Int, factor: Int): Boolean {
+        fun start(context: Context, source: Uri, captureFps: Int, factor: Int): Boolean =
+            startInternal(context, source, captureFps, factor, persistOnFailure = true)
+
+        private fun startInternal(
+            context: Context,
+            source: Uri,
+            captureFps: Int,
+            factor: Int,
+            persistOnFailure: Boolean
+        ): Boolean {
             val app = context.applicationContext
             return try {
                 val intent = Intent(app, SlowMotionInterpolationService::class.java)
@@ -987,7 +996,9 @@ class SlowMotionInterpolationService : Service() {
                     "interpolation service could not start; clip kept for resume",
                     error
                 )
-                persistPending(app, source, captureFps, factor)
+                // On resume the job file already exists; persisting again
+                // would accumulate duplicates processed multiple times.
+                if (persistOnFailure) persistPending(app, source, captureFps, factor)
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(
                         app,
@@ -1013,6 +1024,7 @@ class SlowMotionInterpolationService : Service() {
                 ?.filter { it.isFile && it.extension == "json" }
                 ?.sortedBy { it.name }
                 .orEmpty()
+            val seen = mutableSetOf<Triple<String, Int, Int>>()
             for (file in files) {
                 val job = try {
                     val json = JSONObject(file.readText(Charsets.UTF_8))
@@ -1026,7 +1038,14 @@ class SlowMotionInterpolationService : Service() {
                     file.delete()
                     continue
                 }
-                if (start(app, job.first, job.second, job.third)) file.delete()
+                val key = Triple(job.first.toString(), job.second, job.third)
+                if (!seen.add(key)) {
+                    file.delete()
+                    continue
+                }
+                if (startInternal(app, job.first, job.second, job.third, persistOnFailure = false)) {
+                    file.delete()
+                }
             }
         }
 
@@ -1037,6 +1056,17 @@ class SlowMotionInterpolationService : Service() {
             try {
                 val dir = pendingDir(context)
                 if (!dir.exists()) dir.mkdirs()
+                val duplicate = dir.listFiles()?.any { existing ->
+                    try {
+                        val json = JSONObject(existing.readText(Charsets.UTF_8))
+                        json.optString("source") == source.toString() &&
+                            json.optInt("captureFps") == captureFps &&
+                            json.optInt("factor") == factor
+                    } catch (_: Exception) {
+                        false
+                    }
+                } == true
+                if (duplicate) return
                 val file = File(dir, "job-${System.currentTimeMillis()}.json")
                 val json = JSONObject()
                     .put("source", source.toString())

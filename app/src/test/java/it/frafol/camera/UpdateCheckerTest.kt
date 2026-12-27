@@ -84,6 +84,25 @@ class UpdateCheckerTest {
         }
     }
 
+    @Test
+    fun everyWorkflowVariantHasAnUpdateMapping() {
+        // Unit tests run from the app module directory; the workflow is
+        // one level up. Parse its matrix so a new variant cannot ship
+        // without an update-checker entry (samsung-ruler was stranded).
+        val workflow = listOf(
+            File("../.github/workflows/release.yml"),
+            File(".github/workflows/release.yml")
+        ).firstOrNull { it.isFile }
+            ?: error("release workflow not found from ${File(".").absolutePath}")
+        val matrix = Regex("""\{\s*name:\s*([\w-]+),\s*appId:\s*([\w.]+)\s*\}""")
+            .findAll(workflow.readText())
+            .associate { it.groupValues[2] to it.groupValues[1] }
+        assertTrue("workflow matrix parsed empty", matrix.isNotEmpty())
+        assertEquals(matrix, UpdateChecker.RELEASE_VARIANTS)
+        assertEquals("samsung-ruler", UpdateChecker.variantForPackage("com.samsung.android.ruler"))
+        assertNull(UpdateChecker.variantForPackage("com.example.unknown"))
+    }
+
     private fun update(tag: String, prerelease: Boolean = false) =
         UpdateChecker.UpdateInfo(
             tag = tag,
