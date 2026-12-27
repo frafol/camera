@@ -516,8 +516,8 @@ class DualCameraEngine(private val context: Context) {
                                 CameraDevice.StateCallback.ERROR_CAMERA_IN_USE,
                                 CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE ->
                                     DualTransitionLogic.OpenFailure.IN_USE
-                                CameraDevice.StateCallback.ERROR_CAMERA_DISCONNECTED ->
-                                    DualTransitionLogic.OpenFailure.DISCONNECTED
+                                // No ERROR_CAMERA_DISCONNECTED constant exists:
+                                // disconnects arrive via onDisconnected above.
                                 else -> DualTransitionLogic.OpenFailure.OTHER
                             }
                             device.close()
