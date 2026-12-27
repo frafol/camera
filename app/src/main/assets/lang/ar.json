@@ -940,5 +940,16 @@
   "Motion Photo": "صورة متحركة",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "يحفظ نحو 1.5 ثانية من الفيديو قبل اللقطة وبعدها داخل الصورة. يشغّل صور Google الحركة؛ وتبقى الصورة JPEG عادية في كل مكان آخر.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "في وضعي الصورة والاحترافي يحفظ أيضًا ملف RAW بصيغة DNG بجانب JPEG، لبرامج Lightroom أو darktable. ملفات أكبر؛ لا يُستخدم في أوضاع الإطارات المتعددة."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "في وضعي الصورة والاحترافي يحفظ أيضًا ملف RAW بصيغة DNG بجانب JPEG، لبرامج Lightroom أو darktable. ملفات أكبر؛ لا يُستخدم في أوضاع الإطارات المتعددة.",
+  "Cinematic": "سينمائي",
+  "CINEMATIC": "سينمائي",
+  "1080p30 video with a blurred background, subject kept sharp": "فيديو 1080p30 بخلفية ضبابية والهدف واضح",
+  "Background blur": "تمويه الخلفية",
+  "Subject mask {0}/s • {1} ms": "قناع الهدف {0}/ث • {1} مللي ثانية",
+  "quality reduced": "تم تقليل الجودة",
+  "Finding the subject...": "جارٍ البحث عن الهدف...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "الهاتف ساخن: تم تقليل جودة الوضع السينمائي للحفاظ على 30 إطارًا/ثانية",
+  "Cinematic is not available on this phone": "الوضع السينمائي غير متاح على هذا الهاتف",
+  "Cinematic could not start the Camera2 pipeline on this phone": "تعذر بدء خط Camera2 للوضع السينمائي على هذا الهاتف",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "فيديو 1080p30 بخلفية ضبابية والهدف واضح. يعمل قناع الهدف على الهاتف؛ إذا سخن الهاتف، تُقلل الجودة للحفاظ على 30 إطارًا/ثانية ويحذرك التطبيق."
 }

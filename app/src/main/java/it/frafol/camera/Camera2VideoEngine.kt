@@ -356,6 +356,18 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setHorizonLock(enabled, maxRollDeg)
 
     fun setHorizonRoll(rollDeg: Float) = gl.setHorizonRoll(rollDeg)
+    /** Cinematic mode: async u2netp mask + GL background blur (preview and recording). */
+    fun setCinematic(enabled: Boolean, intensity: Float) = gl.setCinematic(enabled, intensity)
+    fun setCinematicQuality(quality: CinematicMath.Quality) = gl.setCinematicQuality(quality)
+    fun uploadCinematicMask(mask: FloatArray, width: Int, height: Int) =
+        gl.uploadCinematicMask(mask, width, height)
+    fun setCinematicSinks(
+        frameSink: ((android.graphics.Bitmap) -> Unit)?,
+        statsSink: ((Long) -> Unit)?
+    ) {
+        gl.cinematicFrameSink = frameSink
+        gl.cinematicStatsSink = statsSink
+    }
     fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) =
         gl.setStreamLook(matrix, vignette, grain)
 

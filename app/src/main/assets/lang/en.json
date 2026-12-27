@@ -940,5 +940,16 @@
   "Motion Photo": "Motion Photo",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.",
+  "Cinematic": "Cinematic",
+  "CINEMATIC": "CINEMATIC",
+  "1080p30 video with a blurred background, subject kept sharp": "1080p30 video with a blurred background, subject kept sharp",
+  "Background blur": "Background blur",
+  "Subject mask {0}/s • {1} ms": "Subject mask {0}/s • {1} ms",
+  "quality reduced": "quality reduced",
+  "Finding the subject...": "Finding the subject...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Phone is hot: cinematic quality reduced to keep 30 fps",
+  "Cinematic is not available on this phone": "Cinematic is not available on this phone",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Cinematic could not start the Camera2 pipeline on this phone",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you."
 }

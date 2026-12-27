@@ -830,6 +830,28 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        SettingsGroupCard(tr("CINEMATIC")) {
+                            SettingsGroupLabel(tr("Background blur"))
+                            Slider(
+                                value = settings.cinematicBlurIntensity,
+                                onValueChange = { settings.cinematicBlurIntensity = it },
+                                onValueChangeFinished = { settings.save() },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.fillMaxWidth().height(30.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                                )
+                            )
+                            Text(
+                                text = tr("1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("TIMELAPSE")) {
                             SettingsGroupLabel(tr("Timelapse style"))
                             SegmentedOptionsRow(

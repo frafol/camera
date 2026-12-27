@@ -940,5 +940,16 @@
   "Motion Photo": "Живе фото",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Зберігає приблизно 1,5 секунди відео до і після знімка всередині фото. Google Фото відтворює рух; в інших місцях фото лишається звичайним JPEG.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "У режимах Фото та Про також зберігає RAW-файл DNG поруч із JPEG, для Lightroom або darktable. Файли більші; не використовується в мульти-кадрових режимах."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "У режимах Фото та Про також зберігає RAW-файл DNG поруч із JPEG, для Lightroom або darktable. Файли більші; не використовується в мульти-кадрових режимах.",
+  "Cinematic": "Кінематографічний",
+  "CINEMATIC": "КІНО",
+  "1080p30 video with a blurred background, subject kept sharp": "Відео 1080p30 з розмитим фоном, об'єкт різкий",
+  "Background blur": "Розмиття фону",
+  "Subject mask {0}/s • {1} ms": "Маска об'єкта {0}/с • {1} мс",
+  "quality reduced": "якість знижено",
+  "Finding the subject...": "Пошук об'єкта...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Телефон гарячий: якість кінорежиму знижено для збереження 30 кадр/с",
+  "Cinematic is not available on this phone": "Кінорежим недоступний на цьому телефоні",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Кінорежим не зміг запустити конвеєр Camera2 на цьому телефоні",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Відео 1080p30 з розмитим фоном і різким об'єктом. Маска об'єкта працює на телефоні; при нагріві якість знижується для збереження 30 кадр/с, застосунок попереджає."
 }

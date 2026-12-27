@@ -940,5 +940,16 @@
   "Motion Photo": "Hareketli Fotoğraf",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Çekimden önce ve sonra yaklaşık 1,5 saniye videoyu fotoğrafın içinde saklar. Google Fotoğraflar hareketi oynatır; başka yerlerde fotoğraf normal bir JPEG olarak kalır.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Fotoğraf ve Pro modlarında JPEG'in yanında Lightroom veya darktable için DNG RAW dosyası da kaydeder. Daha büyük dosyalar; çok kareli modlarda kullanılmaz."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Fotoğraf ve Pro modlarında JPEG'in yanında Lightroom veya darktable için DNG RAW dosyası da kaydeder. Daha büyük dosyalar; çok kareli modlarda kullanılmaz.",
+  "Cinematic": "Sinematik",
+  "CINEMATIC": "SİNEMATİK",
+  "1080p30 video with a blurred background, subject kept sharp": "Arka planı bulanık 1080p30 video, özne net",
+  "Background blur": "Arka plan bulanıklığı",
+  "Subject mask {0}/s • {1} ms": "Özne maskesi {0}/sn • {1} ms",
+  "quality reduced": "kalite düşürüldü",
+  "Finding the subject...": "Özne aranıyor...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefon sıcak: 30 fps için sinematik kalite düşürüldü",
+  "Cinematic is not available on this phone": "Sinematik bu telefonda kullanılamıyor",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Sinematik bu telefonda Camera2 hattını başlatamadı",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Arka planı bulanık, öznesi net 1080p30 video. Özne maskesi telefonda çalışır; telefon ısınırsa 30 fps için kalite düşer ve uygulama uyarır."
 }

@@ -180,6 +180,7 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.Timelapse
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.SlowMotionVideo
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -311,7 +312,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     // Timelapse lives in the overflow menu, appears in the bar only when selected.
     TIMELAPSE("Timelapse", 17),
     // Slow motion lives in the overflow menu, appears in the bar only when selected.
-    SLOW_MOTION("Slow motion", 18);
+    SLOW_MOTION("Slow motion", 18),
+    // Cinematic lives in the overflow menu, appears in the bar only when selected.
+    CINEMATIC("Cinematic", 19);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -322,7 +325,7 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
 
     /** Video recording modes: Video, Horizon Lock and Dual share the REC shutter, audio and video settings. */
     val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK ||
-        this == DUAL_RECORDING || this == TIMELAPSE || this == SLOW_MOTION
+        this == DUAL_RECORDING || this == TIMELAPSE || this == SLOW_MOTION || this == CINEMATIC
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -1097,6 +1100,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var slowMotionNative by remember { mutableStateOf(false) }
     var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
     var slowMotionFactor by remember { mutableIntStateOf(2) }
+    // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
+    val cinematicEngine = remember { CinematicMaskEngine(context) }
+    var cinematicStats by remember { mutableStateOf(CinematicStats()) }
+    var cinematicThermalWarned by remember { mutableStateOf(false) }
     var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
@@ -1122,6 +1129,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             horizonRollState.floatValue = 0f
         }
         onDispose { horizonRollTracker.stop() }
+    }
+    // Cinematic: mask inference runs only while the mode is selected; the
+    // renderer composites with the latest mask and never waits for it.
+    DisposableEffect(captureMode, settings.cinematicBlurIntensity) {
+        if (captureMode == CaptureMode.CINEMATIC) {
+            cinematicThermalWarned = false
+            cinematicEngine.onMask = { mask, w, h, stats ->
+                camera2Engine.uploadCinematicMask(mask, w, h)
+                camera2Engine.setCinematicQuality(stats.quality)
+                runOnMain {
+                    cinematicStats = stats
+                    if (stats.thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE &&
+                        !cinematicThermalWarned
+                    ) {
+                        cinematicThermalWarned = true
+                        Toast.makeText(
+                            context,
+                            tr("Phone is hot: cinematic quality reduced to keep 30 fps"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            camera2Engine.setCinematicSinks(
+                frameSink = { bmp -> cinematicEngine.offer(bmp) },
+                statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) }
+            )
+            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+            cinematicEngine.start()
+        } else {
+            cinematicEngine.stop()
+            camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
+            camera2Engine.setCinematicSinks(null, null)
+        }
+        onDispose {
+            cinematicEngine.stop()
+            camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
+            camera2Engine.setCinematicSinks(null, null)
+        }
     }
     // Dual PiP layout settings apply live, preview and recording alike.
     LaunchedEffect(settings.dualPipCorner, settings.dualPipSize, settings.dualMainFront, dualMainIsFront) {
@@ -1444,7 +1490,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
         if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
-            captureMode == CaptureMode.TIMELAPSE) {
+            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC) {
             Toast.makeText(
                 context,
                 tr("This lens is not available in this mode on this phone"),
@@ -2519,9 +2565,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             CaptureMode.LIVE -> liveSettings.fps
             CaptureMode.TIMELAPSE -> 30
             CaptureMode.SLOW_MOTION -> 60
+            CaptureMode.CINEMATIC -> 30
             else -> selectedFps.value ?: 30
         }
-        val requestedResolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
+        val requestedResolution = when (captureMode) {
+            CaptureMode.LIVE -> liveSettings.resolution.toVideoRes()
+            // Cinematic is defined at 1080p30: mask + blur cost scales with pixels.
+            CaptureMode.CINEMATIC -> VideoRes.FHD_1080
+            else -> selectedRes
+        }
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
             camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
         val reqFps = if (!photoSession && requestedFps >= 60 && !supportsRequestedFps) 30 else requestedFps
@@ -2726,7 +2778,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
 
                 if (captureMode == CaptureMode.TIMELAPSE ||
-                    captureMode == CaptureMode.SLOW_MOTION
+                    captureMode == CaptureMode.SLOW_MOTION ||
+                    captureMode == CaptureMode.CINEMATIC
                 ) {
                     // Timelapse/slow motion exist only on the Camera2/GL pipeline: the GL
                     // gate draws selector-approved frames into MediaCodec.
@@ -2751,7 +2804,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                     if (timelapseId == null) {
-                        cameraError = tr("Timelapse is not available on this phone")
+                        cameraError = tr(
+                            if (captureMode == CaptureMode.CINEMATIC) {
+                                "Cinematic is not available on this phone"
+                            } else {
+                                "Timelapse is not available on this phone"
+                            }
+                        )
                         return@withLock
                     }
                     selectedLensId = timelapseId
@@ -2760,7 +2819,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     } else {
                         camera2Active = false
                         cameraError = tr(
-                            "Timelapse could not start the Camera2 pipeline on this phone"
+                            if (captureMode == CaptureMode.CINEMATIC) {
+                                "Cinematic could not start the Camera2 pipeline on this phone"
+                            } else {
+                                "Timelapse could not start the Camera2 pipeline on this phone"
+                            }
                         )
                     }
                     return@withLock
@@ -4682,7 +4745,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
             }
-            CaptureMode.TIMELAPSE, CaptureMode.SLOW_MOTION -> {
+            CaptureMode.TIMELAPSE, CaptureMode.SLOW_MOTION, CaptureMode.CINEMATIC -> {
                 // Keep the current lens/front/zoom; they freeze once recording starts.
                 targetLens = if (isFrontCamera) LensType.WIDE else selectedLens
                 selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[targetLens]
@@ -5622,6 +5685,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
                             CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • ${if (caps.nativeSlowMotion(settings.slowMotionRate)) tr("Native") else tr("Interpolated")}"
+                            CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • 1080p • 30 FPS"
                             CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
                                 "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
                             } else {
@@ -6279,6 +6343,70 @@ AnimatedVisibility(
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Cinematic controls: blur intensity plus measured mask rate /
+            // inference time, so a slow mask is visible instead of silent.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.CINEMATIC,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .background(Color(0xC81B1B22), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = tr("Background blur"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Slider(
+                            value = settings.cinematicBlurIntensity,
+                            onValueChange = {
+                                settings.cinematicBlurIntensity = it
+                                camera2Engine.setCinematic(true, it)
+                            },
+                            onValueChangeFinished = { settings.save() },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.width(170.dp)
+                        )
+                        Text(
+                            text = "${(settings.cinematicBlurIntensity * 100).toInt()}%",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (cinematicStats.maskUpdatesPerSec > 0f) {
+                            tr(
+                                "Subject mask {0}/s • {1} ms",
+                                String.format(Locale.US, "%.0f", cinematicStats.maskUpdatesPerSec),
+                                String.format(Locale.US, "%.0f", cinematicStats.inferenceMs)
+                            ) + if (cinematicStats.quality != CinematicMath.Quality.FULL) {
+                                " • " + tr("quality reduced")
+                            } else {
+                                ""
+                            }
+                        } else {
+                            tr("Finding the subject...")
+                        },
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -7510,6 +7638,7 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.PHOTOSPHERE -> Icons.Rounded.PanoramaPhotosphere
     CaptureMode.TIMELAPSE -> Icons.Rounded.Timer
     CaptureMode.SLOW_MOTION -> Icons.Rounded.SlowMotionVideo
+    CaptureMode.CINEMATIC -> Icons.Rounded.Movie
 }
 
 /**

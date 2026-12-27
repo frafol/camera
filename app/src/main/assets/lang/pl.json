@@ -940,5 +940,16 @@
   "Motion Photo": "Zdjęcie ruchome",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Zapisuje około 1,5 sekundy wideo przed i po ujęciu wewnątrz zdjęcia. Zdjęcia Google odtwarzają ruch; wszędzie indziej zdjęcie pozostaje zwykłym JPEG.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "W trybach Zdjęcie i Pro zapisuje też plik RAW DNG obok JPEG, do Lightroom lub darktable. Większe pliki; nieużywane w trybach wieloklatkowych."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "W trybach Zdjęcie i Pro zapisuje też plik RAW DNG obok JPEG, do Lightroom lub darktable. Większe pliki; nieużywane w trybach wieloklatkowych.",
+  "Cinematic": "Filmowy",
+  "CINEMATIC": "FILMOWY",
+  "1080p30 video with a blurred background, subject kept sharp": "Wideo 1080p30 z rozmytym tłem, obiekt ostry",
+  "Background blur": "Rozmycie tła",
+  "Subject mask {0}/s • {1} ms": "Maska obiektu {0}/s • {1} ms",
+  "quality reduced": "obniżona jakość",
+  "Finding the subject...": "Szukanie obiektu...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefon jest gorący: obniżono jakość trybu filmowego, aby utrzymać 30 fps",
+  "Cinematic is not available on this phone": "Tryb filmowy jest niedostępny na tym telefonie",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Tryb filmowy nie mógł uruchomić potoku Camera2 na tym telefonie",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Wideo 1080p30 z rozmytym tłem i ostrym obiektem. Maska obiektu działa na telefonie; gdy się nagrzeje, jakość spada, aby utrzymać 30 fps, a aplikacja ostrzega."
 }

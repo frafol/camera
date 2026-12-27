@@ -940,5 +940,16 @@
   "Motion Photo": "Живое фото",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Сохраняет около 1,5 секунды видео до и после снимка внутри фото. Google Фото воспроизводит движение; в остальных местах фото остаётся обычным JPEG.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "В режимах Фото и Про также сохраняет RAW-файл DNG рядом с JPEG, для Lightroom или darktable. Файлы больше; не используется в мульти-кадровых режимах."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "В режимах Фото и Про также сохраняет RAW-файл DNG рядом с JPEG, для Lightroom или darktable. Файлы больше; не используется в мульти-кадровых режимах.",
+  "Cinematic": "Кинематографический",
+  "CINEMATIC": "КИНО",
+  "1080p30 video with a blurred background, subject kept sharp": "Видео 1080p30 с размытым фоном, объект резкий",
+  "Background blur": "Размытие фона",
+  "Subject mask {0}/s • {1} ms": "Маска объекта {0}/с • {1} мс",
+  "quality reduced": "качество снижено",
+  "Finding the subject...": "Поиск объекта...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Телефон горячий: качество кинорежима снижено для сохранения 30 кадр/с",
+  "Cinematic is not available on this phone": "Кинорежим недоступен на этом телефоне",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Кинорежим не смог запустить конвейер Camera2 на этом телефоне",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Видео 1080p30 с размытым фоном и резким объектом. Маска объекта работает на телефоне; при нагреве качество снижается для сохранения 30 кадр/с, приложение предупреждает."
 }

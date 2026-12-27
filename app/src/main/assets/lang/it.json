@@ -940,5 +940,16 @@
   "Motion Photo": "Foto in movimento",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Salva circa 1,5 secondi di video prima e dopo lo scatto dentro la foto. Google Foto riproduce il movimento; altrove la foto resta un normale JPEG.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "In Foto e Pro salva anche un file RAW DNG accanto al JPEG, per Lightroom o darktable. File più grandi; non usato nei modi multi-frame."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "In Foto e Pro salva anche un file RAW DNG accanto al JPEG, per Lightroom o darktable. File più grandi; non usato nei modi multi-frame.",
+  "Cinematic": "Cinematografica",
+  "CINEMATIC": "CINEMATOGRAFICA",
+  "1080p30 video with a blurred background, subject kept sharp": "Video 1080p30 con sfondo sfocato, soggetto nitido",
+  "Background blur": "Sfocatura sfondo",
+  "Subject mask {0}/s • {1} ms": "Maschera soggetto {0}/s • {1} ms",
+  "quality reduced": "qualità ridotta",
+  "Finding the subject...": "Ricerca del soggetto...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefono caldo: qualità cinematografica ridotta per mantenere 30 fps",
+  "Cinematic is not available on this phone": "La modalità cinematografica non è disponibile su questo telefono",
+  "Cinematic could not start the Camera2 pipeline on this phone": "La modalità cinematografica non ha avviato la pipeline Camera2 su questo telefono",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 con sfondo sfocato e soggetto nitido. La maschera del soggetto gira sul telefono; se il telefono si scalda, la qualità viene ridotta per mantenere 30 fps e l'app ti avvisa."
 }

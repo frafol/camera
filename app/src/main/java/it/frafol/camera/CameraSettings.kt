@@ -272,6 +272,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var hyperlapseSpeed by mutableStateOf(enumPref("hyperlapseSpeed", HyperlapseSpeed.X2))
     /** Slow motion capture rate: 120 fps (4x) or 240 fps (8x), played at 30. */
     var slowMotionRate by mutableStateOf(enumPref("slowMotionRate", SlowMotionRate.FPS_120))
+    /** Cinematic background-blur intensity 0..1. */
+    var cinematicBlurIntensity by mutableFloatStateOf(prefs.getFloat("cinematicBlurIntensity", 0.65f).coerceIn(0f, 1f))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -390,6 +392,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("timelapseAdaptiveExposure", timelapseAdaptiveExposure)
             .putInt("timelapseStyle", timelapseStyle.ordinal)
             .putInt("slowMotionRate", slowMotionRate.ordinal)
+            .putFloat("cinematicBlurIntensity", cinematicBlurIntensity)
             .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
@@ -467,6 +470,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         timelapseAdaptiveExposure = false
         timelapseStyle = TimelapseStyle.TIMELAPSE
         slowMotionRate = SlowMotionRate.FPS_120
+        cinematicBlurIntensity = 0.65f
         hyperlapseSpeed = HyperlapseSpeed.X2
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false

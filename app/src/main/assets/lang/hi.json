@@ -940,5 +940,16 @@
   "Motion Photo": "मोशन फ़ोटो",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "फ़ोटो के अंदर शॉट से पहले और बाद का लगभग 1.5 सेकंड वीडियो सहेजता है। Google Photos गति चलाता है; बाकी जगह फ़ोटो सामान्य JPEG रहती है।",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "फ़ोटो और प्रो में JPEG के साथ DNG RAW फ़ाइल भी सहेजता है, Lightroom या darktable के लिए। बड़ी फ़ाइलें; मल्टी-फ़्रेम मोड में उपयोग नहीं होता।"
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "फ़ोटो और प्रो में JPEG के साथ DNG RAW फ़ाइल भी सहेजता है, Lightroom या darktable के लिए। बड़ी फ़ाइलें; मल्टी-फ़्रेम मोड में उपयोग नहीं होता।",
+  "Cinematic": "सिनेमैटिक",
+  "CINEMATIC": "सिनेमैटिक",
+  "1080p30 video with a blurred background, subject kept sharp": "धुंधली पृष्ठभूमि वाला 1080p30 वीडियो, विषय स्पष्ट",
+  "Background blur": "पृष्ठभूमि धुंधलापन",
+  "Subject mask {0}/s • {1} ms": "विषय मास्क {0}/से • {1} मिसे",
+  "quality reduced": "गुणवत्ता घटी",
+  "Finding the subject...": "विषय खोजा जा रहा है...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "फ़ोन गर्म है: 30 fps बनाए रखने के लिए सिनेमैटिक गुणवत्ता घटाई गई",
+  "Cinematic is not available on this phone": "इस फ़ोन पर सिनेमैटिक उपलब्ध नहीं है",
+  "Cinematic could not start the Camera2 pipeline on this phone": "सिनेमैटिक इस फ़ोन पर Camera2 पाइपलाइन शुरू नहीं कर सका",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "धुंधली पृष्ठभूमि और स्पष्ट विषय वाला 1080p30 वीडियो। विषय मास्क फ़ोन पर चलता है; फ़ोन गर्म होने पर 30 fps बनाए रखने के लिए गुणवत्ता घटती है और ऐप चेतावनी देता है।"
 }

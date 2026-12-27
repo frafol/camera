@@ -940,5 +940,16 @@
   "Motion Photo": "Photo animée",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Enregistre environ 1,5 seconde de vidéo avant et après la prise dans la photo. Google Photos lit le mouvement ; ailleurs, la photo reste un JPEG normal.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "En Photo et Pro, enregistre aussi un fichier RAW DNG à côté du JPEG, pour Lightroom ou darktable. Fichiers plus grands ; non utilisé dans les modes multi-images."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "En Photo et Pro, enregistre aussi un fichier RAW DNG à côté du JPEG, pour Lightroom ou darktable. Fichiers plus grands ; non utilisé dans les modes multi-images.",
+  "Cinematic": "Cinématique",
+  "CINEMATIC": "CINÉMATIQUE",
+  "1080p30 video with a blurred background, subject kept sharp": "Vidéo 1080p30 avec arrière-plan flou, sujet net",
+  "Background blur": "Flou d'arrière-plan",
+  "Subject mask {0}/s • {1} ms": "Masque du sujet {0}/s • {1} ms",
+  "quality reduced": "qualité réduite",
+  "Finding the subject...": "Recherche du sujet...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Téléphone chaud : qualité cinématique réduite pour garder 30 ips",
+  "Cinematic is not available on this phone": "Le mode cinématique n'est pas disponible sur ce téléphone",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Le mode cinématique n'a pas pu démarrer le pipeline Camera2 sur ce téléphone",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Vidéo 1080p30 avec arrière-plan flou et sujet net. Le masque du sujet tourne sur le téléphone ; s'il chauffe, la qualité est réduite pour garder 30 ips et l'app vous prévient."
 }

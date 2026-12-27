@@ -135,6 +135,25 @@ the second camera.
   resolution and composed at up to 1080p; a classical block-matching
   optical-flow warp is the offline fallback. Scene cuts and very large
   motion blend instead of inventing frames.
+## Cinematic
+
+- **Cinematic** mode (in the **More** menu, shown in the mode bar only
+  while selected): 1080p30 video with a blurred background and the subject
+  kept sharp, audio recorded as in Video mode. Blur intensity is adjustable
+  in the HUD and in Settings > Video, and persists in the config registry.
+- The subject mask comes from the bundled u2netp salient-object model (the
+  same one Portrait uses) at low resolution on a dedicated thread; MiDaS is
+  not run per frame. Rendering never waits for inference: the GL shader
+  composites with the most recent mask, temporally smoothed with a
+  motion-adaptive weight and edge-refined by luminance-guided (joint
+  bilateral) upsampling, while the background blur is sampled from a
+  reduced-resolution scene texture with a 12-tap disc.
+- The HUD shows the measured mask rate and inference time. If the mask
+  falls below 12-15 updates/s, inference gets slow, or the thermal status
+  turns severe, quality steps down (smaller analysis/blur textures, smaller
+  radius) instead of dropping recorded frames, and the app warns on severe
+  thermals. Tap-to-focus subject selection is a later phase.
+
 ## Motion Photo and RAW + JPEG
 
 - **Motion Photo** (Settings > Photo, Photo mode): a second preview stream

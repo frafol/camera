@@ -940,5 +940,16 @@
   "Motion Photo": "Foto en movimiento",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Guarda unos 1,5 segundos de vídeo antes y después de la foto dentro de la imagen. Google Fotos reproduce el movimiento; en el resto sigue siendo un JPEG normal.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "En Foto y Pro también guarda un archivo RAW DNG junto al JPEG, para Lightroom o darktable. Archivos más grandes; no se usa en modos multiframe."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "En Foto y Pro también guarda un archivo RAW DNG junto al JPEG, para Lightroom o darktable. Archivos más grandes; no se usa en modos multiframe.",
+  "Cinematic": "Cinematográfico",
+  "CINEMATIC": "CINEMATOGRÁFICO",
+  "1080p30 video with a blurred background, subject kept sharp": "Vídeo 1080p30 con fondo desenfocado, sujeto nítido",
+  "Background blur": "Desenfoque de fondo",
+  "Subject mask {0}/s • {1} ms": "Máscara del sujeto {0}/s • {1} ms",
+  "quality reduced": "calidad reducida",
+  "Finding the subject...": "Buscando el sujeto...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Teléfono caliente: calidad cinematográfica reducida para mantener 30 fps",
+  "Cinematic is not available on this phone": "El modo cinematográfico no está disponible en este teléfono",
+  "Cinematic could not start the Camera2 pipeline on this phone": "El modo cinematográfico no pudo iniciar la canalización Camera2 en este teléfono",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Vídeo 1080p30 con fondo desenfocado y sujeto nítido. La máscara del sujeto se ejecuta en el teléfono; si se calienta, la calidad se reduce para mantener 30 fps y la app te avisa."
 }

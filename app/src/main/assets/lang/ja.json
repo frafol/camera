@@ -940,5 +940,16 @@
   "Motion Photo": "モーションフォト",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "撮影前後約1.5秒の動画を写真内に保存します。Google フォトで動きを再生でき、他では通常のJPEGのままです。",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "写真とProでは、JPEGの横にLightroomやdarktable用のDNG RAWファイルも保存します。ファイルは大きくなり、マルチフレームモードでは使われません。"
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "写真とProでは、JPEGの横にLightroomやdarktable用のDNG RAWファイルも保存します。ファイルは大きくなり、マルチフレームモードでは使われません。",
+  "Cinematic": "シネマティック",
+  "CINEMATIC": "シネマティック",
+  "1080p30 video with a blurred background, subject kept sharp": "背景ぼかしの1080p30動画、被写体はシャープ",
+  "Background blur": "背景ぼかし",
+  "Subject mask {0}/s • {1} ms": "被写体マスク {0}/秒 • {1} ms",
+  "quality reduced": "画質低下",
+  "Finding the subject...": "被写体を検索中...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "端末が熱いため、30 fps維持のためシネマティック画質を下げました",
+  "Cinematic is not available on this phone": "この端末ではシネマティックを利用できません",
+  "Cinematic could not start the Camera2 pipeline on this phone": "この端末でCamera2パイプラインを開始できませんでした",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "背景をぼかし被写体をシャープに保つ1080p30動画。被写体マスクは端末上で動作し、熱くなると30 fps維持のため画質を下げて警告します。"
 }

@@ -940,5 +940,16 @@
   "Motion Photo": "Foto Bergerak",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Menyimpan sekitar 1,5 detik video sebelum dan sesudah jepretan di dalam foto. Google Foto memutar gerakannya; di tempat lain foto tetap JPEG biasa.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Di Foto dan Pro, juga menyimpan berkas RAW DNG di samping JPEG, untuk Lightroom atau darktable. Berkas lebih besar; tidak dipakai di mode multi-frame."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Di Foto dan Pro, juga menyimpan berkas RAW DNG di samping JPEG, untuk Lightroom atau darktable. Berkas lebih besar; tidak dipakai di mode multi-frame.",
+  "Cinematic": "Sinematik",
+  "CINEMATIC": "SINEMATIK",
+  "1080p30 video with a blurred background, subject kept sharp": "Video 1080p30 dengan latar buram, subjek tetap tajam",
+  "Background blur": "Buram latar",
+  "Subject mask {0}/s • {1} ms": "Masker subjek {0}/dtk • {1} ms",
+  "quality reduced": "kualitas dikurangi",
+  "Finding the subject...": "Mencari subjek...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Ponsel panas: kualitas sinematik dikurangi agar tetap 30 fps",
+  "Cinematic is not available on this phone": "Sinematik tidak tersedia di ponsel ini",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Sinematik tidak dapat memulai pipeline Camera2 di ponsel ini",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 dengan latar buram dan subjek tajam. Masker subjek berjalan di ponsel; jika ponsel panas, kualitas dikurangi agar tetap 30 fps dan aplikasi memperingatkan Anda."
 }

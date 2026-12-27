@@ -940,5 +940,16 @@
   "Motion Photo": "Ảnh chuyển động",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Lưu khoảng 1,5 giây video trước và sau khi chụp vào trong ảnh. Google Photos phát chuyển động; ở nơi khác ảnh vẫn là JPEG bình thường.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Trong Ảnh và Pro, cũng lưu tệp RAW DNG cạnh JPEG, cho Lightroom hoặc darktable. Tệp lớn hơn; không dùng ở chế độ đa khung hình."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Trong Ảnh và Pro, cũng lưu tệp RAW DNG cạnh JPEG, cho Lightroom hoặc darktable. Tệp lớn hơn; không dùng ở chế độ đa khung hình.",
+  "Cinematic": "Điện ảnh",
+  "CINEMATIC": "ĐIỆN ẢNH",
+  "1080p30 video with a blurred background, subject kept sharp": "Video 1080p30 nền mờ, chủ thể sắc nét",
+  "Background blur": "Làm mờ nền",
+  "Subject mask {0}/s • {1} ms": "Mặt nạ chủ thể {0}/giây • {1} ms",
+  "quality reduced": "chất lượng giảm",
+  "Finding the subject...": "Đang tìm chủ thể...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Điện thoại nóng: chất lượng điện ảnh đã giảm để giữ 30 fps",
+  "Cinematic is not available on this phone": "Chế độ điện ảnh không khả dụng trên điện thoại này",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Chế độ điện ảnh không khởi động được pipeline Camera2 trên điện thoại này",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 nền mờ, chủ thể sắc nét. Mặt nạ chủ thể chạy trên điện thoại; nếu nóng, chất lượng giảm để giữ 30 fps và ứng dụng cảnh báo."
 }

@@ -250,7 +250,7 @@ class ImageTuningStore(context: Context) {
         fun modeOf(mode: CaptureMode): TuningMode = when (mode) {
             CaptureMode.NIGHT, CaptureMode.LONG_EXPOSURE -> TuningMode.NIGHT
             CaptureMode.PORTRAIT -> TuningMode.PORTRAIT
-            CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.HORIZON_LOCK, CaptureMode.DUAL_RECORDING -> TuningMode.VIDEO
+            CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.HORIZON_LOCK, CaptureMode.DUAL_RECORDING, CaptureMode.CINEMATIC -> TuningMode.VIDEO
             else -> TuningMode.PHOTO
         }
     }

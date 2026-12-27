@@ -940,5 +940,16 @@
   "Motion Photo": "动态照片",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "在照片内保存拍摄前后约1.5秒的视频。Google 相册可播放动态效果；在其他地方照片仍是普通 JPEG。",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "在照片和专业模式下，还会在 JPEG 旁保存 DNG RAW 文件，供 Lightroom 或 darktable 使用。文件更大；多帧模式下不使用。"
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "在照片和专业模式下，还会在 JPEG 旁保存 DNG RAW 文件，供 Lightroom 或 darktable 使用。文件更大；多帧模式下不使用。",
+  "Cinematic": "电影模式",
+  "CINEMATIC": "电影模式",
+  "1080p30 video with a blurred background, subject kept sharp": "1080p30 视频，背景虚化，主体清晰",
+  "Background blur": "背景虚化",
+  "Subject mask {0}/s • {1} ms": "主体蒙版 {0}/秒 • {1} 毫秒",
+  "quality reduced": "画质已降低",
+  "Finding the subject...": "正在寻找主体...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "手机发热：已降低电影模式画质以保持 30 fps",
+  "Cinematic is not available on this phone": "此手机不支持电影模式",
+  "Cinematic could not start the Camera2 pipeline on this phone": "电影模式无法在此手机上启动 Camera2 管线",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 视频，背景虚化且主体清晰。主体蒙版在手机上运行；发热时降低画质以保持 30 fps，应用会提醒你。"
 }

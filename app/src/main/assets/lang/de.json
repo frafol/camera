@@ -940,5 +940,16 @@
   "Motion Photo": "Bewegtes Foto",
   "RAW + JPEG": "RAW + JPEG",
   "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Speichert etwa 1,5 Sekunden Video vor und nach der Aufnahme im Foto. Google Fotos spielt die Bewegung ab; anderswo bleibt das Foto ein normales JPEG.",
-  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Speichert in Foto und Pro zusätzlich eine DNG-RAW-Datei neben dem JPEG, für Lightroom oder darktable. Größere Dateien; nicht in Mehrbild-Modi."
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Speichert in Foto und Pro zusätzlich eine DNG-RAW-Datei neben dem JPEG, für Lightroom oder darktable. Größere Dateien; nicht in Mehrbild-Modi.",
+  "Cinematic": "Cinematic",
+  "CINEMATIC": "CINEMATIC",
+  "1080p30 video with a blurred background, subject kept sharp": "1080p30-Video mit unscharfem Hintergrund, Motiv scharf",
+  "Background blur": "Hintergrundunschärfe",
+  "Subject mask {0}/s • {1} ms": "Motivmaske {0}/s • {1} ms",
+  "quality reduced": "Qualität reduziert",
+  "Finding the subject...": "Motiv wird gesucht...",
+  "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefon ist heiß: Cinematic-Qualität reduziert, um 30 fps zu halten",
+  "Cinematic is not available on this phone": "Cinematic ist auf diesem Telefon nicht verfügbar",
+  "Cinematic could not start the Camera2 pipeline on this phone": "Cinematic konnte die Camera2-Pipeline auf diesem Telefon nicht starten",
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30-Video mit unscharfem Hintergrund und scharfem Motiv. Die Motivmaske läuft auf dem Telefon; wird es heiß, wird die Qualität reduziert, um 30 fps zu halten, und die App warnt dich."
 }
