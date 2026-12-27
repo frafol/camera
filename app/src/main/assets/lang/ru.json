@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Интерполированная замедленная съёмка: оригинал сохраняется первым, обработка после остановки",
   "Slow motion saved to Gallery (Native)": "Замедленная съёмка сохранена в галерею (нативно)",
   "Slow motion original saved; interpolating in background": "Оригинал замедленной съёмки сохранён; интерполяция в фоне",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Интерполяция замедленной съёмки возобновится при повторном открытии приложения; оригинал сохранён",
   "Dropped frames: {0}%": "Потеряно кадров: {0}%",
   "Slow motion not completed": "Замедленная съёмка не завершена",
   "Native {0} fps, played at 30 fps, no audio": "Нативно {0} кадр/с, воспроизведение 30 кадр/с, без звука",

@@ -145,6 +145,51 @@ object DualCameraCapability {
  * having released its camera yet (CAMERA_IN_USE / disconnect) are retried
  * with backoff, after partial sessions are cleaned up and awaited closed.
  */
+/** Shader sources for [DualCameraEngine]; see GlVideoShaders for why
+ * they live outside the engine (real compile+link in GlShaderLinkTest). */
+internal object DualShaders {
+        // uCover zooms the sampling window so the upright camera frame
+        // cover-fits the target rectangle (fullscreen or PiP) without
+        // stretching; uMirror flips the front camera like a selfie preview
+        // (and the recording matches the preview, mirror included).
+        val vertex = """
+            attribute vec4 aPos; attribute vec2 aTex;
+            uniform mat4 uStm; uniform vec2 uCover; uniform float uMirror;
+            varying vec2 vTex; varying vec2 vUv;
+            void main() {
+                gl_Position = aPos;
+                vUv = aPos.xy * 0.5 + 0.5;
+                vec2 t = (aTex - vec2(0.5)) * uCover + vec2(0.5);
+                if (uMirror > 0.5) t.x = 1.0 - t.x;
+                vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
+            }
+        """.trimIndent()
+        // PiP pass (uPipMode=1): rounded corners via a signed-distance field
+        // in aspect-corrected UV space, with a light border ring. Discarded
+        // corner pixels let the main camera show through.
+        val fragment = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTex;
+            uniform float uPipMode; uniform float uPipAspect;
+            varying vec2 vTex; varying vec2 vUv;
+            void main() {
+                vec3 c = texture2D(uTex, vTex).rgb;
+                if (uPipMode > 0.5) {
+                    vec2 p = (vUv - vec2(0.5)) * vec2(uPipAspect, 1.0);
+                    vec2 halfSize = vec2(uPipAspect, 1.0) * 0.5;
+                    float radius = 0.09;
+                    vec2 q = abs(p) - (halfSize - vec2(radius));
+                    float dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+                    if (dist > 0.0) discard;
+                    float border = smoothstep(-0.018, -0.006, dist);
+                    c = mix(c, vec3(1.0), border * 0.85);
+                }
+                gl_FragColor = vec4(c, 1.0);
+            }
+        """.trimIndent()
+}
+
 class DualCameraEngine(private val context: Context) {
     private val tag = "DualCameraEngine"
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -268,46 +313,8 @@ class DualCameraEngine(private val context: Context) {
         )
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext)
 
-        // uCover zooms the sampling window so the upright camera frame
-        // cover-fits the target rectangle (fullscreen or PiP) without
-        // stretching; uMirror flips the front camera like a selfie preview
-        // (and the recording matches the preview, mirror included).
-        val vs = """
-            attribute vec4 aPos; attribute vec2 aTex;
-            uniform mat4 uStm; uniform vec2 uCover; uniform float uMirror;
-            varying vec2 vTex; varying vec2 vUv;
-            void main() {
-                gl_Position = aPos;
-                vUv = aPos.xy * 0.5 + 0.5;
-                vec2 t = (aTex - vec2(0.5)) * uCover + vec2(0.5);
-                if (uMirror > 0.5) t.x = 1.0 - t.x;
-                vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
-            }
-        """.trimIndent()
-        // PiP pass (uPipMode=1): rounded corners via a signed-distance field
-        // in aspect-corrected UV space, with a light border ring. Discarded
-        // corner pixels let the main camera show through.
-        val fs = """
-            #extension GL_OES_EGL_image_external : require
-            precision mediump float;
-            uniform samplerExternalOES uTex;
-            uniform float uPipMode; uniform float uPipAspect;
-            varying vec2 vTex; varying vec2 vUv;
-            void main() {
-                vec3 c = texture2D(uTex, vTex).rgb;
-                if (uPipMode > 0.5) {
-                    vec2 p = (vUv - vec2(0.5)) * vec2(uPipAspect, 1.0);
-                    vec2 halfSize = vec2(uPipAspect, 1.0) * 0.5;
-                    float radius = 0.09;
-                    vec2 q = abs(p) - (halfSize - vec2(radius));
-                    float dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-                    if (dist > 0.0) discard;
-                    float border = smoothstep(-0.018, -0.006, dist);
-                    c = mix(c, vec3(1.0), border * 0.85);
-                }
-                gl_FragColor = vec4(c, 1.0);
-            }
-        """.trimIndent()
+        val vs = DualShaders.vertex
+        val fs = DualShaders.fragment
         progId = buildProgram(vs, fs)
         aPos = GLES20.glGetAttribLocation(progId, "aPos")
         aTex = GLES20.glGetAttribLocation(progId, "aTex")

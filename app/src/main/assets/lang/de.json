@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Interpolierte Zeitlupe: Original zuerst gespeichert, Verarbeitung nach Stopp",
   "Slow motion saved to Gallery (Native)": "Zeitlupe in Galerie gespeichert (nativ)",
   "Slow motion original saved; interpolating in background": "Zeitlupen-Original gespeichert; Interpolation im Hintergrund",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Die Zeitlupen-Interpolation wird fortgesetzt, wenn du die App erneut öffnest; das Original ist gespeichert",
   "Dropped frames: {0}%": "Verlorene Frames: {0} %",
   "Slow motion not completed": "Zeitlupe nicht abgeschlossen",
   "Native {0} fps, played at 30 fps, no audio": "Nativ {0} fps, mit 30 fps abgespielt, ohne Ton",

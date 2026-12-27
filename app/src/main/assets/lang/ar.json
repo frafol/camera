@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "حركة بطيئة مُستكمَلة: يُحفظ الأصل أولًا، والمعالجة بعد الإيقاف",
   "Slow motion saved to Gallery (Native)": "حُفظت الحركة البطيئة في المعرض (أصلي)",
   "Slow motion original saved; interpolating in background": "حُفظ أصل الحركة البطيئة؛ الاستكمال في الخلفية",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "ستُستأنف معالجة الحركة البطيئة عند إعادة فتح التطبيق؛ تم حفظ الأصل",
   "Dropped frames: {0}%": "الإطارات المفقودة: {0}%",
   "Slow motion not completed": "لم تكتمل الحركة البطيئة",
   "Native {0} fps, played at 30 fps, no audio": "أصلي {0} إطارًا في الثانية، يُعرض بسرعة 30، بلا صوت",

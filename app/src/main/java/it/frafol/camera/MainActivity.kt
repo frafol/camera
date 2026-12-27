@@ -841,6 +841,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val lastQrFoundAt = remember { AtomicLong(0L) }
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
+        SlowMotionInterpolationService.resumePending(context)
         val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
         if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
         PhotoProcessingQueue.completed.collect { result ->

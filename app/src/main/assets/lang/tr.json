@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Ara değerli ağır çekim: önce orijinal kaydedilir, durdurduktan sonra işlenir",
   "Slow motion saved to Gallery (Native)": "Ağır çekim galeriye kaydedildi (yerel)",
   "Slow motion original saved; interpolating in background": "Ağır çekim orijinali kaydedildi; arka planda ara değer hesaplanıyor",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Uygulamayı yeniden açtığınızda ağır çekim enterpolasyonu devam edecek; orijinal kaydedildi",
   "Dropped frames: {0}%": "Düşen kareler: %{0}",
   "Slow motion not completed": "Ağır çekim tamamlanmadı",
   "Native {0} fps, played at 30 fps, no audio": "Yerel {0} fps, 30 fps oynatılır, ses yok",

@@ -23,14 +23,18 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Size
 import android.view.Surface
+import android.widget.Toast
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URL
@@ -952,15 +956,98 @@ class SlowMotionInterpolationService : Service() {
         private const val EXTRA_CAPTURE_FPS = "captureFps"
         private const val EXTRA_FACTOR = "factor"
 
-        fun start(context: Context, source: Uri, captureFps: Int, factor: Int) {
-            val intent = Intent(context, SlowMotionInterpolationService::class.java)
-                .putExtra(EXTRA_SOURCE, source.toString())
-                .putExtra(EXTRA_CAPTURE_FPS, captureFps)
-                .putExtra(EXTRA_FACTOR, factor)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+        /**
+         * Starts interpolation, or preserves the clip for later when the
+         * foreground service cannot start right now. This is called from
+         * ON_PAUSE and Activity destruction too: by then the app may
+         * already be in the background, where Android 12+ throws
+         * ForegroundServiceStartNotAllowedException (an
+         * IllegalStateException) from startForegroundService. Crashing
+         * there would lose the clip handoff entirely, so on failure the
+         * job is persisted and [resumePending] retries it the next time
+         * the app is in the foreground; the original is already saved in
+         * the gallery either way. Returns true when the service started.
+         */
+        fun start(context: Context, source: Uri, captureFps: Int, factor: Int): Boolean {
+            val app = context.applicationContext
+            return try {
+                val intent = Intent(app, SlowMotionInterpolationService::class.java)
+                    .putExtra(EXTRA_SOURCE, source.toString())
+                    .putExtra(EXTRA_CAPTURE_FPS, captureFps)
+                    .putExtra(EXTRA_FACTOR, factor)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    app.startForegroundService(intent)
+                } else {
+                    app.startService(intent)
+                }
+                true
+            } catch (error: Exception) {
+                AppLog.e(
+                    "SlowMotion",
+                    "interpolation service could not start; clip kept for resume",
+                    error
+                )
+                persistPending(app, source, captureFps, factor)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        app,
+                        tr("Slow motion interpolation will resume when you reopen the app; the original is saved"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                false
+            }
+        }
+
+        /**
+         * Retries interpolation jobs whose foreground-service start was
+         * refused while the app was backgrounded. Call only while the
+         * Activity is visible, like PhotoProcessingQueue.resumePending.
+         * A job file is removed only once its start succeeds, so a
+         * still-refused start keeps the clip queued instead of dropping
+         * it; the service itself queues duplicates behind a running job.
+         */
+        fun resumePending(context: Context) {
+            val app = context.applicationContext
+            val files = pendingDir(app).listFiles()
+                ?.filter { it.isFile && it.extension == "json" }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            for (file in files) {
+                val job = try {
+                    val json = JSONObject(file.readText(Charsets.UTF_8))
+                    Triple(
+                        Uri.parse(json.getString("source")),
+                        json.getInt("captureFps"),
+                        json.getInt("factor")
+                    )
+                } catch (error: Exception) {
+                    AppLog.e("SlowMotion", "dropping unreadable pending interpolation", error)
+                    file.delete()
+                    continue
+                }
+                if (start(app, job.first, job.second, job.third)) file.delete()
+            }
+        }
+
+        private fun pendingDir(context: Context): File =
+            File(context.filesDir, "slowmo-pending")
+
+        private fun persistPending(context: Context, source: Uri, captureFps: Int, factor: Int) {
+            try {
+                val dir = pendingDir(context)
+                if (!dir.exists()) dir.mkdirs()
+                val file = File(dir, "job-${System.currentTimeMillis()}.json")
+                val json = JSONObject()
+                    .put("source", source.toString())
+                    .put("captureFps", captureFps)
+                    .put("factor", factor)
+                FileOutputStream(file).use { out ->
+                    out.write(json.toString().toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+            } catch (error: Exception) {
+                AppLog.e("SlowMotion", "could not persist pending interpolation", error)
             }
         }
     }

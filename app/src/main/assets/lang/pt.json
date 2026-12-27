@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Câmara lenta interpolada: original guardado primeiro, processamento após parar",
   "Slow motion saved to Gallery (Native)": "Câmara lenta guardada na galeria (nativo)",
   "Slow motion original saved; interpolating in background": "Original da câmara lenta guardado; a interpolar em segundo plano",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "A interpolação em câmera lenta será retomada quando você reabrir o aplicativo; o original está salvo",
   "Dropped frames: {0}%": "Frames perdidos: {0}%",
   "Slow motion not completed": "Câmara lenta não concluída",
   "Native {0} fps, played at 30 fps, no audio": "Nativo {0} fps, reproduzido a 30 fps, sem áudio",

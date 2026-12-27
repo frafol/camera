@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Quay chậm nội suy: bản gốc được lưu trước, xử lý sau khi dừng",
   "Slow motion saved to Gallery (Native)": "Đã lưu quay chậm vào Thư viện (gốc)",
   "Slow motion original saved; interpolating in background": "Đã lưu bản gốc quay chậm; đang nội suy trong nền",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Nội suy chuyển động chậm sẽ tiếp tục khi bạn mở lại ứng dụng; bản gốc đã được lưu",
   "Dropped frames: {0}%": "Khung hình bị mất: {0}%",
   "Slow motion not completed": "Quay chậm chưa hoàn tất",
   "Native {0} fps, played at 30 fps, no audio": "Gốc {0} fps, phát ở 30 fps, không có âm thanh",

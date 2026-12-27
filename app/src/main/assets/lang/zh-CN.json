@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "插帧慢动作：先保存原片，停止后处理",
   "Slow motion saved to Gallery (Native)": "慢动作已保存到图库（原生）",
   "Slow motion original saved; interpolating in background": "慢动作原片已保存；正在后台插帧",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "重新打开应用时将继续慢动作插帧；原片已保存",
   "Dropped frames: {0}%": "丢帧：{0}%",
   "Slow motion not completed": "慢动作未完成",
   "Native {0} fps, played at 30 fps, no audio": "原生 {0} fps，以 30 fps 播放，无音频",

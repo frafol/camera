@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "इंटरपोलेटेड स्लो मोशन: पहले मूल सहेजा जाता है, रोकने के बाद प्रोसेसिंग",
   "Slow motion saved to Gallery (Native)": "स्लो मोशन गैलरी में सहेजा गया (नेटिव)",
   "Slow motion original saved; interpolating in background": "स्लो मोशन मूल सहेजा गया; पृष्ठभूमि में इंटरपोलेशन",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "ऐप दोबारा खोलने पर स्लो मोशन इंटरपोलेशन फिर शुरू होगा; मूल सहेजा गया है",
   "Dropped frames: {0}%": "छूटे फ्रेम: {0}%",
   "Slow motion not completed": "स्लो मोशन पूरा नहीं हुआ",
   "Native {0} fps, played at 30 fps, no audio": "नेटिव {0} fps, 30 fps पर चलता है, ऑडियो नहीं",

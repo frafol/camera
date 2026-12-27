@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Slow motion interpolat: original salvat mai întâi, procesare după oprire",
   "Slow motion saved to Gallery (Native)": "Slow motion salvat în galerie (nativ)",
   "Slow motion original saved; interpolating in background": "Originalul slow motion salvat; interpolare în fundal",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Interpolarea slow motion va fi reluată când redeschideți aplicația; originalul este salvat",
   "Dropped frames: {0}%": "Cadre pierdute: {0}%",
   "Slow motion not completed": "Slow motion nefinalizat",
   "Native {0} fps, played at 30 fps, no audio": "Nativ {0} fps, redat la 30 fps, fără audio",

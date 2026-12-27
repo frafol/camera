@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Gerak lambat interpolasi: asli disimpan dulu, pemrosesan setelah berhenti",
   "Slow motion saved to Gallery (Native)": "Gerak lambat disimpan ke Galeri (native)",
   "Slow motion original saved; interpolating in background": "Asli gerak lambat disimpan; interpolasi di latar belakang",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "Interpolasi gerak lambat akan dilanjutkan saat Anda membuka kembali aplikasi; aslinya tersimpan",
   "Dropped frames: {0}%": "Frame hilang: {0}%",
   "Slow motion not completed": "Gerak lambat tidak selesai",
   "Native {0} fps, played at 30 fps, no audio": "Native {0} fps, diputar pada 30 fps, tanpa audio",

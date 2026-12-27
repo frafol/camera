@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "보간 슬로 모션: 원본을 먼저 저장하고 중지 후 처리합니다",
   "Slow motion saved to Gallery (Native)": "슬로 모션이 갤러리에 저장되었습니다(기본)",
   "Slow motion original saved; interpolating in background": "슬로 모션 원본이 저장되었습니다. 백그라운드에서 보간 중",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "앱을 다시 열면 슬로 모션 보간이 재개됩니다. 원본은 저장되어 있습니다",
   "Dropped frames: {0}%": "드롭된 프레임: {0}%",
   "Slow motion not completed": "슬로 모션이 완료되지 않았습니다",
   "Native {0} fps, played at 30 fps, no audio": "기본 {0}fps, 30fps 재생, 오디오 없음",

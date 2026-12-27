@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "Geïnterpoleerde slow motion: origineel eerst opgeslagen, verwerking na stop",
   "Slow motion saved to Gallery (Native)": "Slow motion opgeslagen in galerij (native)",
   "Slow motion original saved; interpolating in background": "Slow-motionorigineel opgeslagen; interpoleren op achtergrond",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "De slowmotion-interpolatie wordt hervat wanneer je de app opnieuw opent; het origineel is opgeslagen",
   "Dropped frames: {0}%": "Verloren frames: {0}%",
   "Slow motion not completed": "Slow motion niet voltooid",
   "Native {0} fps, played at 30 fps, no audio": "Native {0} fps, afgespeeld op 30 fps, geen audio",

@@ -926,6 +926,7 @@
   "Interpolated slow motion: original saved first, processing after stop": "補間スローモーション：先にオリジナルを保存し、停止後に処理します",
   "Slow motion saved to Gallery (Native)": "スローモーションをギャラリーに保存しました（ネイティブ）",
   "Slow motion original saved; interpolating in background": "スローモーションのオリジナルを保存しました。バックグラウンドで補間中",
+  "Slow motion interpolation will resume when you reopen the app; the original is saved": "アプリを再度開くとスローモーション補間が再開されます。元の動画は保存されています",
   "Dropped frames: {0}%": "ドロップフレーム：{0}%",
   "Slow motion not completed": "スローモーションが完了しませんでした",
   "Native {0} fps, played at 30 fps, no audio": "ネイティブ{0}fps、30fps再生、音声なし",
