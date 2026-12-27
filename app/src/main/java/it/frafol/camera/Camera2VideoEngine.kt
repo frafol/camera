@@ -11,7 +11,10 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaRecorder
 import android.media.ImageReader
 import android.net.Uri
@@ -25,7 +28,9 @@ import it.frafol.camera.AppLog as Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -134,6 +139,18 @@ class Camera2VideoEngine(private val context: Context) {
     /** Record 4:3 (portrait 3:4) instead of 16:9; the GL pipeline crops the frame to the surface. */
     @Volatile var videoAspect43: Boolean = false
     @Volatile var lockAe: Boolean = false
+
+    // Video colour profile (Settings > Video, normal Video mode only).
+    @Volatile var videoColorProfile: VideoColorProfile = VideoColorProfile.OFF
+        private set
+    @Volatile var logPreviewLut: Boolean = true
+    @Volatile var logLockExposureIsoWb: Boolean = true
+    private var logRecorder: LogVideoRecorder? = null
+    @Volatile private var frozenIso: Int? = null
+    @Volatile private var frozenExposureNs: Long? = null
+    val glTenBit: Boolean get() = gl.tenBit
+    fun dataSpaceIsHlg(): Boolean = gl.dataSpaceIsHlg()
+    val lastDataSpace: Int get() = gl.lastDataSpace
 
     // Timelapse stability: after AE/AWB/AF convergence, lock AE+AWB and fix
     // focus so a constant scene does not flicker between sampled frames.
@@ -389,6 +406,39 @@ class Camera2VideoEngine(private val context: Context) {
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
     fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
 
+    /**
+     * Select the Video colour profile before negotiate/open. LOG10 needs a
+     * GLES3 RGB10_A2 pipeline, so switching into/out of it recreates the GL
+     * pipeline while no camera is open; Flat/off stay on the 8-bit pipeline.
+     */
+    suspend fun prepareVideoColorProfile(
+        profile: VideoColorProfile,
+        previewLut: Boolean,
+        lockExposureIsoWb: Boolean
+    ) {
+        val needsTenBit = profile == VideoColorProfile.LOG10
+        if (gl.tenBit != needsTenBit) {
+            closeCamera()
+            gl.release()
+            gl = GlVideoPipeline(tenBit = needsTenBit)
+            gl.setDisplayRotation(displayRotationDegrees)
+        }
+        videoColorProfile = profile
+        logPreviewLut = previewLut
+        logLockExposureIsoWb = lockExposureIsoWb
+        gl.setVideoColorProfile(profile, previewLut)
+        if (profile != VideoColorProfile.OFF) {
+            gl.setDenoise(false, 1f)
+            gl.setCinematic(false, 0f)
+        }
+    }
+
+    /** Preview LUT toggle only: the recorded LOG file never changes. */
+    fun setLogPreviewLut(enabled: Boolean) {
+        logPreviewLut = enabled
+        gl.setVideoColorProfile(videoColorProfile, enabled)
+    }
+
     /** Horizon Lock mode: level the GL frame (preview and recording alike). */
     fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) =
         gl.setHorizonLock(enabled, maxRollDeg)
@@ -543,13 +593,23 @@ class Camera2VideoEngine(private val context: Context) {
                 list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
             }
             val maxFrameDurationNs = (1_000_000_000L / targetFps) + 500_000L
-            val recSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+            // LOG10 camera output is a PRIVATE HLG10 stream into GL, not a
+            // MediaRecorder stream; negotiate against PRIVATE sizes there.
+            val recSizes = if (videoColorProfile == VideoColorProfile.LOG10) {
+                map.getOutputSizes(android.graphics.ImageFormat.PRIVATE)?.toList().orEmpty()
+            } else {
+                map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+            }
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
             for (res in targetHeights(preferred)) {
                 val h = heightOf(res)
                 val size = recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 } ?: continue
-                val highSpeedRange = if (targetFps > 30 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                // Constrained high-speed sessions cannot carry the LOG/Flat
+                // request keys reliably: LOG/Flat 60 fps is regular-session
+                // only, and unsupported combinations fail instead of faking.
+                val highSpeedRange = if (videoColorProfile == VideoColorProfile.OFF &&
+                    targetFps > 30 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                     map.highSpeedVideoSizes?.contains(size) == true
                 ) {
                     map.getHighSpeedVideoFpsRangesFor(size).filter { it.upper == targetFps }
@@ -557,7 +617,11 @@ class Camera2VideoEngine(private val context: Context) {
                 } else null
                 val fpsRange = highSpeedRange ?: regularFpsRange ?: continue
                 val minDur = try {
-                    map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                    if (videoColorProfile == VideoColorProfile.LOG10) {
+                        map.getOutputMinFrameDuration(android.graphics.ImageFormat.PRIVATE, size)
+                    } else {
+                        map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                    }
                 } catch (_: Exception) { 0L }
                 val minDurSt = try {
                     map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, size)
@@ -566,6 +630,9 @@ class Camera2VideoEngine(private val context: Context) {
                     if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
                     if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
                 }
+                if (videoColorProfile == VideoColorProfile.LOG10 &&
+                    !LogVideoSupport.supportsHevcMain10(size.width, size.height, targetFps)
+                ) continue
                 val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()
                 val preview = previewSizes
                     .filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
@@ -633,7 +700,26 @@ class Camera2VideoEngine(private val context: Context) {
                     override fun onConfigured(s: CameraCaptureSession) { if (cont.isActive) cont.resume(s) else s.close() }
                     override fun onConfigureFailed(s: CameraCaptureSession) { if (cont.isActive) cont.resume(null) }
                 }
-                if (highSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (videoColorProfile == VideoColorProfile.LOG10 &&
+                    Build.VERSION.SDK_INT >= 33 && !highSpeed
+                ) {
+                    // Only the GL camera surface is HLG10; any still reader
+                    // stays standard (LOG is a Video-mode profile).
+                    val outputs = surfaces.map { surface ->
+                        OutputConfiguration(surface).apply {
+                            if (surface === camSurface) {
+                                setDynamicRangeProfile(DynamicRangeProfiles.HLG10)
+                            }
+                        }
+                    }
+                    val sessionConfig = SessionConfiguration(
+                        SessionConfiguration.SESSION_REGULAR,
+                        outputs,
+                        { command -> handler.post(command) },
+                        callback
+                    )
+                    dev.createCaptureSession(sessionConfig)
+                } else if (highSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     dev.createConstrainedHighSpeedCaptureSession(surfaces, callback, handler)
                 } else {
                     dev.createCaptureSession(surfaces, callback, handler)
@@ -666,18 +752,24 @@ class Camera2VideoEngine(private val context: Context) {
             ) == true
             val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             val exposureRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-            val manualExposureActive = manualExposureEnabled && manualSensorAvailable &&
-                isoRange != null && exposureRange != null
+            val profileLockActive = videoColorProfile != VideoColorProfile.OFF &&
+                recording && logLockExposureIsoWb && manualSensorAvailable &&
+                isoRange != null && exposureRange != null &&
+                frozenIso != null && frozenExposureNs != null
+            val manualExposureActive = (manualExposureEnabled || profileLockActive) &&
+                manualSensorAvailable && isoRange != null && exposureRange != null
             if (!manualExposureActive && aeRange != null && aeStep > 0f) {
                 val idx = (evCompensation / aeStep).roundToInt().coerceIn(aeRange.lower, aeRange.upper)
                 b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, idx)
             }
             if (manualExposureActive) {
                 b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso.coerceIn(isoRange!!.lower, isoRange.upper))
+                val iso = if (profileLockActive) frozenIso!! else manualIso
+                val exposure = if (profileLockActive) frozenExposureNs!! else manualExposureTimeNs
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso.coerceIn(isoRange!!.lower, isoRange.upper))
                 b.set(
                     CaptureRequest.SENSOR_EXPOSURE_TIME,
-                    manualExposureTimeNs.coerceIn(exposureRange!!.lower, exposureRange.upper)
+                    exposure.coerceIn(exposureRange!!.lower, exposureRange.upper)
                 )
             } else {
                 b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
@@ -701,10 +793,14 @@ class Camera2VideoEngine(private val context: Context) {
             if (awbModes?.contains(awbMode) == true) {
                 b.set(CaptureRequest.CONTROL_AWB_MODE, awbMode)
             }
-            // Color Effect
+            // Color Effect: LOG/Flat are colour profiles themselves, so no
+            // extra effect (mono etc.) may contaminate the recorded file.
             val effects = c.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS)
-            if (effects?.contains(colorEffectMode) == true) {
-                b.set(CaptureRequest.CONTROL_EFFECT_MODE, colorEffectMode)
+            val effect = if (videoColorProfile != VideoColorProfile.OFF) {
+                CaptureRequest.CONTROL_EFFECT_MODE_OFF
+            } else colorEffectMode
+            if (effects?.contains(effect) == true) {
+                b.set(CaptureRequest.CONTROL_EFFECT_MODE, effect)
             }
             // Stabilization (OIS / EIS)
             val oisModes = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
@@ -735,6 +831,44 @@ class Camera2VideoEngine(private val context: Context) {
                     if (oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
                         b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
                     }
+                }
+            }
+            if (videoColorProfile == VideoColorProfile.LOG10) {
+                // EIS + HLG10 stream combinations are not guaranteed by the
+                // HAL: LOG keeps OIS (unless the user disabled stabilization)
+                // and disables EIS instead of risking a failed session.
+                if (eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
+                    b.set(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                    )
+                }
+                if (stabilizationSetting != StabilizationSetting.OFF &&
+                    oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+                ) {
+                    b.set(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    )
+                }
+            }
+            if (videoColorProfile == VideoColorProfile.FLAT8) {
+                val toneModes = c.get(
+                    CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES
+                )?.toSet().orEmpty()
+                val maxCurvePoints = c.get(
+                    CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS
+                ) ?: 0
+                if (LogVideoSupport.flatRule(
+                        CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE in toneModes,
+                        maxCurvePoints
+                    )
+                ) {
+                    b.set(
+                        CaptureRequest.TONEMAP_MODE,
+                        CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
+                    )
+                    b.set(CaptureRequest.TONEMAP_CURVE, LogCurve.flatTonemapCurve(maxCurvePoints))
                 }
             }
             if (hyperlapseActive) {
@@ -782,12 +916,18 @@ class Camera2VideoEngine(private val context: Context) {
                 }
             } else {
                 if (c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
-                    b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
+                    b.set(
+                        CaptureRequest.CONTROL_AWB_LOCK,
+                        videoColorProfile != VideoColorProfile.OFF && recording &&
+                            logLockExposureIsoWb
+                    )
                 }
             }
             b.set(
                 CaptureRequest.CONTROL_AE_LOCK,
                 (lockAe && recording) ||
+                    (videoColorProfile != VideoColorProfile.OFF && recording &&
+                        logLockExposureIsoWb && !profileLockActive) ||
                     (timelapseActive && timelapseLocked && !timelapseAdaptiveExposure)
             )
         } catch (_: Exception) {}
@@ -842,12 +982,36 @@ class Camera2VideoEngine(private val context: Context) {
             try {
                 val c = manager.getCameraCharacteristics(cameraId ?: "")
                 fun avail(key: CameraCharacteristics.Key<IntArray>) = c.get(key)?.toSet().orEmpty()
-                if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in
-                    avail(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)) {
-                    b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
-                }
-                if (CaptureRequest.EDGE_MODE_FAST in avail(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)) {
-                    b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                val nrModes = avail(
+                    CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+                )
+                val edgeModes = avail(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+                if (videoColorProfile != VideoColorProfile.OFF) {
+                    // Grading profiles: reduce ISP sharpening/NR as far as
+                    // this HAL allows (OFF, else MINIMAL/FAST).
+                    val nr = when {
+                        CaptureRequest.NOISE_REDUCTION_MODE_OFF in nrModes ->
+                            CaptureRequest.NOISE_REDUCTION_MODE_OFF
+                        CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL in nrModes ->
+                            CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+                        else -> null
+                    }
+                    if (nr != null) b.set(CaptureRequest.NOISE_REDUCTION_MODE, nr)
+                    val edge = when {
+                        CaptureRequest.EDGE_MODE_OFF in edgeModes ->
+                            CaptureRequest.EDGE_MODE_OFF
+                        CaptureRequest.EDGE_MODE_FAST in edgeModes ->
+                            CaptureRequest.EDGE_MODE_FAST
+                        else -> null
+                    }
+                    if (edge != null) b.set(CaptureRequest.EDGE_MODE, edge)
+                } else {
+                    if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in nrModes) {
+                        b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                    }
+                    if (CaptureRequest.EDGE_MODE_FAST in edgeModes) {
+                        b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -1040,6 +1204,15 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float, camMagHw: Float = magNew): Boolean {
+        if (recording && videoColorProfile == VideoColorProfile.LOG10) {
+            val current = config
+            if (current == null || cfg.recordSize != current.recordSize ||
+                cfg.fpsRange.upper != current.fpsRange.upper
+            ) {
+                // The Main10 encoder surface format is fixed for the file.
+                return false
+            }
+        }
         val keepStillCapture = stillCaptureEnabled
         // beginSwitch first: it needs the OLD camera magnification to compute the preview residual
         gl.beginSwitch(magOld, magNew)
@@ -1349,9 +1522,13 @@ class Camera2VideoEngine(private val context: Context) {
     ): Boolean {
         val cfg = config ?: return false
         if (recording || !isOpen) return false
+        if (videoColorProfile == VideoColorProfile.LOG10) {
+            return startLogRecording(audio, settings, cfg)
+        }
         try {
             val prefix = settings?.filePrefix?.videoPrefix ?: "CAMERA"
-            val name = "${prefix}_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+            val suffix = if (videoColorProfile == VideoColorProfile.FLAT8) "_FLAT" else ""
+            val name = "${prefix}${suffix}_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
                 put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -1394,9 +1571,13 @@ class Camera2VideoEngine(private val context: Context) {
 
             r.start()
             gl.setRecorder(r.surface, 0)
+            frozenIso = latestSensorIso
+            frozenExposureNs = latestSensorExposureNs
             recording = true
             if (settings?.lockAeDuringRec == true) {
                 lockAe = true
+            }
+            if (videoColorProfile != VideoColorProfile.OFF || lockAe) {
                 refreshProParameters()
             }
             return true
@@ -1406,6 +1587,44 @@ class Camera2VideoEngine(private val context: Context) {
             abortRecording()
             return false
         }
+    }
+
+    private fun startLogRecording(
+        audio: Boolean,
+        settings: CameraSettingsState?,
+        cfg: VideoConfig
+    ): Boolean {
+        if (!gl.dataSpaceIsHlg()) {
+            Log.e(
+                tag,
+                "LOG10 refused: camera stream dataspace=${gl.lastDataSpace} is not BT.2020 HLG"
+            )
+            return false
+        }
+        val recW = cfg.recordSize.height
+        val recH = if (videoAspect43) (recW * 4 / 3) / 2 * 2 else cfg.recordSize.width
+        val fps = cfg.fpsRange.upper
+        val defaultBitrate = when {
+            cfg.recordSize.height >= 2160 && fps > 30 -> 90_000_000
+            cfg.recordSize.height >= 2160 -> 60_000_000
+            cfg.recordSize.height >= 1080 && fps > 30 -> 55_000_000
+            cfg.recordSize.height >= 1080 -> 35_000_000
+            else -> 20_000_000
+        }
+        val bitrate = settings?.videoBitrateMode?.bps?.takeIf { it > 0 }
+            ?.coerceAtLeast(defaultBitrate) ?: defaultBitrate
+        val recorder = LogVideoRecorder(context)
+        val surface = recorder.start(recW, recH, fps, bitrate, audio, settings)
+            ?: return false
+        logRecorder = recorder
+        recorderSurface = surface
+        frozenIso = latestSensorIso
+        frozenExposureNs = latestSensorExposureNs
+        gl.setRecorder(surface, 0)
+        recording = true
+        if (settings?.lockAeDuringRec == true) lockAe = true
+        refreshProParameters()
+        return true
     }
 
     private fun abortRecording() {
@@ -1421,12 +1640,26 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun stopRecording(): Uri? {
+        if (logRecorder != null) {
+            val logRec = logRecorder
+            logRecorder = null
+            recording = false
+            lockAe = false
+            frozenIso = null
+            frozenExposureNs = null
+            refreshProParameters()
+            gl.setRecorder(null, 0)
+            recorderSurface = null
+            return withContext(Dispatchers.IO) { logRec?.stop() }
+        }
         if (!recording && recorder == null) return null
         val r = recorder
         val uri = outputUri
         var ok = true
         recording = false
         lockAe = false
+        frozenIso = null
+        frozenExposureNs = null
         refreshProParameters()
         gl.setRecorder(null, 0)
         try { r?.stop() } catch (e: Exception) { Log.w(tag, "MediaRecorder.stop", e); ok = false }
@@ -1470,7 +1703,7 @@ class Camera2VideoEngine(private val context: Context) {
             config = configBeforeSlowMotion
             configBeforeSlowMotion = null
         }
-        if (recording || recorder != null) stopRecording()
+        if (recording || recorder != null || logRecorder != null) stopRecording()
         closeCamera()
         stillCaptureEnabled = false
         gl.setPreview(null)
@@ -1481,7 +1714,7 @@ class Camera2VideoEngine(private val context: Context) {
     suspend fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         try {
-            if (recording || recorder != null) {
+            if (recording || recorder != null || logRecorder != null) {
                 try {
                     stopRecording()
                 } catch (e: Exception) {

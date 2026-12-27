@@ -249,6 +249,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var audioBitrate by mutableIntStateOf(prefs.getInt("audioBitrate", profile.defInt("audioBitrate", 192_000)))
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
+    /** Video colour profile: LOG 10-bit or Flat 8-bit, only where really supported. */
+    var videoColorProfile by mutableStateOf(enumPref("videoColorProfile", VideoColorProfile.OFF))
+    /** Show the paired Rec.709 LUT in the LOG preview; never applied to the file. */
+    var logPreviewLut by mutableStateOf(prefs.getBoolean("logPreviewLut", true))
+    /** Freeze exposure/ISO and white balance while LOG/Flat is recording. */
+    var logLockExposureIsoWb by mutableStateOf(prefs.getBoolean("logLockExposureIsoWb", true))
     var videoDenoise by mutableStateOf(prefs.getBoolean("videoDenoise", profile.defBool("videoDenoise", false)))
     var videoDenoiseStrength by mutableStateOf(enumPref("videoDenoiseStrength", EnhanceStrength.MEDIUM))
     /**
@@ -319,6 +325,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         if (!caps.supportsAwb(awbMode)) awbMode = AwbPreset.AUTO
         if (!caps.supportsColorProfile(colorProfile)) colorProfile = ColorProfileSetting.NATURAL
         if (!caps.supportsStabilization(videoStabilization)) videoStabilization = StabilizationSetting.AUTO
+        if (videoColorProfile !in caps.availableVideoColorProfiles()) {
+            videoColorProfile = VideoColorProfile.OFF
+        }
         if (audioSource == AudioSourceSetting.UNPROCESSED && !caps.unprocessedAudio) audioSource = AudioSourceSetting.CAMCORDER
         if (caps.evMax > caps.evMin) evCompensation = evCompensation.coerceIn(caps.evMin, caps.evMax)
         else evCompensation = 0f
@@ -364,6 +373,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("audioBitrate", audioBitrate)
             .putInt("audioSampleRate", audioSampleRate)
             .putBoolean("lockAeDuringRec", lockAeDuringRec)
+            .putInt("videoColorProfile", videoColorProfile.ordinal)
+            .putBoolean("logPreviewLut", logPreviewLut)
+            .putBoolean("logLockExposureIsoWb", logLockExposureIsoWb)
             .putFloat("evCompensation", evCompensation)
             .putInt("awbMode", awbMode.ordinal)
             .putInt("colorProfile", colorProfile.ordinal)
@@ -442,6 +454,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         audioBitrate = profile.defInt("audioBitrate", 192_000)
         audioSampleRate = profile.defInt("audioSampleRate", 48_000)
         lockAeDuringRec = false
+        videoColorProfile = VideoColorProfile.OFF
+        logPreviewLut = true
+        logLockExposureIsoWb = true
         evCompensation = 0f
         awbMode = AwbPreset.AUTO
         colorProfile = ColorProfileSetting.NATURAL

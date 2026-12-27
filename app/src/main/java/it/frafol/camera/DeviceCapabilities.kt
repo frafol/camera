@@ -4,6 +4,8 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.os.Build
 import android.media.AudioManager
 import android.media.MediaCodecList
 import android.media.MediaRecorder
@@ -50,7 +52,15 @@ data class DeviceCapabilities(
     /** RAW capability + RAW_SENSOR sizes on the main camera: RAW + JPEG can be offered. */
     val rawJpegSupported: Boolean = false,
     /** Preview + still + 720p/1080p encoder stream sizes exist: Motion Photo can be offered. */
-    val motionPhotoSupported: Boolean = false
+    val motionPhotoSupported: Boolean = false,
+    /** Camera IDs exposing DYNAMIC_RANGE_TEN_BIT + HLG10 (API 33+). */
+    val log10CameraIds: Set<String> = emptySet(),
+    /** Camera IDs exposing TONEMAP_MODE_CONTRAST_CURVE with curve points. */
+    val flatCameraIds: Set<String> = emptySet(),
+    /** HEVC Main10 encoder exists for at least 1080p30. */
+    val hevcMain10Encoder: Boolean = false,
+    /** Recordable RGB10_A2 EGL config exists. */
+    val egl10Supported: Boolean = false
 ) {
     fun nativeSlowMotion(rate: SlowMotionRate): Boolean =
         slowMotionFormats.any { it.fps == rate.fps }
@@ -80,6 +90,23 @@ data class DeviceCapabilities(
         ColorProfileSetting.NATURAL -> true
         ColorProfileSetting.MONO -> CaptureRequest.CONTROL_EFFECT_MODE_MONO in effectModes
     }
+
+    /** Profiles whose whole chain really exists on this phone. */
+    fun availableVideoColorProfiles(): List<VideoColorProfile> = buildList {
+        add(VideoColorProfile.OFF)
+        if (log10CameraIds.isNotEmpty() && hevcMain10Encoder && egl10Supported) {
+            add(VideoColorProfile.LOG10)
+        }
+        if (flatCameraIds.isNotEmpty()) add(VideoColorProfile.FLAT8)
+    }
+
+    fun supportsVideoColorProfile(profile: VideoColorProfile, cameraId: String?): Boolean =
+        when (profile) {
+            VideoColorProfile.OFF -> true
+            VideoColorProfile.LOG10 -> cameraId != null && cameraId in log10CameraIds &&
+                hevcMain10Encoder && egl10Supported
+            VideoColorProfile.FLAT8 -> cameraId != null && cameraId in flatCameraIds
+        }
 
     fun supportsStabilization(setting: StabilizationSetting): Boolean = when (setting) {
         StabilizationSetting.AUTO -> true
@@ -221,6 +248,54 @@ data class DeviceCapabilities(
                 } == true
             } catch (_: Exception) { false }
 
+            // LOG/Flat support is per camera ID: a logical camera may expose
+            // HLG10 while a physical ultra-wide/tele does not, and the UI and
+            // lens switching must know the difference.
+            val log10Ids = mutableSetOf<String>()
+            val flatIds = mutableSetOf<String>()
+            try {
+                for (id in manager.cameraIdList) {
+                    val c = manager.getCameraCharacteristics(id)
+                    val toneModes = c.get(
+                        CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES
+                    )?.toSet().orEmpty()
+                    val maxCurvePoints = c.get(
+                        CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS
+                    ) ?: 0
+                    if (LogVideoSupport.flatRule(
+                            CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE in toneModes,
+                            maxCurvePoints
+                        )
+                    ) {
+                        flatIds += id
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val capsArr = c.get(
+                            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+                        )
+                        val profiles = c.get(
+                            CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES
+                        )
+                        val hasTenBit = capsArr?.contains(
+                            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT
+                        ) == true
+                        val hasHlg10 = profiles?.supportedProfiles
+                            ?.contains(DynamicRangeProfiles.HLG10) == true
+                        if (hasTenBit && hasHlg10) log10Ids += id
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "LOG/Flat capability probe failed", e)
+            }
+            val main10Encoder = LogVideoSupport.supportsHevcMain10(1920, 1080, 30)
+            val egl10 = LogVideoSupport.hasEgl10Config()
+            if (log10Ids.isNotEmpty()) {
+                Log.i(
+                    TAG,
+                    "LOG10 cameras=$log10Ids main10Encoder=$main10Encoder egl10=$egl10 flat=$flatIds"
+                )
+            }
+
             return DeviceCapabilities(
                 hasFrontCamera = hasFront,
                 hasFlash = flashIds.isNotEmpty(),
@@ -252,7 +327,11 @@ data class DeviceCapabilities(
                 dualUnavailableReasonKey = dualProbe.reasonKey,
                 slowMotionFormats = probeSlowMotionFormats(context, idsToCheck),
                 rawJpegSupported = rawSupported,
-                motionPhotoSupported = motionSupported
+                motionPhotoSupported = motionSupported,
+                log10CameraIds = log10Ids,
+                flatCameraIds = flatIds,
+                hevcMain10Encoder = main10Encoder,
+                egl10Supported = egl10
             ).also { Log.i(TAG, "Detected capabilities: $it") }
         }
     }

@@ -84,6 +84,7 @@ class ConfigEntry(
             "awbMode" -> if (!caps.supportsAwb(AwbPreset.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
             "colorProfile" -> if (!caps.supportsColorProfile(ColorProfileSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
             "videoStabilization" -> if (!caps.supportsStabilization(StabilizationSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
+            "videoColorProfile" -> if (VideoColorProfile.valueOf((value as ConfigValue.EnumV).name) !in caps.availableVideoColorProfiles()) "Not supported on this phone" else null
             "audioSource" -> if ((value as ConfigValue.EnumV).name == "UNPROCESSED" && !caps.unprocessedAudio) "Not supported on this phone" else null
             "liveResolution" -> if (caps.supportedResolutions.none { it.name == (value as ConfigValue.EnumV).name }) "Not supported on this phone" else null
             "liveFps" -> if ((value as ConfigValue.IntV).value >= 60 && !caps.supports60fps) "Not supported on this phone" else null
@@ -225,6 +226,12 @@ object ConfigRegistry {
             get = { t -> ConfigValue.EnumV(t.settings.timelapseStyle.name) }, set = { t, it -> t.settings.timelapseStyle = TimelapseStyle.valueOf((it as ConfigValue.EnumV).name) }),
         entry("video", "slowMotionRate", "Slow motion rate", ConfigType.EnumNames(SlowMotionRate.entries.map { it.name }), ConfigValue.EnumV("FPS_120"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.slowMotionRate.name) }, set = { t, it -> t.settings.slowMotionRate = SlowMotionRate.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "videoColorProfile", "Video color profile", ConfigType.EnumNames(VideoColorProfile.entries.map { it.name }), ConfigValue.EnumV("OFF"), deviceSpecific = true,
+            get = { t -> ConfigValue.EnumV(t.settings.videoColorProfile.name) }, set = { t, it -> t.settings.videoColorProfile = VideoColorProfile.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "logPreviewLut", "LOG preview LUT", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.logPreviewLut) }, set = { t, it -> t.settings.logPreviewLut = (it as ConfigValue.Bool).value }),
+        entry("video", "logLockExposureIsoWb", "Lock exposure ISO and white balance", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.logLockExposureIsoWb) }, set = { t, it -> t.settings.logLockExposureIsoWb = (it as ConfigValue.Bool).value }),
         entry("video", "cinematicBlurIntensity", "Cinematic background blur", ConfigType.FloatIn(0f..1f), ConfigValue.FloatV(0.65f), deviceSpecific = false,
             get = { t -> ConfigValue.FloatV(t.settings.cinematicBlurIntensity) }, set = { t, it -> t.settings.cinematicBlurIntensity = (it as ConfigValue.FloatV).value }),
         entry("video", "hyperlapseSpeed", "Hyperlapse speed", ConfigType.EnumNames(HyperlapseSpeed.entries.map { it.name }), ConfigValue.EnumV("X2"), deviceSpecific = false,

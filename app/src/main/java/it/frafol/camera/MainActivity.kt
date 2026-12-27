@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.content.pm.PackageManager
+import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
@@ -30,6 +31,8 @@ import android.util.Range
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -988,6 +991,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
             !usesHiddenLogical() && cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
+    /** LOG/Flat apply to normal Video only, never to other modes. */
+    fun videoColorProfileNow(): VideoColorProfile =
+        if (captureMode == CaptureMode.VIDEO) settings.videoColorProfile
+        else VideoColorProfile.OFF
+
+    fun facingSupportsVideoColorProfile(front: Boolean): Boolean {
+        val profile = videoColorProfileNow()
+        if (profile == VideoColorProfile.OFF) return true
+        if (!front) {
+            return (cameraPlan.lensIds.values + listOfNotNull(
+                cameraPlan.logicalId, cameraPlan.hiddenLogicalId
+            )).any { caps.supportsVideoColorProfile(profile, it) }
+        }
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        return manager.cameraIdList.any { id ->
+            try {
+                manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_FRONT &&
+                    caps.supportsVideoColorProfile(profile, id)
+            } catch (_: Exception) { false }
+        }
+    }
+
     fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
             !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
@@ -1077,6 +1104,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2Recording by remember { mutableStateOf(false) }
     var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var camera2Surface by remember { mutableStateOf<Surface?>(null) }
+    var camera2LogSurface by remember { mutableStateOf<Surface?>(null) }
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     var dualActive by remember { mutableStateOf(false) }
@@ -1506,7 +1534,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
         if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
-            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC) {
+            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC ||
+            videoColorProfileNow() != VideoColorProfile.OFF) {
             Toast.makeText(
                 context,
                 tr("This lens is not available in this mode on this phone"),
@@ -1528,6 +1557,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (isSwitchingLens) return
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
+            val profile = videoColorProfileNow()
+            if (profile != VideoColorProfile.OFF &&
+                !caps.supportsVideoColorProfile(profile, id)
+            ) {
+                Toast.makeText(
+                    context,
+                    tr("This lens does not support the selected video color profile"),
+                    Toast.LENGTH_LONG
+                ).show()
+                val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                zoomTargetRef[0] = applied
+                zoomDisplayState.floatValue = applied
+                return
+            }
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps
@@ -1539,16 +1582,41 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 					id = id,
 					preferred = current?.res ?: selectedRes,
 					targetFps = reqFps,
-					allowFpsFallback = captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching()
+					allowFpsFallback = videoColorProfileNow() == VideoColorProfile.OFF &&
+                        (captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching())
 				)
 			}
 			if (cfg == null) {
+                if (videoColorProfileNow() != VideoColorProfile.OFF) {
+                    Toast.makeText(
+                        context,
+                        tr("This lens does not support the selected video color profile"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                    zoomTargetRef[0] = applied
+                    zoomDisplayState.floatValue = applied
+                    return
+                }
                 if (captureMode == CaptureMode.LIVE) {
 			        scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, id) }
                     return
                 }
                 android.util.Log.w("CameraRoute", "Camera2 cannot switch to ${targetLens.label}; retrying with CameraX")
                 fallBackToCameraX(targetLens, id, startDisplayZoom)
+                return
+            }
+            if (camera2Recording && videoColorProfileNow() == VideoColorProfile.LOG10 &&
+                (cfg.recordSize != current?.recordSize || cfg.fpsRange.upper != current.fpsRange.upper)
+            ) {
+                Toast.makeText(
+                    context,
+                    tr("This lens does not support the selected video color profile"),
+                    Toast.LENGTH_LONG
+                ).show()
+                val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                zoomTargetRef[0] = applied
+                zoomDisplayState.floatValue = applied
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
@@ -1787,7 +1855,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.manualExposureTimeNs = pro.exposureNs
         camera2Engine.manualFocusEnabled = manualControlsAvailable && pro.manualFocus
         camera2Engine.manualFocusRatio = pro.focusRatio
-        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
+        camera2Engine.logPreviewLut = settings.logPreviewLut
+        camera2Engine.logLockExposureIsoWb = settings.logLockExposureIsoWb
+        camera2Engine.setLogPreviewLut(settings.logPreviewLut)
+        camera2Engine.setDenoise(
+            settings.videoDenoise && videoColorProfileNow() == VideoColorProfile.OFF,
+            settings.videoDenoiseStrength.factor
+        )
         camera2Engine.refreshProParameters()
 
         val cam = currentCamera ?: return
@@ -2570,6 +2644,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // The requested lens wins over the previous active ID. This is especially important
         // when entering Photo mode from a different camera mode.
 	    val id = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
+        val profile = videoColorProfileNow()
+        // LOG10 recreates the GL pipeline as GLES3/RGB10_A2; leaving Video
+        // (profile OFF) recreates the normal 8-bit pipeline.
+        camera2Engine.prepareVideoColorProfile(
+            profile, settings.logPreviewLut, settings.logLockExposureIsoWb
+        )
         val photoSession = captureMode == CaptureMode.PHOTO
         if (photoSession) {
             // CameraX ImageCapture cannot reliably select independently exposed camera IDs on all HALs.
@@ -2611,7 +2691,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 id = id,
                 preferred = requestedResolution,
                 targetFps = reqFps,
-                allowFpsFallback = captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
+                allowFpsFallback = profile == VideoColorProfile.OFF &&
+                    captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
             )
         }) ?: run {
             if (photoSession && camera2Active) {
@@ -2626,10 +2707,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!camera2Active) {
             camera2Texture = null
             camera2Surface = null
+            if (profile != VideoColorProfile.LOG10) camera2LogSurface = null
         }
         camera2Active = true
         val surface = if (captureMode == CaptureMode.LIVE) {
             null
+        } else if (profile == VideoColorProfile.LOG10) {
+            // 10-bit preview needs a SurfaceView with an RGBA1010102 buffer;
+            // the normal TextureView preview is 8-bit.
+            val logSurface = withTimeoutOrNull(2500L) {
+                while (camera2LogSurface?.isValid != true) delay(20)
+                camera2LogSurface
+            }
+            if (logSurface == null) {
+                camera2Active = false
+                return false
+            }
+            logSurface
         } else {
             val tex = withTimeoutOrNull(2500L) {
                 while (camera2Texture == null) delay(20)
@@ -2652,7 +2746,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.setNativeZoom(onHiddenLogical || id == cameraPlan.logicalId)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
-        camera2Engine.colorEffectMode = settings.colorProfile.effectMode
+        camera2Engine.colorEffectMode = if (profile != VideoColorProfile.OFF) {
+            CaptureRequest.CONTROL_EFFECT_MODE_OFF
+        } else settings.colorProfile.effectMode
         val manualControlsAvailable = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE
         camera2Engine.manualExposureEnabled = manualControlsAvailable && pro.manualExposure
         camera2Engine.manualIso = pro.iso
@@ -2665,7 +2761,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             settings.photoAspectRatio != PhotoAspectRatio.RATIO_16_9
         } else settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
-        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
+        camera2Engine.setDenoise(
+            settings.videoDenoise && profile == VideoColorProfile.OFF,
+            settings.videoDenoiseStrength.factor
+        )
         val torchForSession = isFlashOn && (captureMode.isVideoLike || captureMode == CaptureMode.LIVE)
         val stillAspect = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
         var ok: Boolean
@@ -2791,6 +2890,67 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualEngine.stopAndAwait()
                     dualActive = false
                     dualRecording = false
+                }
+
+                if (captureMode == CaptureMode.VIDEO &&
+                    settings.videoColorProfile != VideoColorProfile.OFF
+                ) {
+                    // LOG/Flat exist only on the Camera2/GL pipeline: CameraX
+                    // cannot request HLG10 or the flat tonemap curve, so there
+                    // is no silent fallback to a normal SDR recording.
+                    val profile = settings.videoColorProfile
+                    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    val frontId = manager.cameraIdList.firstOrNull { id ->
+                        try {
+                            manager.getCameraCharacteristics(id)
+                                .get(CameraCharacteristics.LENS_FACING) ==
+                                CameraCharacteristics.LENS_FACING_FRONT
+                        } catch (_: Exception) { false }
+                    }
+                    val candidates = if (front) {
+                        listOfNotNull(frontId)
+                    } else {
+                        listOfNotNull(
+                            cameraIdOverride,
+                            cameraPlan.lensIds[lens],
+                            if (supportsNativeLensSwitching() || lens == LensType.WIDE) {
+                                cameraPlan.logicalId
+                            } else null,
+                            if (supportsNativeLensSwitching() || lens == LensType.WIDE) {
+                                cameraPlan.hiddenLogicalId
+                            } else null,
+                            cameraPlan.lensIds[LensType.WIDE],
+                            cameraPlan.lensIds[LensType.WIDE]
+                        ).distinct()
+                    }
+                    val profileId = candidates.firstOrNull {
+                        caps.supportsVideoColorProfile(profile, it)
+                    }
+                    if (profileId == null) {
+                        camera2Active = false
+                        cameraError = tr(
+                            if (profile == VideoColorProfile.LOG10) {
+                                "LOG 10-bit is not available on this lens"
+                            } else {
+                                "Flat is not available on this lens"
+                            }
+                        )
+                        return@withLock
+                    }
+                    selectedLensId = profileId
+                    if (startCamera2(lens, startZoom, profileId)) {
+                        selectedLens = lens
+                    } else {
+                        camera2Active = false
+                        cameraError = tr(
+                            if (profile == VideoColorProfile.LOG10) {
+                                "LOG 10-bit could not start on this phone"
+                            } else {
+                                "Flat could not start on this phone"
+                            }
+                        )
+                    }
+                    return@withLock
                 }
 
                 if (captureMode == CaptureMode.TIMELAPSE ||
@@ -3692,7 +3852,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } else {
                     camera2Recording = false
                     isRecording = false
-                    Toast.makeText(context, tr("Unable to start 60 FPS video"), Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        context,
+                        tr(
+                            when (videoColorProfileNow()) {
+                                VideoColorProfile.LOG10 -> "LOG 10-bit could not start on this phone"
+                                VideoColorProfile.FLAT8 -> "Flat could not start on this phone"
+                                VideoColorProfile.OFF -> "Unable to start 60 FPS video"
+                            }
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
             return
@@ -4918,6 +5088,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun selectFps(fps: TargetFps) {
         if (recordingActive()) return
+        if (fps == TargetFps.FPS_60 &&
+            videoColorProfileNow() == VideoColorProfile.LOG10
+        ) {
+            val (w, h) = when (selectedRes) {
+                VideoRes.UHD_4K -> 3840 to 2160
+                VideoRes.FHD_1080 -> 1920 to 1080
+                VideoRes.HD_720 -> 1280 to 720
+            }
+            val id = activeCameraId ?: selectedLensId
+            val cameraOk = id == null ||
+                camera2Engine.supportsFrameRate(id, selectedRes, targetFps = 60)
+            if (!cameraOk || !LogVideoSupport.supportsHevcMain10(w, h, 60)) {
+                Toast.makeText(
+                    context,
+                    tr("60 FPS is not available with LOG 10-bit at this resolution"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
         selectedFps = fps
         settings.lastFps = fps
         settings.save()
@@ -5007,6 +5197,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
+        if (videoColorProfileNow() == VideoColorProfile.LOG10) {
+            val (w, h) = when (resolution) {
+                VideoRes.UHD_4K -> 3840 to 2160
+                VideoRes.FHD_1080 -> 1920 to 1080
+                VideoRes.HD_720 -> 1280 to 720
+            }
+            val fps = if (selectedFps == TargetFps.FPS_60) 60 else 30
+            if (!LogVideoSupport.supportsHevcMain10(w, h, fps)) {
+                Toast.makeText(
+                    context,
+                    tr("This resolution is not available with LOG 10-bit"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
         selectedRes = resolution
         settings.lastVideoRes = resolution
         settings.save()
@@ -5485,7 +5691,34 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val h = maxHeight
                 val cw = if (w / h > previewAspect) h * previewAspect else w
                 val ch = if (w / h > previewAspect) h else w / previewAspect
-                AndroidView(
+                if (captureMode == CaptureMode.VIDEO &&
+                    settings.videoColorProfile == VideoColorProfile.LOG10 && !dualActive
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                setZOrderMediaOverlay(true)
+                                holder.setFormat(PixelFormat.RGBA_1010102)
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        camera2LogSurface = holder.surface
+                                    }
+                                    override fun surfaceChanged(
+                                        holder: SurfaceHolder, format: Int, width: Int, height: Int
+                                    ) {
+                                        camera2LogSurface = holder.surface
+                                    }
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (camera2LogSurface === holder.surface) {
+                                            camera2LogSurface = null
+                                        }
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.requiredSize(cw, ch)
+                    )
+                } else AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             camera2ViewHolder[0] = this
@@ -6815,6 +7048,12 @@ AnimatedVisibility(
                             ).show()
                         } else if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
+                        } else if (!facingSupportsVideoColorProfile(!isFrontCamera)) {
+                            Toast.makeText(
+                                context,
+                                tr("This lens does not support the selected video color profile"),
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
                             flipTurns++
                             isFrontCamera = !isFrontCamera
@@ -7073,6 +7312,13 @@ AnimatedVisibility(
                     applyDisplayZoom(1f, true)
                 },
                 onOpenConfigs = { showSettings = false; showConfigs = true },
+                onVideoColorProfileChanged = {
+                    if (!recordingActive()) {
+                        scope.launch {
+                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                        }
+                    }
+                },
                 tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false
@@ -7094,7 +7340,14 @@ AnimatedVisibility(
                     ),
                     initialImportText = pendingConfigText,
                     onConsumeInitialImport = { pendingConfigText = null },
-                    onApplied = { applyProParametersToActiveCamera() },
+                    onApplied = {
+                        applyProParametersToActiveCamera()
+                        if (!recordingActive() && captureMode == CaptureMode.VIDEO) {
+                            scope.launch {
+                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                            }
+                        }
+                    },
                     onDismiss = { showConfigs = false }
                 )
             }

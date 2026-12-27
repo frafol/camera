@@ -154,6 +154,52 @@ the second camera.
   radius) instead of dropping recorded frames, and the app warns on severe
   thermals. Tap-to-focus subject selection is a later phase.
 
+## LOG 10-bit and Flat video profiles
+
+Settings > Video > **Color profile** is an option of normal Video mode, not a
+new mode. Only profiles the phone really supports are shown:
+
+- **LOG 10-bit** appears only when the whole chain exists: Android 13+,
+  a camera with `DYNAMIC_RANGE_TEN_BIT` and the `HLG10` dynamic-range
+  profile, an HEVC Main10 encoder for the selected size/rate, and a
+  recordable RGB10_A2 EGL config. The camera stream is requested as HLG10
+  (`OutputConfiguration.setDynamicRangeProfile`), linearized in a highp GL
+  shader on a GLES3/RGB10_A2 pipeline (BT.2100 HLG inverse OETF), encoded
+  with the documented Camera LOG curve
+  `y = 0.08 + 0.84 * ln(1 + 24x) / ln(25)`
+  (inverse `x = (exp((y - 0.08) / 0.84 * ln(25)) - 1) / 24`, where `x` is
+  scene-linear), and recorded as HEVC Main10 through MediaCodec/MediaMuxer
+  with the normal audio settings. Recording refuses to start if the camera
+  stream does not actually report a BT.2020 HLG dataspace, and the encoder
+  output profile is checked when the encoder reports it: there is no silent
+  8-bit fallback.
+- **Flat** is the 8-bit fallback when LOG is unavailable but the camera
+  exposes `TONEMAP_MODE_CONTRAST_CURVE`: a flat `TonemapCurve`
+  (`y = 0.08 + 0.84 * x^0.55`, lifted shadows, compressed highlights) is
+  applied by the HAL. It is always called Flat, never LOG, and files are
+  named `*_FLAT_*.mp4` (LOG files are `*_LOG_*.mp4`).
+- Colour metadata is deliberate and documented: LOG files carry BT.2020
+  primaries/matrix and limited range, with an SDR-video transfer tag. They
+  are **not marked HLG**, because the code values are the LOG curve above,
+  not an HLG signal. In DaVinci Resolve, treat the clip as BT.2020 primaries
+  with no HLG input transform and apply the paired LUT as the first node.
+- The paired **Camera_LOG_to_Rec709.cube** LUT (33^3) can be exported or
+  shared from Settings > Video. It inverts the LOG curve, converts
+  BT.2020 to BT.709 primaries and encodes Rec.709 gamma 2.4. The optional
+  **Preview LUT** shows that transform in the viewfinder only; it is never
+  applied to the recorded file.
+- Both profiles reduce ISP sharpening/noise reduction as far as the HAL
+  allows (OFF, else MINIMAL/FAST), disable GL denoise/grading/sharpening in
+  the file, and can lock exposure/ISO and white balance while recording
+  (Settings > Video, on by default).
+- Compatibility is gated, not assumed: 60 FPS and each resolution are only
+  selectable when the camera and the Main10 encoder support that exact
+  combination (regular sessions only, no constrained high-speed), lens
+  switching is blocked to lenses without the selected profile (and, while
+  LOG is recording, to a different size/rate), and electronic stabilization
+  is disabled in LOG (optical remains) because EIS + HLG10 combinations are
+  not guaranteed by the HAL. Flat keeps EIS where the phone exposes it.
+
 ## Motion Photo and RAW + JPEG
 
 - **Motion Photo** (Settings > Photo, Photo mode): a second preview stream

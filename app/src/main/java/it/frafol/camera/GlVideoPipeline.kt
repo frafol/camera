@@ -1,6 +1,9 @@
 package it.frafol.camera
 
 import android.graphics.Matrix as AndroidMatrix
+import android.hardware.DataSpace
+import android.opengl.GLES30
+import android.os.Build
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -63,7 +66,11 @@ internal fun cameraTextureRotationDegrees(
  * - Adaptive sharpening (unsharp mask) during digital zoom.
  * - Continuous tracking of matchScale() across GAP and REVEAL for stutter-free lens changes.
  */
-class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
+class GlVideoPipeline(
+    private val sharedEglContext: EglBase.Context? = null,
+    /** LOG10 pipeline: GLES3 context on a recordable RGB10_A2 EGL config. */
+    val tenBit: Boolean = false
+) {
     private enum class Mode { NORMAL, GAP, REVEAL }
 
     private class Prog(val id: Int) {
@@ -98,6 +105,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val uMaskTex = GLES20.glGetUniformLocation(id, "uMaskTex")
         val uBlurTex = GLES20.glGetUniformLocation(id, "uBlurTex")
         val uCineRadius = GLES20.glGetUniformLocation(id, "uCineRadius")
+        val uColorTransform = GLES20.glGetUniformLocation(id, "uColorTransform")
         val uMaskTexel = GLES20.glGetUniformLocation(id, "uMaskTexel")
     }
 
@@ -238,6 +246,16 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private var analysisFbo = 0
     private var analysisW = 0
     private var analysisH = 0
+    // Video colour profile: LOG10 transforms HLG in the shader (recorder
+    // always log, preview optionally through the paired Rec.709 LUT);
+    // FLAT8 is already tonemapped by the HAL and only disables the extra
+    // GL grading/sharpening/denoise here.
+    @Volatile private var videoColorProfile = VideoColorProfile.OFF
+    @Volatile private var logPreviewLut = true
+    @Volatile var lastDataSpace: Int = 0
+        private set
+    private var currentRenderPreview = true
+    private var internalColorPass = false
     private val sensorTimestamps = java.util.concurrent.ConcurrentLinkedQueue<Long>()
     private var frameSensorTimestampNs = 0L
     @Volatile var awaitingStream = false
@@ -453,6 +471,21 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         if (!enabled) dnValid = false
     }
 
+    fun setVideoColorProfile(profile: VideoColorProfile, previewLut: Boolean) {
+        videoColorProfile = profile
+        logPreviewLut = previewLut
+        if (profile != VideoColorProfile.OFF) dnValid = false
+    }
+
+    val activeVideoColorProfile: VideoColorProfile get() = videoColorProfile
+
+    /** True only when the camera really delivered a BT.2020 HLG stream. */
+    fun dataSpaceIsHlg(): Boolean {
+        val ds = lastDataSpace
+        return DataSpace.getStandard(ds) == DataSpace.STANDARD_BT2020 &&
+            DataSpace.getTransfer(ds) == DataSpace.TRANSFER_HLG
+    }
+
     /** Latest ISO reported by the camera: noise level (and so denoise strength) follows it. */
     fun setSensorIso(iso: Int) {
         if (iso > 0) sensorIso = iso.toFloat()
@@ -634,13 +667,24 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val ver = IntArray(2)
         EGL14.eglInitialize(display, ver, 0, ver, 1)
-        val attribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
-            0x3142 /* EGL_RECORDABLE_ANDROID */, 1,
-            EGL14.EGL_NONE
-        )
+        val attribs = if (tenBit) {
+            intArrayOf(
+                EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10,
+                EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                EGL14.EGL_RENDERABLE_TYPE, 0x40, // EGL_OPENGL_ES3_BIT
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+                0x3142 /* EGL_RECORDABLE_ANDROID */, 1,
+                EGL14.EGL_NONE
+            )
+        } else {
+            intArrayOf(
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+                0x3142 /* EGL_RECORDABLE_ANDROID */, 1,
+                EGL14.EGL_NONE
+            )
+        }
         val configs = arrayOfNulls<EGLConfig>(1)
         val num = IntArray(1)
         EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0)
@@ -649,7 +693,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             display,
             config,
             (sharedEglContext as? EglBase14.Context)?.rawContext ?: EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE),
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (tenBit) 3 else 2, EGL14.EGL_NONE),
             0
         )
         pbuffer = EGL14.eglCreatePbufferSurface(
@@ -693,6 +737,33 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
 
         // Shader with radial zoom blur, adaptive sharpening and optional stream-only grading.
         val blurBody = """
+            float hlgInverse(float ePrime) {
+                float e = clamp(ePrime, 0.0, 1.0);
+                if (e <= 0.5) return e * e / 3.0;
+                return (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+            }
+            float cameraLogEncode(float x) {
+                return 0.08 + 0.84 * log(1.0 + 24.0 * max(x, 0.0)) / log(25.0);
+            }
+            vec3 applyColorTransform(vec3 color) {
+                if (uColorTransform < 0.5 || uColorTransform > 2.5) return color;
+                vec3 linear = vec3(
+                    hlgInverse(color.r), hlgInverse(color.g), hlgInverse(color.b)
+                );
+                if (uColorTransform < 1.5) {
+                    return clamp(vec3(
+                        cameraLogEncode(linear.r),
+                        cameraLogEncode(linear.g),
+                        cameraLogEncode(linear.b)
+                    ), 0.0, 1.0);
+                }
+                vec3 rec709 = vec3(
+                    dot(vec3(1.6604910, -0.5876411, -0.0728499), linear),
+                    dot(vec3(-0.1245505, 1.1328999, -0.0083494), linear),
+                    dot(vec3(-0.0181508, -0.1005789, 1.1187297), linear)
+                );
+                return pow(clamp(rec709, 0.0, 1.0), vec3(1.0 / 2.4));
+            }
             vec3 applyStreamLook(vec3 color) {
                 if (uLookEnabled < 0.5) return color;
                 vec4 source = vec4(color, 1.0);
@@ -750,7 +821,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                     blurred += texture2D(uBlurTex, vUv + vec2(0.71, 0.71) * r * 0.6).rgb;
                     blurred /= 12.0;
                     vec3 c = mix(blurred, sharp, subject);
-                    gl_FragColor = vec4(applyStreamLook(c) * uGain, uAlpha);
+                    gl_FragColor = vec4(applyColorTransform(applyStreamLook(c) * uGain), uAlpha);
                     return;
                 }
                 if (uBlur >= 0.002) {
@@ -760,7 +831,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                         float k = 1.0 - uBlur * float(i) / 7.0;
                         acc += texture2D(uTex, vCenter + d * k).rgb;
                     }
-                    gl_FragColor = vec4(applyStreamLook(acc / 8.0) * uGain, uAlpha);
+                    gl_FragColor = vec4(applyColorTransform(applyStreamLook(acc / 8.0) * uGain), uAlpha);
                     return;
                 }
                 vec3 c = texture2D(uTex, vTex).rgb;
@@ -772,15 +843,17 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                     vec3 detail = c * 4.0 - (n + s + e + w);
                     c = clamp(c + detail * (uSharpen * 0.22), 0.0, 1.0);
                 }
-                gl_FragColor = vec4(applyStreamLook(c) * uGain, uAlpha);
+                gl_FragColor = vec4(applyColorTransform(applyStreamLook(c) * uGain), uAlpha);
             }
         """.trimIndent()
         val lookUniforms = "uniform float uLookEnabled; uniform vec4 uLookRow0; uniform vec4 uLookRow1; uniform vec4 uLookRow2; uniform vec3 uLookBias; uniform float uVignette; uniform float uGrain; uniform float uNoiseSeed; "
         val cineUniforms = "uniform float uCinematic; uniform sampler2D uMaskTex; uniform sampler2D uBlurTex; uniform float uCineRadius; uniform vec2 uMaskTexel; "
+        val precision = if (tenBit) "precision highp float; " else "precision mediump float; "
+        val colorUniform = "uniform float uColorTransform; "
         val fsOes = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision mediump float; uniform samplerExternalOES uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms" +
+            precision + "uniform samplerExternalOES uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
             "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
-        val fs2d = "precision mediump float; uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms" +
+        val fs2d = precision + "uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
             "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
         oesProg = Prog(buildProgram(vs, fsOes))
         texProg = Prog(buildProgram(vs, fs2d))
@@ -884,6 +957,9 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         try {
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             s.updateTexImage()
+            if (Build.VERSION.SDK_INT >= 33) {
+                try { lastDataSpace = s.dataSpace } catch (_: Exception) {}
+            }
             s.getTransformMatrix(stm)
             frameSensorTimestampNs = sensorTimestampForFrame(s.timestamp)
         } catch (e: Exception) {
@@ -891,8 +967,14 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             return
         }
         gotFirstFrame = true
-        runDenoisePass()
-        runCinematicPasses()
+        if (videoColorProfile == VideoColorProfile.OFF) {
+            runDenoisePass()
+            runCinematicPasses()
+        } else {
+            // LOG/Flat keep the sensor image as clean as the HAL allows:
+            // no GL denoise, no cinematic blur, no grading in the file.
+            dnValid = false
+        }
         deliverStreamFrame()
         renderLiveEncoderFrame()
         when (mode) {
@@ -1348,6 +1430,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val h = querySize(egl, EGL14.EGL_HEIGHT).takeIf { it > 0 } ?: hHint
         if (w <= 0 || h <= 0) return
         EGL14.eglMakeCurrent(display, egl, egl, context)
+        currentRenderPreview = isPreview
         // Cover-fit the upright camera frame into the surface: a 4:3 recorder/preview surface crops the
         // 9:16 frame at top/bottom instead of squeezing it.
         val frameAspect = (min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat()).coerceAtLeast(0.1f)
@@ -1398,9 +1481,11 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
     ) {
         val blur = if (mode == Mode.NORMAL || statPass) 0f else curBlur
-        val g = if (gainOn && !statPass) gain else ones
+        val profileActive = videoColorProfile != VideoColorProfile.OFF &&
+            !statPass && !streamRenderPass
+        val g = if (gainOn && !statPass && !profileActive) gain else ones
         val effectiveZoom = max(scale, camMag)
-        val sharpen = if (!statPass && blur < 0.002f && effectiveZoom > 1.04f) {
+        val sharpen = if (!profileActive && !statPass && blur < 0.002f && effectiveZoom > 1.04f) {
             TransitionTuning.effectiveGlSharpen * ((effectiveZoom - 1.04f) / 1.5f).coerceIn(0f, 1f)
         } else 0f
 
@@ -1464,7 +1549,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glUniform3f(p.uGain, g[0], g[1], g[2])
         if (p.uSharpen >= 0) GLES20.glUniform1f(p.uSharpen, sharpen)
         if (p.uTexelStep >= 0) GLES20.glUniform2f(p.uTexelStep, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
-        val look = if (streamRenderPass) streamLook else null
+        val look = if (streamRenderPass && !profileActive) streamLook else null
         if (p.uLookEnabled >= 0) GLES20.glUniform1f(p.uLookEnabled, if (look == null) 0f else 1f)
         if (look != null) {
             val m = look.matrix
@@ -1476,7 +1561,8 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             GLES20.glUniform1f(p.uGrain, look.grain)
             GLES20.glUniform1f(p.uNoiseSeed, (SystemClock.elapsedRealtime() % 1000L) / 1000f)
         }
-        val cineActive = cinematicEnabled && maskReady && cineTex != 0 && !statPass && !streamRenderPass
+        val cineActive = cinematicEnabled && maskReady && cineTex != 0 && !statPass &&
+            !streamRenderPass && !profileActive
         if (p.uCinematic >= 0) GLES20.glUniform1f(p.uCinematic, if (cineActive) 1f else 0f)
         if (cineActive) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -1501,6 +1587,15 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                     1f / maskH.coerceAtLeast(1)
                 )
             }
+        }
+        if (p.uColorTransform >= 0) {
+            val transform = when {
+                !profileActive || internalColorPass -> 0f
+                videoColorProfile == VideoColorProfile.LOG10 ->
+                    if (currentRenderPreview && logPreviewLut) 2f else 1f
+                else -> 3f // Flat: HAL tonemap already applied, bypass here.
+            }
+            GLES20.glUniform1f(p.uColorTransform, transform)
         }
         GLES20.glEnableVertexAttribArray(p.aPos)
         GLES20.glVertexAttribPointer(p.aPos, 2, GLES20.GL_FLOAT, false, 8, posBuf)
@@ -1706,7 +1801,14 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             GLES20.glGenTextures(1, t, 0)
             holdTex = t[0]
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, holdTex)
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            if (tenBit) {
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGB10_A2, w, h, 0,
+                    GLES20.GL_RGBA, GLES30.GL_UNSIGNED_INT_2_10_10_10_REV, null
+                )
+            } else {
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            }
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -1725,7 +1827,11 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        // Store the raw camera values; the LOG transform runs once when the
+        // hold frame is drawn to preview/recorder, never twice.
+        internalColorPass = true
         drawLive(liveRotation(), 1f, 1f)
+        internalColorPass = false
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
