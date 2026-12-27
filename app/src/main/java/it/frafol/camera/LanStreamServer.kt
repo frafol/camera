@@ -26,7 +26,7 @@ class LanStreamServer(
     private val onFailure: (String) -> Unit,
     private val connectionMode: LiveConnectionMode = LiveConnectionMode.WIFI,
     private val usbStreamer: (() -> UsbH264Streamer?)? = null,
-    private val pairingCode: PairingCode? = null
+    private val companionAuth: CompanionAuth? = null
 ) {
     private val running = AtomicBoolean(false)
     private val clients: ExecutorService = Executors.newFixedThreadPool(4)
@@ -128,20 +128,42 @@ class LanStreamServer(
                         if (pair.size == 2) URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair[1], "UTF-8")
                         else null
                     }.toMap()
-                // Companion (Camera Link desktop): loopback-only over
-                // USB (ADB) with no code; over the integrated Wi-Fi
-                // server only with the per-session pairing code header.
-                // Browsers always send Origin on WebSocket handshakes and
-                // Camera Link never does, so any Origin here is a web page
-                // trying to reach the stream through adb forward / LAN:
-                // reject it even in USB mode. (The token-protected browser
+                // Companion (Camera Link desktop), both transports: the
+                // handshake must carry the per-session 6-digit code
+                // (X-Camera-Link-Code, legacy Wi-Fi X-Pairing-Code) or a
+                // trusted token issued after an earlier code pairing
+                // (X-Camera-Link-Token), plus the stable device id. This
+                // applies over USB (ADB) too: loopback through adb forward
+                // is reachable by any local app on the computer, so it is
+                // not trusted by itself. Browsers always send Origin on
+                // WebSocket handshakes and Camera Link never does, so any
+                // Origin is a web page trying to reach the stream through
+                // adb forward / LAN and is rejected with 403. Missing or
+                // wrong credentials get 401 (429 while locked out) with a
+                // plain pairing_* reason, before any upgrade; codes and
+                // tokens are never logged. The stream-token query does not
+                // authorize /companion. (The token-protected browser
                 // viewer on /usb-stream is unaffected.)
-                val companionRequest = method == "GET" && target == "/companion" &&
-                    companionOriginAllowed(headers["origin"]) &&
-                    (connectionMode == LiveConnectionMode.USB_ADB ||
-                        (connectionMode == LiveConnectionMode.WIFI &&
-                            pairingCode?.verify(headers["x-pairing-code"]) == true))
-                if (!companionRequest && query["token"] != token) {
+                var companionDecision: CompanionAuthDecision? = null
+                if (method == "GET" && target == "/companion") {
+                    val decision = companionAuth?.evaluate(headers)
+                    if (decision == null || !decision.allowed) {
+                        val status = decision?.httpStatus ?: 401
+                        val reason = decision?.reason ?: CompanionPairing.REASON_REQUIRED
+                        socket.respond(
+                            status,
+                            when (status) {
+                                403 -> "Forbidden"
+                                429 -> "Too Many Requests"
+                                else -> "Unauthorized"
+                            },
+                            "text/plain",
+                            reason
+                        )
+                        return
+                    }
+                    companionDecision = decision
+                } else if (query["token"] != token) {
                     socket.respond(403, "Forbidden", "text/plain", "Invalid stream token")
                     return
                 }
@@ -174,7 +196,14 @@ class LanStreamServer(
                             write(handshake.toByteArray(StandardCharsets.US_ASCII))
                             flush()
                         }
-                        if (streamer.attachViewer(socket, input)) {
+                        // Code pairing: issue the trusted token now (only
+                        // its hash is stored) and send it as the first
+                        // packet, type 22, ahead of Config. Token auth and
+                        // legacy clients without a device id get no packet.
+                        val initialPacket = companionDecision
+                            ?.let { companionAuth?.issueTrustedToken(it) }
+                            ?.let { CompanionPairing.trustedTokenPacket(it) }
+                        if (streamer.attachViewer(socket, input, initialPacket)) {
                             handedOffToViewer = true
                         }
                         return

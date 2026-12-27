@@ -978,5 +978,13 @@
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS nu este disponibil cu LOG 10 biți la această rezoluție",
   "This resolution is not available with LOG 10-bit": "Această rezoluție nu este disponibilă cu LOG 10 biți",
   "LOG preview LUT": "LUT previzualizare LOG",
-  "Lock exposure ISO and white balance": "Blochează expunerea ISO și balansul de alb"
+  "Lock exposure ISO and white balance": "Blochează expunerea ISO și balansul de alb",
+  "In Camera Link on the computer press Connect and enter this code the first time; later connections from the same computer are trusted automatically. Update Camera Link if it does not ask for a code.": "În Camera Link pe computer apăsați Conectare și introduceți acest cod prima dată; conexiunile ulterioare de la același computer sunt de încredere automat. Actualizați Camera Link dacă nu cere un cod.",
+  "CAMERA LINK PAIRING": "ASOCIERE CAMERA LINK",
+  "Trusted Camera Link computers: {0}": "Computere Camera Link de încredere: {0}",
+  "A computer paired with the 6-digit Live code (USB or Wi-Fi) is trusted for later connections. Revoking forgets every trusted computer; each one must enter the session code again. The phone stores only a hash of each trust token, never the token itself.": "Un computer asociat cu codul Live din 6 cifre (USB sau Wi-Fi) este de încredere pentru conexiunile ulterioare. Revocarea uită fiecare computer de încredere; fiecare va trebui să introducă din nou codul de sesiune. Telefonul păstrează doar un hash al fiecărui token de încredere, niciodată tokenul în sine.",
+  "Revoke trusted Camera Link computers": "Revocă computerele Camera Link de încredere",
+  "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Revocați fiecare computer Camera Link de încredere? Vor avea nevoie din nou de codul de asociere al sesiunii.",
+  "Revoke all": "Revocă tot",
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Deschideți Camera Link pe computer și apăsați Conectare. Introduceți codul de asociere din 6 cifre afișat pe telefon prima dată; conexiunile ulterioare de la același computer sunt de încredere automat. Urmăriți previzualizarea acolo sau adăugați sursa Camera Link în OBS; audio de la microfon se activează din Camera Link."
 }

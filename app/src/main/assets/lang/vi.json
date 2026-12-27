@@ -978,5 +978,13 @@
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS không khả dụng với LOG 10-bit ở độ phân giải này",
   "This resolution is not available with LOG 10-bit": "Độ phân giải này không khả dụng với LOG 10-bit",
   "LOG preview LUT": "LUT xem trước LOG",
-  "Lock exposure ISO and white balance": "Khóa phơi sáng ISO và cân bằng trắng"
+  "Lock exposure ISO and white balance": "Khóa phơi sáng ISO và cân bằng trắng",
+  "In Camera Link on the computer press Connect and enter this code the first time; later connections from the same computer are trusted automatically. Update Camera Link if it does not ask for a code.": "Trong Camera Link trên máy tính, nhấn Kết nối và nhập mã này lần đầu; các kết nối sau từ cùng máy tính sẽ được tin cậy tự động. Cập nhật Camera Link nếu ứng dụng không hỏi mã.",
+  "CAMERA LINK PAIRING": "GHÉP NỐI CAMERA LINK",
+  "Trusted Camera Link computers: {0}": "Máy tính Camera Link đáng tin cậy: {0}",
+  "A computer paired with the 6-digit Live code (USB or Wi-Fi) is trusted for later connections. Revoking forgets every trusted computer; each one must enter the session code again. The phone stores only a hash of each trust token, never the token itself.": "Máy tính đã ghép nối bằng mã Live 6 chữ số (USB hoặc Wi-Fi) được tin cậy cho các kết nối sau. Thu hồi sẽ quên mọi máy tính đáng tin cậy; mỗi máy phải nhập lại mã phiên. Điện thoại chỉ lưu hàm băm của mỗi mã thông báo tin cậy, không bao giờ lưu chính mã thông báo.",
+  "Revoke trusted Camera Link computers": "Thu hồi máy tính Camera Link đáng tin cậy",
+  "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Thu hồi mọi máy tính Camera Link đáng tin cậy? Chúng sẽ cần lại mã ghép nối phiên.",
+  "Revoke all": "Thu hồi tất cả",
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Mở Camera Link trên máy tính và nhấn Kết nối. Nhập mã ghép nối 6 chữ số hiển thị trên điện thoại lần đầu; các kết nối sau từ cùng máy tính sẽ được tin cậy tự động. Xem bản xem trước ở đó hoặc thêm nguồn Camera Link trong OBS; âm thanh micrô được bật từ Camera Link."
 }

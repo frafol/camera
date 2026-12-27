@@ -159,6 +159,10 @@ fun FullProSettingsScreen(
     }
     var activeTab by remember { mutableStateOf(if (captureMode.isVideoLike) SettingsTab.VIDEO else SettingsTab.PHOTO) }
     var confirmResetAll by remember { mutableStateOf(false) }
+    var trustedCameraLinkCount by remember {
+        mutableIntStateOf(PrefsTrustedDeviceStore.trustedDevices(context).size)
+    }
+    var confirmRevokeCameraLink by remember { mutableStateOf(false) }
 
     // Reactive local states for TransitionTuning
     var tuneStiffness by remember { mutableFloatStateOf(TransitionTuning.zoomStiffness) }
@@ -1618,6 +1622,71 @@ fun FullProSettingsScreen(
                         UpdateCheckerCard()
                         LanguageCard()
                         DeviceCheckCard(remember { DeviceChecker.run(context) })
+
+                        SettingsGroupCard(tr("CAMERA LINK PAIRING")) {
+                            Text(
+                                tr("Trusted Camera Link computers: {0}", trustedCameraLinkCount),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                tr("A computer paired with the 6-digit Live code (USB or Wi-Fi) is trusted for later connections. Revoking forgets every trusted computer; each one must enter the session code again. The phone stores only a hash of each trust token, never the token itself."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                            if (!confirmRevokeCameraLink) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(enabled = trustedCameraLinkCount > 0) {
+                                            confirmRevokeCameraLink = true
+                                        },
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        tr("Revoke trusted Camera Link computers"),
+                                        modifier = Modifier.padding(14.dp),
+                                        color = MaterialTheme.colorScheme.error.copy(
+                                            alpha = if (trustedCameraLinkCount > 0) 1f else 0.45f
+                                        ),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        tr("Revoke every trusted Camera Link computer? They will need the session pairing code again."),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 12.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ProChoiceChip(
+                                            label = tr("Cancel"),
+                                            selected = false,
+                                            enabled = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { confirmRevokeCameraLink = false }
+                                        )
+                                        ProChoiceChip(
+                                            label = tr("Revoke all"),
+                                            selected = true,
+                                            enabled = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                PrefsTrustedDeviceStore.revokeAll(context)
+                                                trustedCameraLinkCount = 0
+                                                confirmRevokeCameraLink = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         SettingsGroupCard(tr("MAINTENANCE")) {
                             if (!confirmResetAll) {

@@ -3626,6 +3626,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
     }
 
+    // stopRecording is a local function declared below startRecording.
+    val stopRecordingRef = remember { arrayOfNulls<() -> Unit>(1) }
+
     fun startRecording() {
         if (!captureMode.isVideoLike) return
         rippleTick++
@@ -3831,7 +3834,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             slowMotionAutoStopJob?.cancel()
             slowMotionAutoStopJob = scope.launch {
                 delay(SlowMotionMath.MAX_CLIP_SECONDS * 1000L)
-                if (slowMotionRecording) stopRecording()
+                if (slowMotionRecording) stopRecordingRef[0]?.invoke()
             }
             return
         }
@@ -4951,6 +4954,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } catch (_: Exception) {}
         }
     }
+
+    stopRecordingRef[0] = { stopRecording() }
 
     fun toggleRecording() {
         if (recordingActive()) stopRecording() else startRecording()
@@ -7189,7 +7194,7 @@ AnimatedVisibility(
                 tr("Start Live in USB (ADB) mode") to
                     tr("In Camera, select LIVE, choose USB (ADB), then press Start transmission."),
                 tr("Press Connect in Camera Link") to
-                    tr("Open Camera Link on the computer and press Connect. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.")
+                    tr("Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.")
             )
             val step = usbTutorialStep.coerceIn(0, tutorialSteps.lastIndex)
             val progress by animateFloatAsState(
