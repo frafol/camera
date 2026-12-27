@@ -200,6 +200,77 @@ class HorizonDualTest {
         )
     }
 
+    /**
+     * Simulates the vertex-shader sampling transform end to end and returns
+     * the physical angle (degrees from vertical, clockwise positive) at
+     * which a feature at the top centre of the uncorrected frame appears.
+     * Screen coords are centred, x right / y up, in half-frame units; the
+     * aTex quad mapping per rotation matches GlVideoPipeline.texBufs.
+     */
+    private fun simulatedContentAngleDeg(
+        width: Int, height: Int, rotationDeg: Int, rollDeg: Float, shaderAspect: Float
+    ): Double {
+        fun toTex(x: Double, y: Double): Pair<Double, Double> = when (rotationDeg) {
+            90 -> -y to x
+            180 -> -x to -y
+            270 -> y to -x
+            else -> x to y
+        }
+        fun fromTex(x: Double, y: Double): Pair<Double, Double> = when (rotationDeg) {
+            90 -> y to -x
+            180 -> -x to -y
+            270 -> -y to x
+            else -> x to y
+        }
+        // Content position p0 sampled at screen point p: f(p0) = R(roll) f(p)
+        // with the shader aspect correction around the rotation.
+        fun contentPos(px: Double, py: Double): Pair<Double, Double> {
+            var (tx, ty) = toTex(px, py)
+            tx *= shaderAspect
+            val rad = Math.toRadians(rollDeg.toDouble())
+            val rx = cos(rad) * tx - sin(rad) * ty
+            val ry = sin(rad) * tx + cos(rad) * ty
+            return fromTex(rx / shaderAspect, ry)
+        }
+        // Invert the 2x2 map to find where the top-centre feature (0,1) lands.
+        val (ax, ay) = contentPos(1.0, 0.0)
+        val (bx, by) = contentPos(0.0, 1.0)
+        val det = ax * by - bx * ay
+        val px = (0.0 * by - bx * 1.0) / det
+        val py = (ax * 1.0 - 0.0 * ay) / det
+        return Math.toDegrees(kotlin.math.atan2(px * width, py * height))
+    }
+
+    @Test fun shaderAspectMakesCorrectionEqualRollAtEveryQuadRotation() {
+        // 1.8.0 field report: badge at -30 degrees, wardrobe still tilted
+        // with the phone. The plain aspect at 90/270 quad rotation (rear
+        // camera portrait) corrected only ~7 of the 30 degrees; the
+        // reciprocal aspect corrects exactly the roll, levelling the frame.
+        for ((w, h) in listOf(1080 to 2336, 1080 to 1920, 720 to 1280)) {
+            val aspect = w.toFloat() / h
+            for (rotation in listOf(0, 90, 180, 270)) {
+                for (roll in listOf(-30f, -15f, 20f, 30f)) {
+                    val angle = simulatedContentAngleDeg(
+                        w, h, rotation, roll,
+                        HorizonMath.shaderAspectForRotation(aspect, rotation)
+                    )
+                    // Content rotates by the roll: a scene tilted by -roll
+                    // (phone rolled by roll) ends up level.
+                    assertEquals(
+                        "w=$w h=$h rot=$rotation roll=$roll",
+                        roll.toDouble(), angle, 0.01
+                    )
+                }
+            }
+            // The old plain aspect at 90 degrees really was ineffective.
+            val old = simulatedContentAngleDeg(w, h, 90, -30f, aspect)
+            assertTrue("old correction was compressed: $old", kotlin.math.abs(old) < 10.0)
+        }
+        assertEquals(2f, HorizonMath.shaderAspectForRotation(0.5f, 90), 0.0001f)
+        assertEquals(0.5f, HorizonMath.shaderAspectForRotation(0.5f, 0), 0.0001f)
+        assertEquals(1f, HorizonMath.shaderAspectForRotation(0f, 90), 0.0001f)
+    }
+
     @Test fun rollForLockedOrientationNeverFlipsBucket() {
         // Portrait-locked base: landscape reads as ~90 and saturates at the
         // clamp instead of snapping the correction from +30 to -30.

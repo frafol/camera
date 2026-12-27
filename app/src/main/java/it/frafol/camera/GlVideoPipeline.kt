@@ -1098,7 +1098,12 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             } else 0.0
             GLES20.glUniform1f(p.uHorizonCos, kotlin.math.cos(rad).toFloat())
             GLES20.glUniform1f(p.uHorizonSin, kotlin.math.sin(rad).toFloat())
-            GLES20.glUniform1f(p.uHorizonAspect, if (horizonActive) horizonAspect.coerceAtLeast(0.1f) else 1f)
+            // aTex axes swap at 90/270 quad rotation: invert the aspect or
+            // the correction is compressed to a few degrees in portrait.
+            GLES20.glUniform1f(
+                p.uHorizonAspect,
+                if (horizonActive) HorizonMath.shaderAspectForRotation(horizonAspect, rotDeg) else 1f
+            )
             GLES20.glUniform1f(p.uHorizonCrop, if (horizonActive) horizonCrop.coerceAtLeast(1f) else 1f)
         }
         GLES20.glUniform1f(p.uAlpha, alpha)

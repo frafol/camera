@@ -19,7 +19,11 @@ import kotlin.math.sin
  *   scene content is rotated counter-clockwise by the roll angle.
  * - To level it, the GL pass rotates the *sampling* coordinates
  *   counter-clockwise by the roll angle (content appears rotated clockwise),
- *   in aspect-corrected space, pre-cropped by the *fixed*
+ *   in aspect-corrected space (see [HorizonMath.shaderAspectForRotation]:
+ *   the aspect must be inverted when the texture quad is rotated 90/270
+ *   degrees, or a 30-degree roll only corrects about 7 degrees in portrait
+ *   and the horizon visibly rotates with the phone, 1.8.0 field report),
+ *   pre-cropped by the *fixed*
  *   [HorizonMath.fixedCropScale] for the maximum correction angle, so the
  *   rotated frame still covers the whole output rectangle (no black corners)
  *   at any roll up to the clamp. The crop never follows the current roll:
@@ -112,6 +116,27 @@ object HorizonMath {
     fun rollFromQuaternion(q: FloatArray): Float? {
         val up = upVectorFromQuaternion(q)
         return rollFromUpVector(up[0], up[1], up[2])
+    }
+
+    /**
+     * Aspect value the vertex shader must use for its aspect correction.
+     *
+     * The shader rotates the *texture* coordinates (aTex), whose axes are
+     * the screen axes only when the quad rotation is 0/180 degrees. At
+     * 90/270 degrees (the normal rear-camera portrait case) aTex.x runs
+     * along the screen's vertical axis, so the aspect correction
+     * (d.x *= aspect) must use the reciprocal aspect. Passing the plain
+     * width/height aspect there compresses the correction: simulating the
+     * shader transform for a 1080x2336 frame, a -30 degree roll rotated
+     * the content by only -7 degrees instead of -30, so the horizon
+     * rotated with the phone (1.8.0 field report, badge at -30 degrees
+     * with the wardrobe still tilted). With the reciprocal the simulated
+     * content rotation equals the roll exactly at every quad rotation.
+     */
+    fun shaderAspectForRotation(aspect: Float, rotationDeg: Int): Float {
+        if (!aspect.isFinite() || aspect <= 0f) return 1f
+        val rot = ((rotationDeg % 360) + 360) % 360
+        return if (rot == 90 || rot == 270) 1f / aspect else aspect
     }
 
     /**

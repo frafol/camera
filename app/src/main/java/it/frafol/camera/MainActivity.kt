@@ -293,7 +293,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     NIGHT("Night", 4),
     MACRO("Macro", 5),
     VIDEO("Video", 2),
-    HORIZON_LOCK("Horizon Lock", 3),
+    // Horizon Lock lives in the "More" (overflow) menu like Dual: it must
+    // not take an inline slot from the everyday modes (Night) in the bar.
+    HORIZON_LOCK("Horizon Lock", 15),
     DUAL_RECORDING("Dual", 14),
     LIVE("Live", 12),
     SQUARE("Square", 6),
