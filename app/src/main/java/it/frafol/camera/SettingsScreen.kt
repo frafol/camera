@@ -674,19 +674,7 @@ fun FullProSettingsScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 VideoRes.entries.filter { it in caps.supportedResolutions }.forEach { res ->
                                     val logResOk = settings.videoColorProfile != VideoColorProfile.LOG10 ||
-                                        LogVideoSupport.supportsHevcMain10(
-                                            when (res) {
-                                                VideoRes.UHD_4K -> 3840
-                                                VideoRes.FHD_1080 -> 1920
-                                                VideoRes.HD_720 -> 1280
-                                            },
-                                            when (res) {
-                                                VideoRes.UHD_4K -> 2160
-                                                VideoRes.FHD_1080 -> 1080
-                                                VideoRes.HD_720 -> 720
-                                            },
-                                            if (selectedFps == TargetFps.FPS_60) 60 else 30
-                                        )
+                                        LogVideoSupport.encoderSizeForResolution(res, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, if (selectedFps == TargetFps.FPS_60) 60 else 30) }
                                     ProChoiceChip(
                                         label = when (res) {
                                             VideoRes.UHD_4K -> "4K UHD"
@@ -713,19 +701,7 @@ fun FullProSettingsScreen(
                                     // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.
                                     val logFpsOk = fps != TargetFps.FPS_60 ||
                                         settings.videoColorProfile != VideoColorProfile.LOG10 ||
-                                        LogVideoSupport.supportsHevcMain10(
-                                            when (selectedRes) {
-                                                VideoRes.UHD_4K -> 3840
-                                                VideoRes.FHD_1080 -> 1920
-                                                VideoRes.HD_720 -> 1280
-                                            },
-                                            when (selectedRes) {
-                                                VideoRes.UHD_4K -> 2160
-                                                VideoRes.FHD_1080 -> 1080
-                                                VideoRes.HD_720 -> 720
-                                            },
-                                            60
-                                        )
+                                        LogVideoSupport.encoderSizeForResolution(selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, 60) }
                                     val enabled = !recordingActive && logFpsOk
                                     ProChoiceChip(
                                         label = fps.label,

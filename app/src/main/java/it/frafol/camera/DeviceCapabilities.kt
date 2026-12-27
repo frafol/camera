@@ -287,7 +287,7 @@ data class DeviceCapabilities(
             } catch (e: Exception) {
                 Log.w(TAG, "LOG/Flat capability probe failed", e)
             }
-            val main10Encoder = LogVideoSupport.supportsHevcMain10(1920, 1080, 30)
+            val main10Encoder = LogVideoSupport.supportsHevcMain10(1080, 1920, 30)
             val egl10 = LogVideoSupport.hasEgl10Config()
             if (log10Ids.isNotEmpty()) {
                 Log.i(

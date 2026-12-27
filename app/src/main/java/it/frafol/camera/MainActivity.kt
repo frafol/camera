@@ -1131,6 +1131,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
     val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
     val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
+    val slowMotionNativeState = rememberUpdatedState(slowMotionNative)
+    val slowMotionCaptureFpsState = rememberUpdatedState(slowMotionCaptureFps)
+    val slowMotionFactorState = rememberUpdatedState(slowMotionFactor)
     // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
     val cinematicEngine = remember { CinematicMaskEngine(context) }
     var cinematicStats by remember { mutableStateOf(CinematicStats()) }
@@ -1163,7 +1166,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     // Cinematic: mask inference runs only while the mode is selected; the
     // renderer composites with the latest mask and never waits for it.
-    DisposableEffect(captureMode, settings.cinematicBlurIntensity) {
+    // Intensity is deliberately not a key: keying on it restarted the
+    // mask engine on every slider movement. It is applied separately
+    // below and from the HUD slider.
+    DisposableEffect(captureMode) {
         if (captureMode == CaptureMode.CINEMATIC) {
             cinematicThermalWarned = false
             cinematicEngine.onMask = { mask, w, h, stats ->
@@ -1198,6 +1204,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             cinematicEngine.stop()
             camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
             camera2Engine.setCinematicSinks(null, null)
+        }
+    }
+    LaunchedEffect(captureMode, settings.cinematicBlurIntensity) {
+        if (captureMode == CaptureMode.CINEMATIC) {
+            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
         }
     }
     // Dual PiP layout settings apply live, preview and recording alike.
@@ -1320,8 +1331,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     if (slowMotionRecordingState.value) {
                         slowMotionAutoStopJob?.cancel()
+                        val wasNative = slowMotionNativeState.value
+                        val captureFps = slowMotionCaptureFpsState.value
+                        val factor = slowMotionFactorState.value
                         camera2Engine.stopSlowMotion()
-                        slowMotionEngine.stop()
+                        val uri = slowMotionEngine.stop()
+                        // Activity destruction must not discard an
+                        // interpolated clip: hand it to the foreground
+                        // service with the application context.
+                        if (uri != null && !wasNative) {
+                            SlowMotionInterpolationService.start(
+                                context.applicationContext, uri, captureFps, factor
+                            )
+                        }
                     }
                     bindMutex.withLock {
                         dualEngine.destroy()
@@ -3416,16 +3438,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         NativeNight.sceneModeActive = false
                         selector = baseSelector
                     }
-                    // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
                     // Disable one suspect at a time (most invasive first):
                     // marking all three hid working features when only one
-                    // combination actually failed. The retry rebinds without
-                    // it; a further failure disables the next one.
-                    when {
-                        lastBindUsedMotionPhoto && !motionPhotoBroken -> motionPhotoBroken = true
-                        lastBindUsedRawJpeg && !rawJpegBroken -> rawJpegBroken = true
-                        lastBindUsedUltraHdr && !ultraHdrBroken -> ultraHdrBroken = true
+                    // combination actually failed. The retry loop below
+                    // keeps disabling the next suspect after each failure
+                    // until nothing is left to disable, so Motion Photo +
+                    // RAW with RAW as the real culprit still starts.
+                    fun disableNextBindFeature(): Boolean = when {
+                        lastBindUsedMotionPhoto && !motionPhotoBroken -> {
+                            motionPhotoBroken = true; true
+                        }
+                        lastBindUsedRawJpeg && !rawJpegBroken -> {
+                            rawJpegBroken = true; true
+                        }
+                        lastBindUsedUltraHdr && !ultraHdrBroken -> {
+                            ultraHdrBroken = true; true
+                        }
+                        else -> false
                     }
+                    disableNextBindFeature()
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
@@ -3434,33 +3465,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         fps60SelectionResolved = true
                         fps60FeatureActive = false
                     }
-                    releasePreviousSession(boundCamera ?: lastAttemptCamera)
-                    lastAttemptCamera = null
-                    delay(100)
-                    val autoUseCases = makeUseCases(selectedInfo)
-                    // If the grouped CameraX 60 FPS session could not bind, retry with a plain
-                    // session and a fixed 60 FPS range before settling for automatic frame rate.
-                    val retry60Range = if (requestFps60Feature && selectedFps == TargetFps.FPS_60)
-                        chooseFpsRange(compatibleRanges, 60) else null
-                    val retry60Session = retry60Range?.let { makeSessionConfig(autoUseCases, it) }
-                    val retry60Supported = try {
-                        retry60Session != null && selectedInfo?.isSessionConfigSupported(retry60Session) == true
-                    } catch (_: Exception) { false }
-                    val effectiveRetryRange = retry60Range.takeIf { retry60Supported }
-                    val retrySession = if (effectiveRetryRange != null) retry60Session!! else makeSessionConfig(autoUseCases)
-                    try {
-                        boundCamera = bindAndVerifyPreview(
-                            selector, selectedInfo, retrySession, autoUseCases,
-                            preserveSessionConfig = effectiveRetryRange != null
-                        )
-                        boundFpsRange = effectiveRetryRange
-                        if (selectedFps == TargetFps.FPS_60) {
-                            fps60SelectionResolved = true
-                            fps60FeatureActive = effectiveRetryRange != null
+                    // Cycle: each failed retry disables the next suspect
+                    // feature and rebinds, until the camera starts or no
+                    // suspect remains. One retry was not enough when two
+                    // features were active and the second was the culprit.
+                    while (boundCamera == null) {
+                        releasePreviousSession(boundCamera ?: lastAttemptCamera)
+                        lastAttemptCamera = null
+                        delay(100)
+                        val autoUseCases = makeUseCases(selectedInfo)
+                        // If the grouped CameraX 60 FPS session could not bind, retry with a plain
+                        // session and a fixed 60 FPS range before settling for automatic frame rate.
+                        val retry60Range = if (requestFps60Feature && selectedFps == TargetFps.FPS_60)
+                            chooseFpsRange(compatibleRanges, 60) else null
+                        val retry60Session = retry60Range?.let { makeSessionConfig(autoUseCases, it) }
+                        val retry60Supported = try {
+                            retry60Session != null && selectedInfo?.isSessionConfigSupported(retry60Session) == true
+                        } catch (_: Exception) { false }
+                        val effectiveRetryRange = retry60Range.takeIf { retry60Supported }
+                        val retrySession = if (effectiveRetryRange != null) retry60Session!! else makeSessionConfig(autoUseCases)
+                        try {
+                            boundCamera = bindAndVerifyPreview(
+                                selector, selectedInfo, retrySession, autoUseCases,
+                                preserveSessionConfig = effectiveRetryRange != null
+                            )
+                            boundFpsRange = effectiveRetryRange
+                            if (selectedFps == TargetFps.FPS_60) {
+                                fps60SelectionResolved = true
+                                fps60FeatureActive = effectiveRetryRange != null
+                            }
+                            updateFpsLabel(effectiveRetryRange)
+                        } catch (_: Exception) {
+                            boundCamera = null
+                            if (!disableNextBindFeature()) break
                         }
-                        updateFpsLabel(effectiveRetryRange)
-                    } catch (_: Exception) {
-                        boundCamera = null
                     }
 
                     if (boundCamera == null) {
@@ -5091,11 +5129,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (fps == TargetFps.FPS_60 &&
             videoColorProfileNow() == VideoColorProfile.LOG10
         ) {
-            val (w, h) = when (selectedRes) {
-                VideoRes.UHD_4K -> 3840 to 2160
-                VideoRes.FHD_1080 -> 1920 to 1080
-                VideoRes.HD_720 -> 1280 to 720
-            }
+            val (w, h) = LogVideoSupport.encoderSizeForResolution(
+                selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+            )
             val id = activeCameraId ?: selectedLensId
             val cameraOk = id == null ||
                 camera2Engine.supportsFrameRate(id, selectedRes, targetFps = 60)
@@ -5198,11 +5234,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
         if (videoColorProfileNow() == VideoColorProfile.LOG10) {
-            val (w, h) = when (resolution) {
-                VideoRes.UHD_4K -> 3840 to 2160
-                VideoRes.FHD_1080 -> 1920 to 1080
-                VideoRes.HD_720 -> 1280 to 720
-            }
+            val (w, h) = LogVideoSupport.encoderSizeForResolution(
+                resolution, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+            )
             val fps = if (selectedFps == TargetFps.FPS_60) 60 else 30
             if (!LogVideoSupport.supportsHevcMain10(w, h, fps)) {
                 Toast.makeText(
@@ -5411,10 +5445,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 if (slowMotionRecording) {
                                     // Finalize the clip and reset the REC UI;
                                     // closeAll alone left the encoder running.
+                                    // An interpolated clip must still enter
+                                    // the interpolation service, exactly as
+                                    // an in-app stop does.
                                     slowMotionAutoStopJob?.cancel()
                                     slowMotionAutoStopJob = null
+                                    val wasNative = slowMotionNative
+                                    val captureFps = slowMotionCaptureFps
+                                    val factor = slowMotionFactor
                                     camera2Engine.stopSlowMotion()
-                                    withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                                    val uri = withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                                    if (uri != null && !wasNative) {
+                                        SlowMotionInterpolationService.start(
+                                            context, uri, captureFps, factor
+                                        )
+                                    }
                                     slowMotionRecording = false
                                 }
                                 dualEngine.stopAndAwait()

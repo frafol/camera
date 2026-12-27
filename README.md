@@ -184,7 +184,9 @@ new mode. Only profiles the phone really supports are shown:
   not an HLG signal. In DaVinci Resolve, treat the clip as BT.2020 primaries
   with no HLG input transform and apply the paired LUT as the first node.
 - The paired **Camera_LOG_to_Rec709.cube** LUT (33^3) can be exported or
-  shared from Settings > Video. It inverts the LOG curve, converts
+  shared from Settings > Video. It inverts the LOG curve, normalizes
+  exposure on HLG diffuse white (signal 0.75) with a smooth highlight
+  rolloff (diffuse white displays near 0.91, 18% grey near 0.49), converts
   BT.2020 to BT.709 primaries and encodes Rec.709 gamma 2.4. The optional
   **Preview LUT** shows that transform in the viewfinder only; it is never
   applied to the recorded file.

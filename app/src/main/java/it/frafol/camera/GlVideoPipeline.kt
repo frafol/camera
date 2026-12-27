@@ -105,6 +105,8 @@ class GlVideoPipeline(
         val uMaskTex = GLES20.glGetUniformLocation(id, "uMaskTex")
         val uBlurTex = GLES20.glGetUniformLocation(id, "uBlurTex")
         val uCineRadius = GLES20.glGetUniformLocation(id, "uCineRadius")
+        val uUvRotCos = GLES20.glGetUniformLocation(id, "uUvRotCos")
+        val uUvRotSin = GLES20.glGetUniformLocation(id, "uUvRotSin")
         val uColorTransform = GLES20.glGetUniformLocation(id, "uColorTransform")
         val uMaskTexel = GLES20.glGetUniformLocation(id, "uMaskTexel")
     }
@@ -228,6 +230,10 @@ class GlVideoPipeline(
     // small texture and keeps the subject sharp. Render never waits for
     // inference: it uses the most recent mask uploaded here.
     @Volatile private var cinematicEnabled = false
+    // Internal reduced-resolution/analysis passes only. This must never
+    // overwrite cinematicEnabled: a UI disable arriving during a pass would
+    // otherwise be undone when the pass restored its stale snapshot.
+    @Volatile private var cinematicInternalPass = false
     @Volatile private var cinematicIntensity = 0.65f
     @Volatile private var cinematicQuality = CinematicMath.Quality.FULL
     @Volatile var cinematicFrameSink: ((android.graphics.Bitmap) -> Unit)? = null
@@ -714,6 +720,7 @@ class GlVideoPipeline(
             uniform vec2 uHyperShift; uniform float uHyperCos;
             uniform float uHyperSin; uniform float uHyperCrop;
             uniform float uHyperAspect;
+            uniform float uUvRotCos; uniform float uUvRotSin;
             varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
             void main() {
                 gl_Position = aPos;
@@ -729,7 +736,12 @@ class GlVideoPipeline(
                                uHyperSin * hd.x + uHyperCos * hd.y);
                 hr.x /= uHyperAspect;
                 vec2 t = hr / (uScale * uHorizonCrop * uHyperCrop) + vec2(0.5) + uHyperShift;
-                vUv = t;
+                // aTex rotates with the quad, but mask/blur textures are
+                // upright. Rotate t back into upright frame space; using t
+                // directly misaligned both whenever rotDeg was not zero.
+                vec2 td = t - vec2(0.5);
+                vUv = vec2(uUvRotCos * td.x - uUvRotSin * td.y,
+                           uUvRotSin * td.x + uUvRotCos * td.y) + vec2(0.5);
                 vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
                 vCenter = (uStm * vec4(0.5, 0.5, 0.0, 1.0)).xy;
             }
@@ -745,6 +757,18 @@ class GlVideoPipeline(
             float cameraLogEncode(float x) {
                 return 0.08 + 0.84 * log(1.0 + 24.0 * max(x, 0.0)) / log(25.0);
             }
+            // HLG diffuse white (signal 0.75) linearizes to about 0.265.
+            // Normalize exposure on that reference, then roll highlights
+            // off smoothly: diffuse white lands near 0.91 display, 18%
+            // grey near 0.49, and peak HLG approaches 1.0 without clipping
+            // at diffuse white. Mirrors LogCurve.normalizeForRec709.
+            vec3 normalizeForRec709(vec3 linear) {
+                vec3 scaled = linear / 0.26496256;
+                float lum = dot(scaled, vec3(0.2627, 0.6780, 0.0593));
+                float rolled = lum / pow(1.0 + pow(max(lum, 0.0), 3.1062837), 1.0 / 3.1062837);
+                float scale = lum > 1e-6 ? rolled / lum : 1.0;
+                return scaled * scale;
+            }
             vec3 applyColorTransform(vec3 color) {
                 if (uColorTransform < 0.5 || uColorTransform > 2.5) return color;
                 vec3 linear = vec3(
@@ -757,10 +781,11 @@ class GlVideoPipeline(
                         cameraLogEncode(linear.b)
                     ), 0.0, 1.0);
                 }
+                vec3 normalized = normalizeForRec709(linear);
                 vec3 rec709 = vec3(
-                    dot(vec3(1.6604910, -0.5876411, -0.0728499), linear),
-                    dot(vec3(-0.1245505, 1.1328999, -0.0083494), linear),
-                    dot(vec3(-0.0181508, -0.1005789, 1.1187297), linear)
+                    dot(vec3(1.6604910, -0.5876411, -0.0728499), normalized),
+                    dot(vec3(-0.1245505, 1.1328999, -0.0083494), normalized),
+                    dot(vec3(-0.0181508, -0.1005789, 1.1187297), normalized)
                 );
                 return pow(clamp(rec709, 0.0, 1.0), vec3(1.0 / 2.4));
             }
@@ -794,7 +819,11 @@ class GlVideoPipeline(
                         for (int i = -1; i <= 1; i++) {
                             vec2 off = vec2(float(i), float(j)) * uMaskTexel;
                             float m = texture2D(uMaskTex, vUv + off).r;
-                            float l = cineLum(texture2D(uTex, vTex + off * vec2(1.0, 1.0)).rgb);
+                            // off is upright; rotate it forward into
+                            // texture space for the sharp neighbour sample.
+                            vec2 texOff = vec2(uUvRotCos * off.x + uUvRotSin * off.y,
+                                               -uUvRotSin * off.x + uUvRotCos * off.y);
+                            float l = cineLum(texture2D(uTex, vTex + texOff).rgb);
                             float w = exp(-abs(l - lc) * 9.0) / (1.0 + float(i * i + j * j));
                             mAcc += m * w;
                             wAcc += w;
@@ -847,7 +876,7 @@ class GlVideoPipeline(
             }
         """.trimIndent()
         val lookUniforms = "uniform float uLookEnabled; uniform vec4 uLookRow0; uniform vec4 uLookRow1; uniform vec4 uLookRow2; uniform vec3 uLookBias; uniform float uVignette; uniform float uGrain; uniform float uNoiseSeed; "
-        val cineUniforms = "uniform float uCinematic; uniform sampler2D uMaskTex; uniform sampler2D uBlurTex; uniform float uCineRadius; uniform vec2 uMaskTexel; "
+        val cineUniforms = "uniform float uCinematic; uniform sampler2D uMaskTex; uniform sampler2D uBlurTex; uniform float uCineRadius; uniform vec2 uMaskTexel; uniform float uUvRotCos; uniform float uUvRotSin; "
         val precision = if (tenBit) "precision highp float; " else "precision mediump float; "
         val colorUniform = "uniform float uColorTransform; "
         val fsOes = "#extension GL_OES_EGL_image_external : require\n" +
@@ -857,6 +886,17 @@ class GlVideoPipeline(
             "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
         oesProg = Prog(buildProgram(vs, fsOes))
         texProg = Prog(buildProgram(vs, fs2d))
+        // Assign sampler units once, at program creation. Leaving mask/blur
+        // on unit 0 while cinematic is off puts sampler2D and
+        // samplerExternalOES on the same unit, which is GL_INVALID_OPERATION
+        // at draw time even when the cinematic branch never executes.
+        for (prog in listOf(oesProg, texProg)) {
+            prog ?: continue
+            GLES20.glUseProgram(prog.id)
+            if (prog.uTex >= 0) GLES20.glUniform1i(prog.uTex, 0)
+            if (prog.uMaskTex >= 0) GLES20.glUniform1i(prog.uMaskTex, 1)
+            if (prog.uBlurTex >= 0) GLES20.glUniform1i(prog.uBlurTex, 2)
+        }
 
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -1049,13 +1089,12 @@ class GlVideoPipeline(
             GLES20.glViewport(0, 0, bw, bh)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            // cinematicEnabled would recurse into the composite; draw raw.
-            val wasEnabled = cinematicEnabled
-            cinematicEnabled = false
+            // Draw raw without touching the UI-owned cinematicEnabled flag.
+            cinematicInternalPass = true
             try {
                 drawLive(liveRotation(), swZoom, 1f)
             } finally {
-                cinematicEnabled = wasEnabled
+                cinematicInternalPass = false
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
@@ -1072,11 +1111,11 @@ class GlVideoPipeline(
             GLES20.glViewport(0, 0, aw, ah)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            cinematicEnabled = false
+            cinematicInternalPass = true
             try {
                 drawLive(liveRotation(), swZoom, 1f)
             } finally {
-                cinematicEnabled = wasEnabled
+                cinematicInternalPass = false
             }
             val buf = ByteBuffer.allocateDirect(aw * ah * 4).order(ByteOrder.nativeOrder())
             GLES20.glReadPixels(0, 0, aw, ah, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
@@ -1561,9 +1600,21 @@ class GlVideoPipeline(
             GLES20.glUniform1f(p.uGrain, look.grain)
             GLES20.glUniform1f(p.uNoiseSeed, (SystemClock.elapsedRealtime() % 1000L) / 1000f)
         }
-        val cineActive = cinematicEnabled && maskReady && cineTex != 0 && !statPass &&
-            !streamRenderPass && !profileActive
+        val cineActive = cinematicEnabled && !cinematicInternalPass && maskReady &&
+            cineTex != 0 && !statPass && !streamRenderPass && !profileActive
         if (p.uCinematic >= 0) GLES20.glUniform1f(p.uCinematic, if (cineActive) 1f else 0f)
+        // Keep sampler units assigned on every draw as well as at creation:
+        // mask/blur must never fall back to unit 0 beside samplerExternalOES.
+        if (p.uMaskTex >= 0) GLES20.glUniform1i(p.uMaskTex, 1)
+        if (p.uBlurTex >= 0) GLES20.glUniform1i(p.uBlurTex, 2)
+        val (uvRotCos, uvRotSin) = when (((rotDeg % 360) + 360) % 360) {
+            90 -> 0f to -1f
+            180 -> -1f to 0f
+            270 -> 0f to 1f
+            else -> 1f to 0f
+        }
+        if (p.uUvRotCos >= 0) GLES20.glUniform1f(p.uUvRotCos, uvRotCos)
+        if (p.uUvRotSin >= 0) GLES20.glUniform1f(p.uUvRotSin, uvRotSin)
         if (cineActive) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)

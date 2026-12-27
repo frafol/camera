@@ -102,6 +102,8 @@ class CinematicMaskEngine(private val context: Context) {
     @Volatile var onStats: ((CinematicStats) -> Unit)? = null
 
     private val lock = Object()
+    private val lifecycleLock = Object()
+    @Volatile private var generation = 0
     private var pending: Bitmap? = null
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -131,22 +133,47 @@ class CinematicMaskEngine(private val context: Context) {
     )
 
     fun start() {
-        if (running) return
-        running = true
-        smoothed = null
-        droppedFrames = 0L
-        renderedFrames = 0L
-        thread = Thread({ loop() }, "CinematicMask").apply { isDaemon = true; start() }
+        synchronized(lifecycleLock) {
+            if (running) return
+            // Never run two inference threads: if a previous stop is still
+            // draining an inference, wait for that thread to actually exit
+            // before starting another. The generation guard also stops an
+            // old loop from resurrecting when running flips back to true.
+            val previous = thread
+            if (previous != null && previous !== Thread.currentThread()) {
+                previous.join()
+            }
+            running = true
+            generation++
+            val gen = generation
+            smoothed = null
+            droppedFrames = 0L
+            renderedFrames = 0L
+            thread = Thread({ loop(gen) }, "CinematicMask").apply { isDaemon = true; start() }
+        }
     }
 
     fun stop() {
-        running = false
-        synchronized(lock) {
-            pending?.recycle()
-            pending = null
-            lock.notifyAll()
+        val toJoin: Thread?
+        synchronized(lifecycleLock) {
+            running = false
+            generation++
+            synchronized(lock) {
+                pending?.recycle()
+                pending = null
+                lock.notifyAll()
+            }
+            toJoin = thread
         }
-        thread = null
+        // Wait for the inference thread to exit instead of orphaning it:
+        // repeated start/stop (mode switches, slider) must not accumulate
+        // duplicate threads competing for the model.
+        if (toJoin != null && toJoin !== Thread.currentThread()) {
+            toJoin.join()
+        }
+        synchronized(lifecycleLock) {
+            if (thread === toJoin) thread = null
+        }
     }
 
     /** Non-blocking: replaces any frame inference has not picked up yet. */
@@ -162,12 +189,12 @@ class CinematicMaskEngine(private val context: Context) {
         }
     }
 
-    private fun loop() {
+    private fun loop(gen: Int) {
         var lastDoneMs = 0L
-        while (running) {
+        while (running && gen == generation) {
             val frame: Bitmap
             synchronized(lock) {
-                while (running && pending == null) lock.wait(250L)
+                while (running && gen == generation && pending == null) lock.wait(250L)
                 frame = pending ?: continue
                 pending = null
             }
@@ -180,7 +207,7 @@ class CinematicMaskEngine(private val context: Context) {
                 val raw = BokehModels.segment(
                     context, frame, maskW, maskH, PointF(0.5f, 0.5f), highQuality = false
                 )
-                if (raw != null && running) {
+                if (raw != null && running && gen == generation) {
                     if (smoothedW != maskW || smoothedH != maskH) {
                         smoothed = null
                         smoothedW = maskW

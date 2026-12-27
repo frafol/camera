@@ -83,6 +83,49 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     private var gl = GlVideoPipeline()
+
+    // User/session state set on the GL pipeline. prepareVideoColorProfile,
+    // prepareLiveStream and resetLiveStream replace the pipeline object
+    // (8-bit <-> 10-bit, shared WebRTC context); without retaining this
+    // state here, Cinematic set on the old pipeline silently stayed off
+    // after LOG -> Cinematic, and the same applied to every other setter.
+    @Volatile private var glDisplayMag = 1f
+    @Volatile private var glCameraMag = 1f
+    @Volatile private var glNativeZoom = false
+    @Volatile private var glSoftwareZoom = 1f
+    @Volatile private var glDenoiseEnabled = false
+    @Volatile private var glDenoiseStrength = 1f
+    @Volatile private var glHorizonEnabled = false
+    @Volatile private var glHorizonMaxRollDeg = HorizonMath.MAX_ROLL_DEG
+    @Volatile private var glHorizonRollDeg = 0f
+    @Volatile private var glCinematicEnabled = false
+    @Volatile private var glCinematicIntensity = 0.65f
+    @Volatile private var glCinematicQuality = CinematicMath.Quality.FULL
+    @Volatile private var glCinematicFrameSink: ((android.graphics.Bitmap) -> Unit)? = null
+    @Volatile private var glCinematicStatsSink: ((Long) -> Unit)? = null
+    @Volatile private var glStreamLookMatrix: FloatArray? = null
+    @Volatile private var glStreamLookVignette = 0f
+    @Volatile private var glStreamLookGrain = 0f
+    @Volatile private var glHyperlapseStabilization = false
+
+    /** Reapply every retained GL setter to a freshly created pipeline. */
+    private fun applyRetainedGlState() {
+        gl.setDisplayRotation(displayRotationDegrees)
+        gl.setDisplayMag(glDisplayMag)
+        gl.setCameraMag(glCameraMag)
+        gl.nativeZoom = glNativeZoom
+        gl.setSoftwareZoom(glSoftwareZoom)
+        gl.setDenoise(glDenoiseEnabled, glDenoiseStrength)
+        gl.setHorizonLock(glHorizonEnabled, glHorizonMaxRollDeg)
+        gl.setHorizonRoll(glHorizonRollDeg)
+        gl.setCinematic(glCinematicEnabled, glCinematicIntensity)
+        gl.setCinematicQuality(glCinematicQuality)
+        gl.cinematicFrameSink = glCinematicFrameSink
+        gl.cinematicStatsSink = glCinematicStatsSink
+        gl.setStreamLook(glStreamLookMatrix, glStreamLookVignette, glStreamLookGrain)
+        gl.setHyperlapseStabilization(glHyperlapseStabilization)
+        gl.setVideoColorProfile(videoColorProfile, logPreviewLut)
+    }
     private var camSurface: Surface? = null
     @Volatile private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -357,6 +400,7 @@ class Camera2VideoEngine(private val context: Context) {
         timelapseAdaptiveExposure = adaptiveExposure
         hyperlapseActive = hyperlapse
         hyperlapseGyroStabilization = hyperlapse && gyroStabilization
+        glHyperlapseStabilization = hyperlapseGyroStabilization
         gl.setHyperlapseStabilization(hyperlapseGyroStabilization)
         timelapseLocked = false
         timelapseFocusDistance = null
@@ -369,6 +413,7 @@ class Camera2VideoEngine(private val context: Context) {
     fun endTimelapse() {
         hyperlapseActive = false
         hyperlapseGyroStabilization = false
+        glHyperlapseStabilization = false
         gl.setHyperlapseStabilization(false)
         timelapseActive = false
         timelapseLocked = false
@@ -395,16 +440,20 @@ class Camera2VideoEngine(private val context: Context) {
     val isOpen: Boolean get() = device != null && session != null
     val isTransitioning: Boolean get() = gl.isTransitioning
     val isHoldCovered: Boolean get() = gl.holdCovered
-    fun setDisplayMag(m: Float) = gl.setDisplayMag(m)
-    fun setCameraMag(m: Float) = gl.setCameraMag(m)
-    fun setNativeZoom(native: Boolean) { gl.nativeZoom = native }
+    fun setDisplayMag(m: Float) { glDisplayMag = m; gl.setDisplayMag(m) }
+    fun setCameraMag(m: Float) { glCameraMag = m; gl.setCameraMag(m) }
+    fun setNativeZoom(native: Boolean) { glNativeZoom = native; gl.nativeZoom = native }
 
     /** Extra digital zoom (>= 1) for lenses whose hardware zoom cannot reach the next lens. */
-    fun setSoftwareZoom(z: Float) = gl.setSoftwareZoom(z)
+    fun setSoftwareZoom(z: Float) { glSoftwareZoom = z; gl.setSoftwareZoom(z) }
     val softwareZoom: Float get() = gl.softwareZoom
 
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
-    fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
+    fun setDenoise(enabled: Boolean, strength: Float) {
+        glDenoiseEnabled = enabled
+        glDenoiseStrength = strength
+        gl.setDenoise(enabled, strength)
+    }
 
     /**
      * Select the Video colour profile before negotiate/open. LOG10 needs a
@@ -421,16 +470,14 @@ class Camera2VideoEngine(private val context: Context) {
             closeCamera()
             gl.release()
             gl = GlVideoPipeline(tenBit = needsTenBit)
-            gl.setDisplayRotation(displayRotationDegrees)
         }
         videoColorProfile = profile
         logPreviewLut = previewLut
         logLockExposureIsoWb = lockExposureIsoWb
-        gl.setVideoColorProfile(profile, previewLut)
-        if (profile != VideoColorProfile.OFF) {
-            gl.setDenoise(false, 1f)
-            gl.setCinematic(false, 0f)
-        }
+        // Retained Cinematic/denoise state is reapplied, not erased: the
+        // profile gate in the pipeline already suppresses both while
+        // LOG/Flat is active, and leaving LOG must restore them.
+        applyRetainedGlState()
     }
 
     /** Preview LUT toggle only: the recorded LOG file never changes. */
@@ -440,24 +487,43 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     /** Horizon Lock mode: level the GL frame (preview and recording alike). */
-    fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) =
+    fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) {
+        glHorizonEnabled = enabled
+        glHorizonMaxRollDeg = maxRollDeg
         gl.setHorizonLock(enabled, maxRollDeg)
+    }
 
-    fun setHorizonRoll(rollDeg: Float) = gl.setHorizonRoll(rollDeg)
+    fun setHorizonRoll(rollDeg: Float) {
+        glHorizonRollDeg = rollDeg
+        gl.setHorizonRoll(rollDeg)
+    }
     /** Cinematic mode: async u2netp mask + GL background blur (preview and recording). */
-    fun setCinematic(enabled: Boolean, intensity: Float) = gl.setCinematic(enabled, intensity)
-    fun setCinematicQuality(quality: CinematicMath.Quality) = gl.setCinematicQuality(quality)
+    fun setCinematic(enabled: Boolean, intensity: Float) {
+        glCinematicEnabled = enabled
+        glCinematicIntensity = intensity
+        gl.setCinematic(enabled, intensity)
+    }
+    fun setCinematicQuality(quality: CinematicMath.Quality) {
+        glCinematicQuality = quality
+        gl.setCinematicQuality(quality)
+    }
     fun uploadCinematicMask(mask: FloatArray, width: Int, height: Int) =
         gl.uploadCinematicMask(mask, width, height)
     fun setCinematicSinks(
         frameSink: ((android.graphics.Bitmap) -> Unit)?,
         statsSink: ((Long) -> Unit)?
     ) {
+        glCinematicFrameSink = frameSink
+        glCinematicStatsSink = statsSink
         gl.cinematicFrameSink = frameSink
         gl.cinematicStatsSink = statsSink
     }
-    fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) =
+    fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) {
+        glStreamLookMatrix = matrix?.copyOf()
+        glStreamLookVignette = vignette
+        glStreamLookGrain = grain
         gl.setStreamLook(matrix, vignette, grain)
+    }
 
     suspend fun prepareLiveStream(
         sharedContext: org.webrtc.EglBase.Context,
@@ -466,6 +532,7 @@ class Camera2VideoEngine(private val context: Context) {
         closeCamera()
         gl.release()
         gl = GlVideoPipeline(sharedContext)
+        applyRetainedGlState()
         gl.setStreamFrameSink(frameSink)
     }
 
@@ -485,6 +552,7 @@ class Camera2VideoEngine(private val context: Context) {
         closeCamera()
         gl.release()
         gl = GlVideoPipeline()
+        applyRetainedGlState()
     }
 
     private fun targetHeights(preferred: VideoRes): List<VideoRes> = when (preferred) {
@@ -630,9 +698,12 @@ class Camera2VideoEngine(private val context: Context) {
                     if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
                     if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
                 }
-                if (videoColorProfile == VideoColorProfile.LOG10 &&
-                    !LogVideoSupport.supportsHevcMain10(size.width, size.height, targetFps)
-                ) continue
+                if (videoColorProfile == VideoColorProfile.LOG10) {
+                    val (encW, encH) = LogVideoSupport.encoderSizeFor(
+                        size.width, size.height, videoAspect43
+                    )
+                    if (!LogVideoSupport.supportsHevcMain10(encW, encH, targetFps)) continue
+                }
                 val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()
                 val preview = previewSizes
                     .filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
@@ -1688,6 +1759,7 @@ class Camera2VideoEngine(private val context: Context) {
     suspend fun closeAll() {
         hyperlapseActive = false
         hyperlapseGyroStabilization = false
+        glHyperlapseStabilization = false
         gl.setHyperlapseStabilization(false)
         timelapseActive = false
         timelapseLocked = false

@@ -44,11 +44,21 @@ class LogVideoTest {
     fun lutMapsLogBlackWhiteAndGrey() {
         val black = LogCurve.lutRgb(LogCurve.BLACK, LogCurve.BLACK, LogCurve.BLACK)
         black.forEach { assertEquals(0.0, it, 1e-9) }
+        // Peak HLG (scene-linear 1.0) approaches display white through
+        // the rolloff instead of clipping at diffuse white.
         val white = LogCurve.lutRgb(LogCurve.WHITE, LogCurve.WHITE, LogCurve.WHITE)
-        white.forEach { assertEquals(1.0, it, 1e-6) }
-        val greyCode = LogCurve.logEncode(0.18)
+        white.forEach { assertEquals(0.998, it, 0.002) }
+        // Exposure is normalized on HLG diffuse white (signal 0.75,
+        // linear about 0.265): it must display near 0.91, not the old
+        // unnormalized 0.57, and 18% grey relative to it near 0.49.
+        val diffuseLinear = LogCurve.hlgInverse(LogCurve.HLG_DIFFUSE_WHITE_SIGNAL)
+        assertEquals(LogCurve.HLG_DIFFUSE_WHITE_LINEAR, diffuseLinear, 1e-6)
+        val diffuseCode = LogCurve.logEncode(diffuseLinear)
+        LogCurve.lutRgb(diffuseCode, diffuseCode, diffuseCode)
+            .forEach { assertEquals(0.911, it, 0.003) }
+        val greyCode = LogCurve.logEncode(diffuseLinear * 0.18)
         val grey = LogCurve.lutRgb(greyCode, greyCode, greyCode)
-        grey.forEach { assertEquals(LogCurve.rec709Encode(0.18), it, 1e-6) }
+        grey.forEach { assertEquals(0.489, it, 0.003) }
     }
 
     @Test
@@ -65,6 +75,15 @@ class LogVideoTest {
             assertEquals(3, values.size)
             values.forEach { assertTrue(it in 0.0..1.0) }
         }
+    }
+
+    @Test
+    fun encoderSizeMatchesConfiguredPortraitDimensions() {
+        assertEquals(2160 to 3840, LogVideoSupport.encoderSizeFor(3840, 2160, false))
+        assertEquals(2160 to 2880, LogVideoSupport.encoderSizeFor(3840, 2160, true))
+        assertEquals(1080 to 1920, LogVideoSupport.encoderSizeFor(1920, 1080, false))
+        assertEquals(1080 to 1440, LogVideoSupport.encoderSizeForResolution(VideoRes.FHD_1080, true))
+        assertEquals(720 to 960, LogVideoSupport.encoderSizeForResolution(VideoRes.HD_720, true))
     }
 
     @Test

@@ -62,14 +62,30 @@ enum class VideoColorProfile(private val labelKey: String) {
  * The file keeps BT.2020 primaries/matrix and limited range. Its transfer
  * tag is deliberately SDR video, never HLG: the code values are this log
  * curve, not an HLG signal. The .cube LUT maps those code values back
- * through the inverse curve, BT.2020 -> BT.709 primaries and a Rec.709
- * gamma 2.4 encode.
+ * through the inverse curve, normalizes exposure on HLG diffuse white
+ * (signal 0.75, scene-linear about 0.265) with a smooth highlight rolloff,
+ * converts BT.2020 -> BT.709 primaries and applies Rec.709 gamma 2.4.
+ * Without that normalization diffuse white displayed at only about 0.57
+ * and 18% grey at about 0.28, which invited overexposure.
  */
 object LogCurve {
     const val BLACK = 0.08
     const val WHITE = 0.92
     const val GAIN = 24.0
     const val LUT_FILE_NAME = "Camera_LOG_to_Rec709.cube"
+
+    /** HLG diffuse-white signal; the exposure reference for the LUT. */
+    const val HLG_DIFFUSE_WHITE_SIGNAL = 0.75
+
+    /** Scene-linear value of HLG diffuse white: hlgInverse(0.75). */
+    const val HLG_DIFFUSE_WHITE_LINEAR = 0.26496256
+
+    /**
+     * Highlight rolloff exponent. With f(z) = z / (1 + z^p)^(1/p),
+     * diffuse white (z = 1 after normalization) maps to 0.80 linear
+     * (about 0.91 display) while peak HLG (z about 3.77) approaches 1.
+     */
+    const val HIGHLIGHT_ROLLOFF_POWER = 3.1062837
 
     private val ln25 = ln(25.0)
 
@@ -113,11 +129,30 @@ object LogCurve {
         -0.0181508, -0.1005789, 1.1187297
     )
 
+    /**
+     * Exposure normalization + highlight rolloff in scene-linear BT.2020.
+     * Scales diffuse white to z = 1, then applies a luminance-preserving
+     * soft shoulder so saturated highlights keep their hue ratios.
+     * Mirrored exactly in the GL preview-LUT shader.
+     */
+    fun normalizeForRec709(r: Double, g: Double, b: Double): DoubleArray {
+        val sr = r / HLG_DIFFUSE_WHITE_LINEAR
+        val sg = g / HLG_DIFFUSE_WHITE_LINEAR
+        val sb = b / HLG_DIFFUSE_WHITE_LINEAR
+        val lum = 0.2627 * sr + 0.6780 * sg + 0.0593 * sb
+        if (lum <= 1e-12) return doubleArrayOf(sr, sg, sb)
+        val p = HIGHLIGHT_ROLLOFF_POWER
+        val rolled = lum / (1.0 + lum.coerceAtLeast(0.0).pow(p)).pow(1.0 / p)
+        val scale = rolled / lum
+        return doubleArrayOf(sr * scale, sg * scale, sb * scale)
+    }
+
     /** One LUT sample: LOG code values -> Rec.709 display values. */
     fun lutRgb(r: Double, g: Double, b: Double): DoubleArray {
-        val lr = logDecode(r)
-        val lg = logDecode(g)
-        val lb = logDecode(b)
+        val normalized = normalizeForRec709(logDecode(r), logDecode(g), logDecode(b))
+        val lr = normalized[0]
+        val lg = normalized[1]
+        val lb = normalized[2]
         val m = BT2020_TO_BT709
         return doubleArrayOf(
             rec709Encode(m[0] * lr + m[1] * lg + m[2] * lb),
@@ -134,6 +169,7 @@ object LogCurve {
         out.appendLine("# Camera LOG curve: y = 0.08 + 0.84 * ln(1 + 24x) / ln(25)")
         out.appendLine("# Input: BT.2020 primaries, limited range, log code values (not HLG)")
         out.appendLine("# Output: Rec.709 primaries, gamma 2.4")
+        out.appendLine("# Exposure normalized on HLG diffuse white (signal 0.75) with highlight rolloff")
         out.appendLine("LUT_3D_SIZE $size")
         out.appendLine("DOMAIN_MIN 0.0 0.0 0.0")
         out.appendLine("DOMAIN_MAX 1.0 1.0 1.0")
@@ -228,6 +264,26 @@ object LogVideoSupport {
         findHevcMain10Encoder(width, height, fps) != null
 
     /**
+     * Exact encoder dimensions the LOG recorder configures. Recording is
+     * portrait: width is the sensor stream height, height is the stream
+     * width, or 4:3 of the width when that aspect is selected. Probing the
+     * landscape stream size instead approved combinations (notably 4K and
+     * 4:3 portrait) the encoder may not actually support.
+     */
+    fun encoderSizeFor(streamWidth: Int, streamHeight: Int, aspect43: Boolean): Pair<Int, Int> {
+        val width = streamHeight
+        val height = if (aspect43) (width * 4 / 3) / 2 * 2 else streamWidth
+        return width to height
+    }
+
+    fun encoderSizeForResolution(res: VideoRes, aspect43: Boolean): Pair<Int, Int> =
+        when (res) {
+            VideoRes.UHD_4K -> encoderSizeFor(3840, 2160, aspect43)
+            VideoRes.FHD_1080 -> encoderSizeFor(1920, 1080, aspect43)
+            VideoRes.HD_720 -> encoderSizeFor(1280, 720, aspect43)
+        }
+
+    /**
      * True when EGL offers a recordable RGB10_A2 window/pbuffer config for
      * OpenGL ES 3. The display is intentionally not terminated: this probe
      * must never tear down a display the GL pipeline may already use.
@@ -308,9 +364,10 @@ class LogVideoRecorder(private val context: Context) {
     ): Surface? {
         error = null
         return try {
-            val encoderName = LogVideoSupport.findHevcMain10Encoder(
-                maxOf(width, height), minOf(width, height), fps
-            ) ?: throw IllegalStateException("No HEVC Main10 encoder for ${width}x$height@$fps")
+            // Probe the exact portrait dimensions configured below, never
+            // the landscape transpose.
+            val encoderName = LogVideoSupport.findHevcMain10Encoder(width, height, fps)
+                ?: throw IllegalStateException("No HEVC Main10 encoder for ${width}x$height@$fps")
 
             val prefix = settings?.filePrefix?.videoPrefix ?: "CAMERA"
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
