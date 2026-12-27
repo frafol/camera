@@ -1,6 +1,9 @@
 package it.frafol.camera
 
+import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.util.Range
@@ -110,6 +113,7 @@ fun FullProSettingsScreen(
     onPerformanceModeChanged: () -> Unit,
     onResetCalibratedFactors: () -> Unit,
     onOpenConfigs: () -> Unit = {},
+    onVideoColorProfileChanged: () -> Unit = {},
     tuningStore: it.frafol.camera.tuning.ImageTuningStore? = null,
     onDismiss: () -> Unit
 ) {
@@ -122,6 +126,22 @@ fun FullProSettingsScreen(
             Toast.makeText(
                 context,
                 tr(if (saved) "Diagnostic log saved." else "Could not save diagnostic log."),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+    val exportLogLut = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val saved = try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(LogCurve.cubeText().toByteArray(Charsets.UTF_8))
+                } != null
+            } catch (_: Exception) { false }
+            Toast.makeText(
+                context,
+                tr(if (saved) "LOG LUT saved." else "Could not save LOG LUT."),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -296,6 +316,22 @@ fun FullProSettingsScreen(
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
                             )
+                            if (caps.motionPhotoSupported) {
+                                ProSwitchRow(
+                                    title = tr("Motion Photo"),
+                                    subtitle = tr("Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.") + " " + tr("While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots."),
+                                    checked = settings.motionPhoto,
+                                    onCheckedChange = { settings.motionPhoto = it; settings.save(); onProParametersChanged() }
+                                )
+                            }
+                            if (caps.rawJpegSupported) {
+                                ProSwitchRow(
+                                    title = tr("RAW + JPEG"),
+                                    subtitle = tr("In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.") + " " + tr("While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots."),
+                                    checked = settings.rawJpeg,
+                                    onCheckedChange = { settings.rawJpeg = it; settings.save(); onProParametersChanged() }
+                                )
+                            }
                             ProSwitchRow(
                                 title = tr("Photo enhancement"),
                                 subtitle = tr("Automatic post-processing after each shot: balanced exposure, recovered shadows and highlights, more local contrast and livelier colors. Replaces Ultra HDR while on; saving takes a little longer."),
@@ -637,6 +673,8 @@ fun FullProSettingsScreen(
                             SettingsGroupLabel(tr("Video Resolution"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 VideoRes.entries.filter { it in caps.supportedResolutions }.forEach { res ->
+                                    val logResOk = settings.videoColorProfile != VideoColorProfile.LOG10 ||
+                                        LogVideoSupport.encoderSizeForResolution(res, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, if (selectedFps == TargetFps.FPS_60) 60 else 30) }
                                     ProChoiceChip(
                                         label = when (res) {
                                             VideoRes.UHD_4K -> "4K UHD"
@@ -644,7 +682,7 @@ fun FullProSettingsScreen(
                                             VideoRes.HD_720 -> "720p HD"
                                         },
                                         selected = selectedRes == res,
-                                        enabled = !recordingActive,
+                                        enabled = !recordingActive && logResOk,
                                         modifier = Modifier.weight(1f),
                                         onClick = { onSelectResolution(res) }
                                     )
@@ -661,7 +699,10 @@ fun FullProSettingsScreen(
                                 }.forEach { fps ->
                                     // 30 and 60 are always selectable: the supported ranges shown are those of the CURRENT session
                                     // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.
-                                    val enabled = !recordingActive
+                                    val logFpsOk = fps != TargetFps.FPS_60 ||
+                                        settings.videoColorProfile != VideoColorProfile.LOG10 ||
+                                        LogVideoSupport.encoderSizeForResolution(selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, 60) }
+                                    val enabled = !recordingActive && logFpsOk
                                     ProChoiceChip(
                                         label = fps.label,
                                         selected = selectedFps == fps,
@@ -682,7 +723,10 @@ fun FullProSettingsScreen(
 
                         SettingsGroupCard(tr("ENCODING, BITRATE & STABILIZATION")) {
                             val codecOptions = VideoCodecSetting.entries.filter { it != VideoCodecSetting.HEVC || caps.hevcEncoder }
-                            if (profile.useCamera2Engine60(cameraPlan) && codecOptions.size > 1) {
+                            if ((profile.useCamera2Engine60(cameraPlan) ||
+                                    settings.videoColorProfile == VideoColorProfile.FLAT8) &&
+                                codecOptions.size > 1
+                            ) {
                                 SettingsGroupLabel(tr("Video Codec (applies to 60 FPS video)"))
                                 SegmentedOptionsRow(
                                     options = codecOptions.map { it.label },
@@ -706,7 +750,11 @@ fun FullProSettingsScreen(
                                 }
                             )
 
-                            val stabOptions = StabilizationSetting.entries.filter { caps.supportsStabilization(it) }
+                            val stabOptions = StabilizationSetting.entries.filter {
+                                caps.supportsStabilization(it) &&
+                                    (settings.videoColorProfile != VideoColorProfile.LOG10 ||
+                                        it != StabilizationSetting.ELECTRONIC)
+                            }
                             if (stabOptions.size > 1) {
                                 SettingsGroupLabel(tr("Image Stabilization (OIS / EIS)"))
                                 SegmentedOptionsRow(
@@ -759,6 +807,115 @@ fun FullProSettingsScreen(
                             }
                         }
 
+                        val colorProfiles = caps.availableVideoColorProfiles()
+                        if (colorProfiles.size > 1) {
+                            SettingsGroupCard(tr("COLOR PROFILE")) {
+                                SettingsGroupLabel(tr("Video color profile"))
+                                SegmentedOptionsRow(
+                                    options = colorProfiles.map { it.label },
+                                    selectedIndex = colorProfiles.indexOf(settings.videoColorProfile)
+                                        .coerceAtLeast(0),
+                                    enabled = !recordingActive,
+                                    onSelect = {
+                                        settings.videoColorProfile = colorProfiles[it]
+                                        settings.save()
+                                        onVideoColorProfileChanged()
+                                    }
+                                )
+                                Text(
+                                    text = tr(
+                                        when (settings.videoColorProfile) {
+                                            VideoColorProfile.LOG10 ->
+                                                "10-bit LOG from the camera HLG10 stream, recorded as HEVC Main10 for grading. Use the paired LUT in your editor; the file is not HLG."
+                                            VideoColorProfile.FLAT8 ->
+                                                "Flat 8-bit profile with lifted shadows and compressed highlights for grading. This is not LOG."
+                                            VideoColorProfile.OFF ->
+                                                "Standard video colour. LOG 10-bit and Flat appear only when this phone really supports them."
+                                        }
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                                if (settings.videoColorProfile == VideoColorProfile.LOG10) {
+                                    ProSwitchRow(
+                                        title = tr("Preview LUT"),
+                                        subtitle = tr("Shows the Rec.709 LUT in the preview only. The recorded LOG file never has the LUT applied."),
+                                        checked = settings.logPreviewLut,
+                                        onCheckedChange = {
+                                            settings.logPreviewLut = it
+                                            settings.save()
+                                            onProParametersChanged()
+                                        }
+                                    )
+                                    Text(
+                                        text = tr("Electronic stabilization is disabled with LOG 10-bit; optical stabilization remains available."),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                if (settings.videoColorProfile != VideoColorProfile.OFF) {
+                                    ProSwitchRow(
+                                        title = tr("Lock exposure, ISO and white balance"),
+                                        subtitle = tr("Freezes exposure, ISO and white balance while recording so the grade does not shift mid-shot."),
+                                        checked = settings.logLockExposureIsoWb,
+                                        onCheckedChange = {
+                                            settings.logLockExposureIsoWb = it
+                                            settings.save()
+                                            onProParametersChanged()
+                                        }
+                                    )
+                                }
+                                if (VideoColorProfile.LOG10 in colorProfiles) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        ProChoiceChip(
+                                            label = tr("Export LOG LUT (.cube)"),
+                                            selected = false,
+                                            enabled = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { exportLogLut.launch(LogCurve.LUT_FILE_NAME) }
+                                        )
+                                        ProChoiceChip(
+                                            label = tr("Share LOG LUT"),
+                                            selected = false,
+                                            enabled = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                try {
+                                                    val dir = File(context.cacheDir, "lut").apply { mkdirs() }
+                                                    val file = File(dir, LogCurve.LUT_FILE_NAME)
+                                                    file.writeText(LogCurve.cubeText(), Charsets.UTF_8)
+                                                    val uri = FileProvider.getUriForFile(
+                                                        context,
+                                                        "${context.packageName}.fileprovider",
+                                                        file
+                                                    )
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(intent, tr("Share LOG LUT"))
+                                                    )
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        tr("Could not save LOG LUT."),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         SettingsGroupCard(tr("PHOTOSPHERE 360")) {
                             SettingsGroupLabel(tr("Photosphere quality"))
                             SegmentedOptionsRow(
@@ -782,6 +939,128 @@ fun FullProSettingsScreen(
                             )
                             Text(
                                 text = tr("Guided multi-shot 360 photo: turn around the lens following the dots, exposure and white balance lock after the first frame, then the sphere is stitched on the phone and saved as an equirectangular photo for Google Photos. Full sphere takes more shots and covers the top and bottom; Quick is faster with smaller coverage at the poles."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
+                        SettingsGroupCard(tr("SLOW MOTION")) {
+                            SettingsGroupLabel(tr("Slow motion rate"))
+                            SegmentedOptionsRow(
+                                options = SlowMotionRate.entries.map { it.label },
+                                selectedIndex = settings.slowMotionRate.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.slowMotionRate = SlowMotionRate.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr(
+                                    if (caps.nativeSlowMotion(settings.slowMotionRate)) {
+                                        "Native {0} fps on this phone, played back at 30 fps without audio. Clips are limited to 10 seconds."
+                                    } else {
+                                        "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds."
+                                    },
+                                    settings.slowMotionRate.fps
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
+                        SettingsGroupCard(tr("CINEMATIC")) {
+                            SettingsGroupLabel(tr("Background blur"))
+                            Slider(
+                                value = settings.cinematicBlurIntensity,
+                                onValueChange = { settings.cinematicBlurIntensity = it },
+                                onValueChangeFinished = { settings.save() },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.fillMaxWidth().height(30.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                                )
+                            )
+                            Text(
+                                text = tr("1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
+                        SettingsGroupCard(tr("TIMELAPSE")) {
+                            SettingsGroupLabel(tr("Timelapse style"))
+                            SegmentedOptionsRow(
+                                options = TimelapseStyle.entries.map { it.label },
+                                selectedIndex = settings.timelapseStyle.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseStyle = TimelapseStyle.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Hyperlapse speed"))
+                            SegmentedOptionsRow(
+                                options = HyperlapseSpeed.entries.map { it.label },
+                                selectedIndex = settings.hyperlapseSpeed.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.hyperlapseSpeed = HyperlapseSpeed.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Hyperlapse samples 15 fps at 2x or 10 fps at 3x and stabilizes the moving shot from the gyroscope inside a 12% crop. If the phone timestamps cannot be aligned, only the phone OIS/EIS stabilization is used and the app says so."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            SettingsGroupLabel(tr("Timelapse interval"))
+                            SegmentedOptionsRow(
+                                options = TimelapseInterval.entries.map { it.label },
+                                selectedIndex = settings.timelapseInterval.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseInterval = TimelapseInterval.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Timelapse maximum duration"))
+                            SegmentedOptionsRow(
+                                options = TimelapseMaxDuration.entries.map { it.label },
+                                selectedIndex = settings.timelapseMaxDuration.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseMaxDuration = TimelapseMaxDuration.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Timelapse codec"))
+                            SegmentedOptionsRow(
+                                options = TimelapseCodec.entries.map { it.label },
+                                selectedIndex = settings.timelapseCodec.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseCodec = TimelapseCodec.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            ProSwitchRow(
+                                title = tr("Timelapse adaptive exposure"),
+                                subtitle = tr("For sunsets: exposure keeps adapting gradually instead of locking, while white balance and focus stay fixed."),
+                                checked = settings.timelapseAdaptiveExposure,
+                                onCheckedChange = {
+                                    settings.timelapseAdaptiveExposure = it
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Timelapse records a 30 fps MP4 without audio, sampling one frame at the chosen interval. Exposure, white balance and focus lock after convergence to avoid flicker. A foreground service keeps long sessions running with the screen dimmed."),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp

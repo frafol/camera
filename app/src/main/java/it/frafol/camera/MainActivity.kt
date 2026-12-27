@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.content.pm.PackageManager
+import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
@@ -30,6 +31,8 @@ import android.util.Range
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -180,6 +183,8 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.Timelapse
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -306,7 +311,13 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     DOCUMENT("Document", 10),
     STARS("Stars", 13),
     // Photosphere lives in the overflow menu, appears in the bar only when selected.
-    PHOTOSPHERE("Photosphere", 16);
+    PHOTOSPHERE("Photosphere", 16),
+    // Timelapse lives in the overflow menu, appears in the bar only when selected.
+    TIMELAPSE("Timelapse", 17),
+    // Slow motion lives in the overflow menu, appears in the bar only when selected.
+    SLOW_MOTION("Slow motion", 18),
+    // Cinematic lives in the overflow menu, appears in the bar only when selected.
+    CINEMATIC("Cinematic", 19);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -316,7 +327,8 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     val isExtraMode: Boolean get() = this == SQUARE || this == HDR || this == BURST || this == LONG_EXPOSURE || this == DOCUMENT
 
     /** Video recording modes: Video, Horizon Lock and Dual share the REC shutter, audio and video settings. */
-    val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK || this == DUAL_RECORDING
+    val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK ||
+        this == DUAL_RECORDING || this == TIMELAPSE || this == SLOW_MOTION || this == CINEMATIC
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -755,8 +767,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         TransitionTuning.applyProfile(profile)
         TransitionTuning.load(context)
     }
+    val motionRecorderRef = remember { arrayOfNulls<MotionPhotoRecorder>(1) }
     val shutterSoundPlayer = remember { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     DisposableEffect(Unit) { onDispose { shutterSoundPlayer.release() } }
+    // Motion Photo buffer/encoder never survives backgrounding.
+    DisposableEffect(context) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
 
     // Optional maximum screen brightness
     LaunchedEffect(settings.maxScreenBrightness) {
@@ -771,6 +796,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lastBindUsedUltraHdr by remember { mutableStateOf(false) }
     var ultraHdrBroken by remember { mutableStateOf(false) }
+    // Motion Photo / RAW: set when binding that combination fails on this
+    // phone, so the retry (and later binds) skip it and the toggle hides.
+    var motionPhotoBroken by remember { mutableStateOf(false) }
+    var rawJpegBroken by remember { mutableStateOf(false) }
+    var lastBindUsedMotionPhoto by remember { mutableStateOf(false) }
+    var lastBindUsedRawJpeg by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     LaunchedEffect(deviceRotation, imageCapture, videoCapture) {
         imageCapture?.targetRotation = deviceRotation
@@ -810,6 +841,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val lastQrFoundAt = remember { AtomicLong(0L) }
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
+        SlowMotionInterpolationService.resumePending(context)
         val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
         if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
         PhotoProcessingQueue.completed.collect { result ->
@@ -960,6 +992,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
             !usesHiddenLogical() && cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
 
+    /** LOG/Flat apply to normal Video only, never to other modes. */
+    fun videoColorProfileNow(): VideoColorProfile =
+        if (captureMode == CaptureMode.VIDEO) settings.videoColorProfile
+        else VideoColorProfile.OFF
+
+    fun facingSupportsVideoColorProfile(front: Boolean): Boolean {
+        val profile = videoColorProfileNow()
+        if (profile == VideoColorProfile.OFF) return true
+        if (!front) {
+            return (cameraPlan.lensIds.values + listOfNotNull(
+                cameraPlan.logicalId, cameraPlan.hiddenLogicalId
+            )).any { caps.supportsVideoColorProfile(profile, it) }
+        }
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        return manager.cameraIdList.any { id ->
+            try {
+                manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_FRONT &&
+                    caps.supportsVideoColorProfile(profile, id)
+            } catch (_: Exception) { false }
+        }
+    }
+
     fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
             !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
@@ -1049,13 +1105,44 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2Recording by remember { mutableStateOf(false) }
     var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var camera2Surface by remember { mutableStateOf<Surface?>(null) }
+    var camera2LogSurface by remember { mutableStateOf<Surface?>(null) }
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     var dualActive by remember { mutableStateOf(false) }
     var dualRecording by remember { mutableStateOf(false) }
+    // Timelapse (phase 1): MediaCodec/Muxer engine fed by the GL gate.
+    val timelapseEngine = remember { TimelapseEngine(context) }
+    var timelapseRecording by remember { mutableStateOf(false) }
+    var timelapseFrames by remember { mutableLongStateOf(0L) }
+    var timelapseElapsedSeconds by remember { mutableLongStateOf(0L) }
+    var timelapseStartElapsedMs by remember { mutableLongStateOf(0L) }
+    var timelapseDimmed by remember { mutableStateOf(false) }
+    var timelapseStopRequested by remember { mutableStateOf(false) }
+    // Hyperlapse (Timelapse style): gyro trajectory stabilization when the
+    // camera timestamps align with the gyro clock, OIS/EIS only otherwise.
+    val hyperlapseGyro = remember { HyperlapseGyroRecorder(context) }
+    var hyperlapseGyroActive by remember { mutableStateOf(false) }
+    // Slow motion: native high speed when the HAL exposes it, interpolated
+    // fallback otherwise; the label is always honest in UI and file name.
+    val slowMotionEngine = remember { SlowMotionEngine(context) }
+    var slowMotionRecording by remember { mutableStateOf(false) }
+    var slowMotionNative by remember { mutableStateOf(false) }
+    var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
+    var slowMotionFactor by remember { mutableIntStateOf(2) }
+    var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
+    val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
+    val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
+    val slowMotionNativeState = rememberUpdatedState(slowMotionNative)
+    val slowMotionCaptureFpsState = rememberUpdatedState(slowMotionCaptureFps)
+    val slowMotionFactorState = rememberUpdatedState(slowMotionFactor)
+    // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
+    val cinematicEngine = remember { CinematicMaskEngine(context) }
+    var cinematicStats by remember { mutableStateOf(CinematicStats()) }
+    var cinematicThermalWarned by remember { mutableStateOf(false) }
     var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
     val horizonRollState = remember { mutableFloatStateOf(0f) }
-    fun recordingActive(): Boolean = activeRecording != null || camera2Recording || dualRecording
+    fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
+        dualRecording || timelapseRecording || slowMotionRecording
 
     // Horizon Lock: feed the GL pipeline with the tracked roll only while the
     // mode is selected; leaving the mode un-levels the frame immediately.
@@ -1077,6 +1164,53 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             horizonRollState.floatValue = 0f
         }
         onDispose { horizonRollTracker.stop() }
+    }
+    // Cinematic: mask inference runs only while the mode is selected; the
+    // renderer composites with the latest mask and never waits for it.
+    // Intensity is deliberately not a key: keying on it restarted the
+    // mask engine on every slider movement. It is applied separately
+    // below and from the HUD slider.
+    DisposableEffect(captureMode) {
+        if (captureMode == CaptureMode.CINEMATIC) {
+            cinematicThermalWarned = false
+            cinematicEngine.onMask = { mask, w, h, stats ->
+                camera2Engine.uploadCinematicMask(mask, w, h)
+                camera2Engine.setCinematicQuality(stats.quality)
+                runOnMain {
+                    cinematicStats = stats
+                    if (stats.thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE &&
+                        !cinematicThermalWarned
+                    ) {
+                        cinematicThermalWarned = true
+                        Toast.makeText(
+                            context,
+                            tr("Phone is hot: cinematic quality reduced to keep 30 fps"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            camera2Engine.setCinematicSinks(
+                frameSink = { bmp -> cinematicEngine.offer(bmp) },
+                statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) }
+            )
+            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+            cinematicEngine.start()
+        } else {
+            cinematicEngine.stop()
+            camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
+            camera2Engine.setCinematicSinks(null, null)
+        }
+        onDispose {
+            cinematicEngine.stop()
+            camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
+            camera2Engine.setCinematicSinks(null, null)
+        }
+    }
+    LaunchedEffect(captureMode, settings.cinematicBlurIntensity) {
+        if (captureMode == CaptureMode.CINEMATIC) {
+            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+        }
     }
     // Dual PiP layout settings apply live, preview and recording alike.
     LaunchedEffect(settings.dualPipCorner, settings.dualPipSize, settings.dualMainFront, dualMainIsFront) {
@@ -1188,6 +1322,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try {
                     pendingStart?.join()
                     pendingStop?.join()
+                    // Activity destroyed mid-recording: finalize files and
+                    // release service/wake lock/gyro instead of leaking them.
+                    if (timelapseRecordingState.value) {
+                        camera2Engine.endTimelapse()
+                        hyperlapseGyro.stop()
+                        timelapseEngine.stop()
+                        TimelapseService.stop(context)
+                    }
+                    if (slowMotionRecordingState.value) {
+                        slowMotionAutoStopJob?.cancel()
+                        val wasNative = slowMotionNativeState.value
+                        val captureFps = slowMotionCaptureFpsState.value
+                        val factor = slowMotionFactorState.value
+                        camera2Engine.stopSlowMotion()
+                        val uri = slowMotionEngine.stop()
+                        // Activity destruction must not discard an
+                        // interpolated clip: hand it to the foreground
+                        // service with the application context.
+                        if (uri != null && !wasNative) {
+                            SlowMotionInterpolationService.start(
+                                context.applicationContext, uri, captureFps, factor
+                            )
+                        }
+                    }
                     bindMutex.withLock {
                         dualEngine.destroy()
                         camera2Engine.destroy()
@@ -1398,7 +1556,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
-        if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING) {
+        if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
+            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC ||
+            videoColorProfileNow() != VideoColorProfile.OFF) {
             Toast.makeText(
                 context,
                 tr("This lens is not available in this mode on this phone"),
@@ -1420,6 +1580,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (isSwitchingLens) return
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
+            val profile = videoColorProfileNow()
+            if (profile != VideoColorProfile.OFF &&
+                !caps.supportsVideoColorProfile(profile, id)
+            ) {
+                Toast.makeText(
+                    context,
+                    tr("This lens does not support the selected video color profile"),
+                    Toast.LENGTH_LONG
+                ).show()
+                val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                zoomTargetRef[0] = applied
+                zoomDisplayState.floatValue = applied
+                return
+            }
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps
@@ -1431,16 +1605,41 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 					id = id,
 					preferred = current?.res ?: selectedRes,
 					targetFps = reqFps,
-					allowFpsFallback = captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching()
+					allowFpsFallback = videoColorProfileNow() == VideoColorProfile.OFF &&
+                        (captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching())
 				)
 			}
 			if (cfg == null) {
+                if (videoColorProfileNow() != VideoColorProfile.OFF) {
+                    Toast.makeText(
+                        context,
+                        tr("This lens does not support the selected video color profile"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                    zoomTargetRef[0] = applied
+                    zoomDisplayState.floatValue = applied
+                    return
+                }
                 if (captureMode == CaptureMode.LIVE) {
 			        scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, id) }
                     return
                 }
                 android.util.Log.w("CameraRoute", "Camera2 cannot switch to ${targetLens.label}; retrying with CameraX")
                 fallBackToCameraX(targetLens, id, startDisplayZoom)
+                return
+            }
+            if (camera2Recording && videoColorProfileNow() == VideoColorProfile.LOG10 &&
+                (cfg.recordSize != current?.recordSize || cfg.fpsRange.upper != current.fpsRange.upper)
+            ) {
+                Toast.makeText(
+                    context,
+                    tr("This lens does not support the selected video color profile"),
+                    Toast.LENGTH_LONG
+                ).show()
+                val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+                zoomTargetRef[0] = applied
+                zoomDisplayState.floatValue = applied
                 return
             }
             val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
@@ -1542,6 +1741,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
+        if (timelapseRecording || slowMotionRecording) {
+            // No lens/zoom change while a timelapse/slow motion is recording.
+            if (publishToUi) zoomDisplayState.floatValue = zoomTargetRef[0]
+            return
+        }
         val (low, high) = zoomBounds()
         val displayZoom = requested.coerceIn(low, high)
         if (captureMode == CaptureMode.DUAL_RECORDING) {
@@ -1674,7 +1878,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.manualExposureTimeNs = pro.exposureNs
         camera2Engine.manualFocusEnabled = manualControlsAvailable && pro.manualFocus
         camera2Engine.manualFocusRatio = pro.focusRatio
-        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
+        camera2Engine.logPreviewLut = settings.logPreviewLut
+        camera2Engine.logLockExposureIsoWb = settings.logLockExposureIsoWb
+        camera2Engine.setLogPreviewLut(settings.logPreviewLut)
+        camera2Engine.setDenoise(
+            settings.videoDenoise && videoColorProfileNow() == VideoColorProfile.OFF,
+            settings.videoDenoiseStrength.factor
+        )
         camera2Engine.refreshProParameters()
 
         val cam = currentCamera ?: return
@@ -1991,6 +2201,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) { false }
     }
 
+    /** CameraX RAW+JPEG (1.5+): DNG pairing/writing is done by CameraX itself. */
+    fun supportsRawJpeg(cameraInfo: CameraInfo?): Boolean {
+        if (cameraInfo == null || !caps.rawJpegSupported || rawJpegBroken) return false
+        return try {
+            ImageCapture.getImageCaptureCapabilities(cameraInfo)
+                .supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        } catch (_: Exception) { false }
+    }
+
+    fun rawJpegActive(cameraInfo: CameraInfo? = null): Boolean =
+        settings.rawJpeg && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.PRO) &&
+            !captureMode.usesFrameBurst && supportsRawJpeg(cameraInfo)
+
+    fun motionPhotoActive(): Boolean =
+        settings.motionPhoto && captureMode == CaptureMode.PHOTO &&
+            caps.motionPhotoSupported && !motionPhotoBroken
+
     fun supportsFps(target: Int): Boolean {
         if (captureMode == CaptureMode.DUAL_RECORDING) return target <= 30
         if (camera2Active && captureMode != CaptureMode.PHOTO) {
@@ -2173,9 +2400,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 imageBuilder.setTargetAspectRatio(aspect)
             }
             // Ultra HDR only for plain photos saved straight to file (not portrait processing / high resolution)
-            lastBindUsedUltraHdr = settings.ultraHdr && settings.colorBoost == ColorBoost.OFF && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
+            lastBindUsedRawJpeg = rawJpegActive(cameraInfo)
+            lastBindUsedUltraHdr = !lastBindUsedRawJpeg && settings.ultraHdr && settings.colorBoost == ColorBoost.OFF && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
                 captureMode == CaptureMode.PHOTO && supportsUltraHdr(cameraInfo)
-            if (lastBindUsedUltraHdr) {
+            if (lastBindUsedRawJpeg) {
+                imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            } else if (lastBindUsedUltraHdr) {
                 imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
             }
             configurePhotoAndProOptions(imageBuilder, cameraInfo)
@@ -2184,6 +2414,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val newImageCapture = imageBuilder.build()
             imageCapture = newImageCapture
             useCases += newImageCapture
+
+            // Motion Photo: a second preview stream feeds the always-on
+            // encoder. If preview+still+encoder cannot bind together, the
+            // bind fallback marks it broken and the toggle hides.
+            lastBindUsedMotionPhoto = motionPhotoActive()
+            if (lastBindUsedMotionPhoto) {
+                val motionPreview = Preview.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    android.util.Size(1920, 1080),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                )
+                            )
+                            .build()
+                    )
+                    .build()
+                motionPreview.setSurfaceProvider { request ->
+                    val size = request.resolution
+                    motionRecorderRef[0]?.stop()
+                    val recorder = MotionPhotoRecorder(size.width, size.height)
+                    try {
+                        recorder.start()
+                        motionRecorderRef[0] = recorder
+                        request.provideSurface(recorder.surface, { it.run() }) { }
+                    } catch (_: Exception) {
+                        motionPhotoBroken = true
+                        request.willNotProvideSurface()
+                    }
+                }
+                useCases += motionPreview
+            } else {
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+            }
 
             if (captureMode == CaptureMode.PHOTO && settings.qrScan) {
                 val analysisIs169 = settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
@@ -2400,6 +2667,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // The requested lens wins over the previous active ID. This is especially important
         // when entering Photo mode from a different camera mode.
 	    val id = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
+        val profile = videoColorProfileNow()
+        // LOG10 recreates the GL pipeline as GLES3/RGB10_A2; leaving Video
+        // (profile OFF) recreates the normal 8-bit pipeline.
+        camera2Engine.prepareVideoColorProfile(
+            profile, settings.logPreviewLut, settings.logLockExposureIsoWb
+        )
         val photoSession = captureMode == CaptureMode.PHOTO
         if (photoSession) {
             // CameraX ImageCapture cannot reliably select independently exposed camera IDs on all HALs.
@@ -2407,8 +2680,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = null
             videoCapture = null
         }
-        val requestedFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps else selectedFps.value ?: 30
-        val requestedResolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
+        val requestedFps = when (captureMode) {
+            CaptureMode.LIVE -> liveSettings.fps
+            CaptureMode.TIMELAPSE -> 30
+            CaptureMode.SLOW_MOTION -> 60
+            CaptureMode.CINEMATIC -> 30
+            else -> selectedFps.value ?: 30
+        }
+        val requestedResolution = when (captureMode) {
+            CaptureMode.LIVE -> liveSettings.resolution.toVideoRes()
+            // Cinematic is defined at 1080p30: mask + blur cost scales with pixels.
+            CaptureMode.CINEMATIC -> VideoRes.FHD_1080
+            else -> selectedRes
+        }
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
             camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
         val reqFps = if (!photoSession && requestedFps >= 60 && !supportsRequestedFps) 30 else requestedFps
@@ -2430,7 +2714,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 id = id,
                 preferred = requestedResolution,
                 targetFps = reqFps,
-                allowFpsFallback = captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
+                allowFpsFallback = profile == VideoColorProfile.OFF &&
+                    captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
             )
         }) ?: run {
             if (photoSession && camera2Active) {
@@ -2445,10 +2730,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!camera2Active) {
             camera2Texture = null
             camera2Surface = null
+            if (profile != VideoColorProfile.LOG10) camera2LogSurface = null
         }
         camera2Active = true
         val surface = if (captureMode == CaptureMode.LIVE) {
             null
+        } else if (profile == VideoColorProfile.LOG10) {
+            // 10-bit preview needs a SurfaceView with an RGBA1010102 buffer;
+            // the normal TextureView preview is 8-bit.
+            val logSurface = withTimeoutOrNull(2500L) {
+                while (camera2LogSurface?.isValid != true) delay(20)
+                camera2LogSurface
+            }
+            if (logSurface == null) {
+                camera2Active = false
+                return false
+            }
+            logSurface
         } else {
             val tex = withTimeoutOrNull(2500L) {
                 while (camera2Texture == null) delay(20)
@@ -2471,7 +2769,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.setNativeZoom(onHiddenLogical || id == cameraPlan.logicalId)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
-        camera2Engine.colorEffectMode = settings.colorProfile.effectMode
+        camera2Engine.colorEffectMode = if (profile != VideoColorProfile.OFF) {
+            CaptureRequest.CONTROL_EFFECT_MODE_OFF
+        } else settings.colorProfile.effectMode
         val manualControlsAvailable = captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE
         camera2Engine.manualExposureEnabled = manualControlsAvailable && pro.manualExposure
         camera2Engine.manualIso = pro.iso
@@ -2484,7 +2784,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             settings.photoAspectRatio != PhotoAspectRatio.RATIO_16_9
         } else settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
-        camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
+        camera2Engine.setDenoise(
+            settings.videoDenoise && profile == VideoColorProfile.OFF,
+            settings.videoDenoiseStrength.factor
+        )
         val torchForSession = isFlashOn && (captureMode.isVideoLike || captureMode == CaptureMode.LIVE)
         val stillAspect = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
         var ok: Boolean
@@ -2610,6 +2913,119 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualEngine.stopAndAwait()
                     dualActive = false
                     dualRecording = false
+                }
+
+                if (captureMode == CaptureMode.VIDEO &&
+                    settings.videoColorProfile != VideoColorProfile.OFF
+                ) {
+                    // LOG/Flat exist only on the Camera2/GL pipeline: CameraX
+                    // cannot request HLG10 or the flat tonemap curve, so there
+                    // is no silent fallback to a normal SDR recording.
+                    val profile = settings.videoColorProfile
+                    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    val frontId = manager.cameraIdList.firstOrNull { id ->
+                        try {
+                            manager.getCameraCharacteristics(id)
+                                .get(CameraCharacteristics.LENS_FACING) ==
+                                CameraCharacteristics.LENS_FACING_FRONT
+                        } catch (_: Exception) { false }
+                    }
+                    val candidates = if (front) {
+                        listOfNotNull(frontId)
+                    } else {
+                        listOfNotNull(
+                            cameraIdOverride,
+                            cameraPlan.lensIds[lens],
+                            if (supportsNativeLensSwitching() || lens == LensType.WIDE) {
+                                cameraPlan.logicalId
+                            } else null,
+                            if (supportsNativeLensSwitching() || lens == LensType.WIDE) {
+                                cameraPlan.hiddenLogicalId
+                            } else null,
+                            cameraPlan.lensIds[LensType.WIDE],
+                            cameraPlan.lensIds[LensType.WIDE]
+                        ).distinct()
+                    }
+                    val profileId = candidates.firstOrNull {
+                        caps.supportsVideoColorProfile(profile, it)
+                    }
+                    if (profileId == null) {
+                        camera2Active = false
+                        cameraError = tr(
+                            if (profile == VideoColorProfile.LOG10) {
+                                "LOG 10-bit is not available on this lens"
+                            } else {
+                                "Flat is not available on this lens"
+                            }
+                        )
+                        return@withLock
+                    }
+                    selectedLensId = profileId
+                    if (startCamera2(lens, startZoom, profileId)) {
+                        selectedLens = lens
+                    } else {
+                        camera2Active = false
+                        cameraError = tr(
+                            if (profile == VideoColorProfile.LOG10) {
+                                "LOG 10-bit could not start on this phone"
+                            } else {
+                                "Flat could not start on this phone"
+                            }
+                        )
+                    }
+                    return@withLock
+                }
+
+                if (captureMode == CaptureMode.TIMELAPSE ||
+                    captureMode == CaptureMode.SLOW_MOTION ||
+                    captureMode == CaptureMode.CINEMATIC
+                ) {
+                    // Timelapse/slow motion exist only on the Camera2/GL pipeline: the GL
+                    // gate draws selector-approved frames into MediaCodec.
+                    // Lens/front/zoom are chosen before recording and frozen
+                    // while it runs; there is no CameraX fallback.
+                    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    val timelapseId = if (front) {
+                        manager.cameraIdList.firstOrNull { id ->
+                            try {
+                                manager.getCameraCharacteristics(id)
+                                    .get(CameraCharacteristics.LENS_FACING) ==
+                                    CameraCharacteristics.LENS_FACING_FRONT
+                            } catch (_: Exception) { false }
+                        }
+                    } else {
+                        when {
+                            usesHiddenLogical() -> cameraPlan.hiddenLogicalId
+                            supportsNativeLensSwitching() ->
+                                cameraPlan.logicalId ?: cameraPlan.lensIds[lens]
+                            else -> cameraIdOverride ?: cameraPlan.lensIds[lens]
+                                ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
+                        }
+                    }
+                    if (timelapseId == null) {
+                        cameraError = tr(
+                            if (captureMode == CaptureMode.CINEMATIC) {
+                                "Cinematic is not available on this phone"
+                            } else {
+                                "Timelapse is not available on this phone"
+                            }
+                        )
+                        return@withLock
+                    }
+                    selectedLensId = timelapseId
+                    if (startCamera2(lens, startZoom, timelapseId)) {
+                        selectedLens = lens
+                    } else {
+                        camera2Active = false
+                        cameraError = tr(
+                            if (captureMode == CaptureMode.CINEMATIC) {
+                                "Cinematic could not start the Camera2 pipeline on this phone"
+                            } else {
+                                "Timelapse could not start the Camera2 pipeline on this phone"
+                            }
+                        )
+                    }
+                    return@withLock
                 }
 
                 if (captureMode == CaptureMode.HORIZON_LOCK) {
@@ -3023,8 +3439,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         NativeNight.sceneModeActive = false
                         selector = baseSelector
                     }
-                    // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
-                    if (lastBindUsedUltraHdr) ultraHdrBroken = true
+                    // Disable one suspect at a time (most invasive first):
+                    // marking all three hid working features when only one
+                    // combination actually failed. The retry loop below
+                    // keeps disabling the next suspect after each failure
+                    // until nothing is left to disable, so Motion Photo +
+                    // RAW with RAW as the real culprit still starts.
+                    fun disableNextBindFeature(): Boolean = when {
+                        lastBindUsedMotionPhoto && !motionPhotoBroken -> {
+                            motionPhotoBroken = true; true
+                        }
+                        lastBindUsedRawJpeg && !rawJpegBroken -> {
+                            rawJpegBroken = true; true
+                        }
+                        lastBindUsedUltraHdr && !ultraHdrBroken -> {
+                            ultraHdrBroken = true; true
+                        }
+                        else -> false
+                    }
+                    disableNextBindFeature()
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
@@ -3033,33 +3466,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         fps60SelectionResolved = true
                         fps60FeatureActive = false
                     }
-                    releasePreviousSession(boundCamera ?: lastAttemptCamera)
-                    lastAttemptCamera = null
-                    delay(100)
-                    val autoUseCases = makeUseCases(selectedInfo)
-                    // If the grouped CameraX 60 FPS session could not bind, retry with a plain
-                    // session and a fixed 60 FPS range before settling for automatic frame rate.
-                    val retry60Range = if (requestFps60Feature && selectedFps == TargetFps.FPS_60)
-                        chooseFpsRange(compatibleRanges, 60) else null
-                    val retry60Session = retry60Range?.let { makeSessionConfig(autoUseCases, it) }
-                    val retry60Supported = try {
-                        retry60Session != null && selectedInfo?.isSessionConfigSupported(retry60Session) == true
-                    } catch (_: Exception) { false }
-                    val effectiveRetryRange = retry60Range.takeIf { retry60Supported }
-                    val retrySession = if (effectiveRetryRange != null) retry60Session!! else makeSessionConfig(autoUseCases)
-                    try {
-                        boundCamera = bindAndVerifyPreview(
-                            selector, selectedInfo, retrySession, autoUseCases,
-                            preserveSessionConfig = effectiveRetryRange != null
-                        )
-                        boundFpsRange = effectiveRetryRange
-                        if (selectedFps == TargetFps.FPS_60) {
-                            fps60SelectionResolved = true
-                            fps60FeatureActive = effectiveRetryRange != null
+                    // Cycle: each failed retry disables the next suspect
+                    // feature and rebinds, until the camera starts or no
+                    // suspect remains. One retry was not enough when two
+                    // features were active and the second was the culprit.
+                    while (boundCamera == null) {
+                        releasePreviousSession(boundCamera ?: lastAttemptCamera)
+                        lastAttemptCamera = null
+                        delay(100)
+                        val autoUseCases = makeUseCases(selectedInfo)
+                        // If the grouped CameraX 60 FPS session could not bind, retry with a plain
+                        // session and a fixed 60 FPS range before settling for automatic frame rate.
+                        val retry60Range = if (requestFps60Feature && selectedFps == TargetFps.FPS_60)
+                            chooseFpsRange(compatibleRanges, 60) else null
+                        val retry60Session = retry60Range?.let { makeSessionConfig(autoUseCases, it) }
+                        val retry60Supported = try {
+                            retry60Session != null && selectedInfo?.isSessionConfigSupported(retry60Session) == true
+                        } catch (_: Exception) { false }
+                        val effectiveRetryRange = retry60Range.takeIf { retry60Supported }
+                        val retrySession = if (effectiveRetryRange != null) retry60Session!! else makeSessionConfig(autoUseCases)
+                        try {
+                            boundCamera = bindAndVerifyPreview(
+                                selector, selectedInfo, retrySession, autoUseCases,
+                                preserveSessionConfig = effectiveRetryRange != null
+                            )
+                            boundFpsRange = effectiveRetryRange
+                            if (selectedFps == TargetFps.FPS_60) {
+                                fps60SelectionResolved = true
+                                fps60FeatureActive = effectiveRetryRange != null
+                            }
+                            updateFpsLabel(effectiveRetryRange)
+                        } catch (_: Exception) {
+                            boundCamera = null
+                            if (!disableNextBindFeature()) break
                         }
-                        updateFpsLabel(effectiveRetryRange)
-                    } catch (_: Exception) {
-                        boundCamera = null
                     }
 
                     if (boundCamera == null) {
@@ -3189,6 +3629,212 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun startRecording() {
         if (!captureMode.isVideoLike) return
         rippleTick++
+        if (captureMode == CaptureMode.TIMELAPSE) {
+            if (timelapseRecording) return
+            if (!camera2Active) {
+                Toast.makeText(
+                    context,
+                    tr("Timelapse could not start the Camera2 pipeline on this phone"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val resources = timelapseEngine.checkResources()
+            if (resources.lowStorage) {
+                Toast.makeText(context, tr("Not enough free storage for timelapse"), Toast.LENGTH_LONG).show()
+                return
+            }
+            if (resources.lowBattery) {
+                Toast.makeText(
+                    context,
+                    tr("Battery too low for timelapse ({0}%). Charge the phone or plug it in.", resources.batteryPercent ?: 0),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val cfg = camera2Engine.currentConfig
+            if (cfg == null) {
+                Toast.makeText(context, tr("Unable to start timelapse"), Toast.LENGTH_LONG).show()
+                return
+            }
+            val outWidth = cfg.recordSize.height
+            val outHeight = if (settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3) {
+                (outWidth * 4 / 3) / 2 * 2
+            } else {
+                cfg.recordSize.width
+            }
+            val surface = timelapseEngine.start(
+                width = outWidth,
+                height = outHeight,
+                codecSetting = settings.timelapseCodec,
+                filePrefix = settings.filePrefix.videoPrefix
+            )
+            if (surface == null) {
+                Toast.makeText(
+                    context,
+                    tr("Unable to start timelapse: {0}", timelapseEngine.error ?: ""),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val hyperlapse = settings.timelapseStyle == TimelapseStyle.HYPERLAPSE
+            val gyroAlignable = hyperlapse && hyperlapseGyro.hasGyroscope &&
+                HyperlapseMath.timestampsAlignable(camera2Engine.sensorTimestampSource())
+            val selector = TimelapseFrameSelector(
+                intervalNs = if (hyperlapse) settings.hyperlapseSpeed.intervalNs
+                    else settings.timelapseInterval.intervalNs,
+                maxDurationNs = settings.timelapseMaxDuration.seconds?.times(1_000_000_000L)
+            )
+            timelapseFrames = 0L
+            timelapseElapsedSeconds = 0L
+            timelapseStopRequested = false
+            timelapseStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+            recordingStartTime = System.currentTimeMillis()
+            timelapseRecording = true
+            isRecording = true
+            vibrate(30)
+            try {
+                TimelapseService.start(context)
+            } catch (error: Exception) {
+                AppLog.w("Timelapse", "Foreground service start failed", error)
+            }
+            hyperlapseGyroActive = gyroAlignable && hyperlapseGyro.start()
+            if (hyperlapse && !hyperlapseGyroActive) {
+                Toast.makeText(
+                    context,
+                    tr("Gyro stabilization unavailable: using phone OIS/EIS only"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            camera2Engine.beginTimelapse(
+                adaptiveExposure = settings.timelapseAdaptiveExposure,
+                hyperlapse = hyperlapse,
+                gyroStabilization = hyperlapseGyroActive
+            )
+            camera2Engine.setTimelapseEncoder(surface) { sensorTimestampNs ->
+                val pts = selector.offer(sensorTimestampNs)
+                if (pts != null && hyperlapseGyroActive) {
+                    camera2Engine.setHyperlapseCorrection(
+                        hyperlapseGyro.stabilizer.correctionAt(sensorTimestampNs, frontCamera = isFrontCamera)
+                    )
+                }
+                if (selector.frameCount != timelapseFrames) {
+                    timelapseFrames = selector.frameCount
+                }
+                if (selector.reachedMaxDuration) timelapseStopRequested = true
+                pts
+            }
+            return
+        }
+        if (captureMode == CaptureMode.SLOW_MOTION) {
+            if (slowMotionRecording) return
+            if (!camera2Active) {
+                Toast.makeText(
+                    context,
+                    tr("Slow motion could not start the Camera2 pipeline on this phone"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val rate = settings.slowMotionRate
+            val cameraId = selectedLensId
+            val nativeCfg = cameraId?.let { camera2Engine.negotiateSlowMotion(it, rate) }
+            camera2Engine.onSlowMotionLowLight = {
+                scope.launch {
+                    Toast.makeText(
+                        context,
+                        tr("Low light: exposure cannot exceed 1/{0} s at this rate", rate.fps),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            if (nativeCfg != null) {
+                // Native: camera feeds the encoder surface directly, no GL.
+                val surface = slowMotionEngine.start(
+                    width = nativeCfg.recordSize.width,
+                    height = nativeCfg.recordSize.height,
+                    captureFps = rate.fps,
+                    retimeTo30 = true,
+                    nativeLabel = true,
+                    orientationHintDegrees = camera2Engine.orientationHintDegrees(isFrontCamera)
+                )
+                if (surface == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                slowMotionNative = true
+                slowMotionCaptureFps = rate.fps
+                slowMotionFactor = 1
+                slowMotionRecording = true
+                isRecording = true
+                recordingStartTime = System.currentTimeMillis()
+                vibrate(30)
+                scope.launch {
+                    if (!camera2Engine.startSlowMotionNative(surface, nativeCfg)) {
+                        withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                        slowMotionRecording = false
+                        isRecording = false
+                        Toast.makeText(
+                            context, tr("Unable to start slow motion"), Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } else {
+                // Interpolated fallback: capture 60/30, original saved first,
+                // interpolation runs afterwards in a foreground service.
+                val cfg = camera2Engine.currentConfig
+                if (cfg == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                // Plan from the fps the session actually negotiated, not the
+                // requested ones: a 60 fps request can land on a 30 fps
+                // session, and the factor must match the real capture.
+                val actualFps = cfg.fpsRange.upper
+                val plan = SlowMotionMath.planForActualFps(rate.fps, actualFps)
+                if (plan == null) {
+                    Toast.makeText(
+                        context,
+                        tr("Slow motion is not available on this phone"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                val surface = slowMotionEngine.start(
+                    width = cfg.recordSize.height,
+                    height = cfg.recordSize.width,
+                    captureFps = plan.first,
+                    retimeTo30 = false,
+                    nativeLabel = false
+                )
+                if (surface == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                slowMotionNative = false
+                slowMotionCaptureFps = plan.first
+                slowMotionFactor = plan.second
+                slowMotionRecording = true
+                isRecording = true
+                recordingStartTime = System.currentTimeMillis()
+                vibrate(30)
+                camera2Engine.startSlowMotionFallback(surface, plan.first)
+                Toast.makeText(
+                    context,
+                    tr("Interpolated slow motion: original saved first, processing after stop"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            // Clip limit: 10 s captured, then auto-stop. The job is kept
+            // and cancelled on manual stop so it cannot truncate the next
+            // recording.
+            slowMotionAutoStopJob?.cancel()
+            slowMotionAutoStopJob = scope.launch {
+                delay(SlowMotionMath.MAX_CLIP_SECONDS * 1000L)
+                if (slowMotionRecording) stopRecording()
+            }
+            return
+        }
         if (captureMode == CaptureMode.DUAL_RECORDING) {
             if (dualRecording) return
             if (!dualActive) {
@@ -3245,7 +3891,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } else {
                     camera2Recording = false
                     isRecording = false
-                    Toast.makeText(context, tr("Unable to start 60 FPS video"), Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        context,
+                        tr(
+                            when (videoColorProfileNow()) {
+                                VideoColorProfile.LOG10 -> "LOG 10-bit could not start on this phone"
+                                VideoColorProfile.FLAT8 -> "Flat could not start on this phone"
+                                VideoColorProfile.OFF -> "Unable to start 60 FPS video"
+                            }
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
             return
@@ -3729,7 +4385,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val cxLens = stillLensNow()
         val cxTuning = profile.lensTuning[cxLens]
         if (captureMode == CaptureMode.PHOTO && !camera2Active && !isFrontCamera && cxTuning != null &&
-            cxTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn && !isProcessingNight
+            cxTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn && !isProcessingNight &&
+            !lastBindUsedMotionPhoto && !lastBindUsedRawJpeg
         ) {
             val wanted = cxTuning.multiFrame
             val quality = settings.jpegQuality
@@ -3783,7 +4440,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
         val denoiseOn = PhotoDenoise.level > 0f &&
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
-        if (settings.photoEnhance || boostOn || denoiseOn) {
+        if ((settings.photoEnhance || boostOn || denoiseOn) && !lastBindUsedMotionPhoto && !lastBindUsedRawJpeg) {
             // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
             // enhance on a background thread and save. Several quick shots queue up safely.
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
@@ -3855,8 +4512,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
 
+        // Motion Photo: remember the shutter instant on the encoder PTS base
+        // (elapsed realtime); composition happens after +1.5 s, off the shutter path.
+        val shutterPtsUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val motionRecorder = if (lastBindUsedMotionPhoto) motionRecorderRef[0] else null
+        val baseName = "${prefix}_$fileName"
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.jpg")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
@@ -3871,24 +4533,152 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             values
         ).setMetadata(photoMetadata).build()
 
-        capture.takePicture(
-            output,
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val label = when (captureMode) {
-                        CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
-                        CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
-                        else -> tr("Photo saved to Gallery")
-                    }
-                    capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
+        // Orientation hint for the appended Motion Photo video: the second
+        // preview stream is sensor-oriented, so the MP4 needs the same
+        // rotation the still gets (mirrored formula for the front camera).
+        val motionOrientationHint = run {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = if (isFrontCamera) {
+                manager.cameraIdList.firstOrNull { cid ->
+                    try {
+                        manager.getCameraCharacteristics(cid)
+                            .get(CameraCharacteristics.LENS_FACING) ==
+                            CameraCharacteristics.LENS_FACING_FRONT
+                    } catch (_: Exception) { false }
                 }
-
-                override fun onError(exception: ImageCaptureException) {
-                    Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+            } else {
+                selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            }
+            val sensor = try {
+                id?.let {
+                    manager.getCameraCharacteristics(it)
+                        .get(CameraCharacteristics.SENSOR_ORIENTATION)
+                } ?: 90
+            } catch (_: Exception) { 90 }
+            val deviceDegrees = deviceRotation * 90
+            if (isFrontCamera) {
+                (sensor + deviceDegrees) % 360
+            } else {
+                (sensor - deviceDegrees + 360) % 360
+            }
+        }
+        val savedCallback = object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                val label = when (captureMode) {
+                    CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
+                    CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
+                    else -> tr("Photo saved to Gallery")
+                }
+                capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
+                val savedUri = outputFileResults.savedUri
+                // RAW+JPEG fires onImageSaved twice (DNG and JPEG): compose
+                // the Motion Photo only on the JPEG result, or two coroutines
+                // race on the same temp file and one overwrites the DNG.
+                val savedMime = savedUri?.let {
+                    try { context.contentResolver.getType(it) } catch (_: Exception) { null }
+                }
+                val isJpegResult = !lastBindUsedRawJpeg || savedMime == "image/jpeg"
+                if (motionRecorder != null && savedUri != null && isJpegResult) {
+                    scope.launch {
+                        // Wait for the +1.5 s tail, then append the MP4 and
+                        // rename to MP.jpg. XMP is written here, after EXIF.
+                        val waitMs = (shutterPtsUs + 1_500_000L -
+                            SystemClock.elapsedRealtimeNanos() / 1_000L) / 1_000L
+                        if (waitMs > 0) delay(waitMs)
+                        withContext(Dispatchers.IO) {
+                            var composedUri: android.net.Uri? = null
+                            try {
+                                val mp4File = java.io.File(context.cacheDir, "motion_$fileName.mp4")
+                                val presentationUs = motionRecorder.writeMp4(
+                                    mp4File, shutterPtsUs, motionOrientationHint
+                                )
+                                if (presentationUs != null && mp4File.length() > 0) {
+                                    val jpeg = context.contentResolver.openInputStream(savedUri)
+                                        ?.use { it.readBytes() }
+                                    if (jpeg != null) {
+                                        val composed = MotionPhotoContainer.compose(
+                                            jpeg, mp4File.readBytes(), presentationUs
+                                        )
+                                        // Atomic: write the composed file as a
+                                        // new pending entry and delete the
+                                        // original only after it succeeds. A
+                                        // "wt" rewrite interrupted halfway
+                                        // would lose the photo entirely.
+                                        val composedValues = ContentValues().apply {
+                                            put(
+                                                MediaStore.MediaColumns.DISPLAY_NAME,
+                                                "${baseName}MP.jpg"
+                                            )
+                                            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                put(
+                                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                                    "Pictures/Camera"
+                                                )
+                                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                                            }
+                                        }
+                                        composedUri = context.contentResolver.insert(
+                                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                            composedValues
+                                        )
+                                        val target = composedUri
+                                        if (target != null) {
+                                            context.contentResolver.openOutputStream(target, "w")
+                                                ?.use { it.write(composed) }
+                                                ?: throw IllegalStateException("composed open failed")
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                val publish = ContentValues().apply {
+                                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                                }
+                                                context.contentResolver.update(
+                                                    target, publish, null, null
+                                                )
+                                            }
+                                            context.contentResolver.delete(savedUri, null, null)
+                                            withContext(Dispatchers.Main) {
+                                                capturedMedia = CapturedMedia(target, false, label)
+                                            }
+                                        }
+                                    }
+                                }
+                                mp4File.delete()
+                            } catch (_: Exception) {
+                                // The plain JPEG is already saved; motion is
+                                // best-effort and the original stays untouched.
+                                composedUri?.let {
+                                    try {
+                                        context.contentResolver.delete(it, null, null)
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        )
+
+            override fun onError(exception: ImageCaptureException) {
+                Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+            }
+        }
+        if (lastBindUsedRawJpeg) {
+            // CameraX RAW+JPEG: first options = DNG (same basename), second = JPEG.
+            val rawValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.dng")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
+                }
+            }
+            val rawOutput = ImageCapture.OutputFileOptions.Builder(
+                context.contentResolver,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                rawValues
+            ).setMetadata(photoMetadata).build()
+            capture.takePicture(rawOutput, output, ContextCompat.getMainExecutor(context), savedCallback)
+        } else {
+            capture.takePicture(output, ContextCompat.getMainExecutor(context), savedCallback)
+        }
     }
 
     // Front camera "screen flash": the whole screen turns bright white (and at max brightness) around the shot
@@ -4054,6 +4844,73 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val previousStop = camera2StopJob
         camera2StopJob = scope.launch {
             previousStop?.join()
+            if (timelapseRecording) {
+                timelapseStopRequested = false
+                // Detach the GL gate first so no frame races the EOS signal.
+                camera2Engine.endTimelapse()
+                hyperlapseGyro.stop()
+                hyperlapseGyroActive = false
+                val uri = withContext(Dispatchers.IO) { timelapseEngine.stop() }
+                TimelapseService.stop(context)
+                vibrate(25)
+                if (uri != null) {
+                    capturedMedia = CapturedMedia(
+                        uri, true,
+                        tr(
+                            if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                "Hyperlapse saved to Gallery"
+                            } else {
+                                "Timelapse saved to Gallery"
+                            }
+                        )
+                    )
+                } else {
+                    Toast.makeText(context, tr("Timelapse not completed"), Toast.LENGTH_SHORT).show()
+                }
+                timelapseRecording = false
+                timelapseDimmed = false
+                isRecording = false
+                return@launch
+            }
+            if (slowMotionRecording) {
+                slowMotionAutoStopJob?.cancel()
+                slowMotionAutoStopJob = null
+                val el = System.currentTimeMillis() - recordingStartTime
+                if (el < 800) delay(800 - el)
+                camera2Engine.stopSlowMotion()
+                val uri = withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                val dropped = SlowMotionMath.droppedPercent(
+                    camera2Engine.slowMotionTimestampsNs.toList(),
+                    if (slowMotionNative) settings.slowMotionRate.fps else slowMotionCaptureFps
+                )
+                vibrate(25)
+                if (uri != null) {
+                    capturedMedia = CapturedMedia(
+                        uri, true,
+                        tr(
+                            if (slowMotionNative) "Slow motion saved to Gallery (Native)"
+                            else "Slow motion original saved; interpolating in background"
+                        )
+                    )
+                    if (!slowMotionNative) {
+                        SlowMotionInterpolationService.start(
+                            context, uri, slowMotionCaptureFps, slowMotionFactor
+                        )
+                    }
+                    if (dropped >= 1.0) {
+                        Toast.makeText(
+                            context,
+                            tr("Dropped frames: {0}%", String.format(Locale.US, "%.1f", dropped)),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } else {
+                    Toast.makeText(context, tr("Slow motion not completed"), Toast.LENGTH_SHORT).show()
+                }
+                slowMotionRecording = false
+                isRecording = false
+                return@launch
+            }
             if (dualRecording) {
                 camera2StartJob?.join()
                 val el = System.currentTimeMillis() - recordingStartTime
@@ -4202,6 +5059,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
             }
+            CaptureMode.TIMELAPSE, CaptureMode.SLOW_MOTION, CaptureMode.CINEMATIC -> {
+                // Keep the current lens/front/zoom; they freeze once recording starts.
+                targetLens = if (isFrontCamera) LensType.WIDE else selectedLens
+                selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[targetLens]
+                targetZoom = zoomTargetRef[0]
+            }
             CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.PRO,
             CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
                 val restore = if (leavingStars) preStarsState else null
@@ -4264,6 +5127,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun selectFps(fps: TargetFps) {
         if (recordingActive()) return
+        if (fps == TargetFps.FPS_60 &&
+            videoColorProfileNow() == VideoColorProfile.LOG10
+        ) {
+            val (w, h) = LogVideoSupport.encoderSizeForResolution(
+                selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+            )
+            val id = activeCameraId ?: selectedLensId
+            val cameraOk = id == null ||
+                camera2Engine.supportsFrameRate(id, selectedRes, targetFps = 60)
+            if (!cameraOk || !LogVideoSupport.supportsHevcMain10(w, h, 60)) {
+                Toast.makeText(
+                    context,
+                    tr("60 FPS is not available with LOG 10-bit at this resolution"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
         selectedFps = fps
         settings.lastFps = fps
         settings.save()
@@ -4283,6 +5164,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.HORIZON_LOCK) return
+        // Timelapse always samples from a 30 fps stream; output is 30 fps.
         val desiredObj = if (isFrontCamera) null else desiredCameraLens(zoomTargetRef[0])
         val targetLens = desiredObj?.type ?: if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
         selectedLens = targetLens
@@ -4301,8 +5183,71 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
 
+    // Timelapse HUD clock and maximum-duration stop. Frame selection itself
+    // is sensor-timestamp driven in the GL gate; this only displays elapsed
+    // real time and performs the stop the selector requested.
+    LaunchedEffect(timelapseRecording, timelapseStopRequested) {
+        if (timelapseStopRequested && timelapseRecording) {
+            stopRecording()
+            return@LaunchedEffect
+        }
+        var resourceCheckCounter = 0
+        while (timelapseRecording) {
+            timelapseElapsedSeconds =
+                ((android.os.SystemClock.elapsedRealtime() - timelapseStartElapsedMs) / 1_000L)
+                    .coerceAtLeast(0L)
+            // Storage/battery are re-checked during the session, not only
+            // at start: a long timelapse can fill the phone or drain it.
+            if (++resourceCheckCounter >= 40) {
+                resourceCheckCounter = 0
+                val resources = timelapseEngine.checkResources()
+                if (resources.lowStorage || resources.lowBattery) {
+                    Toast.makeText(
+                        context,
+                        if (resources.lowStorage) {
+                            tr("Not enough free storage for timelapse")
+                        } else {
+                            tr(
+                                "Battery too low for timelapse ({0}%). Charge the phone or plug it in.",
+                                resources.batteryPercent ?: 0
+                            )
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    stopRecording()
+                    break
+                }
+            }
+            delay(250L)
+        }
+    }
+    LaunchedEffect(timelapseDimmed) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val lp = window.attributes
+        lp.screenBrightness = when {
+            timelapseDimmed -> 0.01f
+            settings.maxScreenBrightness -> 1.0f
+            else -> -1.0f
+        }
+        window.attributes = lp
+    }
+
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
+        if (videoColorProfileNow() == VideoColorProfile.LOG10) {
+            val (w, h) = LogVideoSupport.encoderSizeForResolution(
+                resolution, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
+            )
+            val fps = if (selectedFps == TargetFps.FPS_60) 60 else 30
+            if (!LogVideoSupport.supportsHevcMain10(w, h, fps)) {
+                Toast.makeText(
+                    context,
+                    tr("This resolution is not available with LOG 10-bit"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
         selectedRes = resolution
         settings.lastVideoRes = resolution
         settings.save()
@@ -4445,6 +5390,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                     }
+                    TimelapseService.ACTION_STOP_TIMELAPSE -> {
+                        // Notification Stop: finalize the MP4 exactly like
+                        // the in-app shutter stop.
+                        if (timelapseRecording) stopRecording()
+                    }
+                    TimelapseService.ACTION_START_FAILED -> {
+                        Toast.makeText(
+                            context,
+                            tr("Timelapse foreground service could not start"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     LiveStreamService.ACTION_START_FAILED -> {
                         val error = intent.getStringExtra(LiveStreamService.EXTRA_ERROR)
                             ?: tr("Could not start the live service")
@@ -4458,6 +5415,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val filter = IntentFilter().apply {
             addAction(LiveStreamService.ACTION_STOP_STREAM)
             addAction(LiveStreamService.ACTION_START_FAILED)
+            addAction(TimelapseService.ACTION_STOP_TIMELAPSE)
+            addAction(TimelapseService.ACTION_START_FAILED)
         }
         ContextCompat.registerReceiver(context, stopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { context.unregisterReceiver(stopReceiver) }
@@ -4469,8 +5428,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     settings.save()
                     val keepLiveStream = captureMode == CaptureMode.LIVE &&
                         (liveStatus.isRunning || liveStatus.isStarting)
-                    needsCameraRefreshOnResume = !keepLiveStream
-                    if (!keepLiveStream) {
+                    // A recording timelapse keeps its camera session under
+                    // the camera foreground service while the app is away.
+                    val keepTimelapse = timelapseRecording
+                    needsCameraRefreshOnResume = !keepLiveStream && !keepTimelapse
+                    if (!keepLiveStream && !keepTimelapse) {
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.stop()
                             camera2Engine.setLiveFrameSink(null)
@@ -4481,6 +5443,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             bindMutex.withLock {
                                 camera2StartJob?.join()
                                 camera2StopJob?.join()
+                                if (slowMotionRecording) {
+                                    // Finalize the clip and reset the REC UI;
+                                    // closeAll alone left the encoder running.
+                                    // An interpolated clip must still enter
+                                    // the interpolation service, exactly as
+                                    // an in-app stop does.
+                                    slowMotionAutoStopJob?.cancel()
+                                    slowMotionAutoStopJob = null
+                                    val wasNative = slowMotionNative
+                                    val captureFps = slowMotionCaptureFps
+                                    val factor = slowMotionFactor
+                                    camera2Engine.stopSlowMotion()
+                                    val uri = withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                                    if (uri != null && !wasNative) {
+                                        SlowMotionInterpolationService.start(
+                                            context, uri, captureFps, factor
+                                        )
+                                    }
+                                    slowMotionRecording = false
+                                }
                                 dualEngine.stopAndAwait()
                                 dualActive = false
                                 dualRecording = false
@@ -4493,6 +5475,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    // Returning from background with the Activity still
+                    // alive never re-runs LaunchedEffect(Unit).
+                    SlowMotionInterpolationService.resumePending(context)
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
                         needsCameraRefreshOnResume = false
                         scope.launch {
@@ -4755,7 +5740,34 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val h = maxHeight
                 val cw = if (w / h > previewAspect) h * previewAspect else w
                 val ch = if (w / h > previewAspect) h else w / previewAspect
-                AndroidView(
+                if (captureMode == CaptureMode.VIDEO &&
+                    settings.videoColorProfile == VideoColorProfile.LOG10 && !dualActive
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                setZOrderMediaOverlay(true)
+                                holder.setFormat(PixelFormat.RGBA_1010102)
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        camera2LogSurface = holder.surface
+                                    }
+                                    override fun surfaceChanged(
+                                        holder: SurfaceHolder, format: Int, width: Int, height: Int
+                                    ) {
+                                        camera2LogSurface = holder.surface
+                                    }
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (camera2LogSurface === holder.surface) {
+                                            camera2LogSurface = null
+                                        }
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.requiredSize(cw, ch)
+                    )
+                } else AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             camera2ViewHolder[0] = this
@@ -5091,6 +6103,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
+                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • ${if (caps.nativeSlowMotion(settings.slowMotionRate)) tr("Native") else tr("Interpolated")}"
+                            CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • 1080p • 30 FPS"
+                            CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
+                            } else {
+                                "${tr("TIMELAPSE")} • ${settings.timelapseInterval.label} • ${activeVideoRes.label} • 30 FPS"
+                            }
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -5245,7 +6264,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(Modifier.size(8.dp).scale(pulseAlpha).clip(CircleShape).background(Color.White))
-                    Text("${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (captureMode == CaptureMode.TIMELAPSE) {
+                            "${tr("TIMELAPSE")} • ${TimelapseMath.formatDuration(timelapseElapsedSeconds)} • " +
+                                tr("{0} frames", timelapseFrames) + " • " +
+                                TimelapseMath.formatDuration(
+                                    TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
+                                )
+                        } else {
+                            "${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel"
+                        },
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -5553,6 +6583,253 @@ AnimatedVisibility(
                 }
             }
 
+            // Timelapse controls: interval before recording, live counters
+            // (real elapsed, frames saved, resulting video duration) and a
+            // dim-screen button for long sessions.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.TIMELAPSE,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TimelapseStyle.entries.forEach { style ->
+                            val selected = settings.timelapseStyle == style
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                    settings.timelapseStyle = style
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                            HyperlapseSpeed.entries.forEach { speed ->
+                                val selected = settings.hyperlapseSpeed == speed
+                                Surface(
+                                    modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                        settings.hyperlapseSpeed = speed
+                                        settings.save()
+                                        vibrate(12)
+                                    },
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                        else Color(0xC81B1B22),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                                ) {
+                                    Text(
+                                        text = speed.label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        } else TimelapseInterval.entries.forEach { interval ->
+                            val selected = settings.timelapseInterval == interval
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                    settings.timelapseInterval = interval
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = interval.label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (timelapseRecording) {
+                                tr("Elapsed {0}", TimelapseMath.formatDuration(timelapseElapsedSeconds)) +
+                                    " • " + tr("{0} frames", timelapseFrames) +
+                                    " • " + tr(
+                                        "Video {0}",
+                                        TimelapseMath.formatDuration(
+                                            TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
+                                        )
+                                    )
+                            } else if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
+                                tr("30 fps MP4, no audio") + " • " +
+                                    tr("Gyro stabilization, 12% crop")
+                            } else {
+                                tr("30 fps MP4, no audio") + " • " +
+                                    settings.timelapseCodec.label + " • " +
+                                    settings.timelapseMaxDuration.label
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (timelapseRecording) {
+                            Surface(
+                                modifier = Modifier.clickable { timelapseDimmed = true },
+                                color = Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = tr("Dim screen"),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Slow motion controls: rate chips and the honest Native /
+            // Interpolated label for the selected rate on this phone.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.SLOW_MOTION,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SlowMotionRate.entries.forEach { rate ->
+                            val selected = settings.slowMotionRate == rate
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !slowMotionRecording) {
+                                    settings.slowMotionRate = rate
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = rate.label + " • " + rate.slowFactor + "x",
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = tr(
+                            if (caps.nativeSlowMotion(settings.slowMotionRate)) {
+                                "Native {0} fps, played at 30 fps, no audio"
+                            } else {
+                                "Interpolated {0} fps, played at 30 fps, no audio"
+                            },
+                            settings.slowMotionRate.fps
+                        ),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Cinematic controls: blur intensity plus measured mask rate /
+            // inference time, so a slow mask is visible instead of silent.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.CINEMATIC,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .background(Color(0xC81B1B22), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = tr("Background blur"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Slider(
+                            value = settings.cinematicBlurIntensity,
+                            onValueChange = {
+                                settings.cinematicBlurIntensity = it
+                                camera2Engine.setCinematic(true, it)
+                            },
+                            onValueChangeFinished = { settings.save() },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.width(170.dp)
+                        )
+                        Text(
+                            text = "${(settings.cinematicBlurIntensity * 100).toInt()}%",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (cinematicStats.maskUpdatesPerSec > 0f) {
+                            tr(
+                                "Subject mask {0}/s • {1} ms",
+                                String.format(Locale.US, "%.0f", cinematicStats.maskUpdatesPerSec),
+                                String.format(Locale.US, "%.0f", cinematicStats.inferenceMs)
+                            ) + if (cinematicStats.quality != CinematicMath.Quality.FULL) {
+                                " • " + tr("quality reduced")
+                            } else {
+                                ""
+                            }
+                        } else {
+                            tr("Finding the subject...")
+                        },
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
                 visible = !isFrontCamera && captureMode != CaptureMode.DUAL_RECORDING &&
@@ -5735,7 +7012,7 @@ AnimatedVisibility(
                                     return@awaitEachGesture
                                 }
 
-                                if (captureMode.isVideoLike) {
+                                if (captureMode.isVideoLike && captureMode != CaptureMode.TIMELAPSE) {
                                     val startedHere = !recordingActive()
                                     if (startedHere) startRecording()
                                     while (true) {
@@ -5820,6 +7097,12 @@ AnimatedVisibility(
                             ).show()
                         } else if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
+                        } else if (!facingSupportsVideoColorProfile(!isFrontCamera)) {
+                            Toast.makeText(
+                                context,
+                                tr("This lens does not support the selected video color profile"),
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
                             flipTurns++
                             isFrontCamera = !isFrontCamera
@@ -5837,6 +7120,22 @@ AnimatedVisibility(
                 )
                 else Spacer(Modifier.size(DockButtonSize))
                 }
+            }
+        }
+
+        if (timelapseDimmed && timelapseRecording) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black)
+                    .clickable { timelapseDimmed = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tr("Timelapse recording") + " • " +
+                        TimelapseMath.formatDuration(timelapseElapsedSeconds) + "\n" +
+                        tr("Tap to wake the screen"),
+                    color = Color.White.copy(alpha = 0.35f),
+                    fontSize = 13.sp
+                )
             }
         }
 
@@ -6062,6 +7361,13 @@ AnimatedVisibility(
                     applyDisplayZoom(1f, true)
                 },
                 onOpenConfigs = { showSettings = false; showConfigs = true },
+                onVideoColorProfileChanged = {
+                    if (!recordingActive()) {
+                        scope.launch {
+                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                        }
+                    }
+                },
                 tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false
@@ -6083,7 +7389,14 @@ AnimatedVisibility(
                     ),
                     initialImportText = pendingConfigText,
                     onConsumeInitialImport = { pendingConfigText = null },
-                    onApplied = { applyProParametersToActiveCamera() },
+                    onApplied = {
+                        applyProParametersToActiveCamera()
+                        if (!recordingActive() && captureMode == CaptureMode.VIDEO) {
+                            scope.launch {
+                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                            }
+                        }
+                    },
                     onDismiss = { showConfigs = false }
                 )
             }
@@ -6762,6 +8075,9 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.PRO -> Icons.Rounded.Tune
     CaptureMode.STARS -> Icons.Rounded.AutoAwesome
     CaptureMode.PHOTOSPHERE -> Icons.Rounded.PanoramaPhotosphere
+    CaptureMode.TIMELAPSE -> Icons.Rounded.Timer
+    CaptureMode.SLOW_MOTION -> Icons.Rounded.SlowMotionVideo
+    CaptureMode.CINEMATIC -> Icons.Rounded.Movie
 }
 
 /**

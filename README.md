@@ -27,7 +27,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Photosphere 360, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Timelapse, Photosphere 360, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -78,6 +78,150 @@ concurrent-camera support the mode is hidden with the reason shown in
 Settings, instead of failing when opened. If a phone advertises the set but
 refuses to open both cameras, Dual reports that honestly and does not fake
 the second camera.
+
+## Timelapse
+
+- Separate mode in the **More** menu (shown in the mode bar only while
+  selected) that records a **30 fps MP4 without audio**: one frame is sampled
+  every 0.5 / 1 / 2 / 5 / 10 / 30 seconds, with an optional maximum real-time
+  duration (Settings > Video > Timelapse). Ten minutes at a 1 s interval
+  gives about 600 frames, i.e. about 20 seconds of video.
+- The camera streams continuously into the existing Camera2 + OpenGL
+  pipeline; only selector-approved frames are drawn into the MediaCodec
+  input Surface (H.264 by default, HEVC if chosen), so no JPEG is created
+  per frame. Frame selection is anchored to sensor timestamps
+  (`SENSOR_TIMESTAMP` / SurfaceTexture timestamp), never to accumulated
+  delays, and output PTS values are consecutive (`index * 1e9 / 30` ns via
+  `eglPresentationTimeANDROID`).
+- After AE/AWB/AF convergence, exposure and white balance lock and focus is
+  fixed (antibanding on), so a constant scene does not flicker. The optional
+  adaptive-exposure setting keeps AE adapting gradually for sunsets while
+  white balance and focus stay fixed. Lens, front/rear and zoom are chosen
+  before recording and cannot change while it runs.
+- The HUD shows real elapsed time, frames saved and the resulting video
+  duration. Long sessions run under a camera-type foreground service with a
+  partial wake lock and a notification Stop action that finalizes a readable
+  MP4; the screen can be dimmed from the HUD. Free storage and battery are
+  checked before starting.
+- **Hyperlapse** style (same mode, chip in the HUD or Settings): moving
+  timelapse at 2x (15 fps effective capture) or 3x (10 fps), output still
+  30 fps MP4 without audio. Gyroscope samples are integrated into an
+  orientation trajectory, low-pass smoothed (0.6 s time constant), and each
+  selected frame is rotated in the GL shader toward the smoothed trajectory
+  inside a fixed 12% crop, using the frame's own `SENSOR_TIMESTAMP`. That
+  alignment needs `SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`; when the HAL
+  reports UNKNOWN (or there is no gyroscope), gyro stabilization is not
+  faked: only the phone OIS/EIS runs and the app says so on start.
+
+## Slow motion
+
+- **Slow motion** mode (in the **More** menu, shown in the mode bar only
+  while selected): 120 fps (4x) or 240 fps (8x) played back at 30 fps,
+  without audio, clips limited to 10 seconds captured. Lens and zoom are
+  locked while recording, and the app warns in low light because exposure
+  cannot exceed 1/fps.
+- **Native** when the HAL exposes a fixed [120, 120] / [240, 240]
+  high-speed range with `CONSTRAINED_HIGH_SPEED_VIDEO`: a constrained
+  high-speed session feeds the encoder surface directly (no GL pass), PTS
+  are retimed by capture/30 while draining, and dropped frames are
+  measured from sensor timestamps and reported after stop.
+- **Interpolated** otherwise, and the UI and file name say so: capture at
+  60 fps (or 30), the original is saved first and always kept, then a
+  foreground service interpolates 2x/4x (t = 0.25/0.5/0.75 for 4x) with
+  progress and cancellation. Interpolation prefers RIFE 4.25 lite
+  (Practical-RIFE by hzwer, MIT) as ONNX, downloaded on first use
+  (22.7 MB) and verified against its published SHA-256, running on the
+  ONNX Runtime already in the app (NNAPI, then XNNPACK/CPU) at reduced
+  resolution and composed at up to 1080p; a classical block-matching
+  optical-flow warp is the offline fallback. Scene cuts and very large
+  motion blend instead of inventing frames.
+## Cinematic
+
+- **Cinematic** mode (in the **More** menu, shown in the mode bar only
+  while selected): 1080p30 video with a blurred background and the subject
+  kept sharp, audio recorded as in Video mode. Blur intensity is adjustable
+  in the HUD and in Settings > Video, and persists in the config registry.
+- The subject mask comes from the bundled u2netp salient-object model (the
+  same one Portrait uses) at low resolution on a dedicated thread; MiDaS is
+  not run per frame. Rendering never waits for inference: the GL shader
+  composites with the most recent mask, temporally smoothed with a
+  motion-adaptive weight and edge-refined by luminance-guided (joint
+  bilateral) upsampling, while the background blur is sampled from a
+  reduced-resolution scene texture with a 12-tap disc.
+- The HUD shows the measured mask rate and inference time. If the mask
+  falls below 12-15 updates/s, inference gets slow, or the thermal status
+  turns severe, quality steps down (smaller analysis/blur textures, smaller
+  radius) instead of dropping recorded frames, and the app warns on severe
+  thermals. Tap-to-focus subject selection is a later phase.
+
+## LOG 10-bit and Flat video profiles
+
+Settings > Video > **Color profile** is an option of normal Video mode, not a
+new mode. Only profiles the phone really supports are shown:
+
+- **LOG 10-bit** appears only when the whole chain exists: Android 13+,
+  a camera with `DYNAMIC_RANGE_TEN_BIT` and the `HLG10` dynamic-range
+  profile, an HEVC Main10 encoder for the selected size/rate, and a
+  recordable RGB10_A2 EGL config. The camera stream is requested as HLG10
+  (`OutputConfiguration.setDynamicRangeProfile`), linearized in a highp GL
+  shader on a GLES3/RGB10_A2 pipeline (BT.2100 HLG inverse OETF), encoded
+  with the documented Camera LOG curve
+  `y = 0.08 + 0.84 * ln(1 + 24x) / ln(25)`
+  (inverse `x = (exp((y - 0.08) / 0.84 * ln(25)) - 1) / 24`, where `x` is
+  scene-linear), and recorded as HEVC Main10 through MediaCodec/MediaMuxer
+  with the normal audio settings. Recording refuses to start if the camera
+  stream does not actually report a BT.2020 HLG dataspace, and the encoder
+  output profile is checked when the encoder reports it: there is no silent
+  8-bit fallback.
+- **Flat** is the 8-bit fallback when LOG is unavailable but the camera
+  exposes `TONEMAP_MODE_CONTRAST_CURVE`: a flat `TonemapCurve`
+  (`y = 0.08 + 0.84 * x^0.55`, lifted shadows, compressed highlights) is
+  applied by the HAL. It is always called Flat, never LOG, and files are
+  named `*_FLAT_*.mp4` (LOG files are `*_LOG_*.mp4`).
+- Colour metadata is deliberate and documented: LOG files carry BT.2020
+  primaries/matrix and limited range, with an SDR-video transfer tag. They
+  are **not marked HLG**, because the code values are the LOG curve above,
+  not an HLG signal. In DaVinci Resolve, treat the clip as BT.2020 primaries
+  with no HLG input transform and apply the paired LUT as the first node.
+- The paired **Camera_LOG_to_Rec709.cube** LUT (33^3) can be exported or
+  shared from Settings > Video. It inverts the LOG curve, normalizes
+  exposure on HLG diffuse white (signal 0.75) with a smooth highlight
+  rolloff (diffuse white displays near 0.91, 18% grey near 0.49), converts
+  BT.2020 to BT.709 primaries and encodes Rec.709 gamma 2.4. The optional
+  **Preview LUT** shows that transform in the viewfinder only; it is never
+  applied to the recorded file.
+- Both profiles reduce ISP sharpening/noise reduction as far as the HAL
+  allows (OFF, else MINIMAL/FAST), disable GL denoise/grading/sharpening in
+  the file, and can lock exposure/ISO and white balance while recording
+  (Settings > Video, on by default).
+- Compatibility is gated, not assumed: 60 FPS and each resolution are only
+  selectable when the camera and the Main10 encoder support that exact
+  combination (regular sessions only, no constrained high-speed), lens
+  switching is blocked to lenses without the selected profile (and, while
+  LOG is recording, to a different size/rate), and electronic stabilization
+  is disabled in LOG (optical remains) because EIS + HLG10 combinations are
+  not guaranteed by the HAL. Flat keeps EIS where the phone exposes it.
+
+## Motion Photo and RAW + JPEG
+
+- **Motion Photo** (Settings > Photo, Photo mode): a second preview stream
+  feeds an always-on 720p/1080p H.264 encoder (no audio) whose encoded
+  samples live in a circular buffer with keyframes every 0.5 s. The shutter
+  only records its timestamp; 1.5 s later the MP4 around the shot
+  (about 1.5 s before and after, starting at a keyframe) is appended to the
+  JPEG as `...MP.jpg` with Android Motion Photo XMP
+  (`Camera:MotionPhoto=1`, container directory Primary + MotionPhoto, or
+  Primary + GainMap + MotionPhoto with Ultra HDR, gain map preserved).
+  Google Photos plays the movement; elsewhere it is a normal JPEG. The
+  toggle is hidden when the phone cannot bind preview + still + encoder
+  together, and the buffer closes when the app goes to background.
+- **RAW + JPEG** (Settings > Photo, Photo and Pro): shown only when the
+  camera exposes `REQUEST_AVAILABLE_CAPABILITIES_RAW` with `RAW_SENSOR`
+  sizes. CameraX 1.7 already supports simultaneous RAW+JPEG
+  (`OUTPUT_FORMAT_RAW_JPEG`), including DNG writing and result pairing, so
+  that is used instead of a second Camera2 pipeline. The DNG
+  (`image/x-adobe-dng`) shares the JPEG basename; multi-frame modes never
+  use it.
 
 ## Photosphere 360
 

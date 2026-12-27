@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -130,12 +132,39 @@ fun PhotosphereOverlay(
 
     DisposableEffect(Unit) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val magneticSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        // Magnetometer-free tracking aligned once to magnetic heading, as in
+        // Stars: the magnetic heading is undefined at zenith/nadir and steps
+        // by tens of degrees indoors, which spun every guide dot when the
+        // phone pointed up or down. The game vector is a continuous
+        // quaternion through both poles and cannot step; targets are
+        // projected in camera space from that basis, never via yaw/pitch.
+        val gameSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        val alignment = StarsAstro.GameAlignment()
+        val filter = StarsAstro.OrientationFilter()
+        var lastMagneticQ: FloatArray? = null
+        var lastGameMs = 0L
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val matrix = FloatArray(9)
-                SensorManager.getRotationMatrixFromVector(matrix, event.values)
-                val basis = PhotosphereMath.CameraBasis.fromRotationMatrix(matrix)
+                val q = FloatArray(4)
+                SensorManager.getQuaternionFromVector(q, event.values)
+                val nowMs = event.timestamp / 1_000_000L
+                val aligned: FloatArray? = when (event.sensor.type) {
+                    Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                        val dt = if (lastGameMs == 0L) 16.0 else (nowMs - lastGameMs).toDouble()
+                        lastGameMs = nowMs
+                        alignment.update(q, lastMagneticQ, dt)
+                    }
+                    else -> {
+                        lastMagneticQ = q
+                        if (gameSensor == null) q else null
+                    }
+                }
+                if (aligned == null) return
+                val smoothed = filter.update(aligned, nowMs)
+                val basis = PhotosphereMath.CameraBasis.fromRotationMatrix(
+                    StarsAstro.quaternionToMatrix(smoothed)
+                )
                 val previous = lastBasis
                 if (previous != null &&
                     PhotosphereMath.angleBetweenDeg(previous.axis, basis.axis) > 0.35
@@ -144,15 +173,21 @@ fun PhotosphereOverlay(
                 }
                 lastBasis = basis
                 session.currentBasis = basis
-                if (session.targets.isEmpty()) {
+                // Anchor the target grid only once the heading reference is
+                // locked (or immediately without a game vector), so the grid
+                // never inherits a pre-lock magnetic step.
+                if (session.targets.isEmpty() && (gameSensor == null || alignment.isLocked)) {
                     val (yaw, _) = basis.yawPitch()
                     session.reset(session.coverage, yaw)
                 }
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
-        if (sensor != null) {
-            sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+        magneticSensor?.let {
+            sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        gameSensor?.let {
+            sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME)
         }
         onDispose { sensorManager.unregisterListener(listener) }
     }
@@ -244,26 +279,48 @@ fun PhotosphereOverlay(
             }
         }
 
+        // Capture controls sit in their own pill above the zoom slider and
+        // mode bar (bottom = 150.dp landed on top of both), with equal
+        // weights and single-line labels so long translations cannot
+        // overlap or squeeze a neighbour. One Cancel only; undoing a shot
+        // is labelled as such (it read as a second Cancel in Italian).
         Row(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .padding(bottom = 150.dp, start = 16.dp, end = 16.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(bottom = 196.dp, start = 16.dp, end = 16.dp)
+                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onCancel, enabled = !session.stitching) {
-                Text(tr("Cancel"), color = Color.White)
+            TextButton(
+                onClick = onCancel,
+                enabled = !session.stitching,
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Text(
+                    tr("Cancel"), color = Color.White,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
             TextButton(
                 onClick = { session.undoLast() },
-                enabled = session.capturedCount > 0 && !session.capturing && !session.stitching
+                enabled = session.capturedCount > 0 && !session.capturing && !session.stitching,
+                modifier = Modifier.weight(1.25f).height(48.dp)
             ) {
-                Text(tr("Undo"), color = Color.White)
+                Text(
+                    tr("Undo shot"), color = Color.White,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
             Button(
                 onClick = onFinish,
-                enabled = session.capturedCount >= 8 && !session.capturing && !session.stitching
+                enabled = session.capturedCount >= 8 && !session.capturing && !session.stitching,
+                modifier = Modifier.weight(1.25f).height(48.dp)
             ) {
-                Text(if (session.isComplete) tr("Finish") else tr("Finish early"))
+                Text(
+                    if (session.isComplete) tr("Finish") else tr("Finish early"),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

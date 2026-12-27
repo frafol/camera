@@ -221,6 +221,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var distortionCorrection by mutableStateOf(prefs.getBoolean("distortionCorrection", profile.defBool("distortionCorrection", true)))
     var shadingCorrection by mutableStateOf(prefs.getBoolean("shadingCorrection", profile.defBool("shadingCorrection", true)))
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
+    /** Motion Photo: ~1.5 s of video before/after the shot appended to the JPEG (Photo mode). */
+    var motionPhoto by mutableStateOf(prefs.getBoolean("motionPhoto", false))
+    /** RAW + JPEG (DNG) in Photo and Pro, only where the camera exposes RAW. */
+    var rawJpeg by mutableStateOf(prefs.getBoolean("rawJpeg", false))
     var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
     /** Photo self-timer (Off/3/5/10s, Photo and Portrait only); snapped to a selectable option. */
     var timerSeconds by mutableIntStateOf(PhotoTimer.normalize(prefs.getInt("timerSeconds", 0)))
@@ -245,6 +249,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var audioBitrate by mutableIntStateOf(prefs.getInt("audioBitrate", profile.defInt("audioBitrate", 192_000)))
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
+    /** Video colour profile: LOG 10-bit or Flat 8-bit, only where really supported. */
+    var videoColorProfile by mutableStateOf(enumPref("videoColorProfile", VideoColorProfile.OFF))
+    /** Show the paired Rec.709 LUT in the LOG preview; never applied to the file. */
+    var logPreviewLut by mutableStateOf(prefs.getBoolean("logPreviewLut", true))
+    /** Freeze exposure/ISO and white balance while LOG/Flat is recording. */
+    var logLockExposureIsoWb by mutableStateOf(prefs.getBoolean("logLockExposureIsoWb", true))
     var videoDenoise by mutableStateOf(prefs.getBoolean("videoDenoise", profile.defBool("videoDenoise", false)))
     var videoDenoiseStrength by mutableStateOf(enumPref("videoDenoiseStrength", EnhanceStrength.MEDIUM))
     /**
@@ -259,6 +269,17 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var dualMainFront by mutableStateOf(prefs.getBoolean("dualMainFront", false))
     var photosphereQuality by mutableStateOf(enumPref("photosphereQuality", PhotosphereQuality.HIGH))
     var photosphereCoverage by mutableStateOf(enumPref("photosphereCoverage", PhotosphereCoverageSetting.FULL))
+    /** Timelapse: sampled-frame interval, optional real-time cap, codec and sunset exposure. */
+    var timelapseInterval by mutableStateOf(enumPref("timelapseInterval", TimelapseInterval.ONE_SECOND))
+    var timelapseMaxDuration by mutableStateOf(enumPref("timelapseMaxDuration", TimelapseMaxDuration.OFF))
+    var timelapseCodec by mutableStateOf(enumPref("timelapseCodec", TimelapseCodec.H264))
+    var timelapseAdaptiveExposure by mutableStateOf(prefs.getBoolean("timelapseAdaptiveExposure", false))
+    var timelapseStyle by mutableStateOf(enumPref("timelapseStyle", TimelapseStyle.TIMELAPSE))
+    var hyperlapseSpeed by mutableStateOf(enumPref("hyperlapseSpeed", HyperlapseSpeed.X2))
+    /** Slow motion capture rate: 120 fps (4x) or 240 fps (8x), played at 30. */
+    var slowMotionRate by mutableStateOf(enumPref("slowMotionRate", SlowMotionRate.FPS_120))
+    /** Cinematic background-blur intensity 0..1. */
+    var cinematicBlurIntensity by mutableFloatStateOf(prefs.getFloat("cinematicBlurIntensity", 0.65f).coerceIn(0f, 1f))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -300,9 +321,13 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             noiseReduction = NoiseReductionSetting.entries.firstOrNull { caps.supportsNoise(it) } ?: noiseReduction
         }
         if (videoCodec == VideoCodecSetting.HEVC && !caps.hevcEncoder) videoCodec = VideoCodecSetting.H264
+        if (timelapseCodec == TimelapseCodec.HEVC && !caps.hevcEncoder) timelapseCodec = TimelapseCodec.H264
         if (!caps.supportsAwb(awbMode)) awbMode = AwbPreset.AUTO
         if (!caps.supportsColorProfile(colorProfile)) colorProfile = ColorProfileSetting.NATURAL
         if (!caps.supportsStabilization(videoStabilization)) videoStabilization = StabilizationSetting.AUTO
+        if (videoColorProfile !in caps.availableVideoColorProfiles()) {
+            videoColorProfile = VideoColorProfile.OFF
+        }
         if (audioSource == AudioSourceSetting.UNPROCESSED && !caps.unprocessedAudio) audioSource = AudioSourceSetting.CAMCORDER
         if (caps.evMax > caps.evMin) evCompensation = evCompensation.coerceIn(caps.evMin, caps.evMax)
         else evCompensation = 0f
@@ -323,6 +348,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("distortionCorrection", distortionCorrection)
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
+            .putBoolean("motionPhoto", motionPhoto)
+            .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
             .putFloat("portraitAperture", portraitAperture)
@@ -346,6 +373,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("audioBitrate", audioBitrate)
             .putInt("audioSampleRate", audioSampleRate)
             .putBoolean("lockAeDuringRec", lockAeDuringRec)
+            .putInt("videoColorProfile", videoColorProfile.ordinal)
+            .putBoolean("logPreviewLut", logPreviewLut)
+            .putBoolean("logLockExposureIsoWb", logLockExposureIsoWb)
             .putFloat("evCompensation", evCompensation)
             .putInt("awbMode", awbMode.ordinal)
             .putInt("colorProfile", colorProfile.ordinal)
@@ -368,6 +398,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("dualMainFront", dualMainFront)
             .putInt("photosphereQuality", photosphereQuality.ordinal)
             .putInt("photosphereCoverage", photosphereCoverage.ordinal)
+            .putInt("timelapseInterval", timelapseInterval.ordinal)
+            .putInt("timelapseMaxDuration", timelapseMaxDuration.ordinal)
+            .putInt("timelapseCodec", timelapseCodec.ordinal)
+            .putBoolean("timelapseAdaptiveExposure", timelapseAdaptiveExposure)
+            .putInt("timelapseStyle", timelapseStyle.ordinal)
+            .putInt("slowMotionRate", slowMotionRate.ordinal)
+            .putFloat("cinematicBlurIntensity", cinematicBlurIntensity)
+            .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
             .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
@@ -391,6 +429,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         distortionCorrection = profile.defBool("distortionCorrection", true)
         shadingCorrection = profile.defBool("shadingCorrection", true)
         ultraHdr = profile.defBool("ultraHdr", true)
+        motionPhoto = false
+        rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0
         portraitAperture = profile.defFloat("portraitAperture", 2.0f).coerceIn(1.4f, 16f)
@@ -414,6 +454,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         audioBitrate = profile.defInt("audioBitrate", 192_000)
         audioSampleRate = profile.defInt("audioSampleRate", 48_000)
         lockAeDuringRec = false
+        videoColorProfile = VideoColorProfile.OFF
+        logPreviewLut = true
+        logLockExposureIsoWb = true
         evCompensation = 0f
         awbMode = AwbPreset.AUTO
         colorProfile = ColorProfileSetting.NATURAL
@@ -436,6 +479,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         dualMainFront = false
         photosphereQuality = PhotosphereQuality.HIGH
         photosphereCoverage = PhotosphereCoverageSetting.FULL
+        timelapseInterval = TimelapseInterval.ONE_SECOND
+        timelapseMaxDuration = TimelapseMaxDuration.OFF
+        timelapseCodec = TimelapseCodec.H264
+        timelapseAdaptiveExposure = false
+        timelapseStyle = TimelapseStyle.TIMELAPSE
+        slowMotionRate = SlowMotionRate.FPS_120
+        cinematicBlurIntensity = 0.65f
+        hyperlapseSpeed = HyperlapseSpeed.X2
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
         appDiagnosticsEnabled = false

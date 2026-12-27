@@ -84,6 +84,7 @@ class ConfigEntry(
             "awbMode" -> if (!caps.supportsAwb(AwbPreset.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
             "colorProfile" -> if (!caps.supportsColorProfile(ColorProfileSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
             "videoStabilization" -> if (!caps.supportsStabilization(StabilizationSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
+            "videoColorProfile" -> if (VideoColorProfile.valueOf((value as ConfigValue.EnumV).name) !in caps.availableVideoColorProfiles()) "Not supported on this phone" else null
             "audioSource" -> if ((value as ConfigValue.EnumV).name == "UNPROCESSED" && !caps.unprocessedAudio) "Not supported on this phone" else null
             "liveResolution" -> if (caps.supportedResolutions.none { it.name == (value as ConfigValue.EnumV).name }) "Not supported on this phone" else null
             "liveFps" -> if ((value as ConfigValue.IntV).value >= 60 && !caps.supports60fps) "Not supported on this phone" else null
@@ -142,6 +143,10 @@ object ConfigRegistry {
             get = { t -> ConfigValue.Bool(t.settings.shadingCorrection) }, set = { t, it -> t.settings.shadingCorrection = (it as ConfigValue.Bool).value }),
         entry("photo", "ultraHdr", "Ultra HDR", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.ultraHdr) }, set = { t, it -> t.settings.ultraHdr = (it as ConfigValue.Bool).value }),
+        entry("photo", "motionPhoto", "Motion Photo", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.motionPhoto) }, set = { t, it -> t.settings.motionPhoto = (it as ConfigValue.Bool).value }),
+        entry("photo", "rawJpeg", "RAW + JPEG", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.rawJpeg) }, set = { t, it -> t.settings.rawJpeg = (it as ConfigValue.Bool).value }),
         entry("photo", "highResolution", "High resolution", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,
             get = { t -> ConfigValue.Bool(t.settings.highResolution) }, set = { t, it -> t.settings.highResolution = (it as ConfigValue.Bool).value }),
         entry("photo", "macroFocusPeaking", "Macro focus peaking", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
@@ -209,6 +214,28 @@ object ConfigRegistry {
             get = { t -> ConfigValue.EnumV(t.settings.photosphereQuality.name) }, set = { t, it -> t.settings.photosphereQuality = PhotosphereQuality.valueOf((it as ConfigValue.EnumV).name) }),
         entry("photo", "photosphereCoverage", "Photosphere coverage", ConfigType.EnumNames(PhotosphereCoverageSetting.entries.map { it.name }), ConfigValue.EnumV("FULL"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.photosphereCoverage.name) }, set = { t, it -> t.settings.photosphereCoverage = PhotosphereCoverageSetting.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "timelapseInterval", "Timelapse interval", ConfigType.EnumNames(TimelapseInterval.entries.map { it.name }), ConfigValue.EnumV("ONE_SECOND"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.timelapseInterval.name) }, set = { t, it -> t.settings.timelapseInterval = TimelapseInterval.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "timelapseMaxDuration", "Timelapse maximum duration", ConfigType.EnumNames(TimelapseMaxDuration.entries.map { it.name }), ConfigValue.EnumV("OFF"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.timelapseMaxDuration.name) }, set = { t, it -> t.settings.timelapseMaxDuration = TimelapseMaxDuration.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "timelapseCodec", "Timelapse codec", ConfigType.EnumNames(TimelapseCodec.entries.map { it.name }), ConfigValue.EnumV("H264"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.timelapseCodec.name) }, set = { t, it -> t.settings.timelapseCodec = TimelapseCodec.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "timelapseAdaptiveExposure", "Timelapse adaptive exposure", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.timelapseAdaptiveExposure) }, set = { t, it -> t.settings.timelapseAdaptiveExposure = (it as ConfigValue.Bool).value }),
+        entry("video", "timelapseStyle", "Timelapse style", ConfigType.EnumNames(TimelapseStyle.entries.map { it.name }), ConfigValue.EnumV("TIMELAPSE"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.timelapseStyle.name) }, set = { t, it -> t.settings.timelapseStyle = TimelapseStyle.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "slowMotionRate", "Slow motion rate", ConfigType.EnumNames(SlowMotionRate.entries.map { it.name }), ConfigValue.EnumV("FPS_120"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.slowMotionRate.name) }, set = { t, it -> t.settings.slowMotionRate = SlowMotionRate.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "videoColorProfile", "Video color profile", ConfigType.EnumNames(VideoColorProfile.entries.map { it.name }), ConfigValue.EnumV("OFF"), deviceSpecific = true,
+            get = { t -> ConfigValue.EnumV(t.settings.videoColorProfile.name) }, set = { t, it -> t.settings.videoColorProfile = VideoColorProfile.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("video", "logPreviewLut", "LOG preview LUT", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.logPreviewLut) }, set = { t, it -> t.settings.logPreviewLut = (it as ConfigValue.Bool).value }),
+        entry("video", "logLockExposureIsoWb", "Lock exposure ISO and white balance", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.logLockExposureIsoWb) }, set = { t, it -> t.settings.logLockExposureIsoWb = (it as ConfigValue.Bool).value }),
+        entry("video", "cinematicBlurIntensity", "Cinematic background blur", ConfigType.FloatIn(0f..1f), ConfigValue.FloatV(0.65f), deviceSpecific = false,
+            get = { t -> ConfigValue.FloatV(t.settings.cinematicBlurIntensity) }, set = { t, it -> t.settings.cinematicBlurIntensity = (it as ConfigValue.FloatV).value }),
+        entry("video", "hyperlapseSpeed", "Hyperlapse speed", ConfigType.EnumNames(HyperlapseSpeed.entries.map { it.name }), ConfigValue.EnumV("X2"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.hyperlapseSpeed.name) }, set = { t, it -> t.settings.hyperlapseSpeed = HyperlapseSpeed.valueOf((it as ConfigValue.EnumV).name) }),
         entry("pro", "manualExposure", "Manual exposure", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.pro.manualExposure) }, set = { t, it -> t.pro.manualExposure = (it as ConfigValue.Bool).value }),
         entry("pro", "manualFocus", "Manual focus", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,

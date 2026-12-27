@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.tan
 
 class PhotosphereMathTest {
@@ -93,5 +94,43 @@ class PhotosphereMathTest {
         val (yaw, pitch) = moved.yawPitch()
         assertEquals(15.0, yaw, 0.6)
         assertEquals(3.0, pitch, 0.6)
+    }
+
+    @Test
+    fun basisAndPoleProjectionAreContinuousThroughZenithAndNadir() {
+        // Sweep the camera axis through both poles by rotating the basis
+        // about its own right axis, as the continuous game-vector quaternion
+        // does on device. No yaw/pitch is involved, so nothing may flip:
+        // consecutive bases and the projected pole dot move by ~the step.
+        for (pole in listOf(90.0, -90.0)) {
+            var basis = PhotosphereMath.CameraBasis.lookingAt(0.0, 0.0)
+            var previousUv: Pair<Double, Double>? = null
+            var angle = 0.0
+            while (angle <= 110.0) {
+                val stepped = basis.rotateAbout(basis.right, if (pole > 0) 2.0 else -2.0)
+                assertTrue(
+                    "basis step at $angle deg toward $pole",
+                    PhotosphereMath.angleBetweenDeg(basis.axis, stepped.axis) < 2.1
+                )
+                basis = stepped
+                angle += 2.0
+                if (angle >= 70.0) {
+                    val uv = PhotosphereMath.projectToFrame(
+                        PhotosphereMath.direction(0.0, pole), basis, tanX, tanY, margin = 0.25
+                    )
+                    assertNotNull("pole dot lost at $angle deg toward $pole", uv)
+                    previousUv?.let { prev ->
+                        assertTrue(
+                            "pole dot jumped at $angle deg toward $pole: $prev -> $uv",
+                            abs(uv!!.first - prev.first) < 0.08 &&
+                                abs(uv.second - prev.second) < 0.08
+                        )
+                    }
+                    previousUv = uv
+                }
+            }
+            // Axis ends past the pole, still continuous, dot still framed.
+            assertTrue(abs(basis.axis.z) > 0.93)
+        }
     }
 }
