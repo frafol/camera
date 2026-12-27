@@ -61,12 +61,13 @@ private fun CaptureMode.blurb(): String = when (this) {
     CaptureMode.DOCUMENT -> tr("Flat, clean scans of paper documents")
     CaptureMode.STARS -> tr("Live sky map over the camera: stars, constellations and planets")
     CaptureMode.PHOTOSPHERE -> tr("Guided multi-shot 360 sphere, stitched on the phone")
+    CaptureMode.TIMELAPSE -> tr("One frame every few seconds, saved as a 30 fps MP4")
 }
 
 private fun groupsFor(modes: List<CaptureMode>): List<ModeGroup> {
     val photo = listOf(CaptureMode.PHOTO, CaptureMode.PORTRAIT, CaptureMode.PRO, CaptureMode.NIGHT, CaptureMode.MACRO)
     val creative = listOf(CaptureMode.HDR, CaptureMode.LONG_EXPOSURE, CaptureMode.BURST, CaptureMode.SQUARE, CaptureMode.DOCUMENT, CaptureMode.STARS, CaptureMode.PHOTOSPHERE)
-    val video = listOf(CaptureMode.VIDEO, CaptureMode.HORIZON_LOCK, CaptureMode.DUAL_RECORDING, CaptureMode.LIVE)
+    val video = listOf(CaptureMode.VIDEO, CaptureMode.HORIZON_LOCK, CaptureMode.DUAL_RECORDING, CaptureMode.TIMELAPSE, CaptureMode.LIVE)
     return listOf(
         ModeGroup(tr("Photo"), photo.filter { it in modes }),
         ModeGroup(tr("Creative"), creative.filter { it in modes }),

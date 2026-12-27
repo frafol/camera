@@ -788,6 +788,54 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        SettingsGroupCard(tr("TIMELAPSE")) {
+                            SettingsGroupLabel(tr("Timelapse interval"))
+                            SegmentedOptionsRow(
+                                options = TimelapseInterval.entries.map { it.label },
+                                selectedIndex = settings.timelapseInterval.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseInterval = TimelapseInterval.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Timelapse maximum duration"))
+                            SegmentedOptionsRow(
+                                options = TimelapseMaxDuration.entries.map { it.label },
+                                selectedIndex = settings.timelapseMaxDuration.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseMaxDuration = TimelapseMaxDuration.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Timelapse codec"))
+                            SegmentedOptionsRow(
+                                options = TimelapseCodec.entries.map { it.label },
+                                selectedIndex = settings.timelapseCodec.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.timelapseCodec = TimelapseCodec.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            ProSwitchRow(
+                                title = tr("Timelapse adaptive exposure"),
+                                subtitle = tr("For sunsets: exposure keeps adapting gradually instead of locking, while white balance and focus stay fixed."),
+                                checked = settings.timelapseAdaptiveExposure,
+                                onCheckedChange = {
+                                    settings.timelapseAdaptiveExposure = it
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Timelapse records a 30 fps MP4 without audio, sampling one frame at the chosen interval. Exposure, white balance and focus lock after convergence to avoid flicker. A foreground service keeps long sessions running with the screen dimmed."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("HORIZON LOCK & DUAL RECORDING")) {
                             SettingsGroupLabel(tr("Horizon Lock maximum angle"))
                             SegmentedOptionsRow(

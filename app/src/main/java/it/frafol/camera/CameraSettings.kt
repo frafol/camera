@@ -259,6 +259,11 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var dualMainFront by mutableStateOf(prefs.getBoolean("dualMainFront", false))
     var photosphereQuality by mutableStateOf(enumPref("photosphereQuality", PhotosphereQuality.HIGH))
     var photosphereCoverage by mutableStateOf(enumPref("photosphereCoverage", PhotosphereCoverageSetting.FULL))
+    /** Timelapse: sampled-frame interval, optional real-time cap, codec and sunset exposure. */
+    var timelapseInterval by mutableStateOf(enumPref("timelapseInterval", TimelapseInterval.ONE_SECOND))
+    var timelapseMaxDuration by mutableStateOf(enumPref("timelapseMaxDuration", TimelapseMaxDuration.OFF))
+    var timelapseCodec by mutableStateOf(enumPref("timelapseCodec", TimelapseCodec.H264))
+    var timelapseAdaptiveExposure by mutableStateOf(prefs.getBoolean("timelapseAdaptiveExposure", false))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -300,6 +305,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             noiseReduction = NoiseReductionSetting.entries.firstOrNull { caps.supportsNoise(it) } ?: noiseReduction
         }
         if (videoCodec == VideoCodecSetting.HEVC && !caps.hevcEncoder) videoCodec = VideoCodecSetting.H264
+        if (timelapseCodec == TimelapseCodec.HEVC && !caps.hevcEncoder) timelapseCodec = TimelapseCodec.H264
         if (!caps.supportsAwb(awbMode)) awbMode = AwbPreset.AUTO
         if (!caps.supportsColorProfile(colorProfile)) colorProfile = ColorProfileSetting.NATURAL
         if (!caps.supportsStabilization(videoStabilization)) videoStabilization = StabilizationSetting.AUTO
@@ -368,6 +374,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("dualMainFront", dualMainFront)
             .putInt("photosphereQuality", photosphereQuality.ordinal)
             .putInt("photosphereCoverage", photosphereCoverage.ordinal)
+            .putInt("timelapseInterval", timelapseInterval.ordinal)
+            .putInt("timelapseMaxDuration", timelapseMaxDuration.ordinal)
+            .putInt("timelapseCodec", timelapseCodec.ordinal)
+            .putBoolean("timelapseAdaptiveExposure", timelapseAdaptiveExposure)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
             .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
@@ -436,6 +446,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         dualMainFront = false
         photosphereQuality = PhotosphereQuality.HIGH
         photosphereCoverage = PhotosphereCoverageSetting.FULL
+        timelapseInterval = TimelapseInterval.ONE_SECOND
+        timelapseMaxDuration = TimelapseMaxDuration.OFF
+        timelapseCodec = TimelapseCodec.H264
+        timelapseAdaptiveExposure = false
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
         appDiagnosticsEnabled = false

@@ -193,6 +193,13 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     private var gotFirstFrame = false
     private var lastPtsNs = 0L
     private var lastRecPtsNs = 0L
+    // Timelapse: when set, the recorder surface receives only frames the
+    // selector approves, stamped with consecutive 30 fps PTS values. The
+    // selector input is the frame sensor timestamp (SurfaceTexture timestamp,
+    // cross-checked against CaptureResult.SENSOR_TIMESTAMP when available).
+    @Volatile private var timelapseGate: ((Long) -> Long?)? = null
+    private val sensorTimestamps = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+    private var frameSensorTimestampNs = 0L
     @Volatile var awaitingStream = false
         private set
     @Volatile private var started = false
@@ -422,6 +429,33 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             }
             Unit
         }
+    }
+
+    fun setTimelapseGate(gate: ((Long) -> Long?)?) {
+        timelapseGate = gate
+        if (gate == null) sensorTimestamps.clear()
+    }
+
+    /** CaptureResult.SENSOR_TIMESTAMP values from the Camera2 callback. */
+    fun noteSensorTimestamp(sensorTimestampNs: Long) {
+        if (timelapseGate == null || sensorTimestampNs <= 0L) return
+        sensorTimestamps.add(sensorTimestampNs)
+        while (sensorTimestamps.size > 90) sensorTimestamps.poll()
+    }
+
+    private fun sensorTimestampForFrame(surfaceTextureTimestampNs: Long): Long {
+        // Prefer an exact CaptureResult match; otherwise the SurfaceTexture
+        // timestamp is the same sensor-frame timestamp on Camera2 streams.
+        var matched = 0L
+        val iterator = sensorTimestamps.iterator()
+        while (iterator.hasNext()) {
+            val ts = iterator.next()
+            if (ts <= surfaceTextureTimestampNs) {
+                matched = ts
+                iterator.remove()
+            } else break
+        }
+        return if (matched > 0L) matched else surfaceTextureTimestampNs
     }
 
     fun setRecorder(surface: Surface?, orientationHint: Int) {
@@ -670,6 +704,8 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             EGL14.eglTerminate(display)
         }
         streamFrameSink = null
+        timelapseGate = null
+        sensorTimestamps.clear()
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
     }
@@ -681,6 +717,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             s.updateTexImage()
             s.getTransformMatrix(stm)
+            frameSensorTimestampNs = sensorTimestampForFrame(s.timestamp)
         } catch (e: Exception) {
             Log.w(tag, "updateTexImage", e)
             return
@@ -690,7 +727,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         deliverStreamFrame()
         renderLiveEncoderFrame()
         when (mode) {
-            Mode.NORMAL -> renderFrameAll(previewOnly = false)
+            Mode.NORMAL -> renderFrameAll(previewOnly = false, sensorTimestampNs = frameSensorTimestampNs)
             Mode.GAP -> {
                 val streamOk = !awaitingStream || (SystemClock.elapsedRealtimeNanos() - gapStartNs) > 700_000_000L
                 if (streamOk) {
@@ -1001,7 +1038,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         }
     }
 
-    private fun renderFrameAll(previewOnly: Boolean = false) {
+    private fun renderFrameAll(previewOnly: Boolean = false, sensorTimestampNs: Long = 0L) {
         if (!started || !gotFirstFrame) return
         val now = SystemClock.elapsedRealtimeNanos()
         updateAnimation(now)
@@ -1010,10 +1047,20 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         try {
             if (previewEgl != EGL14.EGL_NO_SURFACE) renderTo(previewEgl, previewW, previewH, true, pts)
             if (!previewOnly && recorderEgl != EGL14.EGL_NO_SURFACE) {
-                var recPts = System.nanoTime()
-                if (recPts <= lastRecPtsNs) recPts = lastRecPtsNs + 1_000_000L
-                lastRecPtsNs = recPts
-                renderTo(recorderEgl, recorderW, recorderH, false, recPts)
+                val gate = timelapseGate
+                if (gate != null) {
+                    // Only selected frames reach the encoder, with the
+                    // selector's consecutive PTS. Preview above is unaffected.
+                    val timelapsePts = if (sensorTimestampNs > 0L) gate(sensorTimestampNs) else null
+                    if (timelapsePts != null) {
+                        renderTo(recorderEgl, recorderW, recorderH, false, timelapsePts)
+                    }
+                } else {
+                    var recPts = System.nanoTime()
+                    if (recPts <= lastRecPtsNs) recPts = lastRecPtsNs + 1_000_000L
+                    lastRecPtsNs = recPts
+                    renderTo(recorderEgl, recorderW, recorderH, false, recPts)
+                }
             }
         } catch (e: Exception) {
             Log.w(tag, "render", e)

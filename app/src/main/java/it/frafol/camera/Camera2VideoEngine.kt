@@ -135,6 +135,43 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var videoAspect43: Boolean = false
     @Volatile var lockAe: Boolean = false
 
+    // Timelapse stability: after AE/AWB/AF convergence, lock AE+AWB and fix
+    // focus so a constant scene does not flicker between sampled frames.
+    // Adaptive exposure keeps AE running (sunsets) but still locks AWB/focus.
+    @Volatile private var timelapseActive = false
+    @Volatile private var timelapseAdaptiveExposure = false
+    @Volatile private var timelapseLocked = false
+    @Volatile private var timelapseFocusDistance: Float? = null
+    private var timelapseStableFrames = 0
+    private var timelapseStartSensorNs = 0L
+    @Volatile var onTimelapseLocked: (() -> Unit)? = null
+
+    fun setTimelapseEncoder(surface: Surface?, gate: ((Long) -> Long?)?) {
+        gl.setTimelapseGate(gate)
+        gl.setRecorder(surface, 0)
+    }
+
+    fun beginTimelapse(adaptiveExposure: Boolean) {
+        timelapseAdaptiveExposure = adaptiveExposure
+        timelapseLocked = false
+        timelapseFocusDistance = null
+        timelapseStableFrames = 0
+        timelapseStartSensorNs = 0L
+        timelapseActive = true
+        refreshProParameters()
+    }
+
+    fun endTimelapse() {
+        timelapseActive = false
+        timelapseLocked = false
+        timelapseFocusDistance = null
+        timelapseStableFrames = 0
+        timelapseStartSensorNs = 0L
+        gl.setTimelapseGate(null)
+        gl.setRecorder(null, 0)
+        refreshProParameters()
+    }
+
     private var recorder: MediaRecorder? = null
     private var recorderSurface: Surface? = null
     private var outputUri: Uri? = null
@@ -495,7 +532,39 @@ class Camera2VideoEngine(private val context: Context) {
                     }
                 }
             }
-            b.set(CaptureRequest.CONTROL_AE_LOCK, lockAe && recording)
+            if (timelapseActive) {
+                val antibanding = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
+                if (antibanding?.contains(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO) == true) {
+                    b.set(
+                        CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                        CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+                    )
+                }
+                if (timelapseLocked) {
+                    if (!timelapseAdaptiveExposure &&
+                        c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+                    ) {
+                        b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    }
+                    if (c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
+                        b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                    }
+                    val focusDistance = timelapseFocusDistance
+                    if (focusDistance != null && minimumFocusDistance > 0f) {
+                        b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                        b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDistance)
+                    }
+                }
+            } else {
+                if (c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) {
+                    b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
+                }
+            }
+            b.set(
+                CaptureRequest.CONTROL_AE_LOCK,
+                (lockAe && recording) ||
+                    (timelapseActive && timelapseLocked && !timelapseAdaptiveExposure)
+            )
         } catch (_: Exception) {}
     }
 
@@ -615,6 +684,35 @@ class Camera2VideoEngine(private val context: Context) {
             }
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                 latestSensorExposureNs = it
+            }
+            val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
+            if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
+            if (timelapseActive && !timelapseLocked && sensorTimestamp > 0L) {
+                if (timelapseStartSensorNs == 0L) timelapseStartSensorNs = sensorTimestamp
+                result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { timelapseFocusDistance = it }
+                val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
+                val awbState = result.get(CaptureResult.CONTROL_AWB_STATE)
+                val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+                val aeStable = aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    aeState == CaptureResult.CONTROL_AE_STATE_LOCKED ||
+                    aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
+                val awbStable = awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED ||
+                    awbState == CaptureResult.CONTROL_AWB_STATE_LOCKED
+                val afStable = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+                    afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    afState == CaptureResult.CONTROL_AF_STATE_INACTIVE
+                timelapseStableFrames = if (aeStable && awbStable && afStable) {
+                    timelapseStableFrames + 1
+                } else {
+                    0
+                }
+                val waitedNs = sensorTimestamp - timelapseStartSensorNs
+                if (timelapseStableFrames >= 10 || waitedNs >= 2_500_000_000L) {
+                    timelapseLocked = true
+                    Log.i(tag, "Timelapse AE/AWB/AF locked (adaptive=$timelapseAdaptiveExposure)")
+                    refreshProParameters()
+                    onTimelapseLocked?.invoke()
+                }
             }
         }
     }
@@ -1119,6 +1217,9 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun closeAll() {
+        timelapseActive = false
+        timelapseLocked = false
+        gl.setTimelapseGate(null)
         if (recording || recorder != null) stopRecording()
         closeCamera()
         stillCaptureEnabled = false

@@ -27,7 +27,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Photosphere 360, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Timelapse, Photosphere 360, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -78,6 +78,33 @@ concurrent-camera support the mode is hidden with the reason shown in
 Settings, instead of failing when opened. If a phone advertises the set but
 refuses to open both cameras, Dual reports that honestly and does not fake
 the second camera.
+
+## Timelapse
+
+- Separate mode in the **More** menu (shown in the mode bar only while
+  selected) that records a **30 fps MP4 without audio**: one frame is sampled
+  every 0.5 / 1 / 2 / 5 / 10 / 30 seconds, with an optional maximum real-time
+  duration (Settings > Video > Timelapse). Ten minutes at a 1 s interval
+  gives about 600 frames, i.e. about 20 seconds of video.
+- The camera streams continuously into the existing Camera2 + OpenGL
+  pipeline; only selector-approved frames are drawn into the MediaCodec
+  input Surface (H.264 by default, HEVC if chosen), so no JPEG is created
+  per frame. Frame selection is anchored to sensor timestamps
+  (`SENSOR_TIMESTAMP` / SurfaceTexture timestamp), never to accumulated
+  delays, and output PTS values are consecutive (`index * 1e9 / 30` ns via
+  `eglPresentationTimeANDROID`).
+- After AE/AWB/AF convergence, exposure and white balance lock and focus is
+  fixed (antibanding on), so a constant scene does not flicker. The optional
+  adaptive-exposure setting keeps AE adapting gradually for sunsets while
+  white balance and focus stay fixed. Lens, front/rear and zoom are chosen
+  before recording and cannot change while it runs.
+- The HUD shows real elapsed time, frames saved and the resulting video
+  duration. Long sessions run under a camera-type foreground service with a
+  partial wake lock and a notification Stop action that finalizes a readable
+  MP4; the screen can be dimmed from the HUD. Free storage and battery are
+  checked before starting.
+- Hyperlapse (gyro-stabilized moving timelapse) is a separate phase 2 and is
+  not part of this version.
 
 ## Photosphere 360
 

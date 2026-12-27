@@ -306,7 +306,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     DOCUMENT("Document", 10),
     STARS("Stars", 13),
     // Photosphere lives in the overflow menu, appears in the bar only when selected.
-    PHOTOSPHERE("Photosphere", 16);
+    PHOTOSPHERE("Photosphere", 16),
+    // Timelapse lives in the overflow menu, appears in the bar only when selected.
+    TIMELAPSE("Timelapse", 17);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -316,7 +318,8 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     val isExtraMode: Boolean get() = this == SQUARE || this == HDR || this == BURST || this == LONG_EXPOSURE || this == DOCUMENT
 
     /** Video recording modes: Video, Horizon Lock and Dual share the REC shutter, audio and video settings. */
-    val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK || this == DUAL_RECORDING
+    val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK ||
+        this == DUAL_RECORDING || this == TIMELAPSE
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -1053,9 +1056,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     var dualActive by remember { mutableStateOf(false) }
     var dualRecording by remember { mutableStateOf(false) }
+    // Timelapse (phase 1): MediaCodec/Muxer engine fed by the GL gate.
+    val timelapseEngine = remember { TimelapseEngine(context) }
+    var timelapseRecording by remember { mutableStateOf(false) }
+    var timelapseFrames by remember { mutableLongStateOf(0L) }
+    var timelapseElapsedSeconds by remember { mutableLongStateOf(0L) }
+    var timelapseStartElapsedMs by remember { mutableLongStateOf(0L) }
+    var timelapseDimmed by remember { mutableStateOf(false) }
+    var timelapseStopRequested by remember { mutableStateOf(false) }
     var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
     val horizonRollState = remember { mutableFloatStateOf(0f) }
-    fun recordingActive(): Boolean = activeRecording != null || camera2Recording || dualRecording
+    fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
+        dualRecording || timelapseRecording
 
     // Horizon Lock: feed the GL pipeline with the tracked roll only while the
     // mode is selected; leaving the mode un-levels the frame immediately.
@@ -1398,7 +1410,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
-        if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING) {
+        if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
+            captureMode == CaptureMode.TIMELAPSE) {
             Toast.makeText(
                 context,
                 tr("This lens is not available in this mode on this phone"),
@@ -1542,6 +1555,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
+        if (timelapseRecording) {
+            // No lens/zoom change while a timelapse is recording.
+            if (publishToUi) zoomDisplayState.floatValue = zoomTargetRef[0]
+            return
+        }
         val (low, high) = zoomBounds()
         val displayZoom = requested.coerceIn(low, high)
         if (captureMode == CaptureMode.DUAL_RECORDING) {
@@ -2407,7 +2425,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             imageCapture = null
             videoCapture = null
         }
-        val requestedFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps else selectedFps.value ?: 30
+        val requestedFps = when (captureMode) {
+            CaptureMode.LIVE -> liveSettings.fps
+            CaptureMode.TIMELAPSE -> 30
+            else -> selectedFps.value ?: 30
+        }
         val requestedResolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
             camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
@@ -2610,6 +2632,45 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualEngine.stopAndAwait()
                     dualActive = false
                     dualRecording = false
+                }
+
+                if (captureMode == CaptureMode.TIMELAPSE) {
+                    // Timelapse exists only on the Camera2/GL pipeline: the GL
+                    // gate draws selector-approved frames into MediaCodec.
+                    // Lens/front/zoom are chosen before recording and frozen
+                    // while it runs; there is no CameraX fallback.
+                    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    val timelapseId = if (front) {
+                        manager.cameraIdList.firstOrNull { id ->
+                            try {
+                                manager.getCameraCharacteristics(id)
+                                    .get(CameraCharacteristics.LENS_FACING) ==
+                                    CameraCharacteristics.LENS_FACING_FRONT
+                            } catch (_: Exception) { false }
+                        }
+                    } else {
+                        when {
+                            usesHiddenLogical() -> cameraPlan.hiddenLogicalId
+                            supportsNativeLensSwitching() ->
+                                cameraPlan.logicalId ?: cameraPlan.lensIds[lens]
+                            else -> cameraIdOverride ?: cameraPlan.lensIds[lens]
+                                ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
+                        }
+                    }
+                    if (timelapseId == null) {
+                        cameraError = tr("Timelapse is not available on this phone")
+                        return@withLock
+                    }
+                    selectedLensId = timelapseId
+                    if (startCamera2(lens, startZoom, timelapseId)) {
+                        selectedLens = lens
+                    } else {
+                        camera2Active = false
+                        cameraError = tr(
+                            "Timelapse could not start the Camera2 pipeline on this phone"
+                        )
+                    }
+                    return@withLock
                 }
 
                 if (captureMode == CaptureMode.HORIZON_LOCK) {
@@ -3189,6 +3250,82 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun startRecording() {
         if (!captureMode.isVideoLike) return
         rippleTick++
+        if (captureMode == CaptureMode.TIMELAPSE) {
+            if (timelapseRecording) return
+            if (!camera2Active) {
+                Toast.makeText(
+                    context,
+                    tr("Timelapse could not start the Camera2 pipeline on this phone"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val resources = timelapseEngine.checkResources()
+            if (resources.lowStorage) {
+                Toast.makeText(context, tr("Not enough free storage for timelapse"), Toast.LENGTH_LONG).show()
+                return
+            }
+            if (resources.lowBattery) {
+                Toast.makeText(
+                    context,
+                    tr("Battery too low for timelapse ({0}%). Charge the phone or plug it in.", resources.batteryPercent ?: 0),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val cfg = camera2Engine.currentConfig
+            if (cfg == null) {
+                Toast.makeText(context, tr("Unable to start timelapse"), Toast.LENGTH_LONG).show()
+                return
+            }
+            val outWidth = cfg.recordSize.height
+            val outHeight = if (settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3) {
+                (outWidth * 4 / 3) / 2 * 2
+            } else {
+                cfg.recordSize.width
+            }
+            val surface = timelapseEngine.start(
+                width = outWidth,
+                height = outHeight,
+                codecSetting = settings.timelapseCodec,
+                filePrefix = settings.filePrefix.videoPrefix
+            )
+            if (surface == null) {
+                Toast.makeText(
+                    context,
+                    tr("Unable to start timelapse: {0}", timelapseEngine.error ?: ""),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val selector = TimelapseFrameSelector(
+                intervalNs = settings.timelapseInterval.intervalNs,
+                maxDurationNs = settings.timelapseMaxDuration.seconds?.times(1_000_000_000L)
+            )
+            timelapseFrames = 0L
+            timelapseElapsedSeconds = 0L
+            timelapseStopRequested = false
+            timelapseStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+            recordingStartTime = System.currentTimeMillis()
+            timelapseRecording = true
+            isRecording = true
+            vibrate(30)
+            try {
+                TimelapseService.start(context)
+            } catch (error: Exception) {
+                AppLog.w("Timelapse", "Foreground service start failed", error)
+            }
+            camera2Engine.beginTimelapse(settings.timelapseAdaptiveExposure)
+            camera2Engine.setTimelapseEncoder(surface) { sensorTimestampNs ->
+                val pts = selector.offer(sensorTimestampNs)
+                if (selector.frameCount != timelapseFrames) {
+                    timelapseFrames = selector.frameCount
+                }
+                if (selector.reachedMaxDuration) timelapseStopRequested = true
+                pts
+            }
+            return
+        }
         if (captureMode == CaptureMode.DUAL_RECORDING) {
             if (dualRecording) return
             if (!dualActive) {
@@ -4054,6 +4191,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val previousStop = camera2StopJob
         camera2StopJob = scope.launch {
             previousStop?.join()
+            if (timelapseRecording) {
+                timelapseStopRequested = false
+                // Detach the GL gate first so no frame races the EOS signal.
+                camera2Engine.endTimelapse()
+                val uri = withContext(Dispatchers.IO) { timelapseEngine.stop() }
+                TimelapseService.stop(context)
+                vibrate(25)
+                if (uri != null) {
+                    capturedMedia = CapturedMedia(uri, true, tr("Timelapse saved to Gallery"))
+                } else {
+                    Toast.makeText(context, tr("Timelapse not completed"), Toast.LENGTH_SHORT).show()
+                }
+                timelapseRecording = false
+                timelapseDimmed = false
+                isRecording = false
+                return@launch
+            }
             if (dualRecording) {
                 camera2StartJob?.join()
                 val el = System.currentTimeMillis() - recordingStartTime
@@ -4202,6 +4356,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
             }
+            CaptureMode.TIMELAPSE -> {
+                // Keep the current lens/front/zoom; they freeze once recording starts.
+                targetLens = if (isFrontCamera) LensType.WIDE else selectedLens
+                selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[targetLens]
+                targetZoom = zoomTargetRef[0]
+            }
             CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.PRO,
             CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
                 val restore = if (leavingStars) preStarsState else null
@@ -4283,6 +4443,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.HORIZON_LOCK) return
+        // Timelapse always samples from a 30 fps stream; output is 30 fps.
         val desiredObj = if (isFrontCamera) null else desiredCameraLens(zoomTargetRef[0])
         val targetLens = desiredObj?.type ?: if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
         selectedLens = targetLens
@@ -4300,6 +4461,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         changeCaptureMode(CaptureMode.PHOTO)
     }
 
+
+    // Timelapse HUD clock and maximum-duration stop. Frame selection itself
+    // is sensor-timestamp driven in the GL gate; this only displays elapsed
+    // real time and performs the stop the selector requested.
+    LaunchedEffect(timelapseRecording, timelapseStopRequested) {
+        if (timelapseStopRequested && timelapseRecording) {
+            stopRecording()
+            return@LaunchedEffect
+        }
+        while (timelapseRecording) {
+            timelapseElapsedSeconds =
+                ((android.os.SystemClock.elapsedRealtime() - timelapseStartElapsedMs) / 1_000L)
+                    .coerceAtLeast(0L)
+            delay(250L)
+        }
+    }
+    LaunchedEffect(timelapseDimmed) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val lp = window.attributes
+        lp.screenBrightness = when {
+            timelapseDimmed -> 0.01f
+            settings.maxScreenBrightness -> 1.0f
+            else -> -1.0f
+        }
+        window.attributes = lp
+    }
 
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
@@ -4445,6 +4632,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                     }
+                    TimelapseService.ACTION_STOP_TIMELAPSE -> {
+                        // Notification Stop: finalize the MP4 exactly like
+                        // the in-app shutter stop.
+                        if (timelapseRecording) stopRecording()
+                    }
+                    TimelapseService.ACTION_START_FAILED -> {
+                        Toast.makeText(
+                            context,
+                            tr("Timelapse foreground service could not start"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     LiveStreamService.ACTION_START_FAILED -> {
                         val error = intent.getStringExtra(LiveStreamService.EXTRA_ERROR)
                             ?: tr("Could not start the live service")
@@ -4458,6 +4657,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val filter = IntentFilter().apply {
             addAction(LiveStreamService.ACTION_STOP_STREAM)
             addAction(LiveStreamService.ACTION_START_FAILED)
+            addAction(TimelapseService.ACTION_STOP_TIMELAPSE)
+            addAction(TimelapseService.ACTION_START_FAILED)
         }
         ContextCompat.registerReceiver(context, stopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { context.unregisterReceiver(stopReceiver) }
@@ -4469,8 +4670,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     settings.save()
                     val keepLiveStream = captureMode == CaptureMode.LIVE &&
                         (liveStatus.isRunning || liveStatus.isStarting)
-                    needsCameraRefreshOnResume = !keepLiveStream
-                    if (!keepLiveStream) {
+                    // A recording timelapse keeps its camera session under
+                    // the camera foreground service while the app is away.
+                    val keepTimelapse = timelapseRecording
+                    needsCameraRefreshOnResume = !keepLiveStream && !keepTimelapse
+                    if (!keepLiveStream && !keepTimelapse) {
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.stop()
                             camera2Engine.setLiveFrameSink(null)
@@ -5091,6 +5295,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
+                            CaptureMode.TIMELAPSE -> "${tr("TIMELAPSE")} • ${settings.timelapseInterval.label} • ${activeVideoRes.label} • 30 FPS"
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -5245,7 +5450,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(Modifier.size(8.dp).scale(pulseAlpha).clip(CircleShape).background(Color.White))
-                    Text("${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (captureMode == CaptureMode.TIMELAPSE) {
+                            "${tr("TIMELAPSE")} • ${TimelapseMath.formatDuration(timelapseElapsedSeconds)} • " +
+                                tr("{0} frames", timelapseFrames) + " • " +
+                                TimelapseMath.formatDuration(
+                                    TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
+                                )
+                        } else {
+                            "${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel"
+                        },
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -5553,6 +5769,85 @@ AnimatedVisibility(
                 }
             }
 
+            // Timelapse controls: interval before recording, live counters
+            // (real elapsed, frames saved, resulting video duration) and a
+            // dim-screen button for long sessions.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.TIMELAPSE,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TimelapseInterval.entries.forEach { interval ->
+                            val selected = settings.timelapseInterval == interval
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !timelapseRecording) {
+                                    settings.timelapseInterval = interval
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = interval.label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (timelapseRecording) {
+                                tr("Elapsed {0}", TimelapseMath.formatDuration(timelapseElapsedSeconds)) +
+                                    " • " + tr("{0} frames", timelapseFrames) +
+                                    " • " + tr(
+                                        "Video {0}",
+                                        TimelapseMath.formatDuration(
+                                            TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
+                                        )
+                                    )
+                            } else {
+                                tr("30 fps MP4, no audio") + " • " +
+                                    settings.timelapseCodec.label + " • " +
+                                    settings.timelapseMaxDuration.label
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (timelapseRecording) {
+                            Surface(
+                                modifier = Modifier.clickable { timelapseDimmed = true },
+                                color = Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = tr("Dim screen"),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
                 visible = !isFrontCamera && captureMode != CaptureMode.DUAL_RECORDING &&
@@ -5735,7 +6030,7 @@ AnimatedVisibility(
                                     return@awaitEachGesture
                                 }
 
-                                if (captureMode.isVideoLike) {
+                                if (captureMode.isVideoLike && captureMode != CaptureMode.TIMELAPSE) {
                                     val startedHere = !recordingActive()
                                     if (startedHere) startRecording()
                                     while (true) {
@@ -5837,6 +6132,22 @@ AnimatedVisibility(
                 )
                 else Spacer(Modifier.size(DockButtonSize))
                 }
+            }
+        }
+
+        if (timelapseDimmed && timelapseRecording) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black)
+                    .clickable { timelapseDimmed = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tr("Timelapse recording") + " • " +
+                        TimelapseMath.formatDuration(timelapseElapsedSeconds) + "\n" +
+                        tr("Tap to wake the screen"),
+                    color = Color.White.copy(alpha = 0.35f),
+                    fontSize = 13.sp
+                )
             }
         }
 
@@ -6762,6 +7073,7 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.PRO -> Icons.Rounded.Tune
     CaptureMode.STARS -> Icons.Rounded.AutoAwesome
     CaptureMode.PHOTOSPHERE -> Icons.Rounded.PanoramaPhotosphere
+    CaptureMode.TIMELAPSE -> Icons.Rounded.Timer
 }
 
 /**
