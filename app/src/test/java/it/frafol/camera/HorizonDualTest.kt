@@ -302,73 +302,43 @@ class HorizonDualTest {
         CameraLens("tele", 3.0f, "Telephoto", LensType.TELEPHOTO, 18.0f, 0f)
     )
 
-    @Test fun dualUltraWideViaConcurrentLogicalZoomRatio() {
-        // Ultra-wide physical ID not concurrent, logical camera is and its
-        // range reaches 0.5: route through the zoom ratio below 1.
-        val route = DualLensRouting.route(
+    @Test fun dualStartCandidatesGuaranteedOnlyLogicalFirst() {
+        // Start opens guaranteed concurrent IDs only, concurrent logical
+        // (native switching) first, then widest physical sensor. An
+        // unlisted ultra-wide is never a start candidate: opening it next
+        // to the front camera is what broke concurrency in the field.
+        val candidates = DualLensRouting.startCandidates(
             displayZoom = 0.5f,
             lenses = dualLenses(),
-            currentRearId = "wide",
             concurrentRearIds = setOf("wide", "logical"),
             logicalOptions = listOf(
-                DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true)
+                DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true),
+                DualLensRouting.LogicalOption("hidden", 0.5f, 8f, concurrent = false)
             )
         )
-        assertTrue(route is DualLensRouting.Route.Logical)
-        assertEquals("logical", route!!.cameraId)
-        assertEquals(0.5f, route.zoomRatio, 0.001f)
-        assertTrue(route.guaranteed)
+        assertEquals(listOf("logical", "wide"), candidates.map { it.cameraId })
+        assertTrue(candidates.all { it.guaranteed })
+        assertEquals(0.5f, candidates[0].zoomRatio, 0.001f)
+        assertTrue(candidates[0].reachable)
+        // Main sensor alone cannot show 0.5x: honest unreachable flag.
+        assertTrue(!candidates[1].reachable)
     }
 
-    @Test fun dualUltraWidePhysicalAttemptWhenLogicalCannotReach() {
-        // Logical minimum is 1.0 (cannot reach ultra-wide) and the ultra-wide
-        // ID is not listed concurrent: still attempt the physical sensor
-        // instead of hiding/clamping the lens.
-        val route = DualLensRouting.route(
-            displayZoom = 0.5f,
-            lenses = dualLenses(),
-            currentRearId = "logical",
-            concurrentRearIds = setOf("logical"),
-            logicalOptions = listOf(
-                DualLensRouting.LogicalOption("logical", 1.0f, 10f, concurrent = true)
-            )
+    @Test fun dualStartCandidatesWidestPhysicalFirstForArtificialSwitch() {
+        // No concurrent logical: widest guaranteed sensor first, so every
+        // longer lens is reachable by artificial crop zoom in session.
+        val candidates = DualLensRouting.startCandidates(
+            1f, dualLenses(), setOf("uw", "wide", "tele"), emptyList()
         )
-        assertTrue(route is DualLensRouting.Route.Physical)
-        assertEquals("uw", route!!.cameraId)
-        assertEquals(1.0f, route.zoomRatio, 0.001f)
-        assertTrue(!route.guaranteed)
-        // And when that open truly fails, no logical route reaches 0.5 either:
-        // honest unavailable, not a fake ultra-wide.
-        assertNull(
-            DualLensRouting.fallbackAfterPhysicalFailure(
-                0.5f,
-                listOf(DualLensRouting.LogicalOption("logical", 1.0f, 10f, true))
-            )
-        )
+        assertEquals(listOf("uw", "wide", "tele"), candidates.map { it.cameraId })
+        assertEquals(2f, candidates[0].zoomRatio, 0.001f)
+        assertTrue(candidates[0].reachable)
     }
 
-    @Test fun dualPhysicalSwitchWhenLensIsConcurrent() {
-        val route = DualLensRouting.route(
-            displayZoom = 0.5f,
-            lenses = dualLenses(),
-            currentRearId = "wide",
-            concurrentRearIds = setOf("uw", "wide", "tele"),
-            logicalOptions = emptyList()
-        )
-        assertTrue(route is DualLensRouting.Route.Physical)
-        assertEquals("uw", route!!.cameraId)
-        assertTrue(route.guaranteed)
-        // Telephoto the same way, ratio relative to the sensor factor.
-        val tele = DualLensRouting.route(
-            4.5f, dualLenses(), "wide", setOf("uw", "wide", "tele"), emptyList()
-        )
-        assertEquals("tele", tele!!.cameraId)
-        assertEquals(1.5f, tele.zoomRatio, 0.001f)
-    }
-
-    @Test fun dualStaysOnConcurrentLogicalAcrossLenses() {
-        // Already on the logical camera: every lens is a zoom-ratio change,
-        // no device reopen while pinching across 0.5x / 1x / 3x.
+    @Test fun dualInSessionNeverReopensRearDevice() {
+        // Whatever lens is requested, the route stays on the open rear
+        // device: native ratio on a logical camera, artificial crop zoom
+        // on a physical sensor. No unguaranteed physical attempt.
         val options = listOf(
             DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true)
         )
@@ -379,7 +349,47 @@ class HorizonDualTest {
             assertTrue(route is DualLensRouting.Route.Logical)
             assertEquals("logical", route!!.cameraId)
             assertEquals(ratio, route.zoomRatio, 0.001f)
+            assertTrue(route.reachable)
         }
+        // Open on the ultra-wide sensor: 1x and 3x are artificial crop
+        // zoom on the same device, sessions untouched.
+        for ((zoom, ratio) in listOf(0.5f to 1f, 1f to 2f, 3f to 6f)) {
+            val route = DualLensRouting.route(
+                zoom, dualLenses(), "uw", setOf("uw", "wide"), emptyList()
+            )
+            assertTrue(route is DualLensRouting.Route.Artificial)
+            assertEquals("uw", route!!.cameraId)
+            assertEquals(ratio, route.zoomRatio, 0.001f)
+            assertTrue(route.reachable)
+        }
+        // Open on main, ultra-wide requested, no concurrent logical route:
+        // stay put and say unreachable instead of reopening the ultra-wide.
+        val blocked = DualLensRouting.route(
+            0.5f, dualLenses(), "wide", setOf("wide"),
+            listOf(DualLensRouting.LogicalOption("logical", 1f, 10f, concurrent = true))
+        )
+        assertTrue(blocked is DualLensRouting.Route.Artificial)
+        assertEquals("wide", blocked!!.cameraId)
+        assertTrue(!blocked.reachable)
+    }
+
+    @Test fun dualFallbackOnlyConcurrentLogical() {
+        val fallback = DualLensRouting.fallbackAfterPhysicalFailure(
+            0.5f,
+            listOf(
+                DualLensRouting.LogicalOption("hidden", 0.5f, 8f, concurrent = false),
+                DualLensRouting.LogicalOption("logical", 0.55f, 10f, concurrent = true)
+            )
+        )
+        assertEquals("logical", fallback!!.cameraId)
+        assertTrue(fallback.guaranteed)
+        // Unlisted logical alone is never a fallback.
+        assertNull(
+            DualLensRouting.fallbackAfterPhysicalFailure(
+                0.5f,
+                listOf(DualLensRouting.LogicalOption("hidden", 0.5f, 8f, false))
+            )
+        )
     }
 
     @Test fun dualZoomInsidePhysicalLensAndTargetLens() {
@@ -392,20 +402,6 @@ class HorizonDualTest {
         )
         assertEquals("uw", route!!.cameraId)
         assertEquals(1.5f, route.zoomRatio, 0.001f)
-    }
-
-    @Test fun dualFallbackAfterPhysicalFailureUsesLogical() {
-        val fallback = DualLensRouting.fallbackAfterPhysicalFailure(
-            0.5f,
-            listOf(
-                DualLensRouting.LogicalOption("hidden", 0.5f, 8f, concurrent = false),
-                DualLensRouting.LogicalOption("logical", 0.55f, 10f, concurrent = true)
-            )
-        )
-        // Concurrent logical preferred over an unlisted one.
-        assertEquals("logical", fallback!!.cameraId)
-        assertTrue(fallback.guaranteed)
-        assertEquals(0.55f, fallback.zoomRatio, 0.001f)
     }
 
     @Test fun dualRouteWithoutLensesUsesLogical() {
