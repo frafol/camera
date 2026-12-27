@@ -16,6 +16,24 @@ enum class LiveConnectionMode {
 }
 
 /**
+ * Whether a rotation/format change must restart the companion H.264
+ * encoder. Both transports serve Camera Link from the same streamer
+ * (USB/ADB on loopback, Wi-Fi on the pairing-code server), so the answer
+ * depends only on the dimensions: skipping Wi-Fi here left the encoder at
+ * portrait size and squeezed the landscape frame into 9:16 on the desktop.
+ */
+internal fun companionEncoderNeedsRestart(
+    mode: LiveConnectionMode,
+    currentWidth: Int,
+    currentHeight: Int,
+    newWidth: Int,
+    newHeight: Int
+): Boolean = when (mode) {
+    LiveConnectionMode.WIFI, LiveConnectionMode.USB_ADB ->
+        currentWidth != newWidth || currentHeight != newHeight
+}
+
+/**
  * Maps a persisted connection-mode ordinal to a current mode. Ordinal 2 was the
  * removed legacy USB mode; those saved settings migrate to USB (ADB), the only
  * USB transport left, instead of silently falling back to Wi-Fi.

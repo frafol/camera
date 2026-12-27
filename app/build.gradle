@@ -16,8 +16,8 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 80
-        versionName "1.8.2"
+        versionCode 81
+        versionName "1.8.3"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

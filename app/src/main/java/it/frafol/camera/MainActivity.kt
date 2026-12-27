@@ -1030,12 +1030,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.setDisplayRotationDegrees(rotation * 90)
         dualEngine.setDisplayRotationDegrees(displayRotation * 90)
     }
-    // Rotating the phone during a USB LIVE stream changes the output aspect:
-    // restart the encoder at the new dimensions so desktop/OBS get a fresh
-    // Config with correct proportions instead of a squeezed 9:16 frame.
+    // Rotating the phone during a LIVE stream changes the output aspect.
+    // The companion H.264 encoder serves both transports (USB/ADB and the
+    // Wi-Fi pairing-code server), so restart it at the new dimensions in
+    // either mode: desktop/OBS get a fresh Config + keyframe with correct
+    // proportions instead of a landscape frame squeezed into 9:16.
     LaunchedEffect(deviceRotation, liveStatus.isRunning) {
         if (!liveStatus.isRunning) return@LaunchedEffect
-        if (liveSettings.connectionMode == LiveConnectionMode.WIFI) return@LaunchedEffect
         kotlinx.coroutines.delay(350)
         val (outputWidth, outputHeight) = camera2Engine.liveOutputDimensions()
         liveController.onOutputDimensionsChanged(outputWidth, outputHeight)

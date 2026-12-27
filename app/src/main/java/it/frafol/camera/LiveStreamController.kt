@@ -227,17 +227,24 @@ class LiveStreamController(context: Context) {
     }
 
     /**
-     * Phone rotated while a USB stream is running: the encoder surface has
+     * Phone rotated while a LIVE stream is running (USB/ADB or Wi-Fi: both
+     * serve the companion from the same streamer): the encoder surface has
      * fixed dimensions, so recreate the encoder at the new output size on
      * the same streamer. The companion connection and audio stay up; it
      * receives a fresh Config + keyframe and adopts the new aspect ratio.
+     * WebRTC viewers in Wi-Fi mode are unaffected: their frames already
+     * carry the new dimensions.
      */
     @Synchronized
     fun onOutputDimensionsChanged(outputWidth: Int, outputHeight: Int) {
         val settings = activeSettings ?: return
         val streamer = usbStreamer ?: return
         if (!mutableStatus.value.isRunning) return
-        if (streamer.width == outputWidth && streamer.height == outputHeight) return
+        if (!companionEncoderNeedsRestart(
+                settings.connectionMode, streamer.width, streamer.height,
+                outputWidth, outputHeight
+            )
+        ) return
         restartUsbEncoder(settings, outputWidth, outputHeight)
     }
 
