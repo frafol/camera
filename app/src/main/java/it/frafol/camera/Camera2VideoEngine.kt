@@ -187,6 +187,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var videoColorProfile: VideoColorProfile = VideoColorProfile.OFF
         private set
     @Volatile var logPreviewLut: Boolean = true
+        private set
     @Volatile var logLockExposureIsoWb: Boolean = true
     private var logRecorder: LogVideoRecorder? = null
     @Volatile private var frozenIso: Int? = null
