@@ -197,7 +197,7 @@ object ConfigRegistry {
             get = { t -> ConfigValue.IntV(t.settings.audioBitrate) }, set = { t, it -> t.settings.audioBitrate = (it as ConfigValue.IntV).value }),
         entry("video", "audioSampleRate", "Audio sample rate", ConfigType.IntIn(8000..96000), ConfigValue.IntV(48000), deviceSpecific = false,
             get = { t -> ConfigValue.IntV(t.settings.audioSampleRate) }, set = { t, it -> t.settings.audioSampleRate = (it as ConfigValue.IntV).value }),
-        entry("video", "horizonMaxRoll", "Horizon Lock maximum angle", ConfigType.EnumNames(HorizonMaxRoll.entries.map { it.name }), ConfigValue.EnumV("DEG_30"), deviceSpecific = false,
+        entry("video", "horizonMaxRoll", "Horizon Lock maximum angle", ConfigType.EnumNames(HorizonMaxRoll.entries.map { it.name }), ConfigValue.EnumV("FULL_360"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.horizonMaxRoll.name) }, set = { t, it -> t.settings.horizonMaxRoll = HorizonMaxRoll.valueOf((it as ConfigValue.EnumV).name) }),
         entry("video", "dualPipCorner", "Dual recording PiP corner", ConfigType.EnumNames(DualPipCorner.entries.map { it.name }), ConfigValue.EnumV("TOP_RIGHT"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.dualPipCorner.name) }, set = { t, it -> t.settings.dualPipCorner = DualPipCorner.valueOf((it as ConfigValue.EnumV).name) }),

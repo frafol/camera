@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "ホライズンロックの最大角度",
   "Dual recording PiP corner": "デュアル録画PiPの位置",
   "Dual recording PiP size": "デュアル録画PiPのサイズ",
@@ -848,7 +849,7 @@
   "Tap to cancel": "タップしてキャンセル",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "写真とポートレートに適用。カウントダウンをタップするか、シャッターをもう一度押してキャンセル。",
   "HORIZON LOCK & DUAL RECORDING": "ホライズンロックとデュアル録画",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "ホライズンロックはフレームを逆回転して切り取ることで動画の水平線を水平に保ちます。角度が大きいほど切り取りが増えます。リアカメラのみ。",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "水平ロックは、固定された内接クロップ（9:16で約2.0倍）の中でフレームを逆回転させることで、360°の完全な回転でも水平を保ちます。そのため視野と実効解像度は低くなります。小さい角度はクロップが少ない代わりに、その角度を超えると補正を止めます。背面カメラのみ。",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "フロントカメラが全画面、リアは小窓。デュアルモードの入れ替えボタンで録画中も入れ替えられます。デュアル録画は1080p30に制限されます。",
   "no rotation sensor detected": "回転センサーが検出されません"
 }

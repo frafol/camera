@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Sudut maksimum Kunci Horizon",
   "Dual recording PiP corner": "Sudut PiP perekaman ganda",
   "Dual recording PiP size": "Ukuran PiP perekaman ganda",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Ketuk untuk membatalkan",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Berlaku untuk Foto dan Potret. Ketuk hitung mundur atau tekan rana lagi untuk membatalkan.",
   "HORIZON LOCK & DUAL RECORDING": "KUNCI HORIZON & PEREKAMAN GANDA",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Kunci Horizon menjaga horizon rata dalam video dengan memutar balik bingkai dan memotongnya; sudut lebih besar memotong lebih banyak. Hanya kamera belakang.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Kunci Horizon menjaga horizon rata selama putaran penuh 360° dengan memutar balik bingkai di dalam crop tertulis tetap (sekitar 2,0x pada 9:16), sehingga bidang pandang dan resolusi efektif lebih rendah; sudut lebih kecil memotong lebih sedikit tetapi berhenti mengoreksi melewatinya. Hanya kamera belakang.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Kamera depan layar penuh dengan kamera belakang di jendela kecil. Tombol tukar dalam mode Ganda membaliknya, juga saat merekam. Perekaman ganda dibatasi 1080p30.",
   "no rotation sensor detected": "tidak ada sensor rotasi terdeteksi"
 }

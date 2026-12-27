@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Maximaler Winkel der Horizontsperre",
   "Dual recording PiP corner": "PiP-Ecke der Dualaufnahme",
   "Dual recording PiP size": "PiP-Größe der Dualaufnahme",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Tippen zum Abbrechen",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Gilt für Foto und Porträt. Tippe auf den Countdown oder drücke den Auslöser erneut zum Abbrechen.",
   "HORIZON LOCK & DUAL RECORDING": "HORIZONTSPERRE & DUALAUFNAHME",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Die Horizontsperre hält den Horizont im Video waagerecht, indem sie das Bild gegenrotiert und zuschneidet; größere Winkel schneiden mehr zu. Nur Rückkamera.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Die Horizontsperre hält den Horizont über eine volle 360°-Drehung waagerecht, indem sie das Bild in einem festen einbeschriebenen Zuschnitt (ca. 2,0x bei 9:16) gegenrotiert; Sichtfeld und effektive Auflösung sind daher geringer. Kleinere Winkel schneiden weniger zu, korrigieren aber nicht darüber hinaus. Nur Rückkamera.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Frontkamera im Vollbild mit der Rückkamera im kleinen Fenster. Die Tauschtaste im Dualmodus vertauscht sie, auch während der Aufnahme. Die Dualaufnahme ist auf 1080p30 begrenzt.",
   "no rotation sensor detected": "kein Rotationssensor erkannt"
 }

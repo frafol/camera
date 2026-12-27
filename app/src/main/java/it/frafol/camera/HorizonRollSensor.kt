@@ -18,11 +18,12 @@ import kotlin.math.exp
  * Stars mode uses. The roll is extracted from the world-up vector in device
  * coordinates (see [HorizonMath.rollFromUpVector]) against the portrait
  * orientation locked for the whole Horizon Lock mode, and held (not snapped
- * to zero) near the zenith/nadir where roll is undefined. It is deliberately
- * NOT made relative to the nearest 90-degree bucket: crossing into landscape
- * flipped the correction from +30 to -30 and rotated the whole camera view
- * (1.8.0 field report). With the locked base the correction just saturates
- * at the clamp while the phone is sideways. An extra exponential smoothing
+ * to zero) near the zenith/nadir where roll is undefined. Successive samples
+ * are unwrapped, so a complete turn accumulates continuously through
+ * landscape (90), upside down (180) and back to portrait (360) with no seam
+ * snap. It is deliberately NOT made relative to the nearest 90-degree
+ * bucket: crossing into landscape flipped the correction and rotated the
+ * whole camera view (1.8.0 field report). An extra exponential smoothing
  * stage with zenith damping keeps the correction steady without visible lag.
  */
 class HorizonRollTracker(context: Context) {
@@ -42,9 +43,10 @@ class HorizonRollTracker(context: Context) {
     private var lastEventMs = 0L
 
     /**
-     * Starts delivering clockwise roll in degrees against the locked portrait
-     * orientation ((-180, 180]; the GL pipeline clamps it to the correction
-     * limit) on the sensor thread. Call [stop] to unregister.
+     * Starts delivering unwrapped clockwise roll in degrees against the
+     * locked portrait orientation (a full turn reaches +/-360; the GL
+     * pipeline applies the maximum-angle setting) on the sensor thread.
+     * Call [stop] to unregister.
      */
     fun start(onRoll: (Float) -> Unit) {
         stop()
@@ -61,7 +63,10 @@ class HorizonRollTracker(context: Context) {
                 // Near the zenith/nadir roll is undefined: hold the last value
                 // instead of letting atan2 spin on vanishing components.
                 val rawRoll = HorizonMath.rollFromQuaternion(smoothedQ) ?: return
-                val target = HorizonMath.rollForLockedOrientation(rawRoll)
+                val normalized = HorizonMath.rollForLockedOrientation(rawRoll)
+                val target = if (haveRoll) {
+                    HorizonMath.unwrapRoll(smoothedRollDeg, normalized)
+                } else normalized
                 if (!haveRoll) {
                     smoothedRollDeg = target
                     haveRoll = true
@@ -83,7 +88,7 @@ class HorizonRollTracker(context: Context) {
                 if (abs(HorizonMath.normalizeDeg(target - smoothedRollDeg)) > 25f) {
                     alpha = maxOf(alpha, 0.5f)
                 }
-                smoothedRollDeg = HorizonMath.smoothRoll(smoothedRollDeg, target, alpha)
+                smoothedRollDeg = HorizonMath.smoothRollUnwrapped(smoothedRollDeg, target, alpha)
                 onRoll(smoothedRollDeg)
             }
 

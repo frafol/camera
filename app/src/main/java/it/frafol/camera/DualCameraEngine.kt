@@ -138,11 +138,12 @@ object DualCameraCapability {
  *
  * Streams are capped at 1080p30 per camera and the recording at 1080p30:
  * concurrent HAL guarantees and thermals make 4K/60 unrealistic here.
- * The rear device is never reopened in session (see [DualLensRouting]):
+ * Dual opens only the main 1x rear camera: no ultra-wide/tele lens
+ * switching in this mode. The rear device is never reopened in session;
  * reopening it while the front camera streams is what made HALs reject
- * front+rear concurrency. Lens switching is the zoom ratio alone, native
- * on a concurrent logical camera (below 1 for the ultra-wide) and
- * artificial crop zoom on a physical sensor.
+ * front+rear concurrency. Start refusals caused by the previous mode not
+ * having released its camera yet (CAMERA_IN_USE / disconnect) are retried
+ * with backoff, after partial sessions are cleaned up and awaited closed.
  */
 class DualCameraEngine(private val context: Context) {
     private val tag = "DualCameraEngine"
@@ -177,6 +178,8 @@ class DualCameraEngine(private val context: Context) {
         @Volatile var gotFrame = false
         var zoomRatio = 1f
         var torchOn = false
+        @Volatile var closeLatch: CountDownLatch? = null
+        @Volatile var lastFailure: DualTransitionLogic.OpenFailure? = null
     }
 
     private val rear = Slot(false)
@@ -489,28 +492,50 @@ class DualCameraEngine(private val context: Context) {
             ?: Size(min(maxW, 1280), min(maxH, 720))
     }
 
-    private suspend fun openDevice(id: String): CameraDevice? =
+    private suspend fun openDevice(slot: Slot, id: String): CameraDevice? =
         withTimeoutOrNull(4_000L) {
             suspendCancellableCoroutine { cont ->
+                val latch = CountDownLatch(1)
+                slot.closeLatch = latch
+                slot.lastFailure = null
                 try {
                     manager.openCamera(id, object : CameraDevice.StateCallback() {
                         override fun onOpened(device: CameraDevice) {
                             if (cont.isActive) cont.resume(device) else device.close()
                         }
                         override fun onDisconnected(device: CameraDevice) {
+                            slot.lastFailure = DualTransitionLogic.OpenFailure.DISCONNECTED
                             device.close()
                             if (cont.isActive) cont.resume(null)
-                            else onError?.invoke(tr("Dual camera disconnected"))
+                            else if (slot.device === device) {
+                                onError?.invoke(tr("Dual camera disconnected"))
+                            }
                         }
                         override fun onError(device: CameraDevice, error: Int) {
+                            slot.lastFailure = when (error) {
+                                CameraDevice.StateCallback.ERROR_CAMERA_IN_USE,
+                                CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE ->
+                                    DualTransitionLogic.OpenFailure.IN_USE
+                                CameraDevice.StateCallback.ERROR_CAMERA_DISCONNECTED ->
+                                    DualTransitionLogic.OpenFailure.DISCONNECTED
+                                else -> DualTransitionLogic.OpenFailure.OTHER
+                            }
                             device.close()
                             Log.w(tag, "openCamera $id error $error")
                             if (cont.isActive) cont.resume(null)
-                            else onError?.invoke(tr("Dual camera error"))
+                            else if (slot.device === device) {
+                                onError?.invoke(tr("Dual camera error"))
+                            }
+                        }
+                        override fun onClosed(device: CameraDevice) {
+                            if (slot.device === device) slot.device = null
+                            latch.countDown()
                         }
                     }, handler)
                 } catch (e: Exception) {
+                    slot.lastFailure = DualTransitionLogic.OpenFailure.OTHER
                     Log.w(tag, "openCamera $id failed", e)
+                    latch.countDown()
                     if (cont.isActive) cont.resume(null)
                 }
             }
@@ -533,6 +558,8 @@ class DualCameraEngine(private val context: Context) {
                                 if (cont.isActive) cont.resume(session) else session.close()
                             }
                             override fun onConfigureFailed(session: CameraCaptureSession) {
+                                slot.lastFailure =
+                                    DualTransitionLogic.OpenFailure.CONFIGURE_FAILED
                                 if (cont.isActive) cont.resume(null)
                             }
                         }, handler
@@ -626,21 +653,22 @@ class DualCameraEngine(private val context: Context) {
     }
 
     /**
-     * Opens front+rear concurrently and starts the composite preview.
-     * Tries 1080p streams first, then 720p, because some HALs only guarantee
-     * concurrent streaming at the lower size. Returns false (with [onError]
-     * not called; the caller shows the honest message) when the HAL refuses.
+     * Opens front+rear (main 1x) concurrently and starts the composite
+     * preview. Tries 1080p streams first, then 720p, in both open orders,
+     * because some HALs only guarantee concurrent streaming at the lower
+     * size or in one order. A CAMERA_IN_USE / disconnect refusal (the
+     * previous mode's camera not yet released) is retried with backoff;
+     * every failed attempt cleans up its partial sessions and awaits the
+     * device close callbacks before the next try. Returns false when the
+     * HAL still refuses; the caller shows the honest message.
      */
     suspend fun start(
         previewSurface: Surface,
         frontId: String,
-        rearId: String,
-        rearZoomRatio: Float = 1f
+        rearId: String
     ): Boolean {
-        // Preset before the first repeating request, so entering Dual on the
-        // ultra-wide (logical ratio below 1) never flashes the main lens.
-        if (rearZoomRatio.isFinite() && rearZoomRatio > 0f) rear.zoomRatio = rearZoomRatio
-        stopCameras()
+        rear.zoomRatio = 1f
+        stopCamerasAwait()
         val glOk = sync { initGl(); true } ?: false
         if (!glOk) return false
         sync {
@@ -650,18 +678,30 @@ class DualCameraEngine(private val context: Context) {
             Unit
         }
         if (previewEgl == EGL14.EGL_NO_SURFACE) return false
-        // Size, then open order: some HALs only accept the concurrent pair
-        // front-first, others rear-first, and some only at 720p. Try every
-        // combination before reporting the mode unavailable.
-        for ((maxW, maxH, frontFirst) in listOf(
-            Triple(1920, 1080, false), Triple(1920, 1080, true),
-            Triple(1280, 720, false), Triple(1280, 720, true)
-        )) {
-            if (startAttempt(frontId, rearId, maxW, maxH, frontFirst)) {
-                Log.i(tag, "dual started front=$frontId rear=$rearId stream=${streamSize.width}x${streamSize.height}")
-                return true
+        for (round in 0 until DualTransitionLogic.maxRounds) {
+            val backoff = DualTransitionLogic.delayBeforeRound(round)
+            if (backoff > 0L) kotlinx.coroutines.delay(backoff)
+            var retryable = false
+            for (attempt in DualTransitionLogic.attemptsPerRound) {
+                if (startAttempt(
+                        frontId, rearId, attempt.maxWidth, attempt.maxHeight,
+                        attempt.frontFirst
+                    )
+                ) {
+                    Log.i(tag, "dual started front=$frontId rear=$rearId stream=${streamSize.width}x${streamSize.height} round=$round")
+                    return true
+                }
+                if (DualTransitionLogic.shouldRetry(rear.lastFailure) ||
+                    DualTransitionLogic.shouldRetry(front.lastFailure)
+                ) {
+                    retryable = true
+                }
+                // Partial sessions are closed and awaited before any retry,
+                // so a half-open concurrent pair cannot poison the next try.
+                stopCamerasAwait()
             }
-            stopCameras()
+            if (!retryable) break
+            Log.w(tag, "dual start refused (camera in use/disconnected), retry round ${round + 1}")
         }
         return false
     }
@@ -671,6 +711,7 @@ class DualCameraEngine(private val context: Context) {
     ): Boolean {
         rear.id = rearId
         front.id = frontId
+        rear.zoomRatio = 1f
         rear.sensorOrientation = sensorOrientationOf(rearId, 90)
         front.sensorOrientation = sensorOrientationOf(frontId, 270)
         rear.gotFrame = false
@@ -679,13 +720,13 @@ class DualCameraEngine(private val context: Context) {
         val frontSize = chooseStreamSize(frontId, maxW, maxH)
         streamSize = rearSize
         if (frontFirst) {
-            front.device = openDevice(frontId) ?: return false
-            rear.device = openDevice(rearId) ?: return false
+            front.device = openDevice(front, frontId) ?: return false
+            rear.device = openDevice(rear, rearId) ?: return false
             if (!configureSlot(front, frontSize)) return false
             if (!configureSlot(rear, rearSize)) return false
         } else {
-            rear.device = openDevice(rearId) ?: return false
-            front.device = openDevice(frontId) ?: return false
+            rear.device = openDevice(rear, rearId) ?: return false
+            front.device = openDevice(front, frontId) ?: return false
             if (!configureSlot(rear, rearSize)) return false
             if (!configureSlot(front, frontSize)) return false
         }
@@ -696,54 +737,6 @@ class DualCameraEngine(private val context: Context) {
         manager.getCameraCharacteristics(id)
             .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: fallback
     } catch (_: Exception) { fallback }
-
-    /**
-     * Reopens the rear sensor. Not used for in-session lens switching
-     * anymore: reopening the rear device while the front camera streams
-     * breaks concurrency on real HALs, so Dual switches lenses through
-     * the zoom ratio only (see [DualLensRouting]).
-     */
-    suspend fun switchRearCamera(newRearId: String, zoomRatio: Float? = null): Boolean {
-        if (newRearId == rear.id && rear.device != null) {
-            if (zoomRatio != null) setRearZoom(zoomRatio)
-            return true
-        }
-        val oldId = rear.id
-        val oldZoomRatio = rear.zoomRatio
-        // Preset the ratio so the new sensor's first frames already show the
-        // requested lens (e.g. ultra-wide via logical ratio below 1).
-        if (zoomRatio != null && zoomRatio.isFinite() && zoomRatio > 0f) {
-            rear.zoomRatio = zoomRatio
-        }
-        closeSlot(rear)
-        rear.id = newRearId
-        rear.sensorOrientation = sensorOrientationOf(newRearId, 90)
-        rear.gotFrame = false
-        val size = chooseStreamSize(newRearId, streamSize.width, streamSize.height)
-        rear.device = openDevice(newRearId)
-        if (rear.device != null && configureSlot(rear, size)) {
-            Log.i(tag, "dual rear switched to $newRearId")
-            return true
-        }
-        closeSlot(rear)
-        if (oldId != null && oldId != newRearId) {
-            rear.id = oldId
-            rear.zoomRatio = oldZoomRatio
-            rear.sensorOrientation = sensorOrientationOf(oldId, 90)
-            rear.device = openDevice(oldId)
-            if (rear.device != null) {
-                configureSlot(rear, chooseStreamSize(oldId, streamSize.width, streamSize.height))
-            }
-        }
-        return false
-    }
-
-    /** Zoom for the rear camera (logical-camera lens switching and pinch zoom). */
-    fun setRearZoom(ratio: Float) {
-        if (!ratio.isFinite() || ratio <= 0f) return
-        rear.zoomRatio = ratio
-        refreshSlot(rear)
-    }
 
     fun setTorch(on: Boolean) {
         rear.torchOn = on
@@ -913,11 +906,27 @@ class DualCameraEngine(private val context: Context) {
     // -------------------------------------------------------------- teardown --
 
     private fun closeSlot(slot: Slot) {
+        try { slot.session?.stopRepeating() } catch (_: Exception) {}
         try { slot.session?.close() } catch (_: Exception) {}
         slot.session = null
         try { slot.device?.close() } catch (_: Exception) {}
         slot.device = null
         slot.builder = null
+    }
+
+    /** Closes a slot and awaits its CameraDevice onClosed callback. */
+    private suspend fun closeSlotAwait(slot: Slot) {
+        val latch = slot.closeLatch
+        val hadDevice = slot.device != null
+        closeSlot(slot)
+        if (hadDevice && latch != null) {
+            withTimeoutOrNull(1_800L) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    latch.await(1_800L, TimeUnit.MILLISECONDS)
+                }
+            }
+        }
+        slot.closeLatch = null
     }
 
     private fun stopCameras() {
@@ -928,9 +937,32 @@ class DualCameraEngine(private val context: Context) {
         front.gotFrame = false
     }
 
+    /** Like [stopCameras], but both devices are awaited fully closed. */
+    private suspend fun stopCamerasAwait() {
+        if (recording || recorder != null) stopRecording()
+        closeSlotAwait(rear)
+        closeSlotAwait(front)
+        rear.gotFrame = false
+        front.gotFrame = false
+    }
+
     /** Stops cameras and recording; the engine can be started again. */
     fun stop() {
         stopCameras()
+        sync {
+            destroyWindow(previewEgl)
+            previewEgl = EGL14.EGL_NO_SURFACE
+            Unit
+        }
+    }
+
+    /**
+     * Stops and awaits both concurrent devices closed. Mode transitions
+     * use this (serialized under the caller's bind mutex) so the next
+     * engine never opens a sensor the HAL still considers in use.
+     */
+    suspend fun stopAndAwait() {
+        stopCamerasAwait()
         sync {
             destroyWindow(previewEgl)
             previewEgl = EGL14.EGL_NO_SURFACE

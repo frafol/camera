@@ -49,25 +49,28 @@ Two separate video modes, next to plain Video:
   is pre-cropped by a fixed factor computed once for the maximum correction
   angle, so the zoom never pumps while rotating: only the counter-rotation
   moves. Orientation is locked to portrait for the whole mode (like Stars),
-  so turning the phone sideways saturates the correction instead of rotating
-  the whole camera view. The correction is clamped to the maximum angle
-  chosen in Settings > Video (10° / 20° / 30°; larger angles crop more, a
-  smaller angle keeps a permanently wider frame). Rear camera only in this
+  so the counter-rotation alone handles roll. The maximum angle is chosen in
+  Settings > Video (10° / 20° / 30° / 360°, default 360°): at 360° the roll
+  is unwrapped and the horizon stays level through a complete turn, using a
+  constant inscribed crop (about 2.04x in 9:16) that never pumps, at the cost
+  of field of view and effective resolution. Smaller angles crop less and
+  keep a permanently wider frame, but stop correcting beyond them. Rear
+  camera only in this
   version, with the usual lens switching, resolution/FPS and audio settings.
   The mode only appears when the phone has a rotation sensor.
-- **Dual** records front and rear cameras together as one
+- **Dual** records front and main 1x rear cameras together as one
   picture-in-picture video: fullscreen main camera plus a rounded-corner PiP
   window (corner and size in Settings > Video). The **Swap cameras** button
   flips fullscreen and PiP, including while recording, and the recorded
   composite is rendered by the same GL pass as the preview, so the file
-  matches the screen. Rear lens buttons and pinch zoom reach every rear
-  lens, ultra-wide included, also while recording: through a concurrent
-  logical camera's zoom ratio (below 1 for the ultra-wide) when it can reach
-  the lens, otherwise by reopening the physical sensor, attempted even when
-  the HAL did not list it as concurrent. A lens is reported unavailable only
-  when the HAL really refuses every route. Audio uses the
-  normal video audio settings. Dual is capped at 1080p30: concurrent-stream
-  guarantees and thermals make 4K/60 unrealistic.
+  matches the screen. Dual deliberately has no ultra-wide/tele lens
+  switching and no zoom slider: only the main 1x rear camera opens, which
+  keeps the concurrent front+rear sessions stable. Mode transitions are
+  serialized while the previous camera is awaited closed, and a
+  CAMERA_IN_USE/disconnect refusal is retried with backoff after partial
+  sessions are cleaned up. Audio uses the normal video audio settings.
+  Dual is capped at 1080p30: concurrent-stream guarantees and thermals
+  make 4K/60 unrealistic.
 
 Dual only appears when the HAL advertises a front+rear set in
 `CameraManager.concurrentCameraIds` (Android 9+); on phones without

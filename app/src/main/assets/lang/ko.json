@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "호라이즌 록 최대 각도",
   "Dual recording PiP corner": "듀얼 녹화 PiP 위치",
   "Dual recording PiP size": "듀얼 녹화 PiP 크기",
@@ -848,7 +849,7 @@
   "Tap to cancel": "탭하여 취소",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "사진과 인물에 적용됩니다. 카운트다운을 탭하거나 셔터를 다시 눌러 취소하세요.",
   "HORIZON LOCK & DUAL RECORDING": "호라이즌 록 및 듀얼 녹화",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "호라이즌 록은 프레임을 반대로 회전하고 잘라 동영상에서 수평선을 수평으로 유지합니다. 각도가 클수록 더 많이 잘립니다. 후면 카메라 전용.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "수평 잠금은 고정된 내접 크롭(9:16에서 약 2.0배) 안에서 프레임을 반대 방향으로 회전시켜 360° 전체 회전 동안 수평을 유지하므로 시야와 유효 해상도가 낮아집니다. 작은 각도는 크롭이 적지만 그 이상에서는 보정이 멈춥니다. 후면 카메라 전용.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "전면 카메라는 전체 화면, 후면은 작은 창에 표시됩니다. 듀얼 모드의 교체 버튼으로 녹화 중에도 바꿀 수 있습니다. 듀얼 녹화는 1080p30으로 제한됩니다.",
   "no rotation sensor detected": "회전 센서가 감지되지 않음"
 }

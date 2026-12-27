@@ -18,7 +18,7 @@ class HorizonDualTest {
         // For every roll, the rotated output corners must stay inside the
         // source rectangle scaled by cropScale (no black corners).
         for ((w, h) in listOf(1080 to 1920, 1920 to 1080, 1080 to 1440, 720 to 1280)) {
-            for (roll in listOf(5f, 10f, 20f, 30f, -30f)) {
+            for (roll in listOf(5f, 10f, 20f, 30f, -30f, 45f, 90f, 135f, 180f, 270f, 360f)) {
                 val s = HorizonMath.cropScale(w, h, roll)
                 val rad = Math.toRadians(kotlin.math.abs(roll).toDouble())
                 val cornerX = (w / 2.0) * cos(rad) + (h / 2.0) * sin(rad)
@@ -30,22 +30,72 @@ class HorizonDualTest {
         }
     }
 
-    @Test fun cropScaleGrowsWithRollAndClampsAt30() {
+    @Test fun cropScaleGrowsWithRollToInscribedMaximum() {
         val s10 = HorizonMath.cropScale(1080, 1920, 10f)
         val s20 = HorizonMath.cropScale(1080, 1920, 20f)
         val s30 = HorizonMath.cropScale(1080, 1920, 30f)
         assertTrue(s10 < s20 && s20 < s30)
-        // Beyond the hard limit the crop stops growing.
-        assertEquals(s30, HorizonMath.cropScale(1080, 1920, 45f), 0.0001f)
-        assertEquals(s30, HorizonMath.cropScale(1080, 1920, -45f), 0.0001f)
+        // The per-angle crop keeps growing past 30 degrees to the inscribed
+        // maximum near 60 degrees in 9:16, then is periodic.
+        val inscribed = HorizonMath.inscribedCropScaleForAspect(1080f / 1920f)
+        assertTrue(HorizonMath.cropScale(1080, 1920, 45f) > s30)
+        assertTrue(HorizonMath.cropScale(1080, 1920, 60.6f) <= inscribed + 0.001f)
+        assertEquals(
+            HorizonMath.cropScale(1080, 1920, 90f),
+            HorizonMath.cropScale(1080, 1920, 270f), 0.0001f
+        )
+        assertEquals(1f, HorizonMath.cropScale(1080, 1920, 360f), 0.0001f)
     }
 
-    @Test fun clampRollRespectsLimit() {
-        assertEquals(30f, HorizonMath.clampRoll(80f), 0.0001f)
+    @Test fun clampRollRespectsLimitAndFullTurnPassesThrough() {
+        assertEquals(80f, HorizonMath.clampRoll(80f), 0.0001f)
         assertEquals(-10f, HorizonMath.clampRoll(-80f, 10f), 0.0001f)
         assertEquals(0f, HorizonMath.clampRoll(Float.NaN), 0.0001f)
-        // A setting above the hard limit is still clamped to 30.
-        assertEquals(30f, HorizonMath.clampRoll(80f, 90f), 0.0001f)
+        assertEquals(30f, HorizonMath.clampRoll(80f, 30f), 0.0001f)
+        // 360-degree setting: unwrapped roll is never saturated, either way.
+        for (roll in listOf(-360f, -270f, -180f, -90f, 90f, 180f, 270f, 360f, 540f)) {
+            assertEquals(roll, HorizonMath.clampRoll(roll, 360f), 0.0001f)
+        }
+    }
+
+    @Test fun unwrapRollAccumulatesCompleteTurnBothWays() {
+        // Normalized samples through a full clockwise turn, seam included.
+        var unwrapped = 0f
+        var roll = 0f
+        while (roll <= 360f) {
+            unwrapped = HorizonMath.unwrapRoll(unwrapped, HorizonMath.normalizeDeg(roll))
+            assertEquals(roll, unwrapped, 0.001f)
+            roll += 5f
+        }
+        // And counter-clockwise back through upside-down to -360.
+        unwrapped = 0f
+        roll = 0f
+        while (roll >= -360f) {
+            unwrapped = HorizonMath.unwrapRoll(unwrapped, HorizonMath.normalizeDeg(roll))
+            assertEquals(roll, unwrapped, 0.001f)
+            roll -= 5f
+        }
+        assertEquals(181f, HorizonMath.unwrapRoll(179f, -179f), 0.001f)
+        assertEquals(-181f, HorizonMath.unwrapRoll(-179f, 179f), 0.001f)
+    }
+
+    @Test fun smoothRollUnwrappedNeverSnapsAtSeamOrBuckets() {
+        // Smoothing a continuous turn in 5-degree steps stays continuous at
+        // 45/90/180/270 and converges to the full 360, never jumping back.
+        var smoothed = 0f
+        var previous = 0f
+        var roll = 0f
+        while (roll <= 360f) {
+            repeat(20) {
+                smoothed = HorizonMath.smoothRollUnwrapped(smoothed, roll, 0.35f)
+            }
+            assertTrue("roll=$roll smoothed=$smoothed", smoothed >= previous - 0.001f)
+            assertEquals(roll, smoothed, 0.01f)
+            previous = smoothed
+            roll += 5f
+        }
+        assertEquals(180f, HorizonMath.smoothRollUnwrapped(179f, -179f, 0.5f), 0.001f)
+        assertEquals(269.5f, HorizonMath.smoothRollUnwrapped(269f, -90f, 0.5f), 0.001f)
     }
 
     @Test fun rollFromUpVectorSignConvention() {
@@ -167,15 +217,15 @@ class HorizonDualTest {
         // pre-crop depends only on aspect + maximum angle, so it is the same
         // value at every roll and covers the crop each single angle needs.
         for ((w, h) in listOf(1080 to 1920, 1920 to 1080, 1080 to 1440, 720 to 1280)) {
-            for (maxRoll in listOf(10f, 20f, 30f)) {
+            for (maxRoll in listOf(10f, 20f, 30f, 360f)) {
                 val fixed = HorizonMath.fixedCropScale(w, h, maxRoll)
                 assertEquals(
                     fixed,
                     HorizonMath.fixedCropScaleForAspect(w.toFloat() / h, maxRoll),
                     0.0001f
                 )
-                var roll = -45f
-                while (roll <= 45f) {
+                var roll = -360f
+                while (roll <= 360f) {
                     // Same fixed value whatever the current angle is...
                     assertEquals(fixed, HorizonMath.fixedCropScale(w, h, maxRoll), 0f)
                     // ...and it always covers the clamped correction.
@@ -193,10 +243,16 @@ class HorizonDualTest {
                 HorizonMath.fixedCropScale(1080, 1920, 30f)
         )
         assertEquals(1f, HorizonMath.fixedCropScale(1080, 1920, 0f), 0.0001f)
-        // Beyond the hard limit the fixed crop stops growing too.
+        // Full turn uses the constant inscribed crop, about 2.04x in 9:16:
+        // the declared field-of-view / effective-resolution trade-off.
         assertEquals(
-            HorizonMath.fixedCropScale(1080, 1920, 30f),
-            HorizonMath.fixedCropScale(1080, 1920, 90f), 0.0001f
+            HorizonMath.inscribedCropScaleForAspect(1080f / 1920f),
+            HorizonMath.fixedCropScale(1080, 1920, 360f), 0.0001f
+        )
+        assertEquals(2.04f, HorizonMath.fixedCropScale(1080, 1920, 360f), 0.01f)
+        assertEquals(
+            HorizonMath.fixedCropScale(1080, 1920, 360f),
+            HorizonMath.fixedCropScale(1920, 1080, 360f), 0.0001f
         )
     }
 
@@ -249,22 +305,23 @@ class HorizonDualTest {
         for ((w, h) in listOf(1080 to 2336, 1080 to 1920, 720 to 1280)) {
             val aspect = w.toFloat() / h
             for (rotation in listOf(0, 90, 180, 270)) {
-                for (roll in listOf(-30f, -15f, 20f, 30f)) {
+                for (roll in listOf(-30f, -15f, 20f, 30f, 90f, 180f, 270f)) {
                     val angle = simulatedContentAngleDeg(
                         w, h, rotation, roll,
                         HorizonMath.shaderAspectForRotation(aspect, rotation)
                     )
                     // Content rotates by the roll: a scene tilted by -roll
                     // (phone rolled by roll) ends up level.
+                    // atan2 reports the equivalent normalized angle.
                     assertEquals(
                         "w=$w h=$h rot=$rotation roll=$roll",
-                        roll.toDouble(), angle, 0.01
+                        HorizonMath.normalizeDeg(roll).toDouble(), angle, 0.01
                     )
                 }
             }
             // The old plain aspect at 90 degrees really was ineffective.
             val old = simulatedContentAngleDeg(w, h, 90, -30f, aspect)
-            assertTrue("old correction was compressed: $old", kotlin.math.abs(old) < 10.0)
+            assertTrue("old correction was compressed: $old", kotlin.math.abs(old) < 15.0)
         }
         assertEquals(2f, HorizonMath.shaderAspectForRotation(0.5f, 90), 0.0001f)
         assertEquals(0.5f, HorizonMath.shaderAspectForRotation(0.5f, 0), 0.0001f)
@@ -285,15 +342,21 @@ class HorizonDualTest {
             HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(90f), 30f),
             0.001f
         )
+        // At the 360-degree setting landscape/upside-down correct in full.
         assertEquals(
-            -30f,
-            HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(-90f), 30f),
+            90f,
+            HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(90f), 360f),
+            0.001f
+        )
+        assertEquals(
+            180f,
+            HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(180f), 360f),
             0.001f
         )
         // Continuous across the old 45-degree bucket boundary.
-        val before = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(44f), 30f)
-        val after = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(46f), 30f)
-        assertEquals(before, after, 0.001f)
+        val before = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(44f), 360f)
+        val after = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(46f), 360f)
+        assertEquals(2f, after - before, 0.001f)
     }
 
     private fun dualLenses() = listOf(
@@ -420,5 +483,62 @@ class HorizonDualTest {
         assertTrue(CaptureMode.DUAL_RECORDING.isVideoLike)
         assertTrue(!CaptureMode.PHOTO.isVideoLike)
         assertTrue(!CaptureMode.LIVE.isVideoLike)
+    }
+
+    @Test fun dualMainRearCandidatesOnlyMain1x() {
+        // Physical main first, then concurrent logical pinned at 1.0.
+        // Ultra-wide/tele are never Dual candidates, listed or not.
+        val candidates = DualTransitionLogic.mainRearCandidates(
+            lenses = dualLenses(),
+            concurrentRearIds = setOf("uw", "wide", "tele", "logical"),
+            logicalOptions = listOf(
+                DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true),
+                DualLensRouting.LogicalOption("hidden", 0.5f, 8f, concurrent = false)
+            )
+        )
+        assertEquals(listOf("wide", "logical"), candidates.map { it.cameraId })
+        assertTrue(candidates.all { it.zoomRatio == 1f && it.guaranteed && it.reachable })
+        // No concurrent main/logical route: no Dual start candidate at all,
+        // rather than opening the ultra-wide or tele instead.
+        assertTrue(
+            DualTransitionLogic.mainRearCandidates(
+                dualLenses(), setOf("uw", "tele"), emptyList()
+            ).isEmpty()
+        )
+        // Logical-only concurrent set still gives the main 1x view.
+        val logicalOnly = DualTransitionLogic.mainRearCandidates(
+            dualLenses(), setOf("logical"),
+            listOf(DualLensRouting.LogicalOption("logical", 1f, 8f, true))
+        )
+        assertEquals(listOf("logical"), logicalOnly.map { it.cameraId })
+        assertEquals(1f, logicalOnly[0].zoomRatio, 0.001f)
+    }
+
+    @Test fun dualRetryOnlyTransientRefusalsWithBackoff() {
+        assertTrue(DualTransitionLogic.shouldRetry(DualTransitionLogic.OpenFailure.IN_USE))
+        assertTrue(DualTransitionLogic.shouldRetry(DualTransitionLogic.OpenFailure.DISCONNECTED))
+        assertTrue(!DualTransitionLogic.shouldRetry(DualTransitionLogic.OpenFailure.CONFIGURE_FAILED))
+        assertTrue(!DualTransitionLogic.shouldRetry(DualTransitionLogic.OpenFailure.OTHER))
+        assertTrue(!DualTransitionLogic.shouldRetry(null))
+        assertEquals(listOf(250L, 500L, 1_000L, 2_000L), DualTransitionLogic.retryDelaysMs)
+        assertEquals(5, DualTransitionLogic.maxRounds)
+        assertEquals(0L, DualTransitionLogic.delayBeforeRound(0))
+        assertEquals(250L, DualTransitionLogic.delayBeforeRound(1))
+        assertEquals(2_000L, DualTransitionLogic.delayBeforeRound(4))
+    }
+
+    @Test fun dualStartAttemptsCoverSizeAndOpenOrder() {
+        // Every round tries 1080p then 720p, rear-first then front-first:
+        // serialized transition + awaited cleanup happens between tries in
+        // the engine, so no attempt overlaps a partial previous session.
+        assertEquals(
+            listOf(
+                Triple(1920, 1080, false), Triple(1920, 1080, true),
+                Triple(1280, 720, false), Triple(1280, 720, true)
+            ),
+            DualTransitionLogic.attemptsPerRound.map {
+                Triple(it.maxWidth, it.maxHeight, it.frontFirst)
+            }
+        )
     }
 }

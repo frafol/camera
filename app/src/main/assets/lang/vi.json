@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Góc tối đa Khóa đường chân trời",
   "Dual recording PiP corner": "Góc PiP ghi kép",
   "Dual recording PiP size": "Kích thước PiP ghi kép",
@@ -848,7 +849,7 @@
   "Tap to cancel": "Chạm để hủy",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Áp dụng cho Ảnh và Chân dung. Chạm đếm ngược hoặc nhấn màn trập lần nữa để hủy.",
   "HORIZON LOCK & DUAL RECORDING": "KHÓA ĐƯỜNG CHÂN TRỜI & GHI KÉP",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Khóa đường chân trời giữ đường chân trời phẳng trong video bằng cách xoay ngược khung hình và cắt; góc lớn cắt nhiều hơn. Chỉ camera sau.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Khóa chân trời giữ chân trời cân bằng trong suốt vòng quay 360° bằng cách xoay ngược khung hình trong vùng cắt nội tiếp cố định (khoảng 2,0x ở 9:16), nên trường nhìn và độ phân giải hiệu dụng thấp hơn; góc nhỏ hơn cắt ít hơn nhưng ngừng hiệu chỉnh vượt quá chúng. Chỉ camera sau.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Camera trước toàn màn hình, camera sau trong cửa sổ nhỏ. Nút đổi trong chế độ Kép đảo chúng, kể cả khi ghi. Ghi kép bị giới hạn 1080p30.",
   "no rotation sensor detected": "không phát hiện cảm biến xoay"
 }

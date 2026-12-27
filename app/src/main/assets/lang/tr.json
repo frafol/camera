@@ -828,6 +828,7 @@
   "10°": "10°",
   "20°": "20°",
   "30°": "30°",
+  "360°": "360°",
   "Horizon Lock maximum angle": "Ufuk Kilidi maksimum açısı",
   "Dual recording PiP corner": "Çift kayıt PiP köşesi",
   "Dual recording PiP size": "Çift kayıt PiP boyutu",
@@ -848,7 +849,7 @@
   "Tap to cancel": "İptal etmek için dokun",
   "Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel.": "Fotoğraf ve Portre için geçerli. İptal etmek için geri sayıma dokun veya deklanşöre tekrar bas.",
   "HORIZON LOCK & DUAL RECORDING": "UFUK KİLİDİ VE ÇİFT KAYIT",
-  "Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only.": "Ufuk Kilidi, kareyi ters döndürüp kırparak videoda ufku düz tutar; büyük açılar daha çok kırpar. Yalnızca arka kamera.",
+  "Horizon Lock keeps the horizon level through a full 360° turn by counter-rotating the frame inside a fixed inscribed crop (about 2.0x in 9:16), so field of view and effective resolution are lower; smaller angles crop less but stop correcting beyond them. Rear camera only.": "Ufuk Kilidi, kareyi sabit iç teğet kırpma içinde (9:16'da yaklaşık 2,0x) ters döndürerek tam 360° dönüş boyunca ufku düz tutar; bu nedenle görüş alanı ve etkin çözünürlük daha düşüktür. Küçük açılar daha az kırpar ancak ötesinde düzeltmeyi bırakır. Yalnızca arka kamera.",
   "Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30.": "Ön kamera tam ekran, arka kamera küçük pencerede. Çift modundaki değiştir düğmesi kayıt sırasında da yerlerini değiştirir. Çift kayıt 1080p30 ile sınırlı.",
   "no rotation sensor detected": "dönüş sensörü algılanmadı"
 }
