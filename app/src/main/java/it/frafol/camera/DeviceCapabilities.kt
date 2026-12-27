@@ -44,8 +44,13 @@ data class DeviceCapabilities(
     /** Rear IDs that can stream together with [dualFrontCameraId]. */
     val dualRearCameraIds: Set<String> = emptySet(),
     /** Translation key explaining why Dual recording is unavailable, when it is. */
-    val dualUnavailableReasonKey: String? = null
+    val dualUnavailableReasonKey: String? = null,
+    /** Native high-speed formats (fixed 120/240 ranges); empty = interpolated fallback. */
+    val slowMotionFormats: List<SlowMotionFormat> = emptyList()
 ) {
+    fun nativeSlowMotion(rate: SlowMotionRate): Boolean =
+        slowMotionFormats.any { it.fps == rate.fps }
+
     fun isModeAvailable(mode: CaptureMode, profile: DeviceProfile): Boolean {
         if (!profile.isModeEnabled(mode)) return false
         return when (mode) {
@@ -211,7 +216,8 @@ data class DeviceCapabilities(
                 dualRecordingSupported = dualProbe.supported,
                 dualFrontCameraId = dualProbe.frontId,
                 dualRearCameraIds = dualProbe.rearIds,
-                dualUnavailableReasonKey = dualProbe.reasonKey
+                dualUnavailableReasonKey = dualProbe.reasonKey,
+                slowMotionFormats = probeSlowMotionFormats(context, idsToCheck)
             ).also { Log.i(TAG, "Detected capabilities: $it") }
         }
     }

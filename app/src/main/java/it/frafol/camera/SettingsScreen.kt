@@ -788,6 +788,32 @@ fun FullProSettingsScreen(
                             )
                         }
 
+                        SettingsGroupCard(tr("SLOW MOTION")) {
+                            SettingsGroupLabel(tr("Slow motion rate"))
+                            SegmentedOptionsRow(
+                                options = SlowMotionRate.entries.map { it.label },
+                                selectedIndex = settings.slowMotionRate.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.slowMotionRate = SlowMotionRate.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr(
+                                    if (caps.nativeSlowMotion(settings.slowMotionRate)) {
+                                        "Native {0} fps on this phone, played back at 30 fps without audio. Clips are limited to 10 seconds."
+                                    } else {
+                                        "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds."
+                                    },
+                                    settings.slowMotionRate.fps
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("TIMELAPSE")) {
                             SettingsGroupLabel(tr("Timelapse style"))
                             SegmentedOptionsRow(

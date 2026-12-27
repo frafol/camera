@@ -113,6 +113,29 @@ the second camera.
   reports UNKNOWN (or there is no gyroscope), gyro stabilization is not
   faked: only the phone OIS/EIS runs and the app says so on start.
 
+## Slow motion
+
+- **Slow motion** mode (in the **More** menu, shown in the mode bar only
+  while selected): 120 fps (4x) or 240 fps (8x) played back at 30 fps,
+  without audio, clips limited to 10 seconds captured. Lens and zoom are
+  locked while recording, and the app warns in low light because exposure
+  cannot exceed 1/fps.
+- **Native** when the HAL exposes a fixed [120, 120] / [240, 240]
+  high-speed range with `CONSTRAINED_HIGH_SPEED_VIDEO`: a constrained
+  high-speed session feeds the encoder surface directly (no GL pass), PTS
+  are retimed by capture/30 while draining, and dropped frames are
+  measured from sensor timestamps and reported after stop.
+- **Interpolated** otherwise, and the UI and file name say so: capture at
+  60 fps (or 30), the original is saved first and always kept, then a
+  foreground service interpolates 2x/4x (t = 0.25/0.5/0.75 for 4x) with
+  progress and cancellation. Interpolation prefers RIFE 4.25 lite
+  (Practical-RIFE by hzwer, MIT) as ONNX, downloaded on first use
+  (22.7 MB) and verified against its published SHA-256, running on the
+  ONNX Runtime already in the app (NNAPI, then XNNPACK/CPU) at reduced
+  resolution and composed at up to 1080p; a classical block-matching
+  optical-flow warp is the offline fallback. Scene cuts and very large
+  motion blend instead of inventing frames.
+
 ## Photosphere 360
 
 - Guided multi-shot spherical photo (in the **More** menu, shown in the mode

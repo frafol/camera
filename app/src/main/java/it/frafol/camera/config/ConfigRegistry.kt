@@ -218,6 +218,8 @@ object ConfigRegistry {
         entry("video", "timelapseAdaptiveExposure", "Timelapse adaptive exposure", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.timelapseAdaptiveExposure) }, set = { t, it -> t.settings.timelapseAdaptiveExposure = (it as ConfigValue.Bool).value }),
         entry("video", "timelapseStyle", "Timelapse style", ConfigType.EnumNames(TimelapseStyle.entries.map { it.name }), ConfigValue.EnumV("TIMELAPSE"), deviceSpecific = false,
+        entry("video", "slowMotionRate", "Slow motion rate", ConfigType.EnumNames(SlowMotionRate.entries.map { it.name }), ConfigValue.EnumV("FPS_120"), deviceSpecific = false,
+            get = { t -> ConfigValue.EnumV(t.settings.slowMotionRate.name) }, set = { t, it -> t.settings.slowMotionRate = SlowMotionRate.valueOf((it as ConfigValue.EnumV).name) }),
             get = { t -> ConfigValue.EnumV(t.settings.timelapseStyle.name) }, set = { t, it -> t.settings.timelapseStyle = TimelapseStyle.valueOf((it as ConfigValue.EnumV).name) }),
         entry("video", "hyperlapseSpeed", "Hyperlapse speed", ConfigType.EnumNames(HyperlapseSpeed.entries.map { it.name }), ConfigValue.EnumV("X2"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.hyperlapseSpeed.name) }, set = { t, it -> t.settings.hyperlapseSpeed = HyperlapseSpeed.valueOf((it as ConfigValue.EnumV).name) }),

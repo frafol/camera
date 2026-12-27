@@ -180,6 +180,7 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.Timelapse
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -308,7 +309,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     // Photosphere lives in the overflow menu, appears in the bar only when selected.
     PHOTOSPHERE("Photosphere", 16),
     // Timelapse lives in the overflow menu, appears in the bar only when selected.
-    TIMELAPSE("Timelapse", 17);
+    TIMELAPSE("Timelapse", 17),
+    // Slow motion lives in the overflow menu, appears in the bar only when selected.
+    SLOW_MOTION("Slow motion", 18);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -319,7 +322,7 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
 
     /** Video recording modes: Video, Horizon Lock and Dual share the REC shutter, audio and video settings. */
     val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK ||
-        this == DUAL_RECORDING || this == TIMELAPSE
+        this == DUAL_RECORDING || this == TIMELAPSE || this == SLOW_MOTION
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -1068,10 +1071,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // camera timestamps align with the gyro clock, OIS/EIS only otherwise.
     val hyperlapseGyro = remember { HyperlapseGyroRecorder(context) }
     var hyperlapseGyroActive by remember { mutableStateOf(false) }
+    // Slow motion: native high speed when the HAL exposes it, interpolated
+    // fallback otherwise; the label is always honest in UI and file name.
+    val slowMotionEngine = remember { SlowMotionEngine(context) }
+    var slowMotionRecording by remember { mutableStateOf(false) }
+    var slowMotionNative by remember { mutableStateOf(false) }
+    var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
+    var slowMotionFactor by remember { mutableIntStateOf(2) }
     var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
-        dualRecording || timelapseRecording
+        dualRecording || timelapseRecording || slowMotionRecording
 
     // Horizon Lock: feed the GL pipeline with the tracked roll only while the
     // mode is selected; leaving the mode un-levels the frame immediately.
@@ -1559,8 +1569,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
 
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
-        if (timelapseRecording) {
-            // No lens/zoom change while a timelapse is recording.
+        if (timelapseRecording || slowMotionRecording) {
+            // No lens/zoom change while a timelapse/slow motion is recording.
             if (publishToUi) zoomDisplayState.floatValue = zoomTargetRef[0]
             return
         }
@@ -2432,6 +2442,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val requestedFps = when (captureMode) {
             CaptureMode.LIVE -> liveSettings.fps
             CaptureMode.TIMELAPSE -> 30
+            CaptureMode.SLOW_MOTION -> 60
             else -> selectedFps.value ?: 30
         }
         val requestedResolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
@@ -2638,8 +2649,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualRecording = false
                 }
 
-                if (captureMode == CaptureMode.TIMELAPSE) {
-                    // Timelapse exists only on the Camera2/GL pipeline: the GL
+                if (captureMode == CaptureMode.TIMELAPSE ||
+                    captureMode == CaptureMode.SLOW_MOTION
+                ) {
+                    // Timelapse/slow motion exist only on the Camera2/GL pipeline: the GL
                     // gate draws selector-approved frames into MediaCodec.
                     // Lens/front/zoom are chosen before recording and frozen
                     // while it runs; there is no CameraX fallback.
@@ -3348,6 +3361,111 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
                 if (selector.reachedMaxDuration) timelapseStopRequested = true
                 pts
+            }
+            return
+        }
+        if (captureMode == CaptureMode.SLOW_MOTION) {
+            if (slowMotionRecording) return
+            if (!camera2Active) {
+                Toast.makeText(
+                    context,
+                    tr("Slow motion could not start the Camera2 pipeline on this phone"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val rate = settings.slowMotionRate
+            val cameraId = selectedLensId
+            val nativeCfg = cameraId?.let { camera2Engine.negotiateSlowMotion(it, rate) }
+            camera2Engine.onSlowMotionLowLight = {
+                scope.launch {
+                    Toast.makeText(
+                        context,
+                        tr("Low light: exposure cannot exceed 1/{0} s at this rate", rate.fps),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            if (nativeCfg != null) {
+                // Native: camera feeds the encoder surface directly, no GL.
+                val surface = slowMotionEngine.start(
+                    width = nativeCfg.recordSize.width,
+                    height = nativeCfg.recordSize.height,
+                    captureFps = rate.fps,
+                    retimeTo30 = true,
+                    nativeLabel = true
+                )
+                if (surface == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                slowMotionNative = true
+                slowMotionCaptureFps = rate.fps
+                slowMotionFactor = 1
+                slowMotionRecording = true
+                isRecording = true
+                recordingStartTime = System.currentTimeMillis()
+                vibrate(30)
+                scope.launch {
+                    if (!camera2Engine.startSlowMotionNative(surface, nativeCfg)) {
+                        withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                        slowMotionRecording = false
+                        isRecording = false
+                        Toast.makeText(
+                            context, tr("Unable to start slow motion"), Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } else {
+                // Interpolated fallback: capture 60/30, original saved first,
+                // interpolation runs afterwards in a foreground service.
+                val plan = SlowMotionMath.interpolationPlan(
+                    rate.fps,
+                    supports60 = caps.supports60fps,
+                    supports30 = caps.supports30fps
+                )
+                if (plan == null) {
+                    Toast.makeText(
+                        context,
+                        tr("Slow motion is not available on this phone"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                val cfg = camera2Engine.currentConfig
+                if (cfg == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                val surface = slowMotionEngine.start(
+                    width = cfg.recordSize.height,
+                    height = cfg.recordSize.width,
+                    captureFps = plan.first,
+                    retimeTo30 = false,
+                    nativeLabel = false
+                )
+                if (surface == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                slowMotionNative = false
+                slowMotionCaptureFps = plan.first
+                slowMotionFactor = plan.second
+                slowMotionRecording = true
+                isRecording = true
+                recordingStartTime = System.currentTimeMillis()
+                vibrate(30)
+                camera2Engine.startSlowMotionFallback(surface, plan.first)
+                Toast.makeText(
+                    context,
+                    tr("Interpolated slow motion: original saved first, processing after stop"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            // Clip limit: 10 s captured, then auto-stop.
+            scope.launch {
+                delay(SlowMotionMath.MAX_CLIP_SECONDS * 1000L)
+                if (slowMotionRecording) stopRecording()
             }
             return
         }
@@ -4244,6 +4362,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 isRecording = false
                 return@launch
             }
+            if (slowMotionRecording) {
+                val el = System.currentTimeMillis() - recordingStartTime
+                if (el < 800) delay(800 - el)
+                camera2Engine.stopSlowMotion()
+                val uri = withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                val dropped = SlowMotionMath.droppedPercent(
+                    camera2Engine.slowMotionTimestampsNs.toList(),
+                    if (slowMotionNative) settings.slowMotionRate.fps else slowMotionCaptureFps
+                )
+                vibrate(25)
+                if (uri != null) {
+                    capturedMedia = CapturedMedia(
+                        uri, true,
+                        tr(
+                            if (slowMotionNative) "Slow motion saved to Gallery (Native)"
+                            else "Slow motion original saved; interpolating in background"
+                        )
+                    )
+                    if (!slowMotionNative) {
+                        SlowMotionInterpolationService.start(
+                            context, uri, slowMotionCaptureFps, slowMotionFactor
+                        )
+                    }
+                    if (dropped >= 1.0) {
+                        Toast.makeText(
+                            context,
+                            tr("Dropped frames: {0}%", String.format(Locale.US, "%.1f", dropped)),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } else {
+                    Toast.makeText(context, tr("Slow motion not completed"), Toast.LENGTH_SHORT).show()
+                }
+                slowMotionRecording = false
+                isRecording = false
+                return@launch
+            }
             if (dualRecording) {
                 camera2StartJob?.join()
                 val el = System.currentTimeMillis() - recordingStartTime
@@ -4392,7 +4547,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
             }
-            CaptureMode.TIMELAPSE -> {
+            CaptureMode.TIMELAPSE, CaptureMode.SLOW_MOTION -> {
                 // Keep the current lens/front/zoom; they freeze once recording starts.
                 targetLens = if (isFrontCamera) LensType.WIDE else selectedLens
                 selectedLensId = if (isFrontCamera) null else cameraPlan.lensIds[targetLens]
@@ -5331,6 +5486,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
+                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • ${if (caps.nativeSlowMotion(settings.slowMotionRate)) tr("Native") else tr("Interpolated")}"
                             CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
                                 "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
                             } else {
@@ -5937,6 +6093,58 @@ AnimatedVisibility(
                             }
                         }
                     }
+                }
+            }
+
+            // Slow motion controls: rate chips and the honest Native /
+            // Interpolated label for the selected rate on this phone.
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.SLOW_MOTION,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SlowMotionRate.entries.forEach { rate ->
+                            val selected = settings.slowMotionRate == rate
+                            Surface(
+                                modifier = Modifier.clickable(enabled = !slowMotionRecording) {
+                                    settings.slowMotionRate = rate
+                                    settings.save()
+                                    vibrate(12)
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                    else Color(0xC81B1B22),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                            ) {
+                                Text(
+                                    text = rate.label + " • " + rate.slowFactor + "x",
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = tr(
+                            if (caps.nativeSlowMotion(settings.slowMotionRate)) {
+                                "Native {0} fps, played at 30 fps, no audio"
+                            } else {
+                                "Interpolated {0} fps, played at 30 fps, no audio"
+                            },
+                            settings.slowMotionRate.fps
+                        ),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -7166,6 +7374,7 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.STARS -> Icons.Rounded.AutoAwesome
     CaptureMode.PHOTOSPHERE -> Icons.Rounded.PanoramaPhotosphere
     CaptureMode.TIMELAPSE -> Icons.Rounded.Timer
+    CaptureMode.SLOW_MOTION -> Icons.Rounded.SlowMotionVideo
 }
 
 /**

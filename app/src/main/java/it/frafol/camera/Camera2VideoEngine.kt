@@ -150,9 +150,132 @@ class Camera2VideoEngine(private val context: Context) {
     private var timelapseStartSensorNs = 0L
     @Volatile var onTimelapseLocked: (() -> Unit)? = null
 
+    // Slow motion: native high-speed session feeding the encoder surface
+    // directly (no GL), or interpolated fallback through the GL recorder.
+    @Volatile private var slowMotionActive = false
+    @Volatile private var slowMotionNative = false
+    @Volatile private var slowMotionEncoderSurface: Surface? = null
+    @Volatile private var slowMotionFps = 120
+    val slowMotionTimestampsNs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+    @Volatile var onSlowMotionLowLight: (() -> Unit)? = null
+    private var slowMotionLowLightWarned = false
+
     fun setTimelapseEncoder(surface: Surface?, gate: ((Long) -> Long?)?) {
         gl.setTimelapseGate(gate)
         gl.setRecorder(surface, 0)
+    }
+
+    /**
+     * Native slow-motion format for [id] at [rate]: only a fixed [fps, fps]
+     * high-speed range on a CONSTRAINED_HIGH_SPEED_VIDEO camera, preview and
+     * encoder at the same size. Null means interpolation fallback.
+     */
+    fun negotiateSlowMotion(id: String, rate: SlowMotionRate): VideoConfig? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val c = manager.getCameraCharacteristics(id)
+            val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return null
+            if (CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO !in caps) {
+                return null
+            }
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val sizes = (map.highSpeedVideoSizes ?: emptyArray())
+                .filter { size ->
+                    map.getHighSpeedVideoFpsRangesFor(size).any {
+                        it.lower == rate.fps && it.upper == rate.fps
+                    }
+                }
+                .sortedByDescending { it.width.toLong() * it.height }
+            val size = sizes.firstOrNull { it.height <= 1080 } ?: sizes.firstOrNull() ?: return null
+            val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+            VideoConfig(
+                res = VideoRes.FHD_1080,
+                recordSize = size,
+                previewSize = size,
+                fpsRange = android.util.Range(rate.fps, rate.fps),
+                bitrate = bitrateFor(VideoRes.FHD_1080, rate.fps),
+                zoomMin = zr?.lower ?: 1f,
+                zoomMax = zr?.upper ?: 1f,
+                highSpeed = true
+            )
+        } catch (e: Exception) {
+            Log.w(tag, "negotiateSlowMotion($id) failed", e)
+            null
+        }
+    }
+
+    /**
+     * Start native slow motion: constrained high-speed session whose only
+     * target is the encoder surface (camera -> encoder, no GL, no frame
+     * loss through a render pass). Preview holds its last frame meanwhile.
+     */
+    suspend fun startSlowMotionNative(surface: Surface, cfg: VideoConfig): Boolean {
+        val dev = device ?: return false
+        slowMotionEncoderSurface = surface
+        slowMotionFps = cfg.fpsRange.upper
+        slowMotionNative = true
+        slowMotionActive = true
+        slowMotionLowLightWarned = false
+        slowMotionTimestampsNs.clear()
+        val previousConfig = config
+        config = cfg
+        try { session?.stopRepeating() } catch (_: Exception) {}
+        try { session?.close() } catch (_: Exception) {}
+        session = null
+        highSpeedSession = null
+        val s = createSession(dev, listOf(surface), highSpeed = true)
+        if (s == null) {
+            config = previousConfig
+            slowMotionActive = false
+            slowMotionNative = false
+            slowMotionEncoderSurface = null
+            configureSession()
+            return false
+        }
+        session = s
+        highSpeedSession = s as? CameraConstrainedHighSpeedCaptureSession
+        return try {
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            b.addTarget(surface)
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, cfg.fpsRange)
+            b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio.coerceIn(cfg.zoomMin, cfg.zoomMax))
+            }
+            requestBuilder = b
+            submitRepeatingRequest(b.build())
+            true
+        } catch (e: Exception) {
+            Log.w(tag, "startSlowMotionNative failed", e)
+            false
+        }
+    }
+
+    /** Interpolated fallback: GL recorder at 60/30 fps, original saved first. */
+    fun startSlowMotionFallback(surface: Surface, captureFps: Int) {
+        slowMotionFps = captureFps
+        slowMotionNative = false
+        slowMotionActive = true
+        slowMotionLowLightWarned = false
+        slowMotionTimestampsNs.clear()
+        gl.setRecorder(surface, 0)
+    }
+
+    suspend fun stopSlowMotion() {
+        val wasNative = slowMotionNative
+        slowMotionActive = false
+        slowMotionNative = false
+        slowMotionEncoderSurface = null
+        gl.setRecorder(null, 0)
+        if (wasNative) {
+            try { session?.stopRepeating() } catch (_: Exception) {}
+            try { session?.close() } catch (_: Exception) {}
+            session = null
+            highSpeedSession = null
+            configureSession()
+        }
     }
 
     /**
@@ -739,6 +862,17 @@ class Camera2VideoEngine(private val context: Context) {
             }
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
             if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
+            if (slowMotionActive && sensorTimestamp > 0L) {
+                slowMotionTimestampsNs.add(sensorTimestamp)
+                val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                // Exposure cannot exceed 1/fps at high speed: warn in low light.
+                if (!slowMotionLowLightWarned && exposureNs > 0L &&
+                    exposureNs >= 1_000_000_000L / slowMotionFps
+                ) {
+                    slowMotionLowLightWarned = true
+                    onSlowMotionLowLight?.invoke()
+                }
+            }
             if (timelapseActive && !timelapseLocked && sensorTimestamp > 0L) {
                 if (timelapseStartSensorNs == 0L) timelapseStartSensorNs = sensorTimestamp
                 result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { timelapseFocusDistance = it }

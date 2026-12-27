@@ -1,0 +1,870 @@
+package it.frafol.camera
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.util.Size
+import android.view.Surface
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Slow-motion capture rate; playback is always 30 fps, so 120 = 4x, 240 = 8x. */
+enum class SlowMotionRate(val fps: Int) {
+    FPS_120(120), FPS_240(240);
+    val slowFactor: Int get() = fps / SlowMotionMath.PLAYBACK_FPS
+    val label: String get() = "$fps fps"
+}
+
+/** Pure slow-motion math: retiming, frame counts, drops, interpolation plan. */
+object SlowMotionMath {
+    const val PLAYBACK_FPS = 30
+    const val MAX_CLIP_SECONDS = 10
+
+    /** Output PTS (us) for an input PTS (us): ptsOut = (ptsIn - first) * capture / 30. */
+    fun retimeUs(ptsInUs: Long, firstPtsUs: Long, captureFps: Int): Long =
+        ((ptsInUs - firstPtsUs).coerceAtLeast(0L) * captureFps) / PLAYBACK_FPS
+
+    fun outputDurationUs(capturedSeconds: Double, captureFps: Int): Long =
+        (capturedSeconds * 1_000_000.0 * captureFps / PLAYBACK_FPS).toLong()
+
+    fun expectedFrames(capturedSeconds: Double, captureFps: Int): Long =
+        (capturedSeconds * captureFps).roundToInt().toLong()
+
+    /** Dropped share measured from sensor timestamps against the fixed interval. */
+    fun droppedPercent(timestampsNs: List<Long>, captureFps: Int): Double {
+        if (timestampsNs.size < 2) return 0.0
+        val interval = 1_000_000_000.0 / captureFps
+        var expected = 0L
+        for (i in 1 until timestampsNs.size) {
+            val gap = (timestampsNs[i] - timestampsNs[i - 1]).toDouble()
+            if (gap > 0) expected += max(1L, (gap / interval).roundToInt().toLong())
+        }
+        if (expected <= 0L) return 0.0
+        val received = (timestampsNs.size - 1).toLong()
+        return ((expected - received).coerceAtLeast(0L) * 100.0) / expected
+    }
+
+    /**
+     * Interpolation plan when native high speed is unavailable: capture at
+     * 60 fps (or 30) and interpolate 2x/4x. Returns (captureFps, factor),
+     * preferring the highest real capture rate, or null if impossible.
+     */
+    fun interpolationPlan(targetFps: Int, supports60: Boolean, supports30: Boolean): Pair<Int, Int>? {
+        if (supports60 && targetFps % 60 == 0 && targetFps / 60 in 2..4) return 60 to targetFps / 60
+        if (supports30 && targetFps % 30 == 0 && targetFps / 30 in 2..4) return 30 to targetFps / 30
+        if (supports60 && targetFps == 240) return 60 to 4
+        return null
+    }
+
+    /** Intermediate positions for a factor: 4x -> t = 0.25 / 0.5 / 0.75. */
+    fun intermediateTimes(factor: Int): List<Float> =
+        (1 until factor).map { it.toFloat() / factor }
+
+    /** Mean absolute luma difference 0..1 between two same-size ARGB frames. */
+    fun frameDifference(a: IntArray, b: IntArray): Double {
+        val n = min(a.size, b.size)
+        if (n == 0) return 1.0
+        var sum = 0L
+        var i = 0
+        while (i < n) {
+            val pa = a[i]; val pb = b[i]
+            sum += abs(((pa shr 16) and 0xFF) - ((pb shr 16) and 0xFF)) +
+                abs(((pa shr 8) and 0xFF) - ((pb shr 8) and 0xFF)) +
+                abs((pa and 0xFF) - (pb and 0xFF))
+            i += 7 // sample: scene-cut detection does not need every pixel
+        }
+        val samples = (n + 6) / 7
+        return sum.toDouble() / (samples * 3.0 * 255.0)
+    }
+
+    /** Scene cut or motion too large to invent: duplicate/blend instead. */
+    fun shouldBlendInsteadOfInvent(diff: Double): Boolean = diff > 0.28
+}
+
+/** One native high-speed format the HAL really exposes. */
+data class SlowMotionFormat(val cameraId: String, val size: Size, val fps: Int)
+
+/**
+ * Probe native slow motion: only fixed [fps, fps] high-speed ranges on a
+ * camera with CONSTRAINED_HIGH_SPEED_VIDEO. Anything else falls back to
+ * interpolation, never to a faked native label.
+ */
+fun probeSlowMotionFormats(context: Context, cameraIds: Collection<String>): List<SlowMotionFormat> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyList()
+    val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    val out = mutableListOf<SlowMotionFormat>()
+    for (id in cameraIds) {
+        try {
+            val c = manager.getCameraCharacteristics(id)
+            val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: continue
+            if (CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO !in caps) continue
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
+            for (size in map.highSpeedVideoSizes ?: emptyArray()) {
+                for (range in map.getHighSpeedVideoFpsRangesFor(size)) {
+                    if (range.lower == range.upper && range.upper in intArrayOf(120, 240)) {
+                        out += SlowMotionFormat(id, size, range.upper)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+    return out.distinct().sortedWith(
+        compareByDescending<SlowMotionFormat> { it.fps }
+            .thenByDescending { it.size.width.toLong() * it.size.height }
+    )
+}
+
+/**
+ * MediaCodec (input Surface) + MediaMuxer slow-motion encoder, no audio.
+ * Native mode retimes PTS by captureFps/30 while draining, so the MP4 is a
+ * true 30 fps file 4x/8x longer. Original mode (interpolation fallback)
+ * keeps real-time PTS at the capture rate and is saved first, untouched.
+ */
+class SlowMotionEngine(private val context: Context) {
+    var error: String? = null
+        private set
+    @Volatile var framesWritten: Long = 0L
+        private set
+
+    private var codec: MediaCodec? = null
+    private var muxer: MediaMuxer? = null
+    private var inputSurface: Surface? = null
+    private var drainThread: Thread? = null
+    @Volatile private var draining = false
+    private var outputUri: Uri? = null
+    private var outputPfd: android.os.ParcelFileDescriptor? = null
+    private var captureFps = 120
+    private var retime = true
+    private var label = "Native"
+
+    fun start(
+        width: Int,
+        height: Int,
+        captureFps: Int,
+        retimeTo30: Boolean,
+        nativeLabel: Boolean
+    ): Surface? {
+        error = null
+        framesWritten = 0L
+        this.captureFps = captureFps
+        this.retime = retimeTo30
+        this.label = if (nativeLabel) "Native" else "Interpolated"
+        return try {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+            val name = "SLOWMO_${captureFps}fps_${label}_$stamp"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Camera")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert failed")
+            val pfd = context.contentResolver.openFileDescriptor(uri, "w")
+                ?: throw IllegalStateException("MediaStore open failed")
+            outputUri = uri
+            outputPfd = pfd
+
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                // Adequate bitrate for high frame rates: ~0.25 bit/px/frame at capture rate.
+                val bitrate = (width.toLong() * height * captureFps / 4)
+                    .coerceIn(8_000_000L, 100_000_000L).toInt()
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, SlowMotionMath.PLAYBACK_FPS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    setInteger(MediaFormat.KEY_CAPTURE_RATE, captureFps)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, captureFps)
+                }
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = c.createInputSurface()
+            c.start()
+            codec = c
+            inputSurface = surface
+            muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            draining = true
+            drainThread = Thread({ drainLoop() }, "slowmo-drain").apply { start() }
+            surface
+        } catch (e: Exception) {
+            error = e.message
+            abort()
+            null
+        }
+    }
+
+    private fun drainLoop() {
+        val c = codec ?: return
+        val m = muxer ?: return
+        val info = MediaCodec.BufferInfo()
+        var track = -1
+        var muxerStarted = false
+        var firstPtsUs = -1L
+        var lastOutUs = -1L
+        try {
+            while (draining) {
+                val index = c.dequeueOutputBuffer(info, 10_000)
+                when {
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        track = m.addTrack(c.outputFormat)
+                        m.start()
+                        muxerStarted = true
+                    }
+                    index >= 0 -> {
+                        val buffer: ByteBuffer? = c.getOutputBuffer(index)
+                        if (buffer != null && info.size > 0 && muxerStarted) {
+                            if (firstPtsUs < 0L) firstPtsUs = info.presentationTimeUs
+                            val outUs = if (retime) {
+                                SlowMotionMath.retimeUs(info.presentationTimeUs, firstPtsUs, captureFps)
+                            } else {
+                                (info.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)
+                            }
+                            // Muxer needs strictly increasing PTS.
+                            val safeUs = max(outUs, lastOutUs + 1)
+                            lastOutUs = safeUs
+                            val outInfo = MediaCodec.BufferInfo().apply {
+                                set(info.offset, info.size, safeUs, info.flags)
+                            }
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            m.writeSampleData(track, buffer, outInfo)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) framesWritten++
+                        }
+                        val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        c.releaseOutputBuffer(index, false)
+                        if (eos) break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            error = e.message
+        }
+    }
+
+    /** Stop and finalize; returns the saved Uri or null. */
+    fun stop(): Uri? {
+        draining = false
+        try { codec?.signalEndOfInputStream() } catch (_: Exception) {}
+        // Give the drain thread a bounded chance to flush EOS.
+        val deadline = System.currentTimeMillis() + 3_000
+        while (drainThread?.isAlive == true && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        try { drainThread?.interrupt() } catch (_: Exception) {}
+        var ok = framesWritten > 0
+        try { codec?.stop() } catch (_: Exception) { ok = false }
+        try { codec?.release() } catch (_: Exception) {}
+        codec = null
+        try { inputSurface?.release() } catch (_: Exception) {}
+        inputSurface = null
+        try { muxer?.stop() } catch (_: Exception) { ok = false }
+        try { muxer?.release() } catch (_: Exception) {}
+        muxer = null
+        try { outputPfd?.close() } catch (_: Exception) {}
+        outputPfd = null
+        val uri = outputUri
+        outputUri = null
+        if (uri != null) {
+            try {
+                if (ok) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val v = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                        context.contentResolver.update(uri, v, null, null)
+                    }
+                } else {
+                    context.contentResolver.delete(uri, null, null)
+                }
+            } catch (_: Exception) {}
+        }
+        return if (ok) uri else null
+    }
+
+    private fun abort() {
+        draining = false
+        try { codec?.release() } catch (_: Exception) {}
+        codec = null
+        try { muxer?.release() } catch (_: Exception) {}
+        muxer = null
+        try { outputPfd?.close() } catch (_: Exception) {}
+        outputPfd = null
+        outputUri?.let { try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {} }
+        outputUri = null
+    }
+}
+
+/**
+ * Frame interpolation for the non-native slow-motion fallback.
+ *
+ * Preferred: RIFE 4.25 lite (Practical-RIFE by hzwer, MIT code and weights)
+ * as ONNX, downloaded on first use (22,677,513 bytes) and verified against
+ * its published SHA-256 before any session opens. ONNX Runtime is already
+ * in the project (portrait/denoise); NNAPI is tried first, XNNPACK/CPU is
+ * the fallback. Flow runs at reduced resolution, composition at up to
+ * 1080p. If the model cannot download or load, a classical block-matching
+ * optical-flow warp runs instead, so the feature never hard-fails offline.
+ * Scene cuts / huge motion blend or duplicate instead of inventing.
+ */
+object FrameInterpolator {
+    const val MODEL_URL =
+        "https://huggingface.co/t9749/rife-4.25-lite-onnx/resolve/main/rife_v425lite.onnx"
+    const val MODEL_SHA256 = "702802d0862ab78f2d72133c6bc3768e7e89b81756f7cd51d1055a2fe3d06577"
+    const val MODEL_BYTES = 22_677_513L
+    private const val WORK_W = 640
+    private const val WORK_H = 384 // multiple of 64, as the model requires
+
+    fun modelFile(context: Context) = File(context.filesDir, "slowmo/rife_v425lite.onnx")
+
+    fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Download + verify the model; returns the file or null (classical fallback). */
+    fun ensureModel(context: Context, onProgress: (Float) -> Unit): File? {
+        val file = modelFile(context)
+        if (file.exists() && file.length() == MODEL_BYTES && sha256(file) == MODEL_SHA256) return file
+        return try {
+            file.parentFile?.mkdirs()
+            val part = File(file.parentFile, file.name + ".part")
+            URL(MODEL_URL).openStream().use { input ->
+                FileOutputStream(part).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        done += n
+                        onProgress((done.toFloat() / MODEL_BYTES).coerceIn(0f, 1f))
+                    }
+                }
+            }
+            if (part.length() != MODEL_BYTES || sha256(part) != MODEL_SHA256) {
+                part.delete()
+                return null
+            }
+            if (file.exists()) file.delete()
+            if (part.renameTo(file)) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Classical block-matching flow warp at reduced resolution. */
+    fun classicalInterpolate(a: Bitmap, b: Bitmap, t: Float): Bitmap {
+        val w = WORK_W
+        val h = WORK_H
+        val sa = Bitmap.createScaledBitmap(a, w, h, true)
+        val sb = Bitmap.createScaledBitmap(b, w, h, true)
+        val pa = IntArray(w * h); val pb = IntArray(w * h)
+        sa.getPixels(pa, 0, w, 0, 0, w, h)
+        sb.getPixels(pb, 0, w, 0, 0, w, h)
+        val diff = SlowMotionMath.frameDifference(pa, pb)
+        val out = IntArray(w * h)
+        if (SlowMotionMath.shouldBlendInsteadOfInvent(diff)) {
+            for (i in out.indices) out[i] = blend(pa[i], pb[i], t)
+        } else {
+            // 16x16 blocks, search +-12 px: flow at reduced resolution,
+            // backward warp from both frames, cross-faded by t.
+            val block = 16
+            val search = 12
+            for (by in 0 until h step block) {
+                for (bx in 0 until w step block) {
+                    var bestDx = 0; var bestDy = 0; var bestCost = Long.MAX_VALUE
+                    var dy = -search
+                    while (dy <= search) {
+                        var dx = -search
+                        while (dx <= search) {
+                            var cost = 0L
+                            var y = 0
+                            while (y < block && by + y < h) {
+                                val sy = (by + y + dy).coerceIn(0, h - 1)
+                                var x = 0
+                                while (x < block && bx + x < w) {
+                                    val sx = (bx + x + dx).coerceIn(0, w - 1)
+                                    val ca = pa[(by + y) * w + bx + x]
+                                    val cb = pb[sy * w + sx]
+                                    cost += abs(((ca shr 16) and 0xFF) - ((cb shr 16) and 0xFF)) +
+                                        abs(((ca shr 8) and 0xFF) - ((cb shr 8) and 0xFF)) +
+                                        abs((ca and 0xFF) - (cb and 0xFF))
+                                    x += 4
+                                }
+                                y += 4
+                            }
+                            if (cost < bestCost) { bestCost = cost; bestDx = dx; bestDy = dy }
+                            dx += 2
+                        }
+                        dy += 2
+                    }
+                    for (y in 0 until block) {
+                        val yy = by + y
+                        if (yy >= h) break
+                        for (x in 0 until block) {
+                            val xx = bx + x
+                            if (xx >= w) break
+                            val ax = (xx - bestDx * t).roundToInt().coerceIn(0, w - 1)
+                            val ay = (yy - bestDy * t).roundToInt().coerceIn(0, h - 1)
+                            val bx2 = (xx + bestDx * (1f - t)).roundToInt().coerceIn(0, w - 1)
+                            val by2 = (yy + bestDy * (1f - t)).roundToInt().coerceIn(0, h - 1)
+                            out[yy * w + xx] = blend(pa[ay * w + ax], pb[by2 * w + bx2], t)
+                        }
+                    }
+                }
+            }
+        }
+        val small = Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createScaledBitmap(small, a.width, a.height, true)
+    }
+
+    private fun blend(a: Int, b: Int, t: Float): Int {
+        fun ch(shift: Int): Int {
+            val ca = (a shr shift) and 0xFF
+            val cb = (b shr shift) and 0xFF
+            return (ca + (cb - ca) * t).roundToInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** RIFE session wrapper; null when the model/runtime cannot run here. */
+    class RifeSession private constructor(
+        private val env: OrtEnvironment,
+        private val session: OrtSession
+    ) : AutoCloseable {
+        fun interpolate(a: Bitmap, b: Bitmap, t: Float): Bitmap? {
+            val w = WORK_W; val h = WORK_H
+            val sa = Bitmap.createScaledBitmap(a, w, h, true)
+            val sb = Bitmap.createScaledBitmap(b, w, h, true)
+            val pa = IntArray(w * h); val pb = IntArray(w * h)
+            sa.getPixels(pa, 0, w, 0, 0, w, h)
+            sb.getPixels(pb, 0, w, 0, 0, w, h)
+            if (SlowMotionMath.shouldBlendInsteadOfInvent(SlowMotionMath.frameDifference(pa, pb))) {
+                return classicalInterpolate(a, b, t)
+            }
+            fun tensor(pixels: IntArray): OnnxTensor {
+                val data = FloatArray(3 * w * h)
+                for (i in pixels.indices) {
+                    data[i] = ((pixels[i] shr 16) and 0xFF) / 255f
+                    data[w * h + i] = ((pixels[i] shr 8) and 0xFF) / 255f
+                    data[2 * w * h + i] = (pixels[i] and 0xFF) / 255f
+                }
+                return OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(data), longArrayOf(1, 3, h.toLong(), w.toLong())
+                )
+            }
+            var ta: OnnxTensor? = null
+            var tb: OnnxTensor? = null
+            var tt: OnnxTensor? = null
+            return try {
+                ta = tensor(pa); tb = tensor(pb)
+                tt = OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(floatArrayOf(t)), longArrayOf(1, 1, 1, 1)
+                )
+                val result = session.run(mapOf("img0" to ta, "img1" to tb, "timestep" to tt))
+                val out = result[0] as OnnxTensor
+                val buf = out.floatBuffer
+                val pixels = IntArray(w * h)
+                for (i in pixels.indices) {
+                    val r = (buf.get(i) * 255f).roundToInt().coerceIn(0, 255)
+                    val g = (buf.get(w * h + i) * 255f).roundToInt().coerceIn(0, 255)
+                    val bl = (buf.get(2 * w * h + i) * 255f).roundToInt().coerceIn(0, 255)
+                    pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+                }
+                result.close()
+                val small = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+                Bitmap.createScaledBitmap(small, a.width, a.height, true)
+            } catch (_: Exception) {
+                null
+            } finally {
+                try { ta?.close() } catch (_: Exception) {}
+                try { tb?.close() } catch (_: Exception) {}
+                try { tt?.close() } catch (_: Exception) {}
+            }
+        }
+
+        override fun close() {
+            try { session.close() } catch (_: Exception) {}
+        }
+
+        companion object {
+            fun open(model: File): RifeSession? {
+                val env = OrtEnvironment.getEnvironment()
+                // NNAPI first, then XNNPACK, then plain CPU.
+                for (provider in listOf("nnapi", "xnnpack", "cpu")) {
+                    try {
+                        val options = OrtSession.SessionOptions()
+                        when (provider) {
+                            "nnapi" -> options.addNnapi()
+                            "xnnpack" -> options.addXnnpack(emptyMap())
+                        }
+                        return RifeSession(env, env.createSession(model.absolutePath, options))
+                    } catch (_: Exception) {
+                    }
+                }
+                return null
+            }
+        }
+    }
+}
+
+/**
+ * Foreground service that interpolates a saved slow-motion original after
+ * recording (never in real time). The original is always kept; progress,
+ * cancellation and restart-without-losing-the-original are supported.
+ * Only the two frames being interpolated are held in memory.
+ */
+class SlowMotionInterpolationService : Service() {
+    @Volatile private var cancelled = false
+    private var worker: Thread? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            cancelled = true
+            return START_NOT_STICKY
+        }
+        val source = intent?.getStringExtra(EXTRA_SOURCE)?.let { Uri.parse(it) }
+        val captureFps = intent?.getIntExtra(EXTRA_CAPTURE_FPS, 60) ?: 60
+        val factor = intent?.getIntExtra(EXTRA_FACTOR, 2) ?: 2
+        if (source == null || worker?.isAlive == true) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        cancelled = false
+        startForegroundWith(0)
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "camera:slowmo-interpolate")
+            .apply { acquire(30 * 60 * 1000L) }
+        worker = Thread({
+            try {
+                process(source, captureFps, factor)
+            } finally {
+                try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }, "slowmo-interpolate").apply { start() }
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundWith(percent: Int) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, tr("Slow motion"), NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val cancelIntent = PendingIntent.getService(
+            this, 1,
+            Intent(this, SlowMotionInterpolationService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(tr("Interpolating slow motion"))
+            .setContentText("$percent%")
+            .setProgress(100, percent, percent == 0)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(null, tr("Cancel"), cancelIntent).build()
+            )
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+        } else {
+            startForeground(4711, notification)
+        }
+    }
+
+    private fun process(source: Uri, captureFps: Int, factor: Int) {
+        // Resource guards: space, battery, thermal state.
+        val free = filesDir.usableSpace
+        if (free < 500L * 1024 * 1024) return
+        val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val charging = (battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        if (!charging && level in 0..15) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) return
+        }
+
+        val retriever = MediaMetadataRetriever()
+        var rife: FrameInterpolator.RifeSession? = null
+        var codec: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var outUri: Uri? = null
+        var outPfd: android.os.ParcelFileDescriptor? = null
+        try {
+            retriever.setDataSource(this, source)
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: return
+            val srcW = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 1920
+            val srcH = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 1080
+            // Compose at up to 1080p.
+            val scaleFactor = min(1f, 1920f / max(srcW, srcH))
+            val outW = ((srcW * scaleFactor).roundToInt() / 2) * 2
+            val outH = ((srcH * scaleFactor).roundToInt() / 2) * 2
+            val frameCount = min(
+                (durationMs * captureFps / 1000L).toInt(),
+                SlowMotionMath.MAX_CLIP_SECONDS * captureFps
+            )
+            if (frameCount < 2) return
+
+            val model = FrameInterpolator.ensureModel(this) { p ->
+                startForegroundWith((p * 10).roundToInt())
+            }
+            if (model != null) rife = FrameInterpolator.RifeSession.open(model)
+
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    "SLOWMO_${captureFps * factor}fps_Interpolated_$stamp.mp4"
+                )
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Camera")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            outUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            outPfd = contentResolver.openFileDescriptor(outUri, "w") ?: return
+
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, 24_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, SlowMotionMath.PLAYBACK_FPS)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            muxer = MediaMuxer(outPfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            var track = -1
+            var muxerStarted = false
+            val info = MediaCodec.BufferInfo()
+            fun drain(endOfStream: Boolean) {
+                while (true) {
+                    val index = codec!!.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
+                    when {
+                        index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            track = muxer!!.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        index >= 0 -> {
+                            val buffer = codec.getOutputBuffer(index)
+                            if (buffer != null && info.size > 0 && muxerStarted) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                muxer.writeSampleData(track, buffer, info)
+                            }
+                            val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            codec.releaseOutputBuffer(index, false)
+                            if (eos) return
+                        }
+                        else -> return
+                    }
+                }
+            }
+
+            var outputIndex = 0L
+            fun emit(frame: Bitmap) {
+                // ByteBuffer input with explicit PTS: output is exactly
+                // 30 fps regardless of processing speed. Total output
+                // frames = input * factor, duration 4x/8x the original.
+                val ptsUs = outputIndex * 1_000_000L / SlowMotionMath.PLAYBACK_FPS
+                var inputIndex = codec!!.dequeueInputBuffer(100_000)
+                while (inputIndex < 0) {
+                    drain(false)
+                    inputIndex = codec.dequeueInputBuffer(100_000)
+                }
+                val buffer = codec.getInputBuffer(inputIndex)!!
+                buffer.clear()
+                writeYuv420(frame, outW, outH, buffer)
+                codec.queueInputBuffer(inputIndex, 0, outW * outH * 3 / 2, ptsUs, 0)
+                outputIndex++
+                drain(false)
+            }
+
+            var previous: Bitmap? = null
+            for (i in 0 until frameCount) {
+                if (cancelled) break
+                val timeUs = i * 1_000_000L / captureFps
+                val frame = retriever.getFrameAtTime(
+                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST
+                ) ?: continue
+                val scaled = if (frame.width == outW && frame.height == outH) frame
+                else Bitmap.createScaledBitmap(frame, outW, outH, true)
+                val prev = previous
+                if (prev != null) {
+                    for (t in SlowMotionMath.intermediateTimes(factor)) {
+                        val mid = rife?.interpolate(prev, scaled, t)
+                            ?: FrameInterpolator.classicalInterpolate(prev, scaled, t)
+                        emit(mid)
+                    }
+                }
+                emit(scaled)
+                previous = scaled
+                // Resume state: last completed input frame (original kept).
+                File(filesDir, "slowmo/resume.txt").apply {
+                    parentFile?.mkdirs()
+                    writeText("$source $captureFps $factor $i")
+                }
+                startForegroundWith(10 + (90f * i / frameCount).roundToInt())
+            }
+            val eosIndex = codec.dequeueInputBuffer(100_000)
+            if (eosIndex >= 0) {
+                codec.queueInputBuffer(
+                    eosIndex, 0, 0,
+                    outputIndex * 1_000_000L / SlowMotionMath.PLAYBACK_FPS,
+                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                )
+            }
+            drain(true)
+            val ok = !cancelled && outputIndex > 0
+            try { muxer.stop() } catch (_: Exception) {}
+            if (outUri != null) {
+                if (ok && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val v = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    contentResolver.update(outUri, v, null, null)
+                } else if (!ok) {
+                    contentResolver.delete(outUri, null, null)
+                }
+            }
+        } catch (_: Exception) {
+            // Original is untouched whatever happens here.
+            outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
+        } finally {
+            try { rife?.close() } catch (_: Exception) {}
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+            try { outPfd?.close() } catch (_: Exception) {}
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** ARGB bitmap -> planar YUV420 (I420) in the encoder input buffer. */
+    private fun writeYuv420(frame: Bitmap, w: Int, h: Int, out: ByteBuffer) {
+        val pixels = IntArray(w * h)
+        val scaled = if (frame.width == w && frame.height == h) frame
+        else Bitmap.createScaledBitmap(frame, w, h, true)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val ySize = w * h
+        val uvSize = ySize / 4
+        val data = ByteArray(ySize + uvSize * 2)
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            data[i] = ((66 * r + 129 * g + 25 * b + 128) shr 8).plus(16).toByte()
+        }
+        var uvIndex = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = pixels[y * w + x]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                data[ySize + uvIndex] =
+                    ((-38 * r - 74 * g + 112 * b + 128) shr 8).plus(128).toByte()
+                data[ySize + uvSize + uvIndex] =
+                    ((112 * r - 94 * g - 18 * b + 128) shr 8).plus(128).toByte()
+                uvIndex++
+                x += 2
+            }
+            y += 2
+        }
+        out.put(data)
+    }
+
+    companion object {
+        private const val CHANNEL = "slowmo-interpolate"
+        private const val ACTION_CANCEL = "it.frafol.camera.SLOWMO_CANCEL"
+        private const val EXTRA_SOURCE = "source"
+        private const val EXTRA_CAPTURE_FPS = "captureFps"
+        private const val EXTRA_FACTOR = "factor"
+
+        fun start(context: Context, source: Uri, captureFps: Int, factor: Int) {
+            val intent = Intent(context, SlowMotionInterpolationService::class.java)
+                .putExtra(EXTRA_SOURCE, source.toString())
+                .putExtra(EXTRA_CAPTURE_FPS, captureFps)
+                .putExtra(EXTRA_FACTOR, factor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+}
