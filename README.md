@@ -27,7 +27,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Photosphere 360, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
@@ -78,6 +78,34 @@ concurrent-camera support the mode is hidden with the reason shown in
 Settings, instead of failing when opened. If a phone advertises the set but
 refuses to open both cameras, Dual reports that honestly and does not fake
 the second camera.
+
+## Photosphere 360
+
+- Guided multi-shot spherical photo (in the **More** menu, shown in the mode
+  bar only while selected), main 1x rear camera, portrait locked. Follow the
+  dots: the phone auto-captures when aligned and still (44 points for the
+  full sphere including zenith and nadir, 26 for Quick), the shutter captures
+  the nearest point manually, and Undo/Finish early/Cancel are always
+  available. Rotate the phone around the lens, not around your body, to
+  avoid parallax seams.
+- Exposure and white balance lock after the first frame. Stitching runs
+  entirely on the phone with no downloadable model and no network: recorded
+  device poses place every frame, a local yaw/pitch search refines alignment
+  against already-placed frames, per-frame RGB gains compensate residual
+  exposure differences, and center-weighted feather blending hides seams.
+  Composition is banded and multi-threaded, so memory stays bounded at any
+  output size (4096/6144/8192 px wide, Settings > Photosphere 360).
+- Output is a true 2:1 equirectangular JPEG with GPano XMP metadata
+  (Google Photos / Street View compatible), saved to the Gallery and shown
+  in a draggable 360 viewer with the measured coverage percentage. Finishing
+  early saves an honest partial sphere with black uncovered areas instead of
+  pretending completeness.
+- Method note: a neural stitching model was evaluated and rejected for the
+  first version (pairwise research models do not solve global sphere
+  alignment, poles or wrap closure, and would add a large download plus
+  licensing/runtime risk); the OpenCV Maven AAR does not contain the
+  stitching module, and the native SDK route would put the release build at
+  risk. The pose-guided classical pipeline is deterministic and testable.
 
 ## Stars mode
 

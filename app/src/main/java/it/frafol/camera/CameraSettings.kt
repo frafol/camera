@@ -21,6 +21,19 @@ enum class VideoAspectRatio(private val labelKey: String, val portraitRatio: Flo
     val label: String get() = tr(labelKey)
 }
 
+enum class PhotosphereQuality(private val labelKey: String, val outputWidth: Int) {
+    STANDARD("Standard 4096", 4096),
+    HIGH("High 6144", 6144),
+    MAX("Max 8192", 8192);
+    val label: String get() = tr(labelKey)
+}
+
+enum class PhotosphereCoverageSetting(private val labelKey: String, val coverage: PhotosphereMath.Coverage) {
+    FULL("Full sphere", PhotosphereMath.Coverage.FULL),
+    QUICK("Quick sphere", PhotosphereMath.Coverage.QUICK);
+    val label: String get() = tr(labelKey)
+}
+
 enum class PhotoCapturePriority(private val labelKey: String) {
     MAX_QUALITY("Max Quality"),
     LOW_LATENCY("Fast Shot");
@@ -244,6 +257,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var dualPipCorner by mutableStateOf(enumPref("dualPipCorner", DualPipCorner.TOP_RIGHT))
     var dualPipSize by mutableStateOf(enumPref("dualPipSize", DualPipSize.MEDIUM))
     var dualMainFront by mutableStateOf(prefs.getBoolean("dualMainFront", false))
+    var photosphereQuality by mutableStateOf(enumPref("photosphereQuality", PhotosphereQuality.HIGH))
+    var photosphereCoverage by mutableStateOf(enumPref("photosphereCoverage", PhotosphereCoverageSetting.FULL))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -351,6 +366,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("dualPipCorner", dualPipCorner.ordinal)
             .putInt("dualPipSize", dualPipSize.ordinal)
             .putBoolean("dualMainFront", dualMainFront)
+            .putInt("photosphereQuality", photosphereQuality.ordinal)
+            .putInt("photosphereCoverage", photosphereCoverage.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
             .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
@@ -417,6 +434,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         dualPipCorner = DualPipCorner.TOP_RIGHT
         dualPipSize = DualPipSize.MEDIUM
         dualMainFront = false
+        photosphereQuality = PhotosphereQuality.HIGH
+        photosphereCoverage = PhotosphereCoverageSetting.FULL
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
         appDiagnosticsEnabled = false

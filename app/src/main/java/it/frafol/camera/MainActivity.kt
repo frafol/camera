@@ -141,6 +141,7 @@ import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.PanoramaPhotosphere
 import androidx.compose.material.icons.rounded.Portrait
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
@@ -303,7 +304,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     BURST("Burst", 8),
     LONG_EXPOSURE("Long exposure", 9),
     DOCUMENT("Document", 10),
-    STARS("Stars", 13);
+    STARS("Stars", 13),
+    // Photosphere lives in the overflow menu, appears in the bar only when selected.
+    PHOTOSPHERE("Photosphere", 16);
     val label: String get() = tr(labelKey)
 
     /** Modes that take several frames (flash and full-resolution capture are not used for them). */
@@ -838,6 +841,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var negotiatedVideoRes by remember { mutableStateOf<VideoRes?>(null) }
     var selectedFps by remember { mutableStateOf(settings.lastFps) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
+    val photosphereSession = remember { PhotosphereSession() }
     var frontFlashActive by remember { mutableStateOf(false) }
 
     // Dedicated Portrait & Macro states
@@ -1146,7 +1150,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // whole mode and is re-detected from the sensor after leaving it.
         // Horizon roll is handled only by the GL counter-rotation.
         val lockRotation = captureMode == CaptureMode.STARS ||
-            captureMode == CaptureMode.HORIZON_LOCK
+            captureMode == CaptureMode.HORIZON_LOCK ||
+            captureMode == CaptureMode.PHOTOSPHERE
         modeRotationLock.value = lockRotation
         if (lockRotation) deviceRotation = Surface.ROTATION_0
     }
@@ -1727,6 +1732,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         )
                     }
                 } catch (_: Exception) {}
+            }
+            if (captureMode == CaptureMode.PHOTOSPHERE && photosphereSession.capturedCount > 0) {
+                // Lock exposure and white balance after the first frame so
+                // every tile of the sphere matches; gain compensation in the
+                // stitcher only has to absorb the residual difference.
+                if (caps.aeLockAvailable) {
+                    opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+                }
+                opts.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
             }
             if (captureMode == CaptureMode.MACRO && macroManualFocusEnabled) {
                 val maxDiopters = cameraPlan.macroMinFocusDiopters.coerceAtLeast(10f)
@@ -3928,8 +3942,94 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         countdownRemaining = 0
     }
 
+
+    fun capturePhotosphereFrame(targetIndex: Int) {
+        val capture = imageCapture ?: return
+        val basis = photosphereSession.currentBasis ?: return
+        val target = photosphereSession.targets.getOrNull(targetIndex) ?: return
+        if (photosphereSession.capturing || photosphereSession.stitching) return
+        photosphereSession.capturing = true
+        vibrate(18)
+        scope.launch {
+            try {
+                val frame = NightProcessor.grabFrame(context, capture)
+                if (frame == null) {
+                    Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val file = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(context.cacheDir, "photosphere").apply { mkdirs() }
+                    java.io.File(dir, "frame_${System.currentTimeMillis()}_$targetIndex.jpg").apply {
+                        writeBytes(frame.jpeg)
+                    }
+                }
+                photosphereSession.addFrame(
+                    targetIndex,
+                    PhotosphereStitcher.FrameInput(
+                        file = file,
+                        rotationDeg = frame.rotationDeg,
+                        basis = basis,
+                        targetYawDeg = target.yawDeg,
+                        targetPitchDeg = target.pitchDeg
+                    )
+                )
+                // Apply AE/AWB lock from the next frame on.
+                applyProParametersToActiveCamera()
+                if (photosphereSession.isComplete) finishPhotosphere()
+            } finally {
+                photosphereSession.capturing = false
+            }
+        }
+    }
+
+    fun finishPhotosphere() {
+        if (photosphereSession.stitching || photosphereSession.frames.size < 8) return
+        photosphereSession.stitching = true
+        photosphereSession.stitchCancelled = false
+        photosphereSession.stitchProgress = 0f
+        val frames = ArrayList(photosphereSession.frames)
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                PhotosphereStitcher.stitchAndSave(
+                    context = context,
+                    frames = frames,
+                    outputWidth = settings.photosphereQuality.outputWidth,
+                    jpegQuality = maxOf(settings.jpegQuality, 92),
+                    filePrefix = settings.filePrefix.photoPrefix,
+                    headingDeg = photosphereSession.startYawDeg,
+                    isCancelled = { photosphereSession.stitchCancelled },
+                    onProgress = { photosphereSession.stitchProgress = it }
+                )
+            }
+            photosphereSession.stitching = false
+            if (result.uri != null) {
+                photosphereSession.resultUri = result.uri
+                photosphereSession.resultCoverage = result.coverage.toFloat()
+                capturedMedia = CapturedMedia(result.uri, false, tr("Photosphere saved to Gallery"))
+                vibrate(30)
+            } else if (!photosphereSession.stitchCancelled) {
+                Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun cancelPhotosphere() {
+        photosphereSession.stitchCancelled = true
+        photosphereSession.frames.forEach { runCatching { it.file.delete() } }
+        photosphereSession.frames.clear()
+        photosphereSession.capturedIndices = emptySet()
+        photosphereSession.targets = emptyList()
+        photosphereSession.resultUri = null
+        changeCaptureMode(CaptureMode.PHOTO)
+    }
+
     fun triggerShutterWithOptionalTimer() {
         if (captureMode == CaptureMode.LIVE || captureMode.isVideoLike) return
+        if (captureMode == CaptureMode.PHOTOSPHERE) {
+            // Manual shutter captures the nearest remaining target now.
+            photosphereSession.nearestRemaining()?.let { capturePhotosphereFrame(it.first) }
+            return
+        }
         if (countdownRemaining > 0) {
             // Pressing the shutter again cancels the countdown.
             cancelCountdown()
@@ -4092,6 +4192,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
                     targetZoom = zoomTargetRef[0]
                 }
+            }
+            CaptureMode.PHOTOSPHERE -> {
+                // Main 1x rear only, portrait, fixed FOV for the whole sphere.
+                isFrontCamera = false
+                targetLens = LensType.WIDE
+                selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                targetZoom = 1.0f
+                photosphereSession.coverage = settings.photosphereCoverage.coverage
+                photosphereSession.targets = emptyList()
+                photosphereSession.capturedIndices = emptySet()
+                photosphereSession.resultUri = null
             }
             CaptureMode.DUAL_RECORDING -> {
                 // Dual always runs front + main 1x rear: no other sensors,
@@ -4978,6 +5089,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.LONG_EXPOSURE -> "${tr("LONG EXPOSURE")} • ${settings.longExposureStyle.label} • ${settings.longExposureLength.frames} ${tr("frames")}"
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
+                            CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
                         },
                     transitionSpec = {
                         (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(260))) togetherWith
@@ -5247,6 +5359,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     onOpenModes = { showModesPage = true }
                 )
             }
+        }
+
+        if (captureMode == CaptureMode.PHOTOSPHERE) {
+            PhotosphereOverlay(
+                session = photosphereSession,
+                onCapture = { capturePhotosphereFrame(it) },
+                onFinish = { finishPhotosphere() },
+                onCancel = { cancelPhotosphere() }
+            )
+        }
+        photosphereSession.resultUri?.let { uri ->
+            PhotosphereViewer(
+                uri = uri,
+                coverage = photosphereSession.resultCoverage,
+                onClose = { photosphereSession.resultUri = null }
+            )
         }
 
         // Bottom panel
@@ -6632,6 +6760,7 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.DOCUMENT -> Icons.Rounded.DocumentScanner
     CaptureMode.PRO -> Icons.Rounded.Tune
     CaptureMode.STARS -> Icons.Rounded.AutoAwesome
+    CaptureMode.PHOTOSPHERE -> Icons.Rounded.PanoramaPhotosphere
 }
 
 /**
