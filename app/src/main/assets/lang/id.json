@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Ponsel panas: kualitas sinematik dikurangi agar tetap 30 fps",
   "Cinematic is not available on this phone": "Sinematik tidak tersedia di ponsel ini",
   "Cinematic could not start the Camera2 pipeline on this phone": "Sinematik tidak dapat memulai pipeline Camera2 di ponsel ini",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 dengan latar buram dan subjek tajam. Masker subjek berjalan di ponsel; jika ponsel panas, kualitas dikurangi agar tetap 30 fps dan aplikasi memperingatkan Anda."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 dengan latar buram dan subjek tajam. Masker subjek berjalan di ponsel; jika ponsel panas, kualitas dikurangi agar tetap 30 fps dan aplikasi memperingatkan Anda.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "Saat aktif, peningkatan foto, pengurangan noise, dan penumpukan multi-frame dijeda untuk jepretan ini."
 }

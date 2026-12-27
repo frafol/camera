@@ -156,6 +156,10 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var slowMotionNative = false
     @Volatile private var slowMotionEncoderSurface: Surface? = null
     @Volatile private var slowMotionFps = 120
+    // Config active before a native slow-motion session replaced it; restored
+    // on stop and on any failed start, so configureSession never restarts
+    // the normal pipeline at 120/240 fps.
+    private var configBeforeSlowMotion: VideoConfig? = null
     val slowMotionTimestampsNs = java.util.Collections.synchronizedList(mutableListOf<Long>())
     @Volatile var onSlowMotionLowLight: (() -> Unit)? = null
     private var slowMotionLowLightWarned = false
@@ -219,6 +223,7 @@ class Camera2VideoEngine(private val context: Context) {
         slowMotionLowLightWarned = false
         slowMotionTimestampsNs.clear()
         val previousConfig = config
+        configBeforeSlowMotion = previousConfig
         config = cfg
         try { session?.stopRepeating() } catch (_: Exception) {}
         try { session?.close() } catch (_: Exception) {}
@@ -227,6 +232,7 @@ class Camera2VideoEngine(private val context: Context) {
         val s = createSession(dev, listOf(surface), highSpeed = true)
         if (s == null) {
             config = previousConfig
+            configBeforeSlowMotion = null
             slowMotionActive = false
             slowMotionNative = false
             slowMotionEncoderSurface = null
@@ -248,7 +254,20 @@ class Camera2VideoEngine(private val context: Context) {
             submitRepeatingRequest(b.build())
             true
         } catch (e: Exception) {
+            // Session was created but the request failed: restore the
+            // previous config and rebuild the normal session, exactly like
+            // the session-creation failure above.
             Log.w(tag, "startSlowMotionNative failed", e)
+            try { session?.stopRepeating() } catch (_: Exception) {}
+            try { session?.close() } catch (_: Exception) {}
+            session = null
+            highSpeedSession = null
+            config = configBeforeSlowMotion
+            configBeforeSlowMotion = null
+            slowMotionActive = false
+            slowMotionNative = false
+            slowMotionEncoderSurface = null
+            configureSession()
             false
         }
     }
@@ -274,6 +293,8 @@ class Camera2VideoEngine(private val context: Context) {
             try { session?.close() } catch (_: Exception) {}
             session = null
             highSpeedSession = null
+            config = configBeforeSlowMotion
+            configBeforeSlowMotion = null
             configureSession()
         }
     }
@@ -283,6 +304,21 @@ class Camera2VideoEngine(private val context: Context) {
      * camera is open. Hyperlapse gyro stabilization needs REALTIME so gyro
      * timestamps and SENSOR_TIMESTAMP share the elapsed-realtime base.
      */
+    /**
+     * Muxer orientation hint for sensor-oriented frames from the active
+     * camera: sensor orientation relative to the current display rotation,
+     * mirrored for the front camera (same formula as still capture).
+     */
+    fun orientationHintDegrees(front: Boolean): Int {
+        val sensor = sensorOrientationOf(cameraId)
+        val degrees = if (front) {
+            (sensor + displayRotationDegrees) % 360
+        } else {
+            (sensor - displayRotationDegrees + 360) % 360
+        }
+        return degrees
+    }
+
     fun sensorTimestampSource(): Int? {
         val id = cameraId ?: return null
         return try {
@@ -322,8 +358,10 @@ class Camera2VideoEngine(private val context: Context) {
         timelapseFocusDistance = null
         timelapseStableFrames = 0
         timelapseStartSensorNs = 0L
-        gl.setTimelapseGate(null)
+        // Recorder first: with the gate gone but the recorder still attached,
+        // a frame would enter the encoder stamped with System.nanoTime().
         gl.setRecorder(null, 0)
+        gl.setTimelapseGate(null)
         refreshProParameters()
     }
 
@@ -1420,7 +1458,18 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setHyperlapseStabilization(false)
         timelapseActive = false
         timelapseLocked = false
+        // Same order as endTimelapse: detach the recorder before the gate,
+        // or a frame slips in with a nanoTime PTS. Also drop any slow-motion
+        // GL recorder surface.
+        gl.setRecorder(null, 0)
         gl.setTimelapseGate(null)
+        slowMotionActive = false
+        slowMotionNative = false
+        slowMotionEncoderSurface = null
+        if (configBeforeSlowMotion != null) {
+            config = configBeforeSlowMotion
+            configBeforeSlowMotion = null
+        }
         if (recording || recorder != null) stopRecording()
         closeCamera()
         stillCaptureEnabled = false

@@ -84,9 +84,19 @@ object MotionPhotoContainer {
         presentationTimestampUs: Long
     ): String {
         val directory = directoryXml(primaryLength, gainMapLength, mp4Length)
-        val cameraAttrs = " xmlns:Camera=\"http://ns.google.com/photos/1.0/camera/\"" +
-            " xmlns:Container=\"http://ns.google.com/photos/1.0/container/\"" +
-            " xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\"" +
+        // Ultra HDR XMP already declares xmlns:Container / xmlns:Item on the
+        // rdf:Description; redeclaring a namespace on the same element makes
+        // the XML invalid, so add only the declarations that are missing.
+        val descTag = existingXmp?.let { xmp ->
+            val start = xmp.indexOf("<rdf:Description")
+            val end = if (start >= 0) xmp.indexOf('>', start) else -1
+            if (start >= 0 && end > start) xmp.substring(start, end) else ""
+        } ?: ""
+        fun ns(prefix: String, uri: String): String =
+            if ("xmlns:$prefix=" in descTag) "" else " xmlns:$prefix=\"$uri\""
+        val cameraAttrs = ns("Camera", "http://ns.google.com/photos/1.0/camera/") +
+            ns("Container", "http://ns.google.com/photos/1.0/container/") +
+            ns("Item", "http://ns.google.com/photos/1.0/container/item/") +
             " Camera:MotionPhoto=\"1\" Camera:MotionPhotoVersion=\"1\"" +
             " Camera:MotionPhotoPresentationTimestampUs=\"$presentationTimestampUs\""
         if (existingXmp == null) {
@@ -274,7 +284,7 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
      * microseconds) to [file]. Returns the presentation timestamp of the
      * shutter inside the video, or null when no usable samples exist.
      */
-    fun writeMp4(file: File, shutterPtsUs: Long): Long? {
+    fun writeMp4(file: File, shutterPtsUs: Long, orientationHintDegrees: Int = 0): Long? {
         val format = outputFormat ?: return null
         val samples = buffer.extract(shutterPtsUs)
         if (samples.isEmpty() || !samples.first().keyFrame) return null
@@ -282,6 +292,9 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
         val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
             val track = muxer.addTrack(format)
+            // The preview stream is sensor-oriented; without the hint the
+            // appended video plays rotated against the still.
+            muxer.setOrientationHint(((orientationHintDegrees % 360) + 360) % 360)
             muxer.start()
             val info = MediaCodec.BufferInfo()
             for (sample in samples) {

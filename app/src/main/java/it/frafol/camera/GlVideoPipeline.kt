@@ -93,6 +93,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val uHyperCos = GLES20.glGetUniformLocation(id, "uHyperCos")
         val uHyperSin = GLES20.glGetUniformLocation(id, "uHyperSin")
         val uHyperCrop = GLES20.glGetUniformLocation(id, "uHyperCrop")
+        val uHyperAspect = GLES20.glGetUniformLocation(id, "uHyperAspect")
         val uCinematic = GLES20.glGetUniformLocation(id, "uCinematic")
         val uMaskTex = GLES20.glGetUniformLocation(id, "uMaskTex")
         val uBlurTex = GLES20.glGetUniformLocation(id, "uBlurTex")
@@ -668,6 +669,7 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             uniform float uHorizonAspect; uniform float uHorizonCrop;
             uniform vec2 uHyperShift; uniform float uHyperCos;
             uniform float uHyperSin; uniform float uHyperCrop;
+            uniform float uHyperAspect;
             varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
             void main() {
                 gl_Position = aPos;
@@ -676,8 +678,12 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                 vec2 r = vec2(uHorizonCos * d.x - uHorizonSin * d.y,
                               uHorizonSin * d.x + uHorizonCos * d.y);
                 r.x /= uHorizonAspect;
-                vec2 hr = vec2(uHyperCos * r.x - uHyperSin * r.y,
-                               uHyperSin * r.x + uHyperCos * r.y);
+                // Hyperlapse roll in aspect-corrected (square) space, like
+                // Horizon Lock: rotating raw UV shears the frame.
+                vec2 hd = vec2(r.x * uHyperAspect, r.y);
+                vec2 hr = vec2(uHyperCos * hd.x - uHyperSin * hd.y,
+                               uHyperSin * hd.x + uHyperCos * hd.y);
+                hr.x /= uHyperAspect;
                 vec2 t = hr / (uScale * uHorizonCrop * uHyperCrop) + vec2(0.5) + uHyperShift;
                 vUv = t;
                 vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
@@ -1439,11 +1445,18 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
                 GLES20.glUniform1f(p.uHyperCos, kotlin.math.cos(rad).toFloat())
                 GLES20.glUniform1f(p.uHyperSin, kotlin.math.sin(rad).toFloat())
                 GLES20.glUniform1f(p.uHyperCrop, HyperlapseMath.CROP_SCALE)
+                if (p.uHyperAspect >= 0) {
+                    GLES20.glUniform1f(
+                        p.uHyperAspect,
+                        HorizonMath.shaderAspectForRotation(horizonAspect, rotDeg)
+                    )
+                }
             } else {
                 GLES20.glUniform2f(p.uHyperShift, 0f, 0f)
                 GLES20.glUniform1f(p.uHyperCos, 1f)
                 GLES20.glUniform1f(p.uHyperSin, 0f)
                 GLES20.glUniform1f(p.uHyperCrop, 1f)
+                if (p.uHyperAspect >= 0) GLES20.glUniform1f(p.uHyperAspect, 1f)
             }
         }
         GLES20.glUniform1f(p.uAlpha, alpha)

@@ -3,6 +3,9 @@ package it.frafol.camera
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.xml.sax.InputSource
+import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
 
 class MotionPhotoTest {
 
@@ -67,6 +70,45 @@ class MotionPhotoTest {
         // Gain map bytes sit right before the MP4.
         val gainStart = out.size - mp4.size - gainMap.size
         assertTrue(out.copyOfRange(gainStart, gainStart + gainMap.size).contentEquals(gainMap))
+    }
+
+    private fun assertValidXml(xmp: String) {
+        // Real XML parsing, not contains(): duplicate namespace declarations
+        // on rdf:Description (Ultra HDR already declares Container/Item)
+        // must fail here.
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        factory.newDocumentBuilder().parse(InputSource(StringReader(xmp)))
+    }
+
+    @Test
+    fun composedXmpIsValidXmlPlainAndUltraHdr() {
+        val plain = MotionPhotoContainer.compose(fakeJpeg(), ByteArray(64) { 0x22 }, 1_000L)
+        assertValidXml(MotionPhotoContainer.stripXmp(plain).second!!)
+        // Ultra HDR fixture from the gain-map test declares Container/Item.
+        val gainMap = fakeJpeg()
+        val xmpText = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">" +
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">" +
+            "<rdf:Description rdf:about=\"\" xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" " +
+            "hdrgm:Version=\"1.0\" xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" " +
+            "xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\">" +
+            "<Container:Directory><rdf:Seq>" +
+            "<rdf:li rdf:parseType=\"Resource\"><Item:Mime>image/jpeg</Item:Mime>" +
+            "<Item:Semantic>Primary</Item:Semantic><Item:Length>0</Item:Length></rdf:li>" +
+            "<rdf:li rdf:parseType=\"Resource\"><Item:Mime>image/jpeg</Item:Mime>" +
+            "<Item:Semantic>GainMap</Item:Semantic><Item:Length>${gainMap.size}</Item:Length></rdf:li>" +
+            "</rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>"
+        val header = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.UTF_8)
+        val xmpBytes = xmpText.toByteArray(Charsets.UTF_8)
+        val segLen = 2 + header.size + xmpBytes.size
+        val bare = fakeJpeg()
+        val primary = bare.copyOfRange(0, 2) +
+            byteArrayOf(0xFF.toByte(), 0xE1.toByte(), (segLen shr 8).toByte(), segLen.toByte()) +
+            header + xmpBytes + bare.copyOfRange(2, bare.size)
+        val out = MotionPhotoContainer.compose(primary + gainMap, ByteArray(64) { 0x33 }, 1_000L)
+        val xmp = MotionPhotoContainer.stripXmp(out).second!!
+        assertValidXml(xmp)
+        assertEquals(1, xmp.split("xmlns:Container=").size - 1)
+        assertEquals(1, xmp.split("xmlns:Item=").size - 1)
     }
 
     @Test

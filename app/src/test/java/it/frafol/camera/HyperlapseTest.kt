@@ -85,6 +85,22 @@ class HyperlapseTest {
     }
 
     @Test
+    fun frontCameraFlipsHorizontalCorrection() {
+        val stabilizer = GyroTrajectoryStabilizer()
+        var ts = 1_000_000_000L
+        stabilizer.onGyro(ts, 0f, 0f, 0f)
+        repeat(20) {
+            ts += 5_000_000L
+            stabilizer.onGyro(ts, 0f, 1f, 0f)
+        }
+        val rear = stabilizer.correctionAt(ts, frontCamera = false)
+        val front = stabilizer.correctionAt(ts, frontCamera = true)
+        assertTrue(abs(rear.shiftX) > 0.001f)
+        assertEquals(-rear.shiftX, front.shiftX, 1e-6f)
+        assertEquals(rear.shiftY, front.shiftY, 1e-6f)
+    }
+
+    @Test
     fun correctionUsesTheFrameTimestampNotNow() {
         val stabilizer = GyroTrajectoryStabilizer()
         var ts = 1_000_000_000L

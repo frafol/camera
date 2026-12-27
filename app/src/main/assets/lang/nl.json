@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefoon is warm: cinematic-kwaliteit verlaagd om 30 fps te houden",
   "Cinematic is not available on this phone": "Cinematic is niet beschikbaar op deze telefoon",
   "Cinematic could not start the Camera2 pipeline on this phone": "Cinematic kon de Camera2-pipeline op deze telefoon niet starten",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30-video met vervaagde achtergrond en scherp onderwerp. Het onderwerpmasker draait op de telefoon; wordt die warm, dan wordt de kwaliteit verlaagd om 30 fps te houden en waarschuwt de app je."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30-video met vervaagde achtergrond en scherp onderwerp. Het onderwerpmasker draait op de telefoon; wordt die warm, dan wordt de kwaliteit verlaagd om 30 fps te houden en waarschuwt de app je.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "Wanneer ingeschakeld, zijn fotoverbetering, ruisonderdrukking en multi-frame stacking gepauzeerd voor deze opnamen."
 }

@@ -1100,6 +1100,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var slowMotionNative by remember { mutableStateOf(false) }
     var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
     var slowMotionFactor by remember { mutableIntStateOf(2) }
+    var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
+    val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
+    val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
     // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
     val cinematicEngine = remember { CinematicMaskEngine(context) }
     var cinematicStats by remember { mutableStateOf(CinematicStats()) }
@@ -1279,6 +1282,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try {
                     pendingStart?.join()
                     pendingStop?.join()
+                    // Activity destroyed mid-recording: finalize files and
+                    // release service/wake lock/gyro instead of leaking them.
+                    if (timelapseRecordingState.value) {
+                        camera2Engine.endTimelapse()
+                        hyperlapseGyro.stop()
+                        timelapseEngine.stop()
+                        TimelapseService.stop(context)
+                    }
+                    if (slowMotionRecordingState.value) {
+                        slowMotionAutoStopJob?.cancel()
+                        camera2Engine.stopSlowMotion()
+                        slowMotionEngine.stop()
+                    }
                     bindMutex.withLock {
                         dualEngine.destroy()
                         camera2Engine.destroy()
@@ -3241,9 +3257,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         selector = baseSelector
                     }
                     // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
-                    if (lastBindUsedUltraHdr) ultraHdrBroken = true
-                    if (lastBindUsedMotionPhoto) motionPhotoBroken = true
-                    if (lastBindUsedRawJpeg) rawJpegBroken = true
+                    // Disable one suspect at a time (most invasive first):
+                    // marking all three hid working features when only one
+                    // combination actually failed. The retry rebinds without
+                    // it; a further failure disables the next one.
+                    when {
+                        lastBindUsedMotionPhoto && !motionPhotoBroken -> motionPhotoBroken = true
+                        lastBindUsedRawJpeg && !rawJpegBroken -> rawJpegBroken = true
+                        lastBindUsedUltraHdr && !ultraHdrBroken -> ultraHdrBroken = true
+                    }
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
@@ -3494,7 +3516,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 val pts = selector.offer(sensorTimestampNs)
                 if (pts != null && hyperlapseGyroActive) {
                     camera2Engine.setHyperlapseCorrection(
-                        hyperlapseGyro.stabilizer.correctionAt(sensorTimestampNs)
+                        hyperlapseGyro.stabilizer.correctionAt(sensorTimestampNs, frontCamera = isFrontCamera)
                     )
                 }
                 if (selector.frameCount != timelapseFrames) {
@@ -3534,7 +3556,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     height = nativeCfg.recordSize.height,
                     captureFps = rate.fps,
                     retimeTo30 = true,
-                    nativeLabel = true
+                    nativeLabel = true,
+                    orientationHintDegrees = camera2Engine.orientationHintDegrees(isFrontCamera)
                 )
                 if (surface == null) {
                     Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
@@ -3560,22 +3583,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } else {
                 // Interpolated fallback: capture 60/30, original saved first,
                 // interpolation runs afterwards in a foreground service.
-                val plan = SlowMotionMath.interpolationPlan(
-                    rate.fps,
-                    supports60 = caps.supports60fps,
-                    supports30 = caps.supports30fps
-                )
+                val cfg = camera2Engine.currentConfig
+                if (cfg == null) {
+                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
+                    return
+                }
+                // Plan from the fps the session actually negotiated, not the
+                // requested ones: a 60 fps request can land on a 30 fps
+                // session, and the factor must match the real capture.
+                val actualFps = cfg.fpsRange.upper
+                val plan = SlowMotionMath.planForActualFps(rate.fps, actualFps)
                 if (plan == null) {
                     Toast.makeText(
                         context,
                         tr("Slow motion is not available on this phone"),
                         Toast.LENGTH_LONG
                     ).show()
-                    return
-                }
-                val cfg = camera2Engine.currentConfig
-                if (cfg == null) {
-                    Toast.makeText(context, tr("Unable to start slow motion"), Toast.LENGTH_LONG).show()
                     return
                 }
                 val surface = slowMotionEngine.start(
@@ -3603,8 +3626,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     Toast.LENGTH_LONG
                 ).show()
             }
-            // Clip limit: 10 s captured, then auto-stop.
-            scope.launch {
+            // Clip limit: 10 s captured, then auto-stop. The job is kept
+            // and cancelled on manual stop so it cannot truncate the next
+            // recording.
+            slowMotionAutoStopJob?.cancel()
+            slowMotionAutoStopJob = scope.launch {
                 delay(SlowMotionMath.MAX_CLIP_SECONDS * 1000L)
                 if (slowMotionRecording) stopRecording()
             }
@@ -4298,6 +4324,35 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             values
         ).setMetadata(photoMetadata).build()
 
+        // Orientation hint for the appended Motion Photo video: the second
+        // preview stream is sensor-oriented, so the MP4 needs the same
+        // rotation the still gets (mirrored formula for the front camera).
+        val motionOrientationHint = run {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = if (isFrontCamera) {
+                manager.cameraIdList.firstOrNull { cid ->
+                    try {
+                        manager.getCameraCharacteristics(cid)
+                            .get(CameraCharacteristics.LENS_FACING) ==
+                            CameraCharacteristics.LENS_FACING_FRONT
+                    } catch (_: Exception) { false }
+                }
+            } else {
+                selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            }
+            val sensor = try {
+                id?.let {
+                    manager.getCameraCharacteristics(it)
+                        .get(CameraCharacteristics.SENSOR_ORIENTATION)
+                } ?: 90
+            } catch (_: Exception) { 90 }
+            val deviceDegrees = deviceRotation * 90
+            if (isFrontCamera) {
+                (sensor + deviceDegrees) % 360
+            } else {
+                (sensor - deviceDegrees + 360) % 360
+            }
+        }
         val savedCallback = object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                 val label = when (captureMode) {
@@ -4307,7 +4362,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
                 capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
                 val savedUri = outputFileResults.savedUri
-                if (motionRecorder != null && savedUri != null) {
+                // RAW+JPEG fires onImageSaved twice (DNG and JPEG): compose
+                // the Motion Photo only on the JPEG result, or two coroutines
+                // race on the same temp file and one overwrites the DNG.
+                val savedMime = savedUri?.let {
+                    try { context.contentResolver.getType(it) } catch (_: Exception) { null }
+                }
+                val isJpegResult = !lastBindUsedRawJpeg || savedMime == "image/jpeg"
+                if (motionRecorder != null && savedUri != null && isJpegResult) {
                     scope.launch {
                         // Wait for the +1.5 s tail, then append the MP4 and
                         // rename to MP.jpg. XMP is written here, after EXIF.
@@ -4315,9 +4377,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             SystemClock.elapsedRealtimeNanos() / 1_000L) / 1_000L
                         if (waitMs > 0) delay(waitMs)
                         withContext(Dispatchers.IO) {
+                            var composedUri: android.net.Uri? = null
                             try {
                                 val mp4File = java.io.File(context.cacheDir, "motion_$fileName.mp4")
-                                val presentationUs = motionRecorder.writeMp4(mp4File, shutterPtsUs)
+                                val presentationUs = motionRecorder.writeMp4(
+                                    mp4File, shutterPtsUs, motionOrientationHint
+                                )
                                 if (presentationUs != null && mp4File.length() > 0) {
                                     val jpeg = context.contentResolver.openInputStream(savedUri)
                                         ?.use { it.readBytes() }
@@ -4325,20 +4390,58 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                         val composed = MotionPhotoContainer.compose(
                                             jpeg, mp4File.readBytes(), presentationUs
                                         )
-                                        context.contentResolver.openOutputStream(savedUri, "wt")
-                                            ?.use { it.write(composed) }
-                                        val rename = ContentValues().apply {
+                                        // Atomic: write the composed file as a
+                                        // new pending entry and delete the
+                                        // original only after it succeeds. A
+                                        // "wt" rewrite interrupted halfway
+                                        // would lose the photo entirely.
+                                        val composedValues = ContentValues().apply {
                                             put(
                                                 MediaStore.MediaColumns.DISPLAY_NAME,
                                                 "${baseName}MP.jpg"
                                             )
+                                            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                put(
+                                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                                    "Pictures/Camera"
+                                                )
+                                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                                            }
                                         }
-                                        context.contentResolver.update(savedUri, rename, null, null)
+                                        composedUri = context.contentResolver.insert(
+                                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                            composedValues
+                                        )
+                                        val target = composedUri
+                                        if (target != null) {
+                                            context.contentResolver.openOutputStream(target, "w")
+                                                ?.use { it.write(composed) }
+                                                ?: throw IllegalStateException("composed open failed")
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                val publish = ContentValues().apply {
+                                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                                }
+                                                context.contentResolver.update(
+                                                    target, publish, null, null
+                                                )
+                                            }
+                                            context.contentResolver.delete(savedUri, null, null)
+                                            withContext(Dispatchers.Main) {
+                                                capturedMedia = CapturedMedia(target, false, label)
+                                            }
+                                        }
                                     }
                                 }
                                 mp4File.delete()
                             } catch (_: Exception) {
-                                // The plain JPEG is already saved; motion is best-effort.
+                                // The plain JPEG is already saved; motion is
+                                // best-effort and the original stays untouched.
+                                composedUri?.let {
+                                    try {
+                                        context.contentResolver.delete(it, null, null)
+                                    } catch (_: Exception) {}
+                                }
                             }
                         }
                     }
@@ -4561,6 +4664,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 return@launch
             }
             if (slowMotionRecording) {
+                slowMotionAutoStopJob?.cancel()
+                slowMotionAutoStopJob = null
                 val el = System.currentTimeMillis() - recordingStartTime
                 if (el < 800) delay(800 - el)
                 camera2Engine.stopSlowMotion()
@@ -4859,10 +4964,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             stopRecording()
             return@LaunchedEffect
         }
+        var resourceCheckCounter = 0
         while (timelapseRecording) {
             timelapseElapsedSeconds =
                 ((android.os.SystemClock.elapsedRealtime() - timelapseStartElapsedMs) / 1_000L)
                     .coerceAtLeast(0L)
+            // Storage/battery are re-checked during the session, not only
+            // at start: a long timelapse can fill the phone or drain it.
+            if (++resourceCheckCounter >= 40) {
+                resourceCheckCounter = 0
+                val resources = timelapseEngine.checkResources()
+                if (resources.lowStorage || resources.lowBattery) {
+                    Toast.makeText(
+                        context,
+                        if (resources.lowStorage) {
+                            tr("Not enough free storage for timelapse")
+                        } else {
+                            tr(
+                                "Battery too low for timelapse ({0}%). Charge the phone or plug it in.",
+                                resources.batteryPercent ?: 0
+                            )
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    stopRecording()
+                    break
+                }
+            }
             delay(250L)
         }
     }
@@ -5074,6 +5202,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             bindMutex.withLock {
                                 camera2StartJob?.join()
                                 camera2StopJob?.join()
+                                if (slowMotionRecording) {
+                                    // Finalize the clip and reset the REC UI;
+                                    // closeAll alone left the encoder running.
+                                    slowMotionAutoStopJob?.cancel()
+                                    slowMotionAutoStopJob = null
+                                    camera2Engine.stopSlowMotion()
+                                    withContext(Dispatchers.IO) { slowMotionEngine.stop() }
+                                    slowMotionRecording = false
+                                }
                                 dualEngine.stopAndAwait()
                                 dualActive = false
                                 dualRecording = false

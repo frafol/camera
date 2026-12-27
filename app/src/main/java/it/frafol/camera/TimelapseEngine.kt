@@ -159,7 +159,7 @@ data class TimelapseResourceCheck(
     val batteryPercent: Int?,
     val charging: Boolean
 ) {
-    val lowStorage: Boolean get() = freeBytes in 1 until MIN_FREE_BYTES
+    val lowStorage: Boolean get() = freeBytes < MIN_FREE_BYTES
     val lowBattery: Boolean get() = !charging && (batteryPercent ?: 100) < MIN_BATTERY_PERCENT
     val canStart: Boolean get() = !lowStorage && !lowBattery
 

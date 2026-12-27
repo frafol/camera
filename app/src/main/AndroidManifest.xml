@@ -82,7 +82,7 @@
         <service
             android:name=".SlowMotionInterpolationService"
             android:exported="false"
-            android:foregroundServiceType="mediaProcessing"
+            android:foregroundServiceType="dataSync|mediaProcessing"
             android:stopWithTask="false" />
         <service
             android:name=".LiveStreamService"

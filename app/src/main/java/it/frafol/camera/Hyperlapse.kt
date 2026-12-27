@@ -199,7 +199,10 @@ class GyroTrajectoryStabilizer(
      * covers that time (start of recording, sensor gap).
      */
     @Synchronized
-    fun correctionAt(sensorTimestampNs: Long): HyperlapseCorrection {
+    fun correctionAt(
+        sensorTimestampNs: Long,
+        frontCamera: Boolean = false
+    ): HyperlapseCorrection {
         if (history.isEmpty() || sensorTimestampNs <= 0L) return HyperlapseCorrection()
         var chosen: Sample? = null
         for (sample in history) {
@@ -227,7 +230,10 @@ class GyroTrajectoryStabilizer(
         // 0.9 UV per radian matches a ~55-60 degree horizontal field of view
         // closely enough inside the small crop margin; both clamp to it.
         val maxShift = HyperlapseMath.maxShiftUv
-        val shiftX = (ry * UV_PER_RADIAN).toFloat().coerceIn(-maxShift, maxShift)
+        // The front camera looks along +Z and its preview is mirrored, so
+        // the horizontal (yaw) correction flips sign against the rear one.
+        val yawSign = if (frontCamera) -1.0 else 1.0
+        val shiftX = (yawSign * ry * UV_PER_RADIAN).toFloat().coerceIn(-maxShift, maxShift)
         val shiftY = (-rx * UV_PER_RADIAN).toFloat().coerceIn(-maxShift, maxShift)
         val rollDeg = Math.toDegrees(rz).toFloat()
             .coerceIn(-HyperlapseMath.MAX_ROLL_DEG, HyperlapseMath.MAX_ROLL_DEG)

@@ -92,6 +92,17 @@ object SlowMotionMath {
         return null
     }
 
+    /**
+     * Interpolation plan from the fps the session actually negotiated.
+     * Factor is target/actual (2x..8x: 240 from a real 30 fps session is
+     * 8x), or null when the ratio is not a whole factor.
+     */
+    fun planForActualFps(targetFps: Int, actualFps: Int): Pair<Int, Int>? {
+        if (actualFps <= 0 || targetFps % actualFps != 0) return null
+        val factor = targetFps / actualFps
+        return if (factor in 2..8) actualFps to factor else null
+    }
+
     /** Intermediate positions for a factor: 4x -> t = 0.25 / 0.5 / 0.75. */
     fun intermediateTimes(factor: Int): List<Float> =
         (1 until factor).map { it.toFloat() / factor }
@@ -171,6 +182,7 @@ class SlowMotionEngine(private val context: Context) {
     private var outputUri: Uri? = null
     private var outputPfd: android.os.ParcelFileDescriptor? = null
     private var captureFps = 120
+    private var orientationHintDegrees = 0
     private var retime = true
     private var label = "Native"
 
@@ -179,11 +191,13 @@ class SlowMotionEngine(private val context: Context) {
         height: Int,
         captureFps: Int,
         retimeTo30: Boolean,
-        nativeLabel: Boolean
+        nativeLabel: Boolean,
+        orientationHintDegrees: Int = 0
     ): Surface? {
         error = null
         framesWritten = 0L
         this.captureFps = captureFps
+        this.orientationHintDegrees = ((orientationHintDegrees % 360) + 360) % 360
         this.retime = retimeTo30
         this.label = if (nativeLabel) "Native" else "Interpolated"
         return try {
@@ -229,6 +243,10 @@ class SlowMotionEngine(private val context: Context) {
             codec = c
             inputSurface = surface
             muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            // Native high-speed frames are sensor-oriented; the hint keeps
+            // portrait clips upright in players (fallback GL frames are
+            // already upright and pass 0).
+            muxer!!.setOrientationHint(this.orientationHintDegrees)
             draining = true
             drainThread = Thread({ drainLoop() }, "slowmo-drain").apply { start() }
             surface
@@ -289,13 +307,15 @@ class SlowMotionEngine(private val context: Context) {
 
     /** Stop and finalize; returns the saved Uri or null. */
     fun stop(): Uri? {
-        draining = false
+        // EOS first, while the drain thread is still running: clearing the
+        // flag first lost the last frames the encoder had not emitted yet.
+        // The drain loop exits on the EOS output buffer.
         try { codec?.signalEndOfInputStream() } catch (_: Exception) {}
-        // Give the drain thread a bounded chance to flush EOS.
         val deadline = System.currentTimeMillis() + 3_000
         while (drainThread?.isAlive == true && System.currentTimeMillis() < deadline) {
             Thread.sleep(20)
         }
+        draining = false
         try { drainThread?.interrupt() } catch (_: Exception) {}
         var ok = framesWritten > 0
         try { codec?.stop() } catch (_: Exception) { ok = false }
@@ -571,6 +591,13 @@ class SlowMotionInterpolationService : Service() {
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private data class Job(val source: Uri, val captureFps: Int, val factor: Int)
+
+    // Clips recorded while an interpolation is running queue up instead of
+    // being discarded (and stopSelf must not drop the foreground state of
+    // the job still processing).
+    private val queue = ArrayDeque<Job>()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -581,18 +608,25 @@ class SlowMotionInterpolationService : Service() {
         val source = intent?.getStringExtra(EXTRA_SOURCE)?.let { Uri.parse(it) }
         val captureFps = intent?.getIntExtra(EXTRA_CAPTURE_FPS, 60) ?: 60
         val factor = intent?.getIntExtra(EXTRA_FACTOR, 2) ?: 2
-        if (source == null || worker?.isAlive == true) {
-            stopSelf()
+        if (source == null) {
+            if (worker?.isAlive != true) stopSelf()
             return START_NOT_STICKY
         }
-        cancelled = false
+        synchronized(queue) { queue.addLast(Job(source, captureFps, factor)) }
+        if (worker?.isAlive == true) return START_NOT_STICKY
         startForegroundWith(0)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "camera:slowmo-interpolate")
             .apply { acquire(30 * 60 * 1000L) }
         worker = Thread({
             try {
-                process(source, captureFps, factor)
+                while (true) {
+                    val job = synchronized(queue) {
+                        if (queue.isEmpty()) null else queue.removeFirst()
+                    } ?: break
+                    cancelled = false
+                    process(job.source, job.captureFps, job.factor)
+                }
             } finally {
                 try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -624,10 +658,16 @@ class SlowMotionInterpolationService : Service() {
                 Notification.Action.Builder(null, tr("Cancel"), cancelIntent).build()
             )
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-        } else {
-            startForeground(4711, notification)
+        // FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING exists from API 35, not
+        // 34: on Android 14 it crashes. Mirror PhotoProcessingService:
+        // mediaProcessing on 35+, dataSync below (both declared in the
+        // manifest, both permissions already present).
+        when {
+            Build.VERSION.SDK_INT >= 35 ->
+                startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else -> startForeground(4711, notification)
         }
     }
 
@@ -745,9 +785,17 @@ class SlowMotionInterpolationService : Service() {
                     drain(false)
                     inputIndex = codec.dequeueInputBuffer(100_000)
                 }
-                val buffer = codec.getInputBuffer(inputIndex)!!
-                buffer.clear()
-                writeYuv420(frame, outW, outH, buffer)
+                // COLOR_FormatYUV420Flexible layout is vendor-defined (it
+                // may be semi-planar or strided): write through the Image
+                // planes honouring row/pixel stride, never assume I420.
+                val image = codec.getInputImage(inputIndex)
+                if (image != null) {
+                    writeYuv420(frame, outW, outH, image)
+                } else {
+                    val buffer = codec.getInputBuffer(inputIndex)!!
+                    buffer.clear()
+                    writeYuv420(frame, outW, outH, buffer)
+                }
                 codec.queueInputBuffer(inputIndex, 0, outW * outH * 3 / 2, ptsUs, 0)
                 outputIndex++
                 drain(false)
@@ -811,7 +859,56 @@ class SlowMotionInterpolationService : Service() {
         }
     }
 
-    /** ARGB bitmap -> planar YUV420 (I420) in the encoder input buffer. */
+    /** ARGB bitmap -> YUV420 through Image planes, honouring strides. */
+    private fun writeYuv420(frame: Bitmap, w: Int, h: Int, image: android.media.Image) {
+        val pixels = IntArray(w * h)
+        val scaled = if (frame.width == w && frame.height == h) frame
+        else Bitmap.createScaledBitmap(frame, w, h, true)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val planes = image.planes
+        if (planes.size < 3) return
+        val yPlane = planes[0]
+        for (y in 0 until h) {
+            val row = yPlane.buffer.duplicate()
+            row.position(y * yPlane.rowStride)
+            for (x in 0 until w) {
+                val px = pixels[y * w + x]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                row.put(x * yPlane.pixelStride, (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte())
+            }
+        }
+        for (planeIndex in 1..2) {
+            val plane = planes[planeIndex]
+            var y = 0
+            var chromaY = 0
+            while (y < h) {
+                val row = plane.buffer.duplicate()
+                row.position(chromaY * plane.rowStride)
+                var x = 0
+                var chromaX = 0
+                while (x < w) {
+                    val px = pixels[y * w + x]
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    val value = if (planeIndex == 1) {
+                        ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+                    } else {
+                        ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    }
+                    row.put(chromaX * plane.pixelStride, value.toByte())
+                    x += 2
+                    chromaX++
+                }
+                y += 2
+                chromaY++
+            }
+        }
+    }
+
+    /** Fallback when getInputImage is unavailable: planar I420 buffer. */
     private fun writeYuv420(frame: Bitmap, w: Int, h: Int, out: ByteBuffer) {
         val pixels = IntArray(w * h)
         val scaled = if (frame.width == w && frame.height == h) frame

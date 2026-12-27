@@ -66,6 +66,13 @@ class TimelapseEngineTest {
     }
 
     @Test
+    fun zeroFreeBytesIsLowStorage() {
+        assertTrue(TimelapseResourceCheck(0L, 100, true).lowStorage)
+        assertTrue(TimelapseResourceCheck(1L, 100, true).lowStorage)
+        assertTrue(!TimelapseResourceCheck(Long.MAX_VALUE, 100, true).lowStorage)
+    }
+
+    @Test
     fun allIntervalsAreExposed() {
         assertEquals(
             listOf(0.5, 1.0, 2.0, 5.0, 10.0, 30.0),

@@ -48,9 +48,22 @@ class SlowMotionTest {
     }
 
     @Test
+    fun planUsesActualSessionFps() {
+        assertEquals(60 to 2, SlowMotionMath.planForActualFps(120, 60))
+        assertEquals(60 to 4, SlowMotionMath.planForActualFps(240, 60))
+        // A 60 fps request that landed on a 30 fps session: factor follows
+        // the real capture, up to 8x for 240.
+        assertEquals(30 to 4, SlowMotionMath.planForActualFps(120, 30))
+        assertEquals(30 to 8, SlowMotionMath.planForActualFps(240, 30))
+        assertNull(SlowMotionMath.planForActualFps(120, 50))
+        assertNull(SlowMotionMath.planForActualFps(120, 0))
+    }
+
+    @Test
     fun intermediateTimes() {
         assertEquals(listOf(0.5f), SlowMotionMath.intermediateTimes(2))
         assertEquals(listOf(0.25f, 0.5f, 0.75f), SlowMotionMath.intermediateTimes(4))
+        assertEquals(7, SlowMotionMath.intermediateTimes(8).size)
     }
 
     @Test

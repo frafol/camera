@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "الهاتف ساخن: تم تقليل جودة الوضع السينمائي للحفاظ على 30 إطارًا/ثانية",
   "Cinematic is not available on this phone": "الوضع السينمائي غير متاح على هذا الهاتف",
   "Cinematic could not start the Camera2 pipeline on this phone": "تعذر بدء خط Camera2 للوضع السينمائي على هذا الهاتف",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "فيديو 1080p30 بخلفية ضبابية والهدف واضح. يعمل قناع الهدف على الهاتف؛ إذا سخن الهاتف، تُقلل الجودة للحفاظ على 30 إطارًا/ثانية ويحذرك التطبيق."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "فيديو 1080p30 بخلفية ضبابية والهدف واضح. يعمل قناع الهدف على الهاتف؛ إذا سخن الهاتف، تُقلل الجودة للحفاظ على 30 إطارًا/ثانية ويحذرك التطبيق.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "عند التفعيل، يتم إيقاف تحسين الصورة وتقليل الضوضاء وتكديس الإطارات المتعددة مؤقتًا لهذه اللقطات."
 }

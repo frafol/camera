@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Phone is hot: cinematic quality reduced to keep 30 fps",
   "Cinematic is not available on this phone": "Cinematic is not available on this phone",
   "Cinematic could not start the Camera2 pipeline on this phone": "Cinematic could not start the Camera2 pipeline on this phone",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots."
 }

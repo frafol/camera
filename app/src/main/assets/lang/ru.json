@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Телефон горячий: качество кинорежима снижено для сохранения 30 кадр/с",
   "Cinematic is not available on this phone": "Кинорежим недоступен на этом телефоне",
   "Cinematic could not start the Camera2 pipeline on this phone": "Кинорежим не смог запустить конвейер Camera2 на этом телефоне",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Видео 1080p30 с размытым фоном и резким объектом. Маска объекта работает на телефоне; при нагреве качество снижается для сохранения 30 кадр/с, приложение предупреждает."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Видео 1080p30 с размытым фоном и резким объектом. Маска объекта работает на телефоне; при нагреве качество снижается для сохранения 30 кадр/с, приложение предупреждает.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "Когда включено, улучшение фото, шумоподавление и многокадровое сложение приостанавливаются для этих снимков."
 }

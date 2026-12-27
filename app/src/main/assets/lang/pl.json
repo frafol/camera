@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefon jest gorący: obniżono jakość trybu filmowego, aby utrzymać 30 fps",
   "Cinematic is not available on this phone": "Tryb filmowy jest niedostępny na tym telefonie",
   "Cinematic could not start the Camera2 pipeline on this phone": "Tryb filmowy nie mógł uruchomić potoku Camera2 na tym telefonie",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Wideo 1080p30 z rozmytym tłem i ostrym obiektem. Maska obiektu działa na telefonie; gdy się nagrzeje, jakość spada, aby utrzymać 30 fps, a aplikacja ostrzega."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Wideo 1080p30 z rozmytym tłem i ostrym obiektem. Maska obiektu działa na telefonie; gdy się nagrzeje, jakość spada, aby utrzymać 30 fps, a aplikacja ostrzega.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "Po włączeniu ulepszanie zdjęć, redukcja szumów i składanie wieloklatkowe są wstrzymane dla tych ujęć."
 }

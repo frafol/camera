@@ -299,7 +299,7 @@ fun FullProSettingsScreen(
                             if (caps.motionPhotoSupported) {
                                 ProSwitchRow(
                                     title = tr("Motion Photo"),
-                                    subtitle = tr("Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else."),
+                                    subtitle = tr("Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.") + " " + tr("While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots."),
                                     checked = settings.motionPhoto,
                                     onCheckedChange = { settings.motionPhoto = it; settings.save(); onProParametersChanged() }
                                 )
@@ -307,7 +307,7 @@ fun FullProSettingsScreen(
                             if (caps.rawJpegSupported) {
                                 ProSwitchRow(
                                     title = tr("RAW + JPEG"),
-                                    subtitle = tr("In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes."),
+                                    subtitle = tr("In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.") + " " + tr("While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots."),
                                     checked = settings.rawJpeg,
                                     onCheckedChange = { settings.rawJpeg = it; settings.save(); onProParametersChanged() }
                                 )

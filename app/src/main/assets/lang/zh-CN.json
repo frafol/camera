@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "手机发热：已降低电影模式画质以保持 30 fps",
   "Cinematic is not available on this phone": "此手机不支持电影模式",
   "Cinematic could not start the Camera2 pipeline on this phone": "电影模式无法在此手机上启动 Camera2 管线",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 视频，背景虚化且主体清晰。主体蒙版在手机上运行；发热时降低画质以保持 30 fps，应用会提醒你。"
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "1080p30 视频，背景虚化且主体清晰。主体蒙版在手机上运行；发热时降低画质以保持 30 fps，应用会提醒你。",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "开启时，这些照片将暂停照片增强、降噪和多帧堆叠。"
 }

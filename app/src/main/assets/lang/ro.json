@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "Telefonul este fierbinte: calitatea cinematografică a fost redusă pentru 30 fps",
   "Cinematic is not available on this phone": "Modul cinematografic nu este disponibil pe acest telefon",
   "Cinematic could not start the Camera2 pipeline on this phone": "Modul cinematografic nu a putut porni pipeline-ul Camera2 pe acest telefon",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 cu fundal neclar și subiect clar. Masca subiectului rulează pe telefon; dacă se încălzește, calitatea scade pentru a păstra 30 fps și aplicația te avertizează."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "Video 1080p30 cu fundal neclar și subiect clar. Masca subiectului rulează pe telefon; dacă se încălzește, calitatea scade pentru a păstra 30 fps și aplicația te avertizează.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "Când este activat, îmbunătățirea foto, reducerea zgomotului și stivuirea multi-cadru sunt întrerupte pentru aceste fotografii."
 }

@@ -951,5 +951,6 @@
   "Phone is hot: cinematic quality reduced to keep 30 fps": "휴대폰이 뜨겁습니다: 30fps 유지를 위해 시네마틱 품질을 낮췄습니다",
   "Cinematic is not available on this phone": "이 휴대폰에서는 시네마틱을 사용할 수 없습니다",
   "Cinematic could not start the Camera2 pipeline on this phone": "이 휴대폰에서 Camera2 파이프라인을 시작할 수 없습니다",
-  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "배경은 흐리고 피사체는 선명한 1080p30 동영상. 피사체 마스크는 휴대폰에서 실행되며, 뜨거워지면 30fps 유지를 위해 품질을 낮추고 경고합니다."
+  "1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you.": "배경은 흐리고 피사체는 선명한 1080p30 동영상. 피사체 마스크는 휴대폰에서 실행되며, 뜨거워지면 30fps 유지를 위해 품질을 낮추고 경고합니다.",
+  "While on, photo enhancement, noise reduction and multi-frame stacking are paused for these shots.": "켜져 있는 동안 이 촬영에서는 사진 보정, 노이즈 감소, 멀티프레임 합성이 일시 중지됩니다."
 }
