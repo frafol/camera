@@ -137,7 +137,7 @@ fun FullProSettingsScreen(
         controller?.isAppearanceLightStatusBars = !darkTheme
         onDispose { controller?.isAppearanceLightStatusBars = false }
     }
-    var activeTab by remember { mutableStateOf(if (captureMode == CaptureMode.VIDEO) SettingsTab.VIDEO else SettingsTab.PHOTO) }
+    var activeTab by remember { mutableStateOf(if (captureMode.isVideoLike) SettingsTab.VIDEO else SettingsTab.PHOTO) }
     var confirmResetAll by remember { mutableStateOf(false) }
 
     // Reactive local states for TransitionTuning
@@ -393,6 +393,11 @@ fun FullProSettingsScreen(
                                             !profile.isModeEnabled(it) -> tr("disabled for this phone")
                                             it == CaptureMode.MACRO -> tr("no macro lens detected")
                                             it == CaptureMode.HDR -> tr("exposure range too small")
+                                            it == CaptureMode.HORIZON_LOCK -> tr("no rotation sensor detected")
+                                            it == CaptureMode.DUAL_RECORDING -> tr(
+                                                caps.dualUnavailableReasonKey
+                                                    ?: "This phone does not support front and rear cameras at the same time"
+                                            )
                                             else -> tr("not supported")
                                         } + ")"
                                     },
@@ -448,15 +453,24 @@ fun FullProSettingsScreen(
                             )
 
                             SettingsGroupLabel(tr("Self-Timer"))
-                            val timers = listOf(0, 3, 5, 10)
                             SegmentedOptionsRow(
-                                options = timers.map { if (it == 0) "Off" else "${it}s" },
-                                selectedIndex = timers.indexOf(settings.timerSeconds).coerceAtLeast(0),
+                                options = PhotoTimer.OPTIONS.map {
+                                    if (it == 0) tr("Off") else "${it}s"
+                                },
+                                selectedIndex = PhotoTimer.OPTIONS
+                                    .indexOf(PhotoTimer.normalize(settings.timerSeconds))
+                                    .coerceAtLeast(0),
                                 enabled = true,
                                 onSelect = {
-                                    settings.timerSeconds = timers[it]
+                                    settings.timerSeconds = PhotoTimer.OPTIONS[it]
                                     settings.save()
                                 }
+                            )
+                            Text(
+                                text = tr("Applies to Photo and Portrait. Tap the countdown or press the shutter again to cancel."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
                             )
 
                             ProSwitchRow(
@@ -741,6 +755,66 @@ fun FullProSettingsScreen(
                                         settings.save()
                                         onProParametersChanged()
                                     }
+                                )
+                            }
+                        }
+
+                        SettingsGroupCard(tr("HORIZON LOCK & DUAL RECORDING")) {
+                            SettingsGroupLabel(tr("Horizon Lock maximum angle"))
+                            SegmentedOptionsRow(
+                                options = HorizonMaxRoll.entries.map { it.label },
+                                selectedIndex = settings.horizonMaxRoll.ordinal,
+                                enabled = !recordingActive,
+                                onSelect = {
+                                    settings.horizonMaxRoll = HorizonMaxRoll.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Horizon Lock keeps the horizon level in video by counter-rotating the frame and cropping in; larger angles crop more. Rear camera only."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+
+                            SettingsGroupLabel(tr("Dual recording PiP corner"))
+                            SegmentedOptionsRow(
+                                options = DualPipCorner.entries.map { it.label },
+                                selectedIndex = settings.dualPipCorner.ordinal,
+                                enabled = true,
+                                onSelect = {
+                                    settings.dualPipCorner = DualPipCorner.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Dual recording PiP size"))
+                            SegmentedOptionsRow(
+                                options = DualPipSize.entries.map { it.label },
+                                selectedIndex = settings.dualPipSize.ordinal,
+                                enabled = true,
+                                onSelect = {
+                                    settings.dualPipSize = DualPipSize.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            ProSwitchRow(
+                                title = tr("Dual recording front camera fullscreen"),
+                                subtitle = tr("Front camera fullscreen with the rear camera in the small window. The swap button in Dual mode flips them, also while recording. Dual recording is limited to 1080p30."),
+                                checked = settings.dualMainFront,
+                                onCheckedChange = {
+                                    settings.dualMainFront = it
+                                    settings.save()
+                                }
+                            )
+                            if (!caps.dualRecordingSupported) {
+                                Text(
+                                    text = tr(
+                                        caps.dualUnavailableReasonKey
+                                            ?: "This phone does not support front and rear cameras at the same time"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
                                 )
                             }
                         }

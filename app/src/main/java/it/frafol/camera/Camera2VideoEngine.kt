@@ -158,6 +158,12 @@ class Camera2VideoEngine(private val context: Context) {
 
     /** Video noise reduction (GL: edge-aware spatial + motion-adaptive temporal filter). */
     fun setDenoise(enabled: Boolean, strength: Float) = gl.setDenoise(enabled, strength)
+
+    /** Horizon Lock mode: level the GL frame (preview and recording alike). */
+    fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) =
+        gl.setHorizonLock(enabled, maxRollDeg)
+
+    fun setHorizonRoll(rollDeg: Float) = gl.setHorizonRoll(rollDeg)
     fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) =
         gl.setStreamLook(matrix, vignette, grain)
 

@@ -146,6 +146,9 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Landscape
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -290,6 +293,8 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     NIGHT("Night", 4),
     MACRO("Macro", 5),
     VIDEO("Video", 2),
+    HORIZON_LOCK("Horizon Lock", 3),
+    DUAL_RECORDING("Dual", 14),
     LIVE("Live", 12),
     SQUARE("Square", 6),
     HDR("HDR", 7),
@@ -304,6 +309,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
 
     /** Modes handled by [ExtraModes] instead of the standard photo pipeline. */
     val isExtraMode: Boolean get() = this == SQUARE || this == HDR || this == BURST || this == LONG_EXPOSURE || this == DOCUMENT
+
+    /** Video recording modes: Video, Horizon Lock and Dual share the REC shutter, audio and video settings. */
+    val isVideoLike: Boolean get() = this == VIDEO || this == HORIZON_LOCK || this == DUAL_RECORDING
 }
 
 /** Max number of modes shown directly in the mode bar; with more modes the rest goes under "More". */
@@ -819,6 +827,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
+    var countdownJob by remember { mutableStateOf<Job?>(null) }
 
     var selectedRes by remember { mutableStateOf(settings.lastVideoRes) }
     var activeVideoRes by remember { mutableStateOf(VideoRes.FHD_1080) }
@@ -888,7 +897,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (cameraPlan.hiddenLogicalId == null || hiddenLogicalFailed || isFrontCamera) return false
         val highFrameRate = when (captureMode) {
             CaptureMode.PHOTO -> false
-            CaptureMode.VIDEO -> selectedFps == TargetFps.FPS_60
+            CaptureMode.VIDEO, CaptureMode.HORIZON_LOCK -> selectedFps == TargetFps.FPS_60
             CaptureMode.LIVE -> (liveTargetFps ?: liveSettings.fps) >= 60
             else -> return false
         }
@@ -901,7 +910,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (usesHiddenLogical()) return true
         // CameraX cannot reach hidden lenses: use Camera2 in the modes that support it
         if (cameraPlan.hiddenIds.isNotEmpty() && (captureMode == CaptureMode.PHOTO ||
-                captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE)) return false
+                captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.HORIZON_LOCK ||
+                captureMode == CaptureMode.LIVE)) return false
         if (cameraPlan.logicalId == null || cameraPlan.lensIds.size < 2) return false
         val min = cameraPlan.logicalMinZoom
         val max = cameraPlan.logicalMaxZoom
@@ -992,6 +1002,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Camera2 + OpenGL 120Hz Engine
     val camera2Engine = remember { Camera2VideoEngine(context) }
+    // Dual recording (front+rear concurrent cameras, GL PiP composite)
+    val dualEngine = remember { DualCameraEngine(context) }
+    val horizonRollTracker = remember { HorizonRollTracker(context) }
     val liveStatus by liveController.status.collectAsState()
     var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showLiveConnectionPicker by remember { mutableStateOf(false) }
@@ -1005,6 +1018,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     LaunchedEffect(camera2Engine, displayRotation, deviceRotation, captureMode) {
         val rotation = if (captureMode == CaptureMode.LIVE) deviceRotation else displayRotation
         camera2Engine.setDisplayRotationDegrees(rotation * 90)
+        dualEngine.setDisplayRotationDegrees(displayRotation * 90)
     }
     // Rotating the phone during a USB LIVE stream changes the output aspect:
     // restart the encoder at the new dimensions so desktop/OBS get a fresh
@@ -1022,7 +1036,39 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2Surface by remember { mutableStateOf<Surface?>(null) }
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
-    fun recordingActive(): Boolean = activeRecording != null || camera2Recording
+    var dualActive by remember { mutableStateOf(false) }
+    var dualRecording by remember { mutableStateOf(false) }
+    var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
+    val horizonRollState = remember { mutableFloatStateOf(0f) }
+    fun recordingActive(): Boolean = activeRecording != null || camera2Recording || dualRecording
+
+    // Horizon Lock: feed the GL pipeline with the tracked roll only while the
+    // mode is selected; leaving the mode un-levels the frame immediately.
+    DisposableEffect(captureMode, settings.horizonMaxRoll) {
+        if (captureMode == CaptureMode.HORIZON_LOCK) {
+            camera2Engine.setHorizonLock(true, settings.horizonMaxRoll.degrees)
+            horizonRollTracker.start { roll ->
+                camera2Engine.setHorizonRoll(roll)
+                if (kotlin.math.abs(roll - horizonRollState.floatValue) > 0.5f) {
+                    runOnMain { horizonRollState.floatValue = roll }
+                }
+            }
+        } else {
+            horizonRollTracker.stop()
+            camera2Engine.setHorizonLock(false, settings.horizonMaxRoll.degrees)
+            horizonRollState.floatValue = 0f
+        }
+        onDispose { horizonRollTracker.stop() }
+    }
+    // Dual PiP layout settings apply live, preview and recording alike.
+    LaunchedEffect(settings.dualPipCorner, settings.dualPipSize, settings.dualMainFront, dualMainIsFront) {
+        dualEngine.pipCorner = settings.dualPipCorner
+        dualEngine.pipSize = settings.dualPipSize
+        if (settings.dualMainFront != dualMainIsFront) {
+            dualMainIsFront = settings.dualMainFront
+        }
+        dualEngine.mainIsFront = dualMainIsFront
+    }
 
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(1f) }
@@ -1068,7 +1114,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // photo 4:3 gave a 9:16 buffer inside a 3:4 box = stretched preview).
     fun livePreviewAspect(): Float {
         val portraitAspect = when {
-        captureMode == CaptureMode.VIDEO -> settings.videoAspectRatio.portraitRatio
+        captureMode.isVideoLike -> settings.videoAspectRatio.portraitRatio
         captureMode == CaptureMode.STARS -> {
             val dm = context.resources.displayMetrics
             dm.widthPixels.toFloat() / dm.heightPixels.toFloat()
@@ -1088,15 +1134,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
     val bindMutex = remember { Mutex() }
-    DisposableEffect(camera2Engine, liveController) {
+    DisposableEffect(camera2Engine, liveController, dualEngine) {
         onDispose {
             val pendingStart = camera2StartJob
             val pendingStop = camera2StopJob
+            horizonRollTracker.stop()
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 try {
                     pendingStart?.join()
                     pendingStop?.join()
-                    bindMutex.withLock { camera2Engine.destroy() }
+                    bindMutex.withLock {
+                        dualEngine.destroy()
+                        camera2Engine.destroy()
+                    }
                     LiveStreamService.stop(context)
                     liveController.destroy()
                 } catch (error: Exception) {
@@ -1191,6 +1241,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun lensFactor(): Float = if (isFrontCamera || isLogicalCameraMode()) 1f else activePhysicalFactor()
 
     fun zoomBounds(): Pair<Float, Float> {
+        if (captureMode == CaptureMode.DUAL_RECORDING) {
+            val lenses = cameraPlan.lenses
+            if (lenses.isNotEmpty()) {
+                val low = lenses.minOf { it.zoomFactor }.coerceAtLeast(0.1f)
+                val high = lenses.maxOf { it.zoomFactor }.coerceAtLeast(low)
+                return low to high
+            }
+            return 0.5f to 3f
+        }
         if (isFrontCamera) return minZoomRatio to maxZoomRatio
         if (isLogicalCameraMode()) return halToDisplay(minZoomRatio) to halToDisplay(maxZoomRatio)
         val allLenses = cameraPlan.lenses
@@ -1296,6 +1355,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
 
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
+        // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
+        // silently fall back to CameraX, which cannot level or composite.
+        if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING) {
+            Toast.makeText(
+                context,
+                tr("This lens is not available in this mode on this phone"),
+                Toast.LENGTH_LONG
+            ).show()
+            // Stay on the current sensor and restore the zoom it is showing.
+            val applied = appliedZoomRef[0].takeIf { it > 0f } ?: zoomTargetRef[0]
+            zoomTargetRef[0] = applied
+            zoomDisplayState.floatValue = applied
+            return
+        }
         if (captureMode == CaptureMode.VIDEO) physicalEngineFailed = true
         selectedLens = targetLens
         selectedLensId = targetId ?: cameraPlan.lensIds[targetLens]
@@ -1407,6 +1480,49 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun pushZoom(requested: Float, publishToUi: Boolean = true) {
         val (low, high) = zoomBounds()
         val displayZoom = requested.coerceIn(low, high)
+        if (captureMode == CaptureMode.DUAL_RECORDING && dualActive) {
+            zoomTargetRef[0] = displayZoom
+            appliedZoomRef[0] = displayZoom
+            if (publishToUi) zoomDisplayState.floatValue = displayZoom
+            val targetObj = desiredCameraLens(displayZoom)
+            val rearId = dualEngine.rearCameraId
+            if (targetObj != null && targetObj.id in caps.dualRearCameraIds &&
+                targetObj.id != rearId && !isSwitchingLens
+            ) {
+                // Physical rear sensor switch, usable while recording: the
+                // front camera and the recorder keep running.
+                isSwitchingLens = true
+                scope.launch {
+                    try {
+                        if (dualEngine.switchRearCamera(targetObj.id)) {
+                            selectedLens = targetObj.type
+                            selectedLensId = targetObj.id
+                            dualEngine.setRearZoom(
+                                (displayZoom / targetObj.zoomFactor).coerceAtLeast(0.1f)
+                            )
+                        } else {
+                            Toast.makeText(
+                                context,
+                                tr("This lens is not available in this mode on this phone"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } finally {
+                        isSwitchingLens = false
+                    }
+                }
+                return
+            }
+            // Logical rear camera (or zoom inside one physical sensor): the
+            // zoom ratio drives native lens switching / digital zoom.
+            val rearIsLogical = rearId == cameraPlan.logicalId ||
+                rearId == cameraPlan.hiddenLogicalId
+            val factor = if (rearIsLogical) 1f
+                else cameraPlan.lenses.firstOrNull { it.id == rearId }?.zoomFactor
+                    ?: activePhysicalFactor()
+            dualEngine.setRearZoom((displayZoom / factor).coerceAtLeast(0.1f))
+            return
+        }
         if (camera2Active) camera2Engine.setDisplayMag(displayZoom)
         if (isSwitchingLens) {
             zoomTargetRef[0] = displayZoom
@@ -1839,6 +1955,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun supportsFps(target: Int): Boolean {
+        if (captureMode == CaptureMode.DUAL_RECORDING) return target <= 30
         if (camera2Active && captureMode != CaptureMode.PHOTO) {
             val id = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens] ?: return false
             val resolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
@@ -1912,7 +2029,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val previewBuilder = Preview.Builder()
         // Video is always recorded 16:9 (9:16 in portrait): the preview stream must have the same aspect,
         // otherwise a 4:3 preview stream is shown "zoomed" compared with the recorded file.
-        val previewIs169 = captureMode == CaptureMode.VIDEO || settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+        val previewIs169 = captureMode.isVideoLike || settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
         val preferPhotoPreviewDetail = captureMode == CaptureMode.PHOTO &&
             settings.photoPriority == PhotoCapturePriority.MAX_QUALITY && !TransitionTuning.performanceMode
         previewBuilder.setResolutionSelector(
@@ -2263,7 +2380,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         ) {
             liveSettings = liveSettings.copy(fps = 30)
             liveController.updateSettings(liveSettings)
-        } else if (captureMode == CaptureMode.VIDEO && requestedFps >= 60 && reqFps < 60) {
+        } else if ((captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.HORIZON_LOCK) && requestedFps >= 60 && reqFps < 60) {
             selectedFps = TargetFps.FPS_30
             settings.lastFps = TargetFps.FPS_30
             settings.save()
@@ -2307,14 +2424,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             tex.setDefaultBufferSize(1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2)
             camera2Surface?.takeIf { it.isValid } ?: Surface(tex).also { camera2Surface = it }
         }
-        val factor = if (id == cameraPlan.hiddenLogicalId ||
+        val factor = if (id == cameraPlan.hiddenLogicalId || id == cameraPlan.logicalId ||
                 (captureMode == CaptureMode.LIVE && isLogicalCameraMode(liveSettings.fps))) 1f
             else cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(lens)
         // The logical camera takes HAL zoom values, which differ from the displayed ones when calibrated
         val onHiddenLogical = id == cameraPlan.hiddenLogicalId
         val ratio = (if (onHiddenLogical) displayToHal(startZoom) else startZoom / factor)
             .coerceIn(cfg.zoomMin, cfg.zoomMax)
-        camera2Engine.setNativeZoom(onHiddenLogical)
+        camera2Engine.setNativeZoom(onHiddenLogical || id == cameraPlan.logicalId)
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
@@ -2331,7 +2448,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } else settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3
         camera2Engine.stabilizationSetting = settings.videoStabilization
         camera2Engine.setDenoise(settings.videoDenoise, settings.videoDenoiseStrength.factor)
-        val torchForSession = isFlashOn && (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE)
+        val torchForSession = isFlashOn && (captureMode.isVideoLike || captureMode == CaptureMode.LIVE)
         val stillAspect = if (settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 16f / 9f else 4f / 3f
         var ok: Boolean
         if (captureMode == CaptureMode.LIVE && reqFps >= 60 && cfg.highSpeed) {
@@ -2447,6 +2564,117 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
                 releasePreviousSession(previousCamera)
                 delay(80)
+
+                // Leaving Dual recording: release both concurrent cameras
+                // before any other engine opens a sensor.
+                if (captureMode != CaptureMode.DUAL_RECORDING && dualActive) {
+                    dualEngine.stop()
+                    dualActive = false
+                    dualRecording = false
+                }
+
+                if (captureMode == CaptureMode.HORIZON_LOCK) {
+                    // Rear camera only, always on the Camera2 + GL pipeline:
+                    // CameraX cannot counter-rotate the frame, so there is no
+                    // silent fallback when Camera2 refuses the sensor.
+                    camera2Engine.setHorizonLock(true, settings.horizonMaxRoll.degrees)
+                    val horizonId = when {
+                        usesHiddenLogical() -> cameraPlan.hiddenLogicalId
+                        supportsNativeLensSwitching() ->
+                            cameraPlan.logicalId ?: cameraPlan.lensIds[lens]
+                        else -> cameraIdOverride ?: cameraPlan.lensIds[lens]
+                            ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
+                    }
+                    if (horizonId == null) {
+                        cameraError = tr("Horizon Lock is not available on this phone")
+                        return@withLock
+                    }
+                    selectedLensId = horizonId
+                    if (startCamera2(lens, startZoom, horizonId)) {
+                        selectedLens = lens
+                    } else {
+                        camera2Active = false
+                        cameraError = tr(
+                            "Horizon Lock could not start the Camera2 pipeline on this phone"
+                        )
+                    }
+                    return@withLock
+                }
+
+                if (captureMode == CaptureMode.DUAL_RECORDING) {
+                    // Front+rear concurrent Camera2 sessions composited in GL.
+                    // Availability was gated by the HAL concurrent-camera sets
+                    // (DeviceCapabilities); a start failure is reported, never
+                    // faked with a single camera.
+                    camera2Engine.closeAll()
+                    camera2Active = false
+                    camera2Recording = false
+                    val frontId = caps.dualFrontCameraId
+                    val rearId = cameraIdOverride?.takeIf { it in caps.dualRearCameraIds }
+                        ?: cameraPlan.lensIds[lens]?.takeIf { it in caps.dualRearCameraIds }
+                        ?: caps.dualRearCameraIds.firstOrNull { it == cameraPlan.logicalId }
+                        ?: caps.dualRearCameraIds.firstOrNull()
+                    if (frontId == null || rearId == null) {
+                        cameraError = tr(
+                            caps.dualUnavailableReasonKey
+                                ?: "This phone does not support front and rear cameras at the same time"
+                        )
+                        return@withLock
+                    }
+                    // Show the GL preview overlay so its TextureView appears.
+                    dualActive = true
+                    val tex = withTimeoutOrNull(2500L) {
+                        while (camera2Texture == null) delay(20)
+                        camera2Texture
+                    }
+                    if (tex == null) {
+                        dualActive = false
+                        cameraError = tr("Unable to start the camera")
+                        return@withLock
+                    }
+                    tex.setDefaultBufferSize(
+                        1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2
+                    )
+                    val surface = camera2Surface?.takeIf { it.isValid }
+                        ?: Surface(tex).also { camera2Surface = it }
+                    dualEngine.mainIsFront = dualMainIsFront
+                    dualEngine.pipCorner = settings.dualPipCorner
+                    dualEngine.pipSize = settings.dualPipSize
+                    dualEngine.setTorch(isFlashOn)
+                    dualEngine.onError = { message ->
+                        runOnMain { cameraError = message }
+                    }
+                    if (dualEngine.start(surface, frontId, rearId)) {
+                        selectedLens = lens
+                        selectedLensId = rearId
+                        activeCameraId = rearId
+                        activeHasFlash = caps.hasFlashFor(rearId)
+                        // Dual is capped at 1080p30 (concurrent-stream limits).
+                        activeVideoRes = if (selectedRes == VideoRes.HD_720) {
+                            VideoRes.HD_720
+                        } else {
+                            VideoRes.FHD_1080
+                        }
+                        negotiatedVideoRes = activeVideoRes
+                        activeFpsLabel = "30 FPS"
+                        activeSessionFpsRange = Range(30, 30)
+                        fps60SelectionResolved = false
+                        fps60FeatureActive = false
+                        val rearIsLogical = rearId == cameraPlan.logicalId ||
+                            rearId == cameraPlan.hiddenLogicalId
+                        val factor = if (rearIsLogical) 1f
+                            else cameraPlan.lenses.firstOrNull { it.id == rearId }
+                                ?.zoomFactor ?: sensorZoomFactor(lens)
+                        dualEngine.setRearZoom((startZoom / factor).coerceAtLeast(0.1f))
+                        cameraError = null
+                    } else {
+                        dualActive = false
+                        cameraError = tr(
+                            "Dual recording could not start: this phone refused concurrent front and rear cameras"
+                        )
+                    }
+                    return@withLock
+                }
 
                 if (captureMode == CaptureMode.LIVE) {
                     if (!liveCapturePrepared) {
@@ -2907,8 +3135,48 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun startRecording() {
-        if (captureMode != CaptureMode.VIDEO) return
+        if (!captureMode.isVideoLike) return
         rippleTick++
+        if (captureMode == CaptureMode.DUAL_RECORDING) {
+            if (dualRecording) return
+            if (!dualActive) {
+                Toast.makeText(
+                    context,
+                    tr("Dual recording could not start: this phone refused concurrent front and rear cameras"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (settings.audioEnabled && !mic) {
+                Toast.makeText(context, tr("Microphone not authorized: video without audio"), Toast.LENGTH_LONG).show()
+            }
+            dualRecording = true
+            recordingStartTime = System.currentTimeMillis()
+            vibrate(30)
+            camera2StartJob = scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    dualEngine.startRecording(settings.audioEnabled && mic, settings)
+                }
+                if (ok) {
+                    isRecording = true
+                } else {
+                    dualRecording = false
+                    isRecording = false
+                    Toast.makeText(context, tr("Unable to start the video"), Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        if (captureMode == CaptureMode.HORIZON_LOCK && !camera2Active) {
+            // No CameraX fallback: Horizon Lock only exists on Camera2/GL.
+            Toast.makeText(
+                context,
+                tr("Horizon Lock could not start the Camera2 pipeline on this phone"),
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         if (camera2Active) {
             if (camera2Recording) return
             val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -3615,23 +3883,38 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    /** Cancels a running self-timer countdown, if any. */
+    fun cancelCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+        countdownRemaining = 0
+    }
+
     fun triggerShutterWithOptionalTimer() {
-        if (captureMode == CaptureMode.LIVE) return
+        if (captureMode == CaptureMode.LIVE || captureMode.isVideoLike) return
         if (countdownRemaining > 0) {
-            countdownRemaining = 0
+            // Pressing the shutter again cancels the countdown.
+            cancelCountdown()
+            vibrate(14)
             return
         }
-        val timer = settings.timerSeconds
+        // Self-timer (Off/3/5/10s) applies to Photo and Portrait only;
+        // every other mode shoots immediately.
+        val timer = PhotoTimer.effectiveSeconds(captureMode, settings.timerSeconds)
         if (timer > 0) {
-            scope.launch {
-                for (sec in timer downTo 1) {
-                    countdownRemaining = sec
-                    vibrate(14)
-                    delay(1000L)
-                    if (countdownRemaining == 0) return@launch
+            countdownJob = scope.launch {
+                try {
+                    for (sec in PhotoTimer.countdownSequence(timer)) {
+                        countdownRemaining = sec
+                        vibrate(14)
+                        delay(1000L)
+                    }
+                    countdownRemaining = 0
+                    countdownJob = null
+                    executePhotoOrPortraitShutter()
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    countdownRemaining = 0
                 }
-                countdownRemaining = 0
-                executePhotoOrPortraitShutter()
             }
         } else {
             executePhotoOrPortraitShutter()
@@ -3643,6 +3926,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val previousStop = camera2StopJob
         camera2StopJob = scope.launch {
             previousStop?.join()
+            if (dualRecording) {
+                camera2StartJob?.join()
+                val el = System.currentTimeMillis() - recordingStartTime
+                if (el < 800) delay(800 - el)
+                val uri = withContext(Dispatchers.IO) { dualEngine.stopRecording() }
+                vibrate(25)
+                if (uri != null) {
+                    capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
+                } else {
+                    Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
+                }
+                dualRecording = false
+                isRecording = false
+                return@launch
+            }
             if (camera2Active || camera2Recording) {
                 camera2StartJob?.join()
                 if (camera2Engine.recording) {
@@ -3681,7 +3979,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             when (settings.volumeKeyAction) {
                 VolumeKeyAction.DISABLED -> false
                 VolumeKeyAction.SHUTTER -> {
-                    if (captureMode == CaptureMode.VIDEO) toggleRecording()
+                    if (captureMode.isVideoLike) toggleRecording()
                     else triggerShutterWithOptionalTimer()
                     true
                 }
@@ -3697,6 +3995,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun changeCaptureMode(newMode: CaptureMode) {
         if (captureMode == newMode || recordingActive() || isProcessingNight) return
+        cancelCountdown()
         val leavingLive = captureMode == CaptureMode.LIVE && newMode != CaptureMode.LIVE
         if (newMode == CaptureMode.STARS && captureMode != CaptureMode.STARS) {
             preStarsState = Triple(isFrontCamera, selectedLens, zoomTargetRef[0])
@@ -3739,6 +4038,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 targetLens = LensType.WIDE
                 selectedLensId = cameraPlan.lensIds[LensType.WIDE]
                 targetZoom = 1.0f
+            }
+            CaptureMode.HORIZON_LOCK, CaptureMode.DUAL_RECORDING -> {
+                // Horizon Lock is rear-only in v1 (flip disabled); Dual always
+                // runs front+rear, with the rear lens selectable. Keep the
+                // current rear lens/zoom when coming from another rear mode.
+                val wasFront = isFrontCamera
+                isFrontCamera = false
+                if (wasFront) {
+                    targetLens = LensType.WIDE
+                    selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                    targetZoom = 1.0f
+                } else {
+                    val desiredObj = desiredCameraLens(zoomTargetRef[0])
+                    targetLens = desiredObj?.type ?: initialLensFor(zoomTargetRef[0])
+                    selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
+                    targetZoom = zoomTargetRef[0]
+                }
             }
             CaptureMode.PHOTO, CaptureMode.NIGHT, CaptureMode.VIDEO, CaptureMode.LIVE, CaptureMode.PRO,
             CaptureMode.SQUARE, CaptureMode.HDR, CaptureMode.BURST, CaptureMode.LONG_EXPOSURE, CaptureMode.DOCUMENT -> {
@@ -3806,7 +4122,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         settings.lastFps = fps
         settings.save()
         vibrate(14)
-        if (captureMode != CaptureMode.VIDEO) return
+        if (captureMode == CaptureMode.DUAL_RECORDING) {
+            // Dual is capped at 30 FPS by concurrent-stream limits.
+            if (fps == TargetFps.FPS_60) {
+                selectedFps = TargetFps.FPS_30
+                settings.lastFps = TargetFps.FPS_30
+                settings.save()
+                Toast.makeText(
+                    context,
+                    tr("Dual recording is limited to 1080p30 on this phone"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        if (captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.HORIZON_LOCK) return
         val desiredObj = if (isFrontCamera) null else desiredCameraLens(zoomTargetRef[0])
         val targetLens = desiredObj?.type ?: if (isFrontCamera) LensType.WIDE else initialLensFor(zoomTargetRef[0])
         selectedLens = targetLens
@@ -3820,7 +4150,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         settings.lastVideoRes = resolution
         settings.save()
         vibrate(14)
-        if (captureMode == CaptureMode.VIDEO) scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) }
+        if (captureMode.isVideoLike) scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
     }
 
     fun focusAt(screenPosition: Offset) {
@@ -3839,6 +4169,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             applyProParametersToActiveCamera()
         }
 
+        if (captureMode == CaptureMode.DUAL_RECORDING && dualActive) {
+            val ok = dualEngine.focusAt(
+                (position.x / w).coerceIn(0f, 1f),
+                (position.y / h).coerceIn(0f, 1f)
+            )
+            focusPosition = screenPosition
+            focusMarkerVisible = true
+            focusMarkerSuccess = ok
+            focusMarkerKey++
+            return
+        }
         if (camera2Active) {
             // the GL frame is 9:16 and is cropped (cover) into the preview box
             val frameAspect = 9f / 16f
@@ -3983,6 +4324,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             bindMutex.withLock {
                                 camera2StartJob?.join()
                                 camera2StopJob?.join()
+                                dualEngine.stop()
+                                dualActive = false
+                                dualRecording = false
                                 camera2Engine.closeAll()
                                 camera2Recording = false
                                 isRecording = false
@@ -3997,7 +4341,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         scope.launch {
                             delay(160)
                             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !recordingActive()) {
-                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
+                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
                             }
                         }
                     }
@@ -4248,7 +4592,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         // Direct Camera2/OpenGL preview for independently exposed physical sensors (Photo and Video)
-        if (camera2Active && captureMode != CaptureMode.LIVE && !starsMode) {
+        if ((camera2Active || dualActive) && captureMode != CaptureMode.LIVE && !starsMode) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
                 val h = maxHeight
@@ -4575,6 +4919,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 AnimatedContent(
                     targetState = when (captureMode) {
                             CaptureMode.VIDEO -> "${tr("VIDEO")} • ${settings.videoAspectRatio.label} • ${activeVideoRes.label} • $activeFpsLabel • ${settings.videoCodec.label}"
+                            CaptureMode.HORIZON_LOCK -> "${tr("HORIZON LOCK")} • ${activeVideoRes.label} • $activeFpsLabel"
+                            CaptureMode.DUAL_RECORDING -> "${tr("DUAL")} • ${activeVideoRes.label} • $activeFpsLabel"
                             CaptureMode.LIVE -> tr("LIVE")
                             CaptureMode.PORTRAIT -> String.format(Locale.US, "%s • f/%.1f • %s", tr("PORTRAIT"), activePortraitAperture, settings.portraitLighting.label)
                             CaptureMode.MACRO -> "${tr("MACRO")} • ${if (macroManualFocusEnabled) tr("Manual Focus") else tr("Close-up AF")}"
@@ -4602,7 +4948,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxLines = 2
                     )
                 }
-                if (settings.timerSeconds > 0 && captureMode != CaptureMode.VIDEO && captureMode != CaptureMode.LIVE && !starsMode) {
+                if (PhotoTimer.effectiveSeconds(captureMode, settings.timerSeconds) > 0 && !starsMode) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(6.dp)
@@ -4613,7 +4959,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(Icons.Rounded.Timer, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(11.dp).rotate(uiRotationDegrees))
-                            Text("${settings.timerSeconds}s", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("${PhotoTimer.normalize(settings.timerSeconds)}s", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -4639,8 +4985,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             Toast.makeText(context, tr("Flash not available on this lens"), Toast.LENGTH_SHORT).show()
                         } else {
                             isFlashOn = !isFlashOn
-                            if (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.MACRO) {
-                                if (camera2Active) camera2Engine.setTorch(isFlashOn)
+                            if (captureMode.isVideoLike || captureMode == CaptureMode.LIVE || captureMode == CaptureMode.MACRO) {
+                                if (captureMode == CaptureMode.DUAL_RECORDING && dualActive) dualEngine.setTorch(isFlashOn)
+                                else if (camera2Active) camera2Engine.setTorch(isFlashOn)
                                 else try { currentCamera?.cameraControl?.enableTorch(isFlashOn) } catch (_: Exception) {}
                             } else {
                                 imageCapture?.flashMode = if (isFlashOn && FlashPolicy.singleFrameFlash(captureMode)) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
@@ -4745,10 +5092,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        // Central countdown timer
+        // Central countdown timer (self-timer): tap it, or press the shutter
+        // again, to cancel.
         if (countdownRemaining > 0) {
-            Surface(
+            Column(
                 modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+            Surface(
+                modifier = Modifier.clickable {
+                    cancelCountdown()
+                    vibrate(14)
+                },
                 color = Color(0xCC111318),
                 shape = CircleShape,
                 border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
@@ -4770,6 +5126,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         )
                     }
                 }
+            }
+            Surface(
+                modifier = Modifier.clickable {
+                    cancelCountdown()
+                    vibrate(14)
+                },
+                color = Color(0xCC111318),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+            ) {
+                Text(
+                    text = tr("Tap to cancel"),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
             }
         } else {
             val showBadge = when (settings.zoomBadgeMode) {
@@ -4916,9 +5290,85 @@ AnimatedVisibility(
                 )
             }
 
+            // Horizon Lock status / Dual swap controls
+            AnimatedVisibility(
+                visible = captureMode == CaptureMode.HORIZON_LOCK ||
+                    captureMode == CaptureMode.DUAL_RECORDING,
+                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (captureMode == CaptureMode.HORIZON_LOCK) {
+                        Surface(
+                            color = Color(0xC81B1B22),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Landscape, null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = tr("Horizon Lock") + " • " +
+                                        String.format(Locale.US, "%+.0f°", horizonRollState.floatValue),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    if (captureMode == CaptureMode.DUAL_RECORDING) {
+                        Surface(
+                            modifier = Modifier.clickable {
+                                // Swap fullscreen/PiP; works while recording and
+                                // the recorded composite follows the preview.
+                                dualMainIsFront = DualPipLayout.mainIsFrontAfterSwap(dualMainIsFront)
+                                settings.dualMainFront = dualMainIsFront
+                                settings.save()
+                                dualEngine.mainIsFront = dualMainIsFront
+                                vibrate(16)
+                            },
+                            color = Color(0xC81B1B22),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SwapHoriz, null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = tr("Swap cameras") + " • " +
+                                        if (dualMainIsFront) tr("Front fullscreen")
+                                        else tr("Rear fullscreen"),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
-                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE),
+                visible = !isFrontCamera && (captureMode == CaptureMode.PHOTO || captureMode.isVideoLike || captureMode == CaptureMode.LIVE),
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
@@ -5089,12 +5539,12 @@ AnimatedVisibility(
 
                                 if (released) {
                                     shutterPressed = false
-                                    if (captureMode == CaptureMode.VIDEO) toggleRecording()
+                                    if (captureMode.isVideoLike) toggleRecording()
                                     else triggerShutterWithOptionalTimer()
                                     return@awaitEachGesture
                                 }
 
-                                if (captureMode == CaptureMode.VIDEO) {
+                                if (captureMode.isVideoLike) {
                                     val startedHere = !recordingActive()
                                     if (startedHere) startRecording()
                                     while (true) {
@@ -5150,11 +5600,34 @@ AnimatedVisibility(
                     contentAlignment = Alignment.CenterEnd
                 ) {
                 if (caps.hasFrontCamera) DockIconButton(
-                    icon = Icons.Rounded.Cameraswitch,
-                    description = tr("Switch camera"),
+                    icon = if (captureMode == CaptureMode.DUAL_RECORDING) {
+                        Icons.Rounded.SwapHoriz
+                    } else {
+                        Icons.Rounded.Cameraswitch
+                    },
+                    description = if (captureMode == CaptureMode.DUAL_RECORDING) {
+                        tr("Swap cameras")
+                    } else {
+                        tr("Switch camera")
+                    },
                     rotationDeg = (flipTurns * 180f + uiRotationDegrees) % 360f,
                     onClick = {
-                        if (recordingActive()) {
+                        if (captureMode == CaptureMode.DUAL_RECORDING) {
+                            // In Dual the flip button swaps fullscreen and PiP,
+                            // including while recording.
+                            flipTurns++
+                            dualMainIsFront = DualPipLayout.mainIsFrontAfterSwap(dualMainIsFront)
+                            settings.dualMainFront = dualMainIsFront
+                            settings.save()
+                            dualEngine.mainIsFront = dualMainIsFront
+                            vibrate(18)
+                        } else if (captureMode == CaptureMode.HORIZON_LOCK) {
+                            Toast.makeText(
+                                context,
+                                tr("Horizon Lock uses the rear camera"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (recordingActive()) {
                             Toast.makeText(context, tr("Stop the video before switching camera"), Toast.LENGTH_SHORT).show()
                         } else {
                             flipTurns++
@@ -5402,7 +5875,7 @@ AnimatedVisibility(
                 onDismiss = {
                     showSettings = false
                     if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
-                        scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0]) }
+                        scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
                     }
                 }
             )
@@ -6087,6 +6560,8 @@ internal fun CaptureMode.icon(): ImageVector = when (this) {
     CaptureMode.NIGHT -> Icons.Rounded.NightsStay
     CaptureMode.MACRO -> Icons.Rounded.CenterFocusStrong
     CaptureMode.VIDEO -> Icons.Rounded.Videocam
+    CaptureMode.HORIZON_LOCK -> Icons.Rounded.Landscape
+    CaptureMode.DUAL_RECORDING -> Icons.Rounded.PictureInPictureAlt
     CaptureMode.LIVE -> Icons.Rounded.Cast
     CaptureMode.SQUARE -> Icons.Rounded.CropSquare
     CaptureMode.HDR -> Icons.Rounded.HdrOn

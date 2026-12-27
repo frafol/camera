@@ -25,6 +25,25 @@ class ConfigSystemTest {
         assertTrue(parsed.ignoredKeys.isEmpty())
     }
 
+    @Test fun horizonDualAndTimerRoundTrip() {
+        val values = mapOf(
+            "timerSeconds" to ConfigValue.IntV(5),
+            "horizonMaxRoll" to ConfigValue.EnumV("DEG_20"),
+            "dualPipCorner" to ConfigValue.EnumV("BOTTOM_LEFT"),
+            "dualPipSize" to ConfigValue.EnumV("LARGE"),
+            "dualMainFront" to ConfigValue.Bool(true)
+        )
+        val parsed = ConfigFormat.parse(doc(values))
+        assertEquals(values, parsed.values)
+        assertTrue(parsed.ignoredKeys.isEmpty())
+        // Registry defaults for the new entries are valid.
+        for (key in values.keys) {
+            val entry = ConfigRegistry.find(key)
+            assertTrue(key, entry != null)
+            assertNull(key, entry!!.validate(entry.defaultValue))
+        }
+    }
+
     @Test fun partialExportContainsOnlySelected() {
         val parsed = ConfigFormat.parse(doc(mapOf("jpegQuality" to ConfigValue.IntV(90))))
         assertEquals(setOf("jpegQuality"), parsed.values.keys)
