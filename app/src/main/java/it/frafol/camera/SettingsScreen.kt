@@ -759,6 +759,35 @@ fun FullProSettingsScreen(
                             }
                         }
 
+                        SettingsGroupCard(tr("PHOTOSPHERE 360")) {
+                            SettingsGroupLabel(tr("Photosphere quality"))
+                            SegmentedOptionsRow(
+                                options = PhotosphereQuality.entries.map { it.label },
+                                selectedIndex = settings.photosphereQuality.ordinal,
+                                enabled = true,
+                                onSelect = {
+                                    settings.photosphereQuality = PhotosphereQuality.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            SettingsGroupLabel(tr("Photosphere coverage"))
+                            SegmentedOptionsRow(
+                                options = PhotosphereCoverageSetting.entries.map { it.label },
+                                selectedIndex = settings.photosphereCoverage.ordinal,
+                                enabled = true,
+                                onSelect = {
+                                    settings.photosphereCoverage = PhotosphereCoverageSetting.entries[it]
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                text = tr("Guided multi-shot 360 photo: turn around the lens following the dots, exposure and white balance lock after the first frame, then the sphere is stitched on the phone and saved as an equirectangular photo for Google Photos. Full sphere takes more shots and covers the top and bottom; Quick is faster with smaller coverage at the poles."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("HORIZON LOCK & DUAL RECORDING")) {
                             SettingsGroupLabel(tr("Horizon Lock maximum angle"))
                             SegmentedOptionsRow(
