@@ -67,6 +67,17 @@ class LiveStreamSettingsTest {
     }
 
     @Test
+    fun companionEncoderRestartsOnRotationInBothTransports() {
+        // Portrait -> landscape and back must restart in Wi-Fi exactly as
+        // over USB (ADB): both serve the desktop from the same encoder.
+        for (mode in LiveConnectionMode.entries) {
+            assertEquals(true, companionEncoderNeedsRestart(mode, 1080, 1920, 1920, 1080))
+            assertEquals(true, companionEncoderNeedsRestart(mode, 1920, 1080, 1080, 1920))
+            assertEquals(false, companionEncoderNeedsRestart(mode, 1080, 1920, 1080, 1920))
+        }
+    }
+
+    @Test
     fun legacyUsbOrdinalMigratesToUsbAdb() {
         assertEquals(LiveConnectionMode.WIFI, liveConnectionModeFromOrdinal(0))
         assertEquals(LiveConnectionMode.USB_ADB, liveConnectionModeFromOrdinal(1))
