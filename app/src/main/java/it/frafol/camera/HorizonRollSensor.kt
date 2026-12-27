@@ -16,9 +16,13 @@ import kotlin.math.exp
  * no magnetic heading steps indoors) with TYPE_ROTATION_VECTOR as fallback,
  * smoothed through the same [StarsAstro.OrientationFilter] quaternion filter
  * Stars mode uses. The roll is extracted from the world-up vector in device
- * coordinates (see [HorizonMath.rollFromUpVector]), made relative to the
- * nearest 90-degree orientation bucket, and held (not snapped to zero) near
- * the zenith/nadir where roll is undefined. An extra exponential smoothing
+ * coordinates (see [HorizonMath.rollFromUpVector]) against the portrait
+ * orientation locked for the whole Horizon Lock mode, and held (not snapped
+ * to zero) near the zenith/nadir where roll is undefined. It is deliberately
+ * NOT made relative to the nearest 90-degree bucket: crossing into landscape
+ * flipped the correction from +30 to -30 and rotated the whole camera view
+ * (1.8.0 field report). With the locked base the correction just saturates
+ * at the clamp while the phone is sideways. An extra exponential smoothing
  * stage with zenith damping keeps the correction steady without visible lag.
  */
 class HorizonRollTracker(context: Context) {
@@ -38,8 +42,9 @@ class HorizonRollTracker(context: Context) {
     private var lastEventMs = 0L
 
     /**
-     * Starts delivering clockwise roll in degrees (bucket-relative, roughly
-     * [-45, 45]) on the sensor thread. Call [stop] to unregister.
+     * Starts delivering clockwise roll in degrees against the locked portrait
+     * orientation ((-180, 180]; the GL pipeline clamps it to the correction
+     * limit) on the sensor thread. Call [stop] to unregister.
      */
     fun start(onRoll: (Float) -> Unit) {
         stop()
@@ -56,7 +61,7 @@ class HorizonRollTracker(context: Context) {
                 // Near the zenith/nadir roll is undefined: hold the last value
                 // instead of letting atan2 spin on vanishing components.
                 val rawRoll = HorizonMath.rollFromQuaternion(smoothedQ) ?: return
-                val target = HorizonMath.rollRelativeToBucket(rawRoll)
+                val target = HorizonMath.rollForLockedOrientation(rawRoll)
                 if (!haveRoll) {
                     smoothedRollDeg = target
                     haveRoll = true

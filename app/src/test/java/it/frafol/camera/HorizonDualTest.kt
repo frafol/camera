@@ -162,6 +162,191 @@ class HorizonDualTest {
         assertEquals(emptyList<Int>(), PhotoTimer.countdownSequence(0))
     }
 
+    @Test fun fixedCropScaleIsConstantAcrossAngles() {
+        // The 1.8.0 zoom pumping: crop followed the current roll. The fixed
+        // pre-crop depends only on aspect + maximum angle, so it is the same
+        // value at every roll and covers the crop each single angle needs.
+        for ((w, h) in listOf(1080 to 1920, 1920 to 1080, 1080 to 1440, 720 to 1280)) {
+            for (maxRoll in listOf(10f, 20f, 30f)) {
+                val fixed = HorizonMath.fixedCropScale(w, h, maxRoll)
+                assertEquals(
+                    fixed,
+                    HorizonMath.fixedCropScaleForAspect(w.toFloat() / h, maxRoll),
+                    0.0001f
+                )
+                var roll = -45f
+                while (roll <= 45f) {
+                    // Same fixed value whatever the current angle is...
+                    assertEquals(fixed, HorizonMath.fixedCropScale(w, h, maxRoll), 0f)
+                    // ...and it always covers the clamped correction.
+                    val needed = HorizonMath.cropScale(
+                        w, h, HorizonMath.clampRoll(roll, maxRoll)
+                    )
+                    assertTrue("w=$w h=$h max=$maxRoll roll=$roll", fixed >= needed - 0.0001f)
+                    roll += 2.5f
+                }
+            }
+        }
+        // Smaller maximum angle = permanently wider frame; 0 = no crop.
+        assertTrue(
+            HorizonMath.fixedCropScale(1080, 1920, 10f) <
+                HorizonMath.fixedCropScale(1080, 1920, 30f)
+        )
+        assertEquals(1f, HorizonMath.fixedCropScale(1080, 1920, 0f), 0.0001f)
+        // Beyond the hard limit the fixed crop stops growing too.
+        assertEquals(
+            HorizonMath.fixedCropScale(1080, 1920, 30f),
+            HorizonMath.fixedCropScale(1080, 1920, 90f), 0.0001f
+        )
+    }
+
+    @Test fun rollForLockedOrientationNeverFlipsBucket() {
+        // Portrait-locked base: landscape reads as ~90 and saturates at the
+        // clamp instead of snapping the correction from +30 to -30.
+        assertEquals(0f, HorizonMath.rollForLockedOrientation(0f), 0.001f)
+        assertEquals(20f, HorizonMath.rollForLockedOrientation(20f), 0.001f)
+        assertEquals(44f, HorizonMath.rollForLockedOrientation(44f), 0.001f)
+        assertEquals(46f, HorizonMath.rollForLockedOrientation(46f), 0.001f)
+        assertEquals(90f, HorizonMath.rollForLockedOrientation(90f), 0.001f)
+        assertEquals(-90f, HorizonMath.rollForLockedOrientation(-90f), 0.001f)
+        assertEquals(
+            30f,
+            HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(90f), 30f),
+            0.001f
+        )
+        assertEquals(
+            -30f,
+            HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(-90f), 30f),
+            0.001f
+        )
+        // Continuous across the old 45-degree bucket boundary.
+        val before = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(44f), 30f)
+        val after = HorizonMath.clampRoll(HorizonMath.rollForLockedOrientation(46f), 30f)
+        assertEquals(before, after, 0.001f)
+    }
+
+    private fun dualLenses() = listOf(
+        CameraLens("uw", 0.5f, "Wide angle", LensType.ULTRAWIDE, 2.0f, 0f),
+        CameraLens("wide", 1.0f, "Main", LensType.WIDE, 6.0f, 0f),
+        CameraLens("tele", 3.0f, "Telephoto", LensType.TELEPHOTO, 18.0f, 0f)
+    )
+
+    @Test fun dualUltraWideViaConcurrentLogicalZoomRatio() {
+        // Ultra-wide physical ID not concurrent, logical camera is and its
+        // range reaches 0.5: route through the zoom ratio below 1.
+        val route = DualLensRouting.route(
+            displayZoom = 0.5f,
+            lenses = dualLenses(),
+            currentRearId = "wide",
+            concurrentRearIds = setOf("wide", "logical"),
+            logicalOptions = listOf(
+                DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true)
+            )
+        )
+        assertTrue(route is DualLensRouting.Route.Logical)
+        assertEquals("logical", route!!.cameraId)
+        assertEquals(0.5f, route.zoomRatio, 0.001f)
+        assertTrue(route.guaranteed)
+    }
+
+    @Test fun dualUltraWidePhysicalAttemptWhenLogicalCannotReach() {
+        // Logical minimum is 1.0 (cannot reach ultra-wide) and the ultra-wide
+        // ID is not listed concurrent: still attempt the physical sensor
+        // instead of hiding/clamping the lens.
+        val route = DualLensRouting.route(
+            displayZoom = 0.5f,
+            lenses = dualLenses(),
+            currentRearId = "logical",
+            concurrentRearIds = setOf("logical"),
+            logicalOptions = listOf(
+                DualLensRouting.LogicalOption("logical", 1.0f, 10f, concurrent = true)
+            )
+        )
+        assertTrue(route is DualLensRouting.Route.Physical)
+        assertEquals("uw", route!!.cameraId)
+        assertEquals(1.0f, route.zoomRatio, 0.001f)
+        assertTrue(!route.guaranteed)
+        // And when that open truly fails, no logical route reaches 0.5 either:
+        // honest unavailable, not a fake ultra-wide.
+        assertNull(
+            DualLensRouting.fallbackAfterPhysicalFailure(
+                0.5f,
+                listOf(DualLensRouting.LogicalOption("logical", 1.0f, 10f, true))
+            )
+        )
+    }
+
+    @Test fun dualPhysicalSwitchWhenLensIsConcurrent() {
+        val route = DualLensRouting.route(
+            displayZoom = 0.5f,
+            lenses = dualLenses(),
+            currentRearId = "wide",
+            concurrentRearIds = setOf("uw", "wide", "tele"),
+            logicalOptions = emptyList()
+        )
+        assertTrue(route is DualLensRouting.Route.Physical)
+        assertEquals("uw", route!!.cameraId)
+        assertTrue(route.guaranteed)
+        // Telephoto the same way, ratio relative to the sensor factor.
+        val tele = DualLensRouting.route(
+            4.5f, dualLenses(), "wide", setOf("uw", "wide", "tele"), emptyList()
+        )
+        assertEquals("tele", tele!!.cameraId)
+        assertEquals(1.5f, tele.zoomRatio, 0.001f)
+    }
+
+    @Test fun dualStaysOnConcurrentLogicalAcrossLenses() {
+        // Already on the logical camera: every lens is a zoom-ratio change,
+        // no device reopen while pinching across 0.5x / 1x / 3x.
+        val options = listOf(
+            DualLensRouting.LogicalOption("logical", 0.5f, 10f, concurrent = true)
+        )
+        for ((zoom, ratio) in listOf(0.5f to 0.5f, 1f to 1f, 3f to 3f, 6f to 6f)) {
+            val route = DualLensRouting.route(
+                zoom, dualLenses(), "logical", setOf("logical", "wide"), options
+            )
+            assertTrue(route is DualLensRouting.Route.Logical)
+            assertEquals("logical", route!!.cameraId)
+            assertEquals(ratio, route.zoomRatio, 0.001f)
+        }
+    }
+
+    @Test fun dualZoomInsidePhysicalLensAndTargetLens() {
+        assertEquals("uw", DualLensRouting.targetLens(dualLenses(), 0.5f)!!.id)
+        assertEquals("uw", DualLensRouting.targetLens(dualLenses(), 0.9f)!!.id)
+        assertEquals("wide", DualLensRouting.targetLens(dualLenses(), 1f)!!.id)
+        assertEquals("tele", DualLensRouting.targetLens(dualLenses(), 3f)!!.id)
+        val route = DualLensRouting.route(
+            0.75f, dualLenses(), "uw", setOf("uw", "wide"), emptyList()
+        )
+        assertEquals("uw", route!!.cameraId)
+        assertEquals(1.5f, route.zoomRatio, 0.001f)
+    }
+
+    @Test fun dualFallbackAfterPhysicalFailureUsesLogical() {
+        val fallback = DualLensRouting.fallbackAfterPhysicalFailure(
+            0.5f,
+            listOf(
+                DualLensRouting.LogicalOption("hidden", 0.5f, 8f, concurrent = false),
+                DualLensRouting.LogicalOption("logical", 0.55f, 10f, concurrent = true)
+            )
+        )
+        // Concurrent logical preferred over an unlisted one.
+        assertEquals("logical", fallback!!.cameraId)
+        assertTrue(fallback.guaranteed)
+        assertEquals(0.55f, fallback.zoomRatio, 0.001f)
+    }
+
+    @Test fun dualRouteWithoutLensesUsesLogical() {
+        val route = DualLensRouting.route(
+            0.5f, emptyList(), null, setOf("logical"),
+            listOf(DualLensRouting.LogicalOption("logical", 0.5f, 10f, true))
+        )
+        assertTrue(route is DualLensRouting.Route.Logical)
+        assertEquals(0.5f, route!!.zoomRatio, 0.001f)
+        assertNull(DualLensRouting.route(1f, emptyList(), null, emptySet(), emptyList()))
+    }
+
     @Test fun videoLikeModes() {
         assertTrue(CaptureMode.VIDEO.isVideoLike)
         assertTrue(CaptureMode.HORIZON_LOCK.isVideoLike)
