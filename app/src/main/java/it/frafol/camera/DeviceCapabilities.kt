@@ -181,11 +181,7 @@ data class DeviceCapabilities(
                 } catch (_: Exception) {}
             }
 
-            val dualProbe = DualCameraCapability.probe(
-                context,
-                (plan.lenses.map { it.id } + listOfNotNull(plan.logicalId, plan.hiddenLogicalId))
-                    .distinct()
-            )
+            val dualProbe = DualCameraCapability.probe(context)
 
             return DeviceCapabilities(
                 hasFrontCamera = hasFront,

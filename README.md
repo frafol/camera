@@ -45,10 +45,14 @@ Two separate video modes, next to plain Video:
 - **Horizon Lock** keeps the horizon level while you move. It runs only on the
   Camera2 + OpenGL pipeline (never a silent CameraX fallback, which cannot
   counter-rotate the frame): the game rotation-vector sensor tracks roll, and
-  the GL vertex shader counter-rotates preview and recording alike, cropping
-  in by the factor that keeps the rotated frame covering the output. The
-  correction is clamped to the maximum angle chosen in Settings > Video
-  (10° / 20° / 30°; larger angles crop more). Rear camera only in this
+  the GL vertex shader counter-rotates preview and recording alike. The frame
+  is pre-cropped by a fixed factor computed once for the maximum correction
+  angle, so the zoom never pumps while rotating: only the counter-rotation
+  moves. Orientation is locked to portrait for the whole mode (like Stars),
+  so turning the phone sideways saturates the correction instead of rotating
+  the whole camera view. The correction is clamped to the maximum angle
+  chosen in Settings > Video (10° / 20° / 30°; larger angles crop more, a
+  smaller angle keeps a permanently wider frame). Rear camera only in this
   version, with the usual lens switching, resolution/FPS and audio settings.
   The mode only appears when the phone has a rotation sensor.
 - **Dual** records front and rear cameras together as one
@@ -56,9 +60,12 @@ Two separate video modes, next to plain Video:
   window (corner and size in Settings > Video). The **Swap cameras** button
   flips fullscreen and PiP, including while recording, and the recorded
   composite is rendered by the same GL pass as the preview, so the file
-  matches the screen. Rear lens buttons switch the rear sensor (physically,
-  when the HAL exposes the rear lenses as concurrent IDs, otherwise through
-  the logical camera's zoom ratio), also while recording. Audio uses the
+  matches the screen. Rear lens buttons and pinch zoom reach every rear
+  lens, ultra-wide included, also while recording: through a concurrent
+  logical camera's zoom ratio (below 1 for the ultra-wide) when it can reach
+  the lens, otherwise by reopening the physical sensor, attempted even when
+  the HAL did not list it as concurrent. A lens is reported unavailable only
+  when the HAL really refuses every route. Audio uses the
   normal video audio settings. Dual is capped at 1080p30: concurrent-stream
   guarantees and thermals make 4K/60 unrealistic.
 

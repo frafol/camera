@@ -332,16 +332,24 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     @Volatile var nativeZoom = false
 
     // ---- Horizon Lock (separate video mode): counter-rotate the frame in the
-    // vertex shader so the horizon stays level, zooming in by the crop factor
-    // that keeps the rotated frame covering the output. Preview and recorder
-    // go through the same renderTo() pass, so both match. The hold texture is
-    // captured unrotated and rotated when drawn; the colour-match statistics
-    // and the LIVE stream passes never apply it.
+    // vertex shader so the horizon stays level, pre-cropped by a FIXED scale
+    // computed once for the maximum correction angle and the output aspect.
+    // The crop must never follow the current roll: a per-frame crop made the
+    // zoom pump in and out while rotating (1.8.0 field report). Only the
+    // counter-rotation moves. Preview and recorder go through the same
+    // renderTo() pass with the same frame aspect, so both match. The hold
+    // texture is captured unrotated and rotated when drawn; the colour-match
+    // statistics and the LIVE stream passes never apply it.
     @Volatile private var horizonEnabled = false
     @Volatile private var horizonMaxRollDeg = HorizonMath.MAX_ROLL_DEG
     @Volatile private var horizonTargetRollDeg = 0f
     private var horizonSmoothedRollDeg = 0f
     private var lastHorizonTickNs = 0L
+    // Cached fixed crop and the (aspect, maxRoll) it was computed for; the GL
+    // thread recomputes it only when one of those actually changes.
+    private var horizonFixedCrop = 1f
+    private var horizonFixedCropAspect = 0f
+    private var horizonFixedCropMaxRollDeg = -1f
 
     fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) {
         horizonMaxRollDeg = maxRollDeg.coerceIn(0f, HorizonMath.MAX_ROLL_DEG)
@@ -351,6 +359,18 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
             horizonSmoothedRollDeg = 0f
             lastHorizonTickNs = 0L
         }
+    }
+
+    /** Locked pre-crop scale for this aspect/max-angle; constant across roll. */
+    private fun horizonCropFor(aspect: Float): Float {
+        if (!horizonEnabled) return 1f
+        val maxRoll = horizonMaxRollDeg
+        if (aspect != horizonFixedCropAspect || maxRoll != horizonFixedCropMaxRollDeg) {
+            horizonFixedCropAspect = aspect
+            horizonFixedCropMaxRollDeg = maxRoll
+            horizonFixedCrop = HorizonMath.fixedCropScaleForAspect(aspect, maxRoll)
+        }
+        return horizonFixedCrop
     }
 
     /** Latest clockwise roll from the sensor tracker; smoothed on the GL thread. */
@@ -1019,12 +1039,11 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val rot = liveRotation()
         // Horizon Lock applies to the live frame and to the (unrotated) hold
         // frame alike, so a lens switch does not un-level the picture. The
-        // crop is computed for the visible surface; the rotation aspect is
-        // the cover-fit viewport aspect (the frame aspect).
+        // crop is the locked pre-crop for the maximum angle at the cover-fit
+        // viewport aspect (the frame aspect, identical for preview and
+        // recorder): constant while rotating, only counter-rotation moves.
         val horizonAspect = vpW.toFloat() / vpH.coerceAtLeast(1).toFloat()
-        val horizonCrop = if (horizonEnabled) {
-            HorizonMath.cropScale(w, h, horizonSmoothedRollDeg)
-        } else 1f
+        val horizonCrop = horizonCropFor(horizonAspect)
         when (mode) {
             Mode.NORMAL -> {
                 val sw = swZoom

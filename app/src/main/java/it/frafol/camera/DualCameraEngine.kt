@@ -61,7 +61,7 @@ object DualCameraCapability {
         val reasonKey: String?
     )
 
-    fun probe(context: Context, rearCandidateIds: List<String>): Probe {
+    fun probe(context: Context): Probe {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return Probe(false, null, emptySet(),
                 "Dual recording needs Android 9 or newer for concurrent cameras")
@@ -93,15 +93,15 @@ object DualCameraCapability {
             val frontId = usableSets.firstNotNullOfOrNull { set ->
                 set.firstOrNull { it in frontIds }
             }
-            val concurrentRear = usableSets.flatMap { set ->
+            // Every rear ID the HAL guarantees concurrently, unfiltered:
+            // physical lenses AND the logical camera. Filtering this set to
+            // the known physical lenses dropped the logical camera whenever
+            // one physical lens was also listed, which made the ultra-wide
+            // unreachable in Dual (its only route was the logical zoom ratio
+            // below 1). Lens routing (DualLensRouting) decides per zoom.
+            val rearIds = usableSets.flatMap { set ->
                 set.filter { it in backIds }
             }.toSet()
-            // Prefer the rear lenses the rest of the app already knows about
-            // (physical 0.5x/1x/3x IDs); fall back to whatever rear IDs the
-            // HAL lists as concurrent (usually the logical camera, where lens
-            // switching then happens through the zoom ratio).
-            val preferred = rearCandidateIds.filter { it in concurrentRear }.toSet()
-            val rearIds = preferred.ifEmpty { concurrentRear }
             Probe(frontId != null && rearIds.isNotEmpty(), frontId, rearIds,
                 if (frontId == null) "This phone does not support front and rear cameras at the same time" else null)
         } catch (e: Exception) {
@@ -109,6 +109,24 @@ object DualCameraCapability {
             Probe(false, null, emptySet(),
                 "This phone does not support front and rear cameras at the same time")
         }
+    }
+
+    /**
+     * Advertised zoom-ratio range of a (logical) rear camera, for lens
+     * routing. Null when the HAL reports none (pre-Android 11 style): the
+     * caller then treats the camera as unable to switch lenses natively.
+     */
+    fun zoomRangeOf(context: Context, cameraId: String): Pair<Float, Float>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return null
+        return try {
+            val range = manager.getCameraCharacteristics(cameraId)
+                .get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: return null
+            val min = range.lower
+            val max = range.upper
+            if (min.isFinite() && max.isFinite() && min > 0f && max >= min) min to max else null
+        } catch (_: Exception) { null }
     }
 }
 
@@ -120,11 +138,12 @@ object DualCameraCapability {
  *
  * Streams are capped at 1080p30 per camera and the recording at 1080p30:
  * concurrent HAL guarantees and thermals make 4K/60 unrealistic here.
- * The rear sensor can be switched while recording: when the HAL exposes the
- * physical rear lenses as concurrent IDs the rear device is reopened on the
- * new sensor (front and recorder keep running, the PiP/main rear frame holds
- * briefly); when only the logical rear camera is concurrent, switching goes
- * through its zoom ratio instead.
+ * The rear sensor can be switched while recording (see [DualLensRouting]):
+ * a concurrent logical camera switches lenses natively through its zoom
+ * ratio (below 1 for the ultra-wide); otherwise the rear device is reopened
+ * on the physical sensor (front and recorder keep running, the PiP/main rear
+ * frame holds briefly), attempted even when the HAL did not list that sensor
+ * as concurrent, with the previous sensor restored when the open fails.
  */
 class DualCameraEngine(private val context: Context) {
     private val tag = "DualCameraEngine"
@@ -613,7 +632,15 @@ class DualCameraEngine(private val context: Context) {
      * concurrent streaming at the lower size. Returns false (with [onError]
      * not called; the caller shows the honest message) when the HAL refuses.
      */
-    suspend fun start(previewSurface: Surface, frontId: String, rearId: String): Boolean {
+    suspend fun start(
+        previewSurface: Surface,
+        frontId: String,
+        rearId: String,
+        rearZoomRatio: Float = 1f
+    ): Boolean {
+        // Preset before the first repeating request, so entering Dual on the
+        // ultra-wide (logical ratio below 1) never flashes the main lens.
+        if (rearZoomRatio.isFinite() && rearZoomRatio > 0f) rear.zoomRatio = rearZoomRatio
         stopCameras()
         val glOk = sync { initGl(); true } ?: false
         if (!glOk) return false
@@ -664,9 +691,18 @@ class DualCameraEngine(private val context: Context) {
      * holds its last frame until the new sensor delivers. On failure the
      * previous rear sensor is reopened when possible.
      */
-    suspend fun switchRearCamera(newRearId: String): Boolean {
-        if (newRearId == rear.id && rear.device != null) return true
+    suspend fun switchRearCamera(newRearId: String, zoomRatio: Float? = null): Boolean {
+        if (newRearId == rear.id && rear.device != null) {
+            if (zoomRatio != null) setRearZoom(zoomRatio)
+            return true
+        }
         val oldId = rear.id
+        val oldZoomRatio = rear.zoomRatio
+        // Preset the ratio so the new sensor's first frames already show the
+        // requested lens (e.g. ultra-wide via logical ratio below 1).
+        if (zoomRatio != null && zoomRatio.isFinite() && zoomRatio > 0f) {
+            rear.zoomRatio = zoomRatio
+        }
         closeSlot(rear)
         rear.id = newRearId
         rear.sensorOrientation = sensorOrientationOf(newRearId, 90)
@@ -680,6 +716,7 @@ class DualCameraEngine(private val context: Context) {
         closeSlot(rear)
         if (oldId != null && oldId != newRearId) {
             rear.id = oldId
+            rear.zoomRatio = oldZoomRatio
             rear.sensorOrientation = sensorOrientationOf(oldId, 90)
             rear.device = openDevice(oldId)
             if (rear.device != null) {
