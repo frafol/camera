@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "此手机插帧 {0} fps：先保存原片，然后在后台插帧。无音频以 30 fps 播放，片段限于 10 秒。",
   "Interpolating slow motion": "正在插帧慢动作",
   "Native": "原生",
-  "Interpolated": "插帧"
+  "Interpolated": "插帧",
+  "Motion Photo": "动态照片",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "在照片内保存拍摄前后约1.5秒的视频。Google 相册可播放动态效果；在其他地方照片仍是普通 JPEG。",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "在照片和专业模式下，还会在 JPEG 旁保存 DNG RAW 文件，供 Lightroom 或 darktable 使用。文件更大；多帧模式下不使用。"
 }

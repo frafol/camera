@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Interpolasi {0} fps di ponsel ini: asli disimpan dulu, lalu frame diinterpolasi di latar belakang. Diputar pada 30 fps tanpa audio, klip dibatasi 10 detik.",
   "Interpolating slow motion": "Menginterpolasi gerak lambat",
   "Native": "Native",
-  "Interpolated": "Interpolasi"
+  "Interpolated": "Interpolasi",
+  "Motion Photo": "Foto Bergerak",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Menyimpan sekitar 1,5 detik video sebelum dan sesudah jepretan di dalam foto. Google Foto memutar gerakannya; di tempat lain foto tetap JPEG biasa.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Di Foto dan Pro, juga menyimpan berkas RAW DNG di samping JPEG, untuk Lightroom atau darktable. Berkas lebih besar; tidak dipakai di mode multi-frame."
 }

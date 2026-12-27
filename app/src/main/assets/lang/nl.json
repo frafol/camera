@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Geïnterpoleerd {0} fps op deze telefoon: het origineel wordt eerst opgeslagen, daarna worden frames op de achtergrond geïnterpoleerd. Afgespeeld op 30 fps zonder audio, clips beperkt tot 10 seconden.",
   "Interpolating slow motion": "Slow motion interpoleren",
   "Native": "Native",
-  "Interpolated": "Geïnterpoleerd"
+  "Interpolated": "Geïnterpoleerd",
+  "Motion Photo": "Bewegende foto",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Slaat ongeveer 1,5 seconde video voor en na de opname op in de foto. Google Foto's speelt de beweging af; elders blijft de foto een normale JPEG.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Slaat in Foto en Pro ook een DNG RAW-bestand naast de JPEG op, voor Lightroom of darktable. Grotere bestanden; niet gebruikt in multi-frame modi."
 }

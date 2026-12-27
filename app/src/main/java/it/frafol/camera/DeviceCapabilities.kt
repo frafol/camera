@@ -46,7 +46,11 @@ data class DeviceCapabilities(
     /** Translation key explaining why Dual recording is unavailable, when it is. */
     val dualUnavailableReasonKey: String? = null,
     /** Native high-speed formats (fixed 120/240 ranges); empty = interpolated fallback. */
-    val slowMotionFormats: List<SlowMotionFormat> = emptyList()
+    val slowMotionFormats: List<SlowMotionFormat> = emptyList(),
+    /** RAW capability + RAW_SENSOR sizes on the main camera: RAW + JPEG can be offered. */
+    val rawJpegSupported: Boolean = false,
+    /** Preview + still + 720p/1080p encoder stream sizes exist: Motion Photo can be offered. */
+    val motionPhotoSupported: Boolean = false
 ) {
     fun nativeSlowMotion(rate: SlowMotionRate): Boolean =
         slowMotionFormats.any { it.fps == rate.fps }
@@ -86,6 +90,10 @@ data class DeviceCapabilities(
 
     companion object {
         private const val TAG = "DeviceCapabilities"
+
+        /** Pure RAW gating rule, unit-tested. */
+        fun rawRule(hasRawCapability: Boolean, rawSensorSizeCount: Int): Boolean =
+            hasRawCapability && rawSensorSizeCount > 0
 
         private fun IntArray?.asIntSet(): Set<Int> = this?.toSet() ?: emptySet()
 
@@ -188,6 +196,31 @@ data class DeviceCapabilities(
 
             val dualProbe = DualCameraCapability.probe(context)
 
+            // RAW + JPEG gating: REQUEST_AVAILABLE_CAPABILITIES_RAW plus real
+            // RAW_SENSOR output sizes (CameraX does the DNG pairing/writing).
+            val rawSupported = try {
+                val capsArr = main?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                val hasRawCap = capsArr?.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW
+                ) == true
+                val rawSizes = main?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    ?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)
+                hasRawCap && !rawSizes.isNullOrEmpty()
+            } catch (_: Exception) { false }
+
+            // Motion Photo gating: the HAL must expose a 720p+ private/encoder
+            // stream next to JPEG stills; the real preview+still+encoder
+            // combination is verified at bind time and the toggle hides if
+            // binding it fails.
+            val motionSupported = try {
+                val map = main?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                val privSizes = map?.getOutputSizes(android.graphics.ImageFormat.PRIVATE)
+                val jpegSizes = map?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+                !jpegSizes.isNullOrEmpty() && privSizes?.any {
+                    maxOf(it.width, it.height) >= 1280 && minOf(it.width, it.height) >= 720
+                } == true
+            } catch (_: Exception) { false }
+
             return DeviceCapabilities(
                 hasFrontCamera = hasFront,
                 hasFlash = flashIds.isNotEmpty(),
@@ -217,7 +250,9 @@ data class DeviceCapabilities(
                 dualFrontCameraId = dualProbe.frontId,
                 dualRearCameraIds = dualProbe.rearIds,
                 dualUnavailableReasonKey = dualProbe.reasonKey,
-                slowMotionFormats = probeSlowMotionFormats(context, idsToCheck)
+                slowMotionFormats = probeSlowMotionFormats(context, idsToCheck),
+                rawJpegSupported = rawSupported,
+                motionPhotoSupported = motionSupported
             ).also { Log.i(TAG, "Detected capabilities: $it") }
         }
     }

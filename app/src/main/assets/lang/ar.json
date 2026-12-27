@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "مُستكمَل {0} إطارًا في الثانية على هذا الهاتف: يُحفظ الأصل أولًا ثم تُستكمَل الإطارات في الخلفية. يُعرض بسرعة 30 بلا صوت، والمقاطع محدودة بـ10 ثوانٍ.",
   "Interpolating slow motion": "جارٍ استكمال الحركة البطيئة",
   "Native": "أصلي",
-  "Interpolated": "مُستكمَل"
+  "Interpolated": "مُستكمَل",
+  "Motion Photo": "صورة متحركة",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "يحفظ نحو 1.5 ثانية من الفيديو قبل اللقطة وبعدها داخل الصورة. يشغّل صور Google الحركة؛ وتبقى الصورة JPEG عادية في كل مكان آخر.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "في وضعي الصورة والاحترافي يحفظ أيضًا ملف RAW بصيغة DNG بجانب JPEG، لبرامج Lightroom أو darktable. ملفات أكبر؛ لا يُستخدم في أوضاع الإطارات المتعددة."
 }

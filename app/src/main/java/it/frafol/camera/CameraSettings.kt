@@ -221,6 +221,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var distortionCorrection by mutableStateOf(prefs.getBoolean("distortionCorrection", profile.defBool("distortionCorrection", true)))
     var shadingCorrection by mutableStateOf(prefs.getBoolean("shadingCorrection", profile.defBool("shadingCorrection", true)))
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
+    /** Motion Photo: ~1.5 s of video before/after the shot appended to the JPEG (Photo mode). */
+    var motionPhoto by mutableStateOf(prefs.getBoolean("motionPhoto", false))
+    /** RAW + JPEG (DNG) in Photo and Pro, only where the camera exposes RAW. */
+    var rawJpeg by mutableStateOf(prefs.getBoolean("rawJpeg", false))
     var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
     /** Photo self-timer (Off/3/5/10s, Photo and Portrait only); snapped to a selectable option. */
     var timerSeconds by mutableIntStateOf(PhotoTimer.normalize(prefs.getInt("timerSeconds", 0)))
@@ -333,6 +337,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("distortionCorrection", distortionCorrection)
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
+            .putBoolean("motionPhoto", motionPhoto)
+            .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
             .putFloat("portraitAperture", portraitAperture)
@@ -408,6 +414,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         distortionCorrection = profile.defBool("distortionCorrection", true)
         shadingCorrection = profile.defBool("shadingCorrection", true)
         ultraHdr = profile.defBool("ultraHdr", true)
+        motionPhoto = false
+        rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0
         portraitAperture = profile.defFloat("portraitAperture", 2.0f).coerceIn(1.4f, 16f)

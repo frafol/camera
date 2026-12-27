@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Інтерполяція {0} кадр/с на цьому телефоні: оригінал зберігається першим, потім кадри інтерполюються у фоні. Відтворення 30 кадр/с без звуку, кліпи обмежено 10 секундами.",
   "Interpolating slow motion": "Інтерполяція уповільненої зйомки",
   "Native": "Нативно",
-  "Interpolated": "Інтерполяція"
+  "Interpolated": "Інтерполяція",
+  "Motion Photo": "Живе фото",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Зберігає приблизно 1,5 секунди відео до і після знімка всередині фото. Google Фото відтворює рух; в інших місцях фото лишається звичайним JPEG.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "У режимах Фото та Про також зберігає RAW-файл DNG поруч із JPEG, для Lightroom або darktable. Файли більші; не використовується в мульти-кадрових режимах."
 }

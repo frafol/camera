@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "이 휴대폰에서 보간 {0}fps: 원본을 먼저 저장한 뒤 프레임을 백그라운드에서 보간합니다. 오디오 없이 30fps 재생, 클립은 10초로 제한됩니다.",
   "Interpolating slow motion": "슬로 모션 보간 중",
   "Native": "기본",
-  "Interpolated": "보간"
+  "Interpolated": "보간",
+  "Motion Photo": "모션 포토",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "촬영 전후 약 1.5초의 동영상을 사진 안에 저장합니다. Google 포토에서 움직임을 재생하며, 다른 곳에서는 일반 JPEG로 남습니다.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "사진 및 프로 모드에서 JPEG 옆에 Lightroom 또는 darktable용 DNG RAW 파일도 저장합니다. 파일이 커지며 멀티프레임 모드에서는 사용되지 않습니다."
 }

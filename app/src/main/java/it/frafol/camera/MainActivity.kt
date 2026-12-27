@@ -761,8 +761,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         TransitionTuning.applyProfile(profile)
         TransitionTuning.load(context)
     }
+    val motionRecorderRef = remember { arrayOfNulls<MotionPhotoRecorder>(1) }
     val shutterSoundPlayer = remember { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     DisposableEffect(Unit) { onDispose { shutterSoundPlayer.release() } }
+    // Motion Photo buffer/encoder never survives backgrounding.
+    DisposableEffect(context) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
 
     // Optional maximum screen brightness
     LaunchedEffect(settings.maxScreenBrightness) {
@@ -777,6 +790,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lastBindUsedUltraHdr by remember { mutableStateOf(false) }
     var ultraHdrBroken by remember { mutableStateOf(false) }
+    // Motion Photo / RAW: set when binding that combination fails on this
+    // phone, so the retry (and later binds) skip it and the toggle hides.
+    var motionPhotoBroken by remember { mutableStateOf(false) }
+    var rawJpegBroken by remember { mutableStateOf(false) }
+    var lastBindUsedMotionPhoto by remember { mutableStateOf(false) }
+    var lastBindUsedRawJpeg by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     LaunchedEffect(deviceRotation, imageCapture, videoCapture) {
         imageCapture?.targetRotation = deviceRotation
@@ -2023,6 +2042,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } catch (_: Exception) { false }
     }
 
+    /** CameraX RAW+JPEG (1.5+): DNG pairing/writing is done by CameraX itself. */
+    fun supportsRawJpeg(cameraInfo: CameraInfo?): Boolean {
+        if (cameraInfo == null || !caps.rawJpegSupported || rawJpegBroken) return false
+        return try {
+            ImageCapture.getImageCaptureCapabilities(cameraInfo)
+                .supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        } catch (_: Exception) { false }
+    }
+
+    fun rawJpegActive(cameraInfo: CameraInfo? = null): Boolean =
+        settings.rawJpeg && (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.PRO) &&
+            !captureMode.usesFrameBurst && supportsRawJpeg(cameraInfo)
+
+    fun motionPhotoActive(): Boolean =
+        settings.motionPhoto && captureMode == CaptureMode.PHOTO &&
+            caps.motionPhotoSupported && !motionPhotoBroken
+
     fun supportsFps(target: Int): Boolean {
         if (captureMode == CaptureMode.DUAL_RECORDING) return target <= 30
         if (camera2Active && captureMode != CaptureMode.PHOTO) {
@@ -2205,9 +2241,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 imageBuilder.setTargetAspectRatio(aspect)
             }
             // Ultra HDR only for plain photos saved straight to file (not portrait processing / high resolution)
-            lastBindUsedUltraHdr = settings.ultraHdr && settings.colorBoost == ColorBoost.OFF && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
+            lastBindUsedRawJpeg = rawJpegActive(cameraInfo)
+            lastBindUsedUltraHdr = !lastBindUsedRawJpeg && settings.ultraHdr && settings.colorBoost == ColorBoost.OFF && !settings.photoEnhance && !settings.highResolution && !ultraHdrBroken &&
                 captureMode == CaptureMode.PHOTO && supportsUltraHdr(cameraInfo)
-            if (lastBindUsedUltraHdr) {
+            if (lastBindUsedRawJpeg) {
+                imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            } else if (lastBindUsedUltraHdr) {
                 imageBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
             }
             configurePhotoAndProOptions(imageBuilder, cameraInfo)
@@ -2216,6 +2255,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val newImageCapture = imageBuilder.build()
             imageCapture = newImageCapture
             useCases += newImageCapture
+
+            // Motion Photo: a second preview stream feeds the always-on
+            // encoder. If preview+still+encoder cannot bind together, the
+            // bind fallback marks it broken and the toggle hides.
+            lastBindUsedMotionPhoto = motionPhotoActive()
+            if (lastBindUsedMotionPhoto) {
+                val motionPreview = Preview.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    android.util.Size(1920, 1080),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                )
+                            )
+                            .build()
+                    )
+                    .build()
+                motionPreview.setSurfaceProvider { request ->
+                    val size = request.resolution
+                    motionRecorderRef[0]?.stop()
+                    val recorder = MotionPhotoRecorder(size.width, size.height)
+                    try {
+                        recorder.start()
+                        motionRecorderRef[0] = recorder
+                        request.provideSurface(recorder.surface, { it.run() }) { }
+                    } catch (_: Exception) {
+                        motionPhotoBroken = true
+                        request.willNotProvideSurface()
+                    }
+                }
+                useCases += motionPreview
+            } else {
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+            }
 
             if (captureMode == CaptureMode.PHOTO && settings.qrScan) {
                 val analysisIs169 = settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
@@ -3103,6 +3179,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     // If Ultra HDR could not be bound on this phone, retry (and keep going) with a plain JPEG
                     if (lastBindUsedUltraHdr) ultraHdrBroken = true
+                    if (lastBindUsedMotionPhoto) motionPhotoBroken = true
+                    if (lastBindUsedRawJpeg) rawJpegBroken = true
                     if (requestFps60Feature) {
                         fps60RequestedQuality = null
                         cameraBindGeneration += 1L
@@ -4009,7 +4087,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val cxLens = stillLensNow()
         val cxTuning = profile.lensTuning[cxLens]
         if (captureMode == CaptureMode.PHOTO && !camera2Active && !isFrontCamera && cxTuning != null &&
-            cxTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn && !isProcessingNight
+            cxTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn && !isProcessingNight &&
+            !lastBindUsedMotionPhoto && !lastBindUsedRawJpeg
         ) {
             val wanted = cxTuning.multiFrame
             val quality = settings.jpegQuality
@@ -4063,7 +4142,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
         val denoiseOn = PhotoDenoise.level > 0f &&
             (captureMode == CaptureMode.PHOTO || captureMode == CaptureMode.MACRO)
-        if (settings.photoEnhance || boostOn || denoiseOn) {
+        if ((settings.photoEnhance || boostOn || denoiseOn) && !lastBindUsedMotionPhoto && !lastBindUsedRawJpeg) {
             // Post-processing path: take the JPEG in memory, release the camera buffer immediately,
             // enhance on a background thread and save. Several quick shots queue up safely.
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
@@ -4135,8 +4214,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
 
+        // Motion Photo: remember the shutter instant on the encoder PTS base
+        // (elapsed realtime); composition happens after +1.5 s, off the shutter path.
+        val shutterPtsUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val motionRecorder = if (lastBindUsedMotionPhoto) motionRecorderRef[0] else null
+        val baseName = "${prefix}_$fileName"
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_$fileName.jpg")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
@@ -4151,24 +4235,75 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             values
         ).setMetadata(photoMetadata).build()
 
-        capture.takePicture(
-            output,
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val label = when (captureMode) {
-                        CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
-                        CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
-                        else -> tr("Photo saved to Gallery")
-                    }
-                    capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
+        val savedCallback = object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                val label = when (captureMode) {
+                    CaptureMode.MACRO -> tr("Macro photo saved to Gallery")
+                    CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
+                    else -> tr("Photo saved to Gallery")
                 }
-
-                override fun onError(exception: ImageCaptureException) {
-                    Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+                capturedMedia = CapturedMedia(outputFileResults.savedUri, false, label)
+                val savedUri = outputFileResults.savedUri
+                if (motionRecorder != null && savedUri != null) {
+                    scope.launch {
+                        // Wait for the +1.5 s tail, then append the MP4 and
+                        // rename to MP.jpg. XMP is written here, after EXIF.
+                        val waitMs = (shutterPtsUs + 1_500_000L -
+                            SystemClock.elapsedRealtimeNanos() / 1_000L) / 1_000L
+                        if (waitMs > 0) delay(waitMs)
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val mp4File = java.io.File(context.cacheDir, "motion_$fileName.mp4")
+                                val presentationUs = motionRecorder.writeMp4(mp4File, shutterPtsUs)
+                                if (presentationUs != null && mp4File.length() > 0) {
+                                    val jpeg = context.contentResolver.openInputStream(savedUri)
+                                        ?.use { it.readBytes() }
+                                    if (jpeg != null) {
+                                        val composed = MotionPhotoContainer.compose(
+                                            jpeg, mp4File.readBytes(), presentationUs
+                                        )
+                                        context.contentResolver.openOutputStream(savedUri, "wt")
+                                            ?.use { it.write(composed) }
+                                        val rename = ContentValues().apply {
+                                            put(
+                                                MediaStore.MediaColumns.DISPLAY_NAME,
+                                                "${baseName}MP.jpg"
+                                            )
+                                        }
+                                        context.contentResolver.update(savedUri, rename, null, null)
+                                    }
+                                }
+                                mp4File.delete()
+                            } catch (_: Exception) {
+                                // The plain JPEG is already saved; motion is best-effort.
+                            }
+                        }
+                    }
                 }
             }
-        )
+
+            override fun onError(exception: ImageCaptureException) {
+                Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
+            }
+        }
+        if (lastBindUsedRawJpeg) {
+            // CameraX RAW+JPEG: first options = DNG (same basename), second = JPEG.
+            val rawValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.dng")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
+                }
+            }
+            val rawOutput = ImageCapture.OutputFileOptions.Builder(
+                context.contentResolver,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                rawValues
+            ).setMetadata(photoMetadata).build()
+            capture.takePicture(rawOutput, output, ContextCompat.getMainExecutor(context), savedCallback)
+        } else {
+            capture.takePicture(output, ContextCompat.getMainExecutor(context), savedCallback)
+        }
     }
 
     // Front camera "screen flash": the whole screen turns bright white (and at max brightness) around the shot

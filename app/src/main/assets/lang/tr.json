@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Bu telefonda ara değerli {0} fps: önce orijinal kaydedilir, sonra kareler arka planda ara değerlenir. Sessiz 30 fps oynatılır, klipler 10 saniye ile sınırlıdır.",
   "Interpolating slow motion": "Ağır çekim ara değerleniyor",
   "Native": "Yerel",
-  "Interpolated": "Ara değerli"
+  "Interpolated": "Ara değerli",
+  "Motion Photo": "Hareketli Fotoğraf",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Çekimden önce ve sonra yaklaşık 1,5 saniye videoyu fotoğrafın içinde saklar. Google Fotoğraflar hareketi oynatır; başka yerlerde fotoğraf normal bir JPEG olarak kalır.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Fotoğraf ve Pro modlarında JPEG'in yanında Lightroom veya darktable için DNG RAW dosyası da kaydeder. Daha büyük dosyalar; çok kareli modlarda kullanılmaz."
 }

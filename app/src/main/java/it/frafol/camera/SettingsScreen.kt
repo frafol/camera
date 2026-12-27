@@ -296,6 +296,22 @@ fun FullProSettingsScreen(
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
                             )
+                            if (caps.motionPhotoSupported) {
+                                ProSwitchRow(
+                                    title = tr("Motion Photo"),
+                                    subtitle = tr("Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else."),
+                                    checked = settings.motionPhoto,
+                                    onCheckedChange = { settings.motionPhoto = it; settings.save(); onProParametersChanged() }
+                                )
+                            }
+                            if (caps.rawJpegSupported) {
+                                ProSwitchRow(
+                                    title = tr("RAW + JPEG"),
+                                    subtitle = tr("In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes."),
+                                    checked = settings.rawJpeg,
+                                    onCheckedChange = { settings.rawJpeg = it; settings.save(); onProParametersChanged() }
+                                )
+                            }
                             ProSwitchRow(
                                 title = tr("Photo enhancement"),
                                 subtitle = tr("Automatic post-processing after each shot: balanced exposure, recovered shadows and highlights, more local contrast and livelier colors. Replaces Ultra HDR while on; saving takes a little longer."),

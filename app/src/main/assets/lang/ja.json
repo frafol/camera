@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "この端末では補間{0}fps：先にオリジナルを保存し、フレームをバックグラウンドで補間します。音声なしで30fps再生、クリップは10秒までです。",
   "Interpolating slow motion": "スローモーションを補間中",
   "Native": "ネイティブ",
-  "Interpolated": "補間"
+  "Interpolated": "補間",
+  "Motion Photo": "モーションフォト",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "撮影前後約1.5秒の動画を写真内に保存します。Google フォトで動きを再生でき、他では通常のJPEGのままです。",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "写真とProでは、JPEGの横にLightroomやdarktable用のDNG RAWファイルも保存します。ファイルは大きくなり、マルチフレームモードでは使われません。"
 }

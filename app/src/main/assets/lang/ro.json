@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Interpolat {0} fps pe acest telefon: originalul este salvat mai întâi, apoi cadrele sunt interpolate în fundal. Redat la 30 fps fără audio, clipuri limitate la 10 secunde.",
   "Interpolating slow motion": "Interpolare slow motion",
   "Native": "Nativ",
-  "Interpolated": "Interpolat"
+  "Interpolated": "Interpolat",
+  "Motion Photo": "Fotografie în mișcare",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Salvează aproximativ 1,5 secunde de video înainte și după declanșare în fotografie. Google Foto redă mișcarea; în rest fotografia rămâne un JPEG normal.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "În Foto și Pro salvează și un fișier RAW DNG lângă JPEG, pentru Lightroom sau darktable. Fișiere mai mari; nefolosit în modurile multi-frame."
 }

@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "इस फ़ोन पर इंटरपोलेटेड {0} fps: पहले मूल सहेजा जाता है, फिर फ्रेम पृष्ठभूमि में इंटरपोलेट होते हैं। बिना ऑडियो 30 fps पर चलता है, क्लिप 10 सेकंड तक सीमित हैं।",
   "Interpolating slow motion": "स्लो मोशन इंटरपोलेट हो रहा है",
   "Native": "नेटिव",
-  "Interpolated": "इंटरपोलेटेड"
+  "Interpolated": "इंटरपोलेटेड",
+  "Motion Photo": "मोशन फ़ोटो",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "फ़ोटो के अंदर शॉट से पहले और बाद का लगभग 1.5 सेकंड वीडियो सहेजता है। Google Photos गति चलाता है; बाकी जगह फ़ोटो सामान्य JPEG रहती है।",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "फ़ोटो और प्रो में JPEG के साथ DNG RAW फ़ाइल भी सहेजता है, Lightroom या darktable के लिए। बड़ी फ़ाइलें; मल्टी-फ़्रेम मोड में उपयोग नहीं होता।"
 }

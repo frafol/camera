@@ -936,5 +936,9 @@
   "Interpolated {0} fps on this phone: the original is saved first, then frames are interpolated in the background. Played back at 30 fps without audio, clips limited to 10 seconds.": "Nội suy {0} fps trên điện thoại này: bản gốc được lưu trước, sau đó khung hình được nội suy trong nền. Phát ở 30 fps không có âm thanh, clip giới hạn 10 giây.",
   "Interpolating slow motion": "Đang nội suy quay chậm",
   "Native": "Gốc",
-  "Interpolated": "Nội suy"
+  "Interpolated": "Nội suy",
+  "Motion Photo": "Ảnh chuyển động",
+  "RAW + JPEG": "RAW + JPEG",
+  "Saves about 1.5 seconds of video before and after the shot inside the photo. Google Photos plays the movement; the photo stays a normal JPEG everywhere else.": "Lưu khoảng 1,5 giây video trước và sau khi chụp vào trong ảnh. Google Photos phát chuyển động; ở nơi khác ảnh vẫn là JPEG bình thường.",
+  "In Photo and Pro, also saves a DNG RAW file next to the JPEG, for Lightroom or darktable. Larger files; not used in multi-frame modes.": "Trong Ảnh và Pro, cũng lưu tệp RAW DNG cạnh JPEG, cho Lightroom hoặc darktable. Tệp lớn hơn; không dùng ở chế độ đa khung hình."
 }

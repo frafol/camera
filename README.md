@@ -135,6 +135,26 @@ the second camera.
   resolution and composed at up to 1080p; a classical block-matching
   optical-flow warp is the offline fallback. Scene cuts and very large
   motion blend instead of inventing frames.
+## Motion Photo and RAW + JPEG
+
+- **Motion Photo** (Settings > Photo, Photo mode): a second preview stream
+  feeds an always-on 720p/1080p H.264 encoder (no audio) whose encoded
+  samples live in a circular buffer with keyframes every 0.5 s. The shutter
+  only records its timestamp; 1.5 s later the MP4 around the shot
+  (about 1.5 s before and after, starting at a keyframe) is appended to the
+  JPEG as `...MP.jpg` with Android Motion Photo XMP
+  (`Camera:MotionPhoto=1`, container directory Primary + MotionPhoto, or
+  Primary + GainMap + MotionPhoto with Ultra HDR, gain map preserved).
+  Google Photos plays the movement; elsewhere it is a normal JPEG. The
+  toggle is hidden when the phone cannot bind preview + still + encoder
+  together, and the buffer closes when the app goes to background.
+- **RAW + JPEG** (Settings > Photo, Photo and Pro): shown only when the
+  camera exposes `REQUEST_AVAILABLE_CAPABILITIES_RAW` with `RAW_SENSOR`
+  sizes. CameraX 1.7 already supports simultaneous RAW+JPEG
+  (`OUTPUT_FORMAT_RAW_JPEG`), including DNG writing and result pairing, so
+  that is used instead of a second Camera2 pipeline. The DNG
+  (`image/x-adobe-dng`) shares the JPEG basename; multi-frame modes never
+  use it.
 
 ## Photosphere 360
 
