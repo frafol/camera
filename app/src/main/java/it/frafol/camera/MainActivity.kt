@@ -3626,6 +3626,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
     }
 
+    // stopRecording is a local function declared below startRecording.
+    val stopRecordingRef = remember { arrayOfNulls<() -> Unit>(1) }
+
     fun startRecording() {
         if (!captureMode.isVideoLike) return
         rippleTick++
@@ -3831,7 +3834,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             slowMotionAutoStopJob?.cancel()
             slowMotionAutoStopJob = scope.launch {
                 delay(SlowMotionMath.MAX_CLIP_SECONDS * 1000L)
-                if (slowMotionRecording) stopRecording()
+                if (slowMotionRecording) stopRecordingRef[0]?.invoke()
             }
             return
         }
@@ -4951,6 +4954,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } catch (_: Exception) {}
         }
     }
+
+    stopRecordingRef[0] = { stopRecording() }
 
     fun toggleRecording() {
         if (recordingActive()) stopRecording() else startRecording()
