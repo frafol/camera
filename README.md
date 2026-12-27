@@ -27,16 +27,47 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 
 ## Features
 
-- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
+- **Capture modes:** Photo, Portrait (neural bokeh: on-device subject segmentation + depth estimation, adjustable aperture, blur strength and lighting; live blurred preview), Night (the phone's own night pipeline when it is exposed, otherwise multi-frame stacking), Macro (close-up lens selection, manual focus, focus peaking, macro light), Video, Horizon Lock, Dual recording, Live LAN Streaming and Stars (below). When there are more than four modes, the lowest-priority ones move into a **More** button at the end of the mode bar (`MAX_INLINE_MODES` / `CaptureMode.priority` in `MainActivity.kt`).
 - **Lens switching:** 0.5x / 1x / 3x buttons plus continuous pinch-to-zoom with a 120 Hz spring-physics zoom engine.
 - **Video:** 4K / 1080p / 720p, 30 / 60 FPS / Auto, H.264 or H.265 (HEVC), bitrate presets, OIS/EIS stabilization, AE lock while recording, audio source / bitrate / sample rate.
 - **60 FPS pipeline:** on supported phones a dedicated Camera2 + OpenGL pipeline records 60 FPS video with continuous lens switching in a single file (look-ahead switching, color matching, optional radial blur transition).
 - **Image quality:** Ultra HDR JPEG output (Android 14+, vivid HDR photos in Gallery), optional full-sensor resolution, high-quality noise reduction / edge enhancement / tone mapping / chromatic-aberration correction on stills, optional on-device NAFNet neural denoising for noisy photos, high-quality tone mapping in the preview, and a wide color gamut window on capable screens. Each option is only used when the phone advertises it.
 - **Pro controls:** exposure compensation (EV) with a quick on-screen bar (tap to focus, then drag up/down), white balance presets, color profiles, edge enhancement, noise reduction, distortion and shading correction (only the ones the phone exposes).
-- **Viewfinder tools:** composition grids (3x3, 4x4, golden ratio, diagonals), gyroscope horizon level, zoom badge, self-timer, flash, front camera with optional selfie mirroring.
+- **Viewfinder tools:** composition grids (3x3, 4x4, golden ratio, diagonals), gyroscope horizon level, zoom badge, self-timer (Off / 3s / 5s / 10s, Photo and Portrait only, tap the countdown to cancel), flash, front camera with optional selfie mirroring.
 - **Controls and feedback:** volume keys as shutter or zoom, haptic feedback intensity, shutter sound, file name prefix, optional maximum screen brightness.
 - **Adaptive UI:** buttons and settings only appear if the hardware really exposes them.
 - **Sensor diagnostics:** Settings > Advanced shows the Camera2 IDs, focal lengths, physical sensors and the active engine, which is handy when adding a new phone.
+
+## Horizon Lock and Dual recording
+
+Two separate video modes, next to plain Video:
+
+- **Horizon Lock** keeps the horizon level while you move. It runs only on the
+  Camera2 + OpenGL pipeline (never a silent CameraX fallback, which cannot
+  counter-rotate the frame): the game rotation-vector sensor tracks roll, and
+  the GL vertex shader counter-rotates preview and recording alike, cropping
+  in by the factor that keeps the rotated frame covering the output. The
+  correction is clamped to the maximum angle chosen in Settings > Video
+  (10° / 20° / 30°; larger angles crop more). Rear camera only in this
+  version, with the usual lens switching, resolution/FPS and audio settings.
+  The mode only appears when the phone has a rotation sensor.
+- **Dual** records front and rear cameras together as one
+  picture-in-picture video: fullscreen main camera plus a rounded-corner PiP
+  window (corner and size in Settings > Video). The **Swap cameras** button
+  flips fullscreen and PiP, including while recording, and the recorded
+  composite is rendered by the same GL pass as the preview, so the file
+  matches the screen. Rear lens buttons switch the rear sensor (physically,
+  when the HAL exposes the rear lenses as concurrent IDs, otherwise through
+  the logical camera's zoom ratio), also while recording. Audio uses the
+  normal video audio settings. Dual is capped at 1080p30: concurrent-stream
+  guarantees and thermals make 4K/60 unrealistic.
+
+Dual only appears when the HAL advertises a front+rear set in
+`CameraManager.concurrentCameraIds` (Android 9+); on phones without
+concurrent-camera support the mode is hidden with the reason shown in
+Settings, instead of failing when opened. If a phone advertises the set but
+refuses to open both cameras, Dual reports that honestly and does not fake
+the second camera.
 
 ## Stars mode
 
@@ -365,6 +396,7 @@ app/src/main/
 - **Stock camera look.** Phone makers' own camera apps use private multi-frame HDR / night pipelines that no third-party API exposes. This app gets the best that Camera2 / CameraX allow (see *Image quality* above); results can still differ from the stock app. CameraX Extensions (vendor HDR / Night) are the next step where a phone provides them.
 
 - The 60 FPS multi-lens pipeline needs a logical camera that exposes its physical sensors.
+- Horizon Lock is rear-camera only and crops into the frame (more at larger correction angles); Dual recording needs HAL concurrent-camera support and is capped at 1080p30.
 - The app is developed and tested mainly on the Motorola Edge 60 Pro; other profiles may need tuning.
 
 

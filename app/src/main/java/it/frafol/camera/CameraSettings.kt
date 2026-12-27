@@ -209,7 +209,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var shadingCorrection by mutableStateOf(prefs.getBoolean("shadingCorrection", profile.defBool("shadingCorrection", true)))
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
     var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
-    var timerSeconds by mutableIntStateOf(prefs.getInt("timerSeconds", 0))
+    /** Photo self-timer (Off/3/5/10s, Photo and Portrait only); snapped to a selectable option. */
+    var timerSeconds by mutableIntStateOf(PhotoTimer.normalize(prefs.getInt("timerSeconds", 0)))
     var portraitAperture by mutableFloatStateOf(prefs.getFloat("portraitAperture", profile.defFloat("portraitAperture", 2.0f)).coerceIn(1.4f, 16f))
     var portraitBlurStrength by mutableFloatStateOf(prefs.getFloat("portraitBlurStrength", profile.defFloat("portraitBlurStrength", 0.72f)).coerceIn(0f, 1f))
     var portraitLighting by mutableStateOf(enumPref("portraitLighting", PortraitLightingMode.NATURAL))
@@ -233,6 +234,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
     var videoDenoise by mutableStateOf(prefs.getBoolean("videoDenoise", profile.defBool("videoDenoise", false)))
     var videoDenoiseStrength by mutableStateOf(enumPref("videoDenoiseStrength", EnhanceStrength.MEDIUM))
+    /** Horizon Lock mode: maximum roll angle it will correct. */
+    var horizonMaxRoll by mutableStateOf(enumPref("horizonMaxRoll", HorizonMaxRoll.DEG_30))
+    /** Dual recording: PiP window corner and size, and which camera is fullscreen. */
+    var dualPipCorner by mutableStateOf(enumPref("dualPipCorner", DualPipCorner.TOP_RIGHT))
+    var dualPipSize by mutableStateOf(enumPref("dualPipSize", DualPipSize.MEDIUM))
+    var dualMainFront by mutableStateOf(prefs.getBoolean("dualMainFront", false))
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -281,6 +288,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         if (caps.evMax > caps.evMin) evCompensation = evCompensation.coerceIn(caps.evMin, caps.evMax)
         else evCompensation = 0f
         if (!caps.isModeAvailable(CaptureMode.MACRO, profile)) macroFocusPeaking = false
+        timerSeconds = PhotoTimer.normalize(timerSeconds)
     }
 
     fun save() {
@@ -335,6 +343,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("liquidGlassMotion", liquidGlassMotion)
             .putInt("gridStyle", gridStyle.ordinal)
             .putBoolean("horizonLevelEnabled", horizonLevelEnabled)
+            .putInt("horizonMaxRoll", horizonMaxRoll.ordinal)
+            .putInt("dualPipCorner", dualPipCorner.ordinal)
+            .putInt("dualPipSize", dualPipSize.ordinal)
+            .putBoolean("dualMainFront", dualMainFront)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
             .putBoolean("appDiagnosticsEnabled", appDiagnosticsEnabled)
@@ -397,6 +409,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         liquidGlassMotion = true
         gridStyle = GridStyle.NONE
         horizonLevelEnabled = true
+        horizonMaxRoll = HorizonMaxRoll.DEG_30
+        dualPipCorner = DualPipCorner.TOP_RIGHT
+        dualPipSize = DualPipSize.MEDIUM
+        dualMainFront = false
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
         appDiagnosticsEnabled = false

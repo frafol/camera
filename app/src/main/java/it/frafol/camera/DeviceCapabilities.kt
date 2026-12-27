@@ -35,7 +35,16 @@ data class DeviceCapabilities(
     val evMin: Float,
     val evMax: Float,
     val hevcEncoder: Boolean,
-    val unprocessedAudio: Boolean
+    val unprocessedAudio: Boolean,
+    /** Game/rotation-vector sensor present: Horizon Lock can track roll. */
+    val horizonLockSupported: Boolean = false,
+    /** HAL guarantees a front+rear concurrent streaming set: Dual recording. */
+    val dualRecordingSupported: Boolean = false,
+    val dualFrontCameraId: String? = null,
+    /** Rear IDs that can stream together with [dualFrontCameraId]. */
+    val dualRearCameraIds: Set<String> = emptySet(),
+    /** Translation key explaining why Dual recording is unavailable, when it is. */
+    val dualUnavailableReasonKey: String? = null
 ) {
     fun isModeAvailable(mode: CaptureMode, profile: DeviceProfile): Boolean {
         if (!profile.isModeEnabled(mode)) return false
@@ -43,6 +52,10 @@ data class DeviceCapabilities(
             CaptureMode.MACRO -> macroCapable
             CaptureMode.HDR -> evMax >= 1f && evMin <= -1f
             CaptureMode.LIVE -> true
+            // Honest gating: no roll sensor, no Horizon Lock; no concurrent
+            // front+rear set from the HAL, no Dual recording (never faked).
+            CaptureMode.HORIZON_LOCK -> horizonLockSupported
+            CaptureMode.DUAL_RECORDING -> dualRecordingSupported
             else -> true
         }
     }
@@ -168,6 +181,12 @@ data class DeviceCapabilities(
                 } catch (_: Exception) {}
             }
 
+            val dualProbe = DualCameraCapability.probe(
+                context,
+                (plan.lenses.map { it.id } + listOfNotNull(plan.logicalId, plan.hiddenLogicalId))
+                    .distinct()
+            )
+
             return DeviceCapabilities(
                 hasFrontCamera = hasFront,
                 hasFlash = flashIds.isNotEmpty(),
@@ -191,7 +210,12 @@ data class DeviceCapabilities(
                 evMin = evMin,
                 evMax = evMax,
                 hevcEncoder = hevc,
-                unprocessedAudio = unprocessed
+                unprocessedAudio = unprocessed,
+                horizonLockSupported = HorizonRollTracker.isAvailable(context),
+                dualRecordingSupported = dualProbe.supported,
+                dualFrontCameraId = dualProbe.frontId,
+                dualRearCameraIds = dualProbe.rearIds,
+                dualUnavailableReasonKey = dualProbe.reasonKey
             ).also { Log.i(TAG, "Detected capabilities: $it") }
         }
     }

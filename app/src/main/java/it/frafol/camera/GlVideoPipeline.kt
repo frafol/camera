@@ -85,6 +85,10 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         val uVignette = GLES20.glGetUniformLocation(id, "uVignette")
         val uGrain = GLES20.glGetUniformLocation(id, "uGrain")
         val uNoiseSeed = GLES20.glGetUniformLocation(id, "uNoiseSeed")
+        val uHorizonCos = GLES20.glGetUniformLocation(id, "uHorizonCos")
+        val uHorizonSin = GLES20.glGetUniformLocation(id, "uHorizonSin")
+        val uHorizonAspect = GLES20.glGetUniformLocation(id, "uHorizonAspect")
+        val uHorizonCrop = GLES20.glGetUniformLocation(id, "uHorizonCrop")
     }
 
     private data class StreamLook(val matrix: FloatArray, val vignette: Float, val grain: Float)
@@ -327,6 +331,35 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     /** The camera zooms by itself (logical camera): no synthetic scaling on top, or the picture shakes. */
     @Volatile var nativeZoom = false
 
+    // ---- Horizon Lock (separate video mode): counter-rotate the frame in the
+    // vertex shader so the horizon stays level, zooming in by the crop factor
+    // that keeps the rotated frame covering the output. Preview and recorder
+    // go through the same renderTo() pass, so both match. The hold texture is
+    // captured unrotated and rotated when drawn; the colour-match statistics
+    // and the LIVE stream passes never apply it.
+    @Volatile private var horizonEnabled = false
+    @Volatile private var horizonMaxRollDeg = HorizonMath.MAX_ROLL_DEG
+    @Volatile private var horizonTargetRollDeg = 0f
+    private var horizonSmoothedRollDeg = 0f
+    private var lastHorizonTickNs = 0L
+
+    fun setHorizonLock(enabled: Boolean, maxRollDeg: Float) {
+        horizonMaxRollDeg = maxRollDeg.coerceIn(0f, HorizonMath.MAX_ROLL_DEG)
+        horizonEnabled = enabled
+        if (!enabled) {
+            horizonTargetRollDeg = 0f
+            horizonSmoothedRollDeg = 0f
+            lastHorizonTickNs = 0L
+        }
+    }
+
+    /** Latest clockwise roll from the sensor tracker; smoothed on the GL thread. */
+    fun setHorizonRoll(rollDeg: Float) {
+        horizonTargetRollDeg = HorizonMath.clampRoll(rollDeg, horizonMaxRollDeg)
+    }
+
+    val horizonRollDeg: Float get() = horizonSmoothedRollDeg
+
     fun setSoftwareZoom(z: Float) { swZoom = z.coerceIn(1f, 4f) }
     val softwareZoom: Float get() = swZoom
 
@@ -462,12 +495,24 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
         if (sharedEglContext != null) yuvConverter = YuvConverter()
 
+        // Horizon Lock rotates the sampling coordinates counter-clockwise by
+        // the (clockwise) phone roll, in aspect-corrected space so the frame
+        // is not sheared, after the zoom scale; uHorizonCrop is the extra
+        // zoom-in that keeps the rotated frame covering the output. With
+        // cos=1/sin=0/crop=1 this is exactly the old transform.
         val vs = """
             attribute vec4 aPos; attribute vec2 aTex; uniform mat4 uStm; uniform float uScale;
+            uniform float uHorizonCos; uniform float uHorizonSin;
+            uniform float uHorizonAspect; uniform float uHorizonCrop;
             varying vec2 vTex; varying vec2 vCenter;
             void main() {
                 gl_Position = aPos;
-                vec2 t = (aTex - vec2(0.5)) / uScale + vec2(0.5);
+                vec2 d = aTex - vec2(0.5);
+                d.x *= uHorizonAspect;
+                vec2 r = vec2(uHorizonCos * d.x - uHorizonSin * d.y,
+                              uHorizonSin * d.x + uHorizonCos * d.y);
+                r.x /= uHorizonAspect;
+                vec2 t = r / (uScale * uHorizonCrop) + vec2(0.5);
                 vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
                 vCenter = (uStm * vec4(0.5, 0.5, 0.0, 1.0)).xy;
             }
@@ -881,6 +926,19 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
     }
 
     private fun updateAnimation(nowNs: Long) {
+        if (horizonEnabled) {
+            val dtSec = if (lastHorizonTickNs == 0L) 0.016f
+            else ((nowNs - lastHorizonTickNs) / 1e9f).coerceIn(0.001f, 0.05f)
+            // 35 ms time constant on top of the sensor smoothing: steady
+            // horizon without a rubber-band feel while walking.
+            val alpha = 1f - exp(-dtSec / 0.035f)
+            horizonSmoothedRollDeg = HorizonMath.smoothRoll(
+                horizonSmoothedRollDeg,
+                HorizonMath.clampRoll(horizonTargetRollDeg, horizonMaxRollDeg),
+                alpha
+            )
+        }
+        lastHorizonTickNs = nowNs
         if (mode == Mode.NORMAL) {
             curBlur = 0f
             curResidual = 1f
@@ -959,22 +1017,33 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val rot = liveRotation()
+        // Horizon Lock applies to the live frame and to the (unrotated) hold
+        // frame alike, so a lens switch does not un-level the picture. The
+        // crop is computed for the visible surface; the rotation aspect is
+        // the cover-fit viewport aspect (the frame aspect).
+        val horizonAspect = vpW.toFloat() / vpH.coerceAtLeast(1).toFloat()
+        val horizonCrop = if (horizonEnabled) {
+            HorizonMath.cropScale(w, h, horizonSmoothedRollDeg)
+        } else 1f
         when (mode) {
             Mode.NORMAL -> {
                 val sw = swZoom
                 val residualScale = if (TransitionTuning.zoomInterpolationEnabled && isPreview && !nativeZoom) {
                     (smoothRenderMag / (camMag.coerceAtLeast(0.05f) * sw)).coerceIn(0.82f, 1.28f)
                 } else 1f
-                drawLive(rot, residualScale * sw, 1f)
+                drawLive(rot, residualScale * sw, 1f, horizonEnabled, horizonAspect, horizonCrop)
             }
-            Mode.GAP -> drawHold(0, curHold * (if (isPreview) curResidual else 1f), 1f)
+            Mode.GAP -> drawHold(
+                0, curHold * (if (isPreview) curResidual else 1f), 1f,
+                horizonEnabled, horizonAspect, horizonCrop
+            )
             Mode.REVEAL -> {
                 val pr = if (isPreview) curResidual else 1f
-                drawHold(0, curHold * pr, 1f)
+                drawHold(0, curHold * pr, 1f, horizonEnabled, horizonAspect, horizonCrop)
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 gainOn = true
-                drawLive(rot, curSNew * pr * swZoom, curAlpha)
+                drawLive(rot, curSNew * pr * swZoom, curAlpha, horizonEnabled, horizonAspect, horizonCrop)
                 gainOn = false
                 GLES20.glDisable(GLES20.GL_BLEND)
             }
@@ -983,7 +1052,10 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         EGL14.eglSwapBuffers(display, egl)
     }
 
-    private fun draw(p: Prog, target: Int, tex: Int, matrix: FloatArray, rotDeg: Int, scale: Float, alpha: Float) {
+    private fun draw(
+        p: Prog, target: Int, tex: Int, matrix: FloatArray, rotDeg: Int, scale: Float, alpha: Float,
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+    ) {
         val blur = if (mode == Mode.NORMAL || statPass) 0f else curBlur
         val g = if (gainOn && !statPass) gain else ones
         val effectiveZoom = max(scale, camMag)
@@ -997,6 +1069,19 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glUniform1i(p.uTex, 0)
         GLES20.glUniformMatrix4fv(p.uStm, 1, false, matrix, 0)
         GLES20.glUniform1f(p.uScale, scale.coerceAtLeast(0.01f))
+        // Horizon Lock is preview+recorder only: never the statistics pass
+        // (meanOf) and never the LIVE stream/encoder passes.
+        val horizonActive = applyHorizon && horizonEnabled && !statPass && !streamRenderPass
+        if (p.uHorizonCos >= 0) {
+            val rad = if (horizonActive) {
+                HorizonMath.clampRoll(horizonSmoothedRollDeg, horizonMaxRollDeg).toDouble() *
+                    Math.PI / 180.0
+            } else 0.0
+            GLES20.glUniform1f(p.uHorizonCos, kotlin.math.cos(rad).toFloat())
+            GLES20.glUniform1f(p.uHorizonSin, kotlin.math.sin(rad).toFloat())
+            GLES20.glUniform1f(p.uHorizonAspect, if (horizonActive) horizonAspect.coerceAtLeast(0.1f) else 1f)
+            GLES20.glUniform1f(p.uHorizonCrop, if (horizonActive) horizonCrop.coerceAtLeast(1f) else 1f)
+        }
         GLES20.glUniform1f(p.uAlpha, alpha)
         GLES20.glUniform1f(p.uBlur, blur)
         GLES20.glUniform3f(p.uGain, g[0], g[1], g[2])
@@ -1023,19 +1108,27 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         GLES20.glDisableVertexAttribArray(p.aTex)
     }
 
-    private fun drawOes(rot: Int, scale: Float, alpha: Float) {
+    private fun drawOes(
+        rot: Int, scale: Float, alpha: Float,
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+    ) {
         val p = oesProg ?: return
-        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, stm, rot, scale, alpha)
+        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, stm, rot, scale, alpha,
+            applyHorizon, horizonAspect, horizonCrop)
     }
 
     /** Live camera frame: the denoised copy when available, otherwise the raw OES texture. */
-    private fun drawLive(rot: Int, scale: Float, alpha: Float) {
+    private fun drawLive(
+        rot: Int, scale: Float, alpha: Float,
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+    ) {
         if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
             val p = texProg ?: return
             // dnTex is already upright (rotation baked in by the denoise pass), like holdTex.
-            draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, scale, alpha)
+            draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, scale, alpha,
+                applyHorizon, horizonAspect, horizonCrop)
         } else {
-            drawOes(rot, scale, alpha)
+            drawOes(rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop)
         }
     }
 
@@ -1189,10 +1282,16 @@ class GlVideoPipeline(private val sharedEglContext: EglBase.Context? = null) {
         }
     }
 
-    private fun drawHold(rot: Int, scale: Float, alpha: Float) {
+    private fun drawHold(
+        rot: Int, scale: Float, alpha: Float,
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+    ) {
         val p = texProg ?: return
         if (holdTex == 0) return
-        draw(p, GLES20.GL_TEXTURE_2D, holdTex, identity, rot, scale, alpha)
+        // holdTex is captured unrotated (captureHold never applies Horizon
+        // Lock); rotating it here keeps GAP/REVEAL level like the live frame.
+        draw(p, GLES20.GL_TEXTURE_2D, holdTex, identity, rot, scale, alpha,
+            applyHorizon, horizonAspect, horizonCrop)
     }
 
     private fun captureHold() {
