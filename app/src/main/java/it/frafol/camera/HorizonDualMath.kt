@@ -19,7 +19,11 @@ import kotlin.math.sin
  *   scene content is rotated counter-clockwise by the roll angle.
  * - To level it, the GL pass rotates the *sampling* coordinates
  *   counter-clockwise by the roll angle (content appears rotated clockwise),
- *   in aspect-corrected space, pre-cropped by the *fixed*
+ *   in aspect-corrected space (see [HorizonMath.shaderAspectForRotation]:
+ *   the aspect must be inverted when the texture quad is rotated 90/270
+ *   degrees, or a 30-degree roll only corrects about 7 degrees in portrait
+ *   and the horizon visibly rotates with the phone, 1.8.0 field report),
+ *   pre-cropped by the *fixed*
  *   [HorizonMath.fixedCropScale] for the maximum correction angle, so the
  *   rotated frame still covers the whole output rectangle (no black corners)
  *   at any roll up to the clamp. The crop never follows the current roll:
@@ -112,6 +116,27 @@ object HorizonMath {
     fun rollFromQuaternion(q: FloatArray): Float? {
         val up = upVectorFromQuaternion(q)
         return rollFromUpVector(up[0], up[1], up[2])
+    }
+
+    /**
+     * Aspect value the vertex shader must use for its aspect correction.
+     *
+     * The shader rotates the *texture* coordinates (aTex), whose axes are
+     * the screen axes only when the quad rotation is 0/180 degrees. At
+     * 90/270 degrees (the normal rear-camera portrait case) aTex.x runs
+     * along the screen's vertical axis, so the aspect correction
+     * (d.x *= aspect) must use the reciprocal aspect. Passing the plain
+     * width/height aspect there compresses the correction: simulating the
+     * shader transform for a 1080x2336 frame, a -30 degree roll rotated
+     * the content by only -7 degrees instead of -30, so the horizon
+     * rotated with the phone (1.8.0 field report, badge at -30 degrees
+     * with the wardrobe still tilted). With the reciprocal the simulated
+     * content rotation equals the roll exactly at every quad rotation.
+     */
+    fun shaderAspectForRotation(aspect: Float, rotationDeg: Int): Float {
+        if (!aspect.isFinite() || aspect <= 0f) return 1f
+        val rot = ((rotationDeg % 360) + 360) % 360
+        return if (rot == 90 || rot == 270) 1f / aspect else aspect
     }
 
     /**
@@ -249,24 +274,30 @@ object DualPipLayout {
 }
 
 /**
- * How Dual recording reaches a rear lens, mirroring Photo/Video: native
- * logical-camera switching when the logical camera can really reach the lens
- * (zoom ratio below 1 for the ultra-wide), otherwise the artificial switch
- * that reopens the physical sensor.
+ * How Dual recording reaches a rear lens without ever breaking the
+ * concurrent front+rear sessions.
  *
- * A lens is never dropped just because its physical ID is missing from the
- * HAL concurrent-camera set (1.8.0 field report: ultra-wide unreachable in
- * Dual). The order is generic, no device tables:
- * 1. Already on a concurrent logical camera whose zoom range reaches the
- *    requested zoom: stay there, the zoom ratio switches lenses natively.
- * 2. Target physical sensor is in the concurrent set: reopen it directly.
- * 3. A concurrent logical camera reaches the requested zoom: switch the rear
- *    device to it and drive the lens through its zoom ratio.
- * 4. Otherwise still attempt the physical sensor even though the HAL did not
- *    list it as concurrent (many HALs open unlisted combinations, and the
- *    logical camera's children are often openable); only when that open
- *    really fails does [fallbackAfterPhysicalFailure] try a logical camera,
- *    and only then is the lens honestly reported unavailable.
+ * Field report (1.8.0): Dual worked, then lens switching made the phone
+ * reject front+rear simultaneous streaming ("Camera not available").
+ * Reopening the rear device on a sensor the HAL did not list as concurrent
+ * (or reopening it at all while the front camera streams) is what breaks
+ * concurrency on real HALs, so Dual never does it:
+ *
+ * - At start, [startCandidates] only ever opens rear IDs from the HAL
+ *   concurrent set, best first: a concurrent logical camera with the
+ *   widest zoom range (native lens switching through its zoom ratio,
+ *   below 1 for the ultra-wide), then concurrent physical sensors from
+ *   the widest lens up. The caller tries each candidate in turn, so one
+ *   refused combination falls back to the next guaranteed one instead of
+ *   failing the whole mode.
+ * - In session, [route] never changes the rear device. Lens switching is
+ *   the zoom ratio alone: native on a logical camera, artificial
+ *   (centre-crop zoom relative to the open sensor's own factor) on a
+ *   physical sensor. Starting on the widest guaranteed sensor makes
+ *   every lens reachable artificially by cropping; the only unreachable
+ *   case is zooming wider than the open sensor when no concurrent
+ *   logical/ultra-wide route exists, reported honestly via
+ *   [Route.Artificial.reachable] instead of reopening anything.
  */
 object DualLensRouting {
 
@@ -295,22 +326,40 @@ object DualLensRouting {
         val cameraId: String
         /** Zoom ratio to apply on [cameraId] (below 1 = ultra-wide on a logical camera). */
         val zoomRatio: Float
-        /** False when the HAL did not guarantee this ID concurrently: the open may fail. */
+        /** True when [cameraId] is in the HAL concurrent set (or already open). */
         val guaranteed: Boolean
+        /** False when the open sensor cannot really show the requested zoom. */
+        val reachable: Boolean get() = true
 
-        /** Reopen (or keep) a physical rear sensor; ratio is relative to its own factor. */
+        /** A physical rear sensor; ratio is relative to its own factor. */
         data class Physical(
             override val cameraId: String,
             override val zoomRatio: Float,
-            override val guaranteed: Boolean
+            override val guaranteed: Boolean,
+            override val reachable: Boolean = true
         ) : Route
 
         /** Drive the lens through a logical camera's zoom ratio. */
         data class Logical(
             override val cameraId: String,
             override val zoomRatio: Float,
-            override val guaranteed: Boolean
+            override val guaranteed: Boolean,
+            override val reachable: Boolean = true
         ) : Route
+
+        /**
+         * Artificial switch on the already-open rear device: no reopen, the
+         * zoom ratio alone moves between lenses (crop zoom on a physical
+         * sensor). [reachable] is false only when zooming wider than the
+         * open sensor, which no crop can fake.
+         */
+        data class Artificial(
+            override val cameraId: String,
+            override val zoomRatio: Float,
+            override val reachable: Boolean = true
+        ) : Route {
+            override val guaranteed: Boolean = true
+        }
     }
 
     /** Lens owning [displayZoom]: switch at the sensor's own 1x boundary. */
@@ -321,9 +370,50 @@ object DualLensRouting {
     }
 
     /**
-     * Route for [displayZoom]. [logicalOptions] in caller preference order
-     * (hidden logical first, like Photo/Video). Null only when the phone
-     * exposes neither rear lenses nor a logical rear camera.
+     * Ordered rear candidates for starting Dual, guaranteed concurrent IDs
+     * only. Concurrent logical cameras first (widest zoom range first, so
+     * lens switching stays native), then concurrent physical sensors from
+     * the widest lens up (artificial crop zoom reaches every longer lens),
+     * then any other concurrent rear ID. The caller tries them in order:
+     * a HAL that refuses one combination gets the next, not a dead mode.
+     */
+    fun startCandidates(
+        displayZoom: Float,
+        lenses: List<CameraLens>,
+        concurrentRearIds: Set<String>,
+        logicalOptions: List<LogicalOption>
+    ): List<Route> {
+        val zoom = displayZoom.coerceAtLeast(0.1f)
+        val out = mutableListOf<Route>()
+        logicalOptions
+            .filter { it.concurrent && it.id in concurrentRearIds }
+            .sortedWith(compareBy<LogicalOption> { it.minZoom }.thenByDescending { it.maxZoom })
+            .forEach {
+                out += Route.Logical(it.id, it.ratioFor(zoom), true, it.reaches(zoom))
+            }
+        lenses
+            .filter { it.id in concurrentRearIds }
+            .sortedBy { it.zoomFactor }
+            .forEach {
+                out += Route.Physical(
+                    it.id,
+                    (zoom / it.zoomFactor).coerceAtLeast(0.1f),
+                    true,
+                    zoom >= it.zoomFactor * 0.90f
+                )
+            }
+        concurrentRearIds
+            .filter { id -> out.none { it.cameraId == id } }
+            .forEach { out += Route.Physical(it, zoom, true) }
+        return out.distinctBy { it.cameraId }
+    }
+
+    /**
+     * In-session route for [displayZoom]: never changes the rear device,
+     * so the concurrent sessions stay stable. On a logical camera the zoom
+     * ratio switches lenses natively; on a physical sensor it is the
+     * artificial crop-zoom switch relative to that sensor's factor.
+     * With no rear device open yet this is the first start candidate.
      */
     fun route(
         displayZoom: Float,
@@ -333,44 +423,25 @@ object DualLensRouting {
         logicalOptions: List<LogicalOption>
     ): Route? {
         val zoom = displayZoom.coerceAtLeast(0.1f)
-        // 1. Stay on a concurrent logical camera that reaches the zoom.
-        logicalOptions.firstOrNull {
-            it.id == currentRearId && it.concurrent && it.reaches(zoom)
-        }?.let { return Route.Logical(it.id, it.ratioFor(zoom), guaranteed = true) }
-
-        val target = targetLens(lenses, zoom)
-        // 2. Physical sensor guaranteed concurrent with the front camera.
-        if (target != null && target.id in concurrentRearIds) {
-            return Route.Physical(
-                target.id,
-                (zoom / target.zoomFactor).coerceAtLeast(0.1f),
-                guaranteed = true
+        if (currentRearId != null) {
+            logicalOptions.firstOrNull { it.id == currentRearId }?.let {
+                return Route.Logical(it.id, it.ratioFor(zoom), true, it.reaches(zoom))
+            }
+            val currentLens = lenses.firstOrNull { it.id == currentRearId }
+            val factor = currentLens?.zoomFactor?.takeIf { it > 0f } ?: 1f
+            return Route.Artificial(
+                cameraId = currentRearId,
+                zoomRatio = (zoom / factor).coerceAtLeast(0.1f),
+                reachable = zoom >= factor * 0.90f
             )
         }
-        // 3. Concurrent logical camera reaching the zoom (ultra-wide via ratio < 1).
-        logicalOptions.firstOrNull { it.concurrent && it.reaches(zoom) }?.let {
-            return Route.Logical(it.id, it.ratioFor(zoom), guaranteed = true)
-        }
-        // 4. Attempt the physical sensor anyway; absence from the concurrent
-        // set is not proof the HAL cannot open it next to the front camera.
-        if (target != null) {
-            return Route.Physical(
-                target.id,
-                (zoom / target.zoomFactor).coerceAtLeast(0.1f),
-                guaranteed = target.id == currentRearId
-            )
-        }
-        // No lens list at all: any logical camera is better than nothing.
-        return logicalOptions.firstOrNull { it.reaches(zoom) }
-            ?.let { Route.Logical(it.id, it.ratioFor(zoom), guaranteed = it.concurrent) }
-            ?: logicalOptions.firstOrNull()
-                ?.let { Route.Logical(it.id, it.ratioFor(zoom), guaranteed = it.concurrent) }
+        return startCandidates(zoom, lenses, concurrentRearIds, logicalOptions)
+            .firstOrNull()
     }
 
     /**
-     * After an unguaranteed physical open really failed: a logical camera
-     * that reaches the zoom (concurrent or not) is the last real route.
-     * Null means the HAL truly cannot show this lens in Dual.
+     * Last guaranteed route when a start candidate was refused: a
+     * concurrent logical camera reaching the zoom. Never an unlisted ID.
      */
     fun fallbackAfterPhysicalFailure(
         displayZoom: Float,
@@ -378,8 +449,7 @@ object DualLensRouting {
     ): Route.Logical? {
         val zoom = displayZoom.coerceAtLeast(0.1f)
         val option = logicalOptions.firstOrNull { it.concurrent && it.reaches(zoom) }
-            ?: logicalOptions.firstOrNull { it.reaches(zoom) }
             ?: return null
-        return Route.Logical(option.id, option.ratioFor(zoom), guaranteed = option.concurrent)
+        return Route.Logical(option.id, option.ratioFor(zoom), guaranteed = true)
     }
 }

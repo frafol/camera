@@ -138,12 +138,11 @@ object DualCameraCapability {
  *
  * Streams are capped at 1080p30 per camera and the recording at 1080p30:
  * concurrent HAL guarantees and thermals make 4K/60 unrealistic here.
- * The rear sensor can be switched while recording (see [DualLensRouting]):
- * a concurrent logical camera switches lenses natively through its zoom
- * ratio (below 1 for the ultra-wide); otherwise the rear device is reopened
- * on the physical sensor (front and recorder keep running, the PiP/main rear
- * frame holds briefly), attempted even when the HAL did not list that sensor
- * as concurrent, with the previous sensor restored when the open fails.
+ * The rear device is never reopened in session (see [DualLensRouting]):
+ * reopening it while the front camera streams is what made HALs reject
+ * front+rear concurrency. Lens switching is the zoom ratio alone, native
+ * on a concurrent logical camera (below 1 for the ultra-wide) and
+ * artificial crop zoom on a physical sensor.
  */
 class DualCameraEngine(private val context: Context) {
     private val tag = "DualCameraEngine"
@@ -651,8 +650,14 @@ class DualCameraEngine(private val context: Context) {
             Unit
         }
         if (previewEgl == EGL14.EGL_NO_SURFACE) return false
-        for ((maxW, maxH) in listOf(1920 to 1080, 1280 to 720)) {
-            if (startAttempt(frontId, rearId, maxW, maxH)) {
+        // Size, then open order: some HALs only accept the concurrent pair
+        // front-first, others rear-first, and some only at 720p. Try every
+        // combination before reporting the mode unavailable.
+        for ((maxW, maxH, frontFirst) in listOf(
+            Triple(1920, 1080, false), Triple(1920, 1080, true),
+            Triple(1280, 720, false), Triple(1280, 720, true)
+        )) {
+            if (startAttempt(frontId, rearId, maxW, maxH, frontFirst)) {
                 Log.i(tag, "dual started front=$frontId rear=$rearId stream=${streamSize.width}x${streamSize.height}")
                 return true
             }
@@ -662,7 +667,7 @@ class DualCameraEngine(private val context: Context) {
     }
 
     private suspend fun startAttempt(
-        frontId: String, rearId: String, maxW: Int, maxH: Int
+        frontId: String, rearId: String, maxW: Int, maxH: Int, frontFirst: Boolean = false
     ): Boolean {
         rear.id = rearId
         front.id = frontId
@@ -673,10 +678,17 @@ class DualCameraEngine(private val context: Context) {
         val rearSize = chooseStreamSize(rearId, maxW, maxH)
         val frontSize = chooseStreamSize(frontId, maxW, maxH)
         streamSize = rearSize
-        rear.device = openDevice(rearId) ?: return false
-        front.device = openDevice(frontId) ?: return false
-        if (!configureSlot(rear, rearSize)) return false
-        if (!configureSlot(front, frontSize)) return false
+        if (frontFirst) {
+            front.device = openDevice(frontId) ?: return false
+            rear.device = openDevice(rearId) ?: return false
+            if (!configureSlot(front, frontSize)) return false
+            if (!configureSlot(rear, rearSize)) return false
+        } else {
+            rear.device = openDevice(rearId) ?: return false
+            front.device = openDevice(frontId) ?: return false
+            if (!configureSlot(rear, rearSize)) return false
+            if (!configureSlot(front, frontSize)) return false
+        }
         return true
     }
 
@@ -686,10 +698,10 @@ class DualCameraEngine(private val context: Context) {
     } catch (_: Exception) { fallback }
 
     /**
-     * Switches the rear sensor while preview/recording keep running. The
-     * front camera and the recorder surface are untouched; the rear image
-     * holds its last frame until the new sensor delivers. On failure the
-     * previous rear sensor is reopened when possible.
+     * Reopens the rear sensor. Not used for in-session lens switching
+     * anymore: reopening the rear device while the front camera streams
+     * breaks concurrency on real HALs, so Dual switches lenses through
+     * the zoom ratio only (see [DualLensRouting]).
      */
     suspend fun switchRearCamera(newRearId: String, zoomRatio: Float? = null): Boolean {
         if (newRearId == rear.id && rear.device != null) {

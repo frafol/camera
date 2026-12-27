@@ -293,7 +293,9 @@ enum class CaptureMode(private val labelKey: String, val priority: Int) {
     NIGHT("Night", 4),
     MACRO("Macro", 5),
     VIDEO("Video", 2),
-    HORIZON_LOCK("Horizon Lock", 3),
+    // Horizon Lock lives in the "More" (overflow) menu like Dual: it must
+    // not take an inline slot from the everyday modes (Night) in the bar.
+    HORIZON_LOCK("Horizon Lock", 15),
     DUAL_RECORDING("Dual", 14),
     LIVE("Live", 12),
     SQUARE("Square", 6),
@@ -1568,84 +1570,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 concurrentRearIds = caps.dualRearCameraIds,
                 logicalOptions = logicalOptions
             )
-            if (route == null) {
+            if (route == null || route.cameraId != rearId) {
+                // No route, or a route that would reopen the rear device:
+                // Dual never reopens it (that is what breaks front+rear
+                // concurrency on real HALs). Artificial crop zoom on the
+                // open sensor is the in-session switch.
                 dualEngine.setRearZoom(displayZoom.coerceAtLeast(0.1f))
                 return
             }
-            if (route.cameraId == rearId) {
-                // Same rear device: zoom ratio only. On a logical camera a
-                // ratio below 1 is the native ultra-wide switch; on a
-                // physical sensor it is zoom inside that lens.
-                dualEngine.setRearZoom(route.zoomRatio)
-                DualLensRouting.targetLens(cameraPlan.lenses, displayZoom)?.let {
-                    selectedLens = it.type
-                }
+            if (!route.reachable) {
+                // Wider than the open sensor and no concurrent logical /
+                // ultra-wide route: no crop can fake it. Stay on the real
+                // widest view and put the zoom UI back on it, honestly.
+                Toast.makeText(
+                    context,
+                    tr("This lens is not available in this mode on this phone"),
+                    Toast.LENGTH_LONG
+                ).show()
+                val currentLens = cameraPlan.lenses.firstOrNull { it.id == rearId }
+                val logical = logicalOptions.firstOrNull { it.id == rearId }
+                val restoreZoom = currentLens?.zoomFactor ?: logical?.minZoom ?: 1f
+                zoomTargetRef[0] = restoreZoom
+                appliedZoomRef[0] = restoreZoom
+                zoomDisplayState.floatValue = restoreZoom
+                dualEngine.setRearZoom(route.zoomRatio.coerceAtLeast(0.1f))
+                if (currentLens != null) selectedLens = currentLens.type
                 return
             }
-            // Rear device switch, usable while recording: the front camera
-            // and the recorder keep running. This covers every rear lens,
-            // ultra-wide included, whether the HAL listed it as concurrent
-            // or the route goes through the logical camera's zoom ratio.
-            val targetLens = DualLensRouting.targetLens(cameraPlan.lenses, displayZoom)
-            isSwitchingLens = true
-            scope.launch {
-                var reached = false
-                try {
-                    reached = dualEngine.switchRearCamera(route.cameraId, route.zoomRatio)
-                    if (!reached && route is DualLensRouting.Route.Physical) {
-                        // The HAL really refused that sensor next to the front
-                        // camera: last real route is a logical camera whose
-                        // zoom range reaches this lens.
-                        val fallback = DualLensRouting.fallbackAfterPhysicalFailure(
-                            displayZoom, logicalOptions
-                        )
-                        if (fallback != null && fallback.cameraId != dualEngine.rearCameraId) {
-                            reached = dualEngine.switchRearCamera(
-                                fallback.cameraId, fallback.zoomRatio
-                            )
-                        } else if (fallback != null) {
-                            dualEngine.setRearZoom(fallback.zoomRatio)
-                            reached = true
-                        }
-                    }
-                } finally {
-                    isSwitchingLens = false
-                }
-                if (reached) {
-                    if (targetLens != null) selectedLens = targetLens.type
-                    selectedLensId = dualEngine.rearCameraId
-                    activeCameraId = dualEngine.rearCameraId
-                    activeHasFlash = caps.hasFlashFor(dualEngine.rearCameraId)
-                } else {
-                    // Honest fallback: stay on the sensor that is actually
-                    // showing and put the zoom UI back on its real factor.
-                    Toast.makeText(
-                        context,
-                        tr("This lens is not available in this mode on this phone"),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    val currentId = dualEngine.rearCameraId
-                    val restoreZoom = cameraPlan.lenses
-                        .firstOrNull { it.id == currentId }?.zoomFactor ?: 1f
-                    zoomTargetRef[0] = restoreZoom
-                    appliedZoomRef[0] = restoreZoom
-                    zoomDisplayState.floatValue = restoreZoom
-                    val restoreRoute = DualLensRouting.route(
-                        displayZoom = restoreZoom,
-                        lenses = cameraPlan.lenses,
-                        currentRearId = currentId,
-                        concurrentRearIds = caps.dualRearCameraIds,
-                        logicalOptions = logicalOptions
-                    )
-                    if (restoreRoute != null && restoreRoute.cameraId == currentId) {
-                        dualEngine.setRearZoom(restoreRoute.zoomRatio)
-                    }
-                }
-                val pend = pendingZoomRef[0]
-                pendingZoomRef[0] = 0f
-                if (pend > 0f && kotlin.math.abs(pend - displayZoom) > 0.001f) {
-                    pushZoom(pend, true)
-                }
+            // Same rear device, always: zoom ratio only. Native lens
+            // switching on a logical camera (ratio below 1 = ultra-wide),
+            // artificial crop-zoom switch on a physical sensor. The
+            // concurrent sessions are never reopened in Dual.
+            dualEngine.setRearZoom(route.zoomRatio)
+            DualLensRouting.targetLens(cameraPlan.lenses, displayZoom)?.let {
+                selectedLens = it.type
             }
             return
         }
@@ -2741,17 +2699,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // through the logical zoom ratio or the physical sensor,
                     // not silently clamp to the main lens.
                     val logicalOptions = dualLogicalOptions()
-                    val startRoute = DualLensRouting.route(
+                    // Guaranteed concurrent rear IDs only, best first
+                    // (concurrent logical with the widest zoom range, then
+                    // widest physical sensor). Every candidate is tried in
+                    // turn below: one refused combination must not kill
+                    // the mode when another guaranteed one streams.
+                    val startCandidates = DualLensRouting.startCandidates(
                         displayZoom = startZoom,
                         lenses = cameraPlan.lenses,
-                        currentRearId = cameraIdOverride,
                         concurrentRearIds = caps.dualRearCameraIds,
                         logicalOptions = logicalOptions
                     )
-                    val rearId = startRoute?.cameraId
-                        ?: caps.dualRearCameraIds.firstOrNull { it == cameraPlan.logicalId }
-                        ?: caps.dualRearCameraIds.firstOrNull()
-                    if (frontId == null || rearId == null) {
+                    if (frontId == null || startCandidates.isEmpty()) {
                         cameraError = tr(
                             caps.dualUnavailableReasonKey
                                 ?: "This phone does not support front and rear cameras at the same time"
@@ -2781,31 +2740,42 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualEngine.onError = { message ->
                         runOnMain { cameraError = message }
                     }
-                    var startedRearId = rearId
-                    var dualStarted = dualEngine.start(
-                        surface, frontId, rearId, startRoute?.zoomRatio ?: 1f
-                    )
-                    if (!dualStarted && startRoute != null && !startRoute.guaranteed) {
-                        // The unlisted sensor really cannot stream with the
-                        // front camera: retry once on a guaranteed concurrent
-                        // rear ID, reaching the lens through a logical zoom
-                        // ratio when one can, instead of failing the mode.
-                        val fallback = DualLensRouting.fallbackAfterPhysicalFailure(
-                            startZoom, logicalOptions
-                        )
-                        val retryId = fallback?.cameraId
-                            ?: caps.dualRearCameraIds.firstOrNull { it == cameraPlan.logicalId }
-                            ?: caps.dualRearCameraIds.firstOrNull()
-                        if (retryId != null && retryId != rearId) {
-                            dualStarted = dualEngine.start(
-                                surface, frontId, retryId, fallback?.zoomRatio ?: 1f
+                    var startedRoute: DualLensRouting.Route? = null
+                    for (candidate in startCandidates) {
+                        if (dualEngine.start(
+                                surface, frontId, candidate.cameraId, candidate.zoomRatio
                             )
-                            if (dualStarted) startedRearId = retryId
+                        ) {
+                            startedRoute = candidate
+                            break
                         }
+                        // Let the HAL release the refused combination before
+                        // trying the next guaranteed one.
+                        delay(120)
                     }
+                    val dualStarted = startedRoute != null
+                    val startedRearId = startedRoute?.cameraId
                     if (dualStarted) {
+                        // If the winning candidate cannot really show the
+                        // requested zoom (wider than its sensor), the zoom
+                        // UI goes back to the widest real view instead of
+                        // claiming a lens that is not showing.
+                        val effectiveZoom = if (startedRoute?.reachable == false) {
+                            cameraPlan.lenses.firstOrNull { it.id == startedRearId }
+                                ?.zoomFactor
+                                ?: logicalOptions.firstOrNull { it.id == startedRearId }
+                                    ?.minZoom
+                                ?: 1f
+                        } else {
+                            startZoom
+                        }
+                        if (effectiveZoom != startZoom) {
+                            zoomTargetRef[0] = effectiveZoom
+                            appliedZoomRef[0] = effectiveZoom
+                            zoomDisplayState.floatValue = effectiveZoom
+                        }
                         selectedLens = DualLensRouting
-                            .targetLens(cameraPlan.lenses, startZoom)?.type ?: lens
+                            .targetLens(cameraPlan.lenses, effectiveZoom)?.type ?: lens
                         selectedLensId = startedRearId
                         activeCameraId = startedRearId
                         activeHasFlash = caps.hasFlashFor(startedRearId)
