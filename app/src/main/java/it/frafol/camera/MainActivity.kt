@@ -3943,6 +3943,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
 
+    fun finishPhotosphere() {
+        if (photosphereSession.stitching || photosphereSession.frames.size < 8) return
+        photosphereSession.stitching = true
+        photosphereSession.stitchCancelled = false
+        photosphereSession.stitchProgress = 0f
+        val frames = ArrayList(photosphereSession.frames)
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                PhotosphereStitcher.stitchAndSave(
+                    context = context,
+                    frames = frames,
+                    outputWidth = settings.photosphereQuality.outputWidth,
+                    jpegQuality = maxOf(settings.jpegQuality, 92),
+                    filePrefix = settings.filePrefix.photoPrefix,
+                    headingDeg = photosphereSession.startYawDeg,
+                    isCancelled = { photosphereSession.stitchCancelled },
+                    onProgress = { photosphereSession.stitchProgress = it }
+                )
+            }
+            photosphereSession.stitching = false
+            if (result.uri != null) {
+                photosphereSession.resultUri = result.uri
+                photosphereSession.resultCoverage = result.coverage.toFloat()
+                capturedMedia = CapturedMedia(result.uri, false, tr("Photosphere saved to Gallery"))
+                vibrate(30)
+            } else if (!photosphereSession.stitchCancelled) {
+                Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     fun capturePhotosphereFrame(targetIndex: Int) {
         val capture = imageCapture ?: return
         val basis = photosphereSession.currentBasis ?: return
@@ -3980,47 +4011,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 photosphereSession.capturing = false
             }
         }
-    }
-
-    fun finishPhotosphere() {
-        if (photosphereSession.stitching || photosphereSession.frames.size < 8) return
-        photosphereSession.stitching = true
-        photosphereSession.stitchCancelled = false
-        photosphereSession.stitchProgress = 0f
-        val frames = ArrayList(photosphereSession.frames)
-        scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                PhotosphereStitcher.stitchAndSave(
-                    context = context,
-                    frames = frames,
-                    outputWidth = settings.photosphereQuality.outputWidth,
-                    jpegQuality = maxOf(settings.jpegQuality, 92),
-                    filePrefix = settings.filePrefix.photoPrefix,
-                    headingDeg = photosphereSession.startYawDeg,
-                    isCancelled = { photosphereSession.stitchCancelled },
-                    onProgress = { photosphereSession.stitchProgress = it }
-                )
-            }
-            photosphereSession.stitching = false
-            if (result.uri != null) {
-                photosphereSession.resultUri = result.uri
-                photosphereSession.resultCoverage = result.coverage.toFloat()
-                capturedMedia = CapturedMedia(result.uri, false, tr("Photosphere saved to Gallery"))
-                vibrate(30)
-            } else if (!photosphereSession.stitchCancelled) {
-                Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    fun cancelPhotosphere() {
-        photosphereSession.stitchCancelled = true
-        photosphereSession.frames.forEach { runCatching { it.file.delete() } }
-        photosphereSession.frames.clear()
-        photosphereSession.capturedIndices = emptySet()
-        photosphereSession.targets = emptyList()
-        photosphereSession.resultUri = null
-        changeCaptureMode(CaptureMode.PHOTO)
     }
 
     fun triggerShutterWithOptionalTimer() {
@@ -4299,6 +4289,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         selectedLensId = desiredObj?.id ?: cameraPlan.lensIds[targetLens]
         scope.launch { bindCameraForLens(targetLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
     }
+
+    fun cancelPhotosphere() {
+        photosphereSession.stitchCancelled = true
+        photosphereSession.frames.forEach { runCatching { it.file.delete() } }
+        photosphereSession.frames.clear()
+        photosphereSession.capturedIndices = emptySet()
+        photosphereSession.targets = emptyList()
+        photosphereSession.resultUri = null
+        changeCaptureMode(CaptureMode.PHOTO)
+    }
+
 
     fun selectResolution(resolution: VideoRes) {
         if (recordingActive() || selectedRes == resolution) return
