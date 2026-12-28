@@ -1878,7 +1878,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.manualExposureTimeNs = pro.exposureNs
         camera2Engine.manualFocusEnabled = manualControlsAvailable && pro.manualFocus
         camera2Engine.manualFocusRatio = pro.focusRatio
-        camera2Engine.logPreviewLut = settings.logPreviewLut
         camera2Engine.logLockExposureIsoWb = settings.logLockExposureIsoWb
         camera2Engine.setLogPreviewLut(settings.logPreviewLut)
         camera2Engine.setDenoise(
