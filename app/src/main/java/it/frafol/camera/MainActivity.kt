@@ -254,6 +254,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -827,6 +828,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Night: how the night photo is produced on this camera (null = not decided yet / not in Night mode)
     var nightSource by remember { mutableStateOf<NightSource?>(null) }
     var isProcessingNight by remember { mutableStateOf(false) }
+    // Overlapping multi-frame jobs reference-count the flag above, so a
+    // second shot cannot leave it stuck on (see NightProcessingGate).
+    val nightGate = remember { NightProcessingGate() }
     var nightProcessing by remember { mutableStateOf(false) }
     var nightShot by remember { mutableIntStateOf(0) }
     var nightTotal by remember { mutableIntStateOf(0) }
@@ -2741,10 +2745,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
             )
         }) ?: run {
-            if (photoSession && camera2Active) {
-                camera2Engine.closeAll()
-                camera2Active = false
-            }
+            // Negotiation failed: never leave the previous session running
+            // behind a failed bind (LOG/Flat included).
+            camera2Engine.closeAll()
+            camera2Active = false
             return false
         }
         if (photoSession) {
@@ -2766,6 +2770,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2LogSurface
             }
             if (logSurface == null) {
+                camera2Engine.closeAll()
                 camera2Active = false
                 return false
             }
@@ -2776,6 +2781,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Texture
             }
             if (tex == null) {
+                camera2Engine.closeAll()
                 camera2Active = false
                 return false
             }
@@ -2944,6 +2950,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // LOG/Flat exist only on the Camera2/GL pipeline: CameraX
                     // cannot request HLG10 or the flat tonemap curve, so there
                     // is no silent fallback to a normal SDR recording.
+                    // Close the previous session and drop stale CameraX use
+                    // cases first: if no lens supports the profile, or the
+                    // Camera2 start fails, nothing may keep running behind
+                    // the error and the record button must not reach an
+                    // unbound videoCapture.
+                    camera2Engine.closeAll()
+                    camera2Active = false
+                    camera2Recording = false
+                    videoCapture = null
+                    imageCapture = null
                     val profile = settings.videoColorProfile
                     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                     val frontId = manager.cameraIdList.firstOrNull { id ->
@@ -3696,6 +3712,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun startRecording() {
         if (!captureMode.isVideoLike) return
         rippleTick++
+        if (captureMode == CaptureMode.VIDEO &&
+            videoColorProfileNow() != VideoColorProfile.OFF && !camera2Active
+        ) {
+            // LOG/Flat bind failed: no CameraX fallback, and videoCapture
+            // from a previous bind would be stale/unbound.
+            Toast.makeText(
+                context,
+                tr(
+                    if (videoColorProfileNow() == VideoColorProfile.LOG10) {
+                        "LOG 10-bit could not start on this phone"
+                    } else {
+                        "Flat could not start on this phone"
+                    }
+                ),
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         if (captureMode == CaptureMode.TIMELAPSE) {
             if (timelapseRecording) return
             if (!camera2Active) {
@@ -4111,7 +4145,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val camera = currentCamera
         val trails = settings.longExposureStyle == LongExposureStyle.TRAILS
         val evRange = (minOf(2f, minOf(caps.evMax, -caps.evMin)) * tuningNow().hdrStrength).coerceAtLeast(0f)
-        isProcessingNight = true
+        isProcessingNight = nightGate.begin()
         nightProcessing = false
         nightShot = 0
         nightTotal = when (mode) {
@@ -4181,23 +4215,38 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             savedLabel = tr("HDR photo saved to Gallery")
                         }
                     }
-                    CaptureMode.LONG_EXPOSURE -> {
+                    CaptureMode.LONG_EXPOSURE -> supervisorScope {
+                        // Supervisor + catch inside each add: an OOM in
+                        // acc.add must surface as "Capture error" from the
+                        // outer catch, not cancel the whole shutter scope
+                        // or leave a half-accumulated stack to finish.
                         val acc = ExtraModes.LongExposure(trails)
+                        val addFailed = java.util.concurrent.atomic.AtomicBoolean(false)
                         var pending: Deferred<Boolean>? = null
                         var grabbed = 0
                         var attempts = 0
-                        while (grabbed < nightTotal && attempts < nightTotal + 3) {
+                        while (grabbed < nightTotal && attempts < nightTotal + 3 && !addFailed.get()) {
                             attempts++
                             val frame = NightProcessor.grabFrame(context, capture) ?: continue
                             grabbed++
                             nightShot = grabbed
                             val previous = pending
                             pending = async(Dispatchers.Default) {
-                                previous?.await()
-                                acc.add(frame)
+                                try {
+                                    previous?.await()
+                                    if (addFailed.get()) false else acc.add(frame)
+                                } catch (t: Throwable) {
+                                    if (t is kotlinx.coroutines.CancellationException) throw t
+                                    AppLog.e("LongExposure", "Frame accumulation failed", t)
+                                    addFailed.set(true)
+                                    false
+                                }
                             }
                         }
                         pending?.await()
+                        if (addFailed.get()) {
+                            throw IllegalStateException("Long exposure accumulation failed")
+                        }
                         if (acc.count > 0) {
                             nightProcessing = true
                             savedUri = withContext(Dispatchers.Default) {
@@ -4220,9 +4269,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (evBackup != null) {
                     try { ExtraModes.restoreEvIndex(context, camera, evBackup) } catch (_: Throwable) {}
                 }
-                nightProcessing = false
-                isProcessingNight = false
-                nightShot = 0
+                isProcessingNight = nightGate.end()
+                if (!isProcessingNight) {
+                    nightProcessing = false
+                    nightShot = 0
+                }
             }
         }
     }
@@ -4258,7 +4309,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val sharpenAmount = lensTuning?.sharpen ?: 0f
             val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
             if (multi > 1) {
-                isProcessingNight = true
+                isProcessingNight = nightGate.begin()
                 nightProcessing = false
                 nightShot = 0
                 nightTotal = multi
@@ -4369,10 +4420,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (camera2CaptureGeneration == captureGeneration) {
                         isProcessingCamera2Photo = false
                     }
-                    if (multi > 1 && camera2CaptureGeneration == captureGeneration) {
-                        nightProcessing = false
-                        isProcessingNight = false
-                        nightShot = 0
+                    if (multi > 1) { // release this shot's gate reference even if superseded
+                        isProcessingNight = nightGate.end()
+                        if (!isProcessingNight) {
+                            nightProcessing = false
+                            nightShot = 0
+                        }
                     }
                 }
             }
@@ -4404,7 +4457,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
             // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
-            isProcessingNight = true
+            isProcessingNight = nightGate.begin()
             nightProcessing = false
             nightShot = 0
             nightTotal = tuningNow().nightFrames.takeIf { it > 0 } ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
@@ -4437,9 +4490,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 } finally {
                     if (torchAssist) setFlashTorch(false)
-                    nightProcessing = false
-                    isProcessingNight = false
-                    nightShot = 0
+                    isProcessingNight = nightGate.end()
+                    if (!isProcessingNight) {
+                        nightProcessing = false
+                        nightShot = 0
+                    }
                 }
             }
             return
@@ -4505,7 +4560,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val extra = 0.30f + cxTuning.colorBoostExtra
             val sharpenAmount = cxTuning.sharpen
             val name = "${prefix}_$fileName"
-            isProcessingNight = true
+            isProcessingNight = nightGate.begin()
             nightProcessing = false
             nightShot = 0
             nightTotal = wanted
@@ -4537,9 +4592,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } catch (t: Throwable) {
                     Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
                 } finally {
-                    nightProcessing = false
-                    isProcessingNight = false
-                    nightShot = 0
+                    isProcessingNight = nightGate.end()
+                    if (!isProcessingNight) {
+                        nightProcessing = false
+                        nightShot = 0
+                    }
                 }
             }
             return
