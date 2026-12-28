@@ -216,8 +216,9 @@ class CinematicTest {
     fun personModelIsPinned() {
         assertEquals(256, PersonSegmenter.INPUT_SIZE)
         assertEquals(CinematicMath.MASK_SIZE, PersonSegmenter.INPUT_SIZE)
-        assertEquals(249_537L, PersonSegmenter.MODEL_BYTES)
+        assertEquals(462_352L, PersonSegmenter.MODEL_BYTES)
         assertEquals(64, PersonSegmenter.MODEL_SHA256.length)
-        assertTrue(PersonSegmenter.MODEL_URL.endsWith("selfie_segmenter.tflite"))
+        assertTrue(PersonSegmenter.MODEL_URL.contains("/resolve/be49485c"))
+        assertTrue(PersonSegmenter.MODEL_URL.endsWith("onnx/model.onnx"))
     }
 }

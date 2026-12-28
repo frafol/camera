@@ -208,6 +208,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -771,6 +772,8 @@ private class CameraInterfaceUiState {
     lateinit var camera2TextureState: MutableState<SurfaceTexture?>
     lateinit var camera2SurfaceState: MutableState<Surface?>
     lateinit var camera2LogSurfaceState: MutableState<Surface?>
+    lateinit var camera2PreviewGenerationState: MutableIntState
+    lateinit var recordingStartTimeState: MutableLongState
     lateinit var dualActiveState: MutableState<Boolean>
     lateinit var timelapseRecordingState: MutableState<Boolean>
     lateinit var timelapseFramesState: MutableLongState
@@ -1098,7 +1101,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         delay(4_500)
         if (sharePhotoId == shownForPhoto) sharePhotoId = null
     }
-    var recordingStartTime by remember { mutableLongStateOf(0L) }
+    val recordingStartTimeState = remember { mutableLongStateOf(0L) }
+    var recordingStartTime by recordingStartTimeState
     val countdownRemainingState = remember { mutableIntStateOf(0) }
     var countdownRemaining by countdownRemainingState
     var countdownJob by remember { mutableStateOf<Job?>(null) }
@@ -1397,6 +1401,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2Surface by camera2SurfaceState
     val camera2LogSurfaceState = remember { mutableStateOf<Surface?>(null) }
     var camera2LogSurface by camera2LogSurfaceState
+    val camera2PreviewGenerationState = remember { mutableIntStateOf(0) }
+    var camera2PreviewGeneration by camera2PreviewGenerationState
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     val dualActiveState = remember { mutableStateOf(false) }
@@ -3233,6 +3239,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (ok) cfg = fallback
             }
         }
+        if (!ok && (captureMode == CaptureMode.CINEMATIC ||
+                captureMode == CaptureMode.TIMELAPSE)
+        ) {
+            // A physical sensor can advertise 1080p30 and still refuse
+            // the session (the Edge ultra-wide did exactly that entering
+            // Cinematic, leaving the previous mode frozen on screen).
+            // A real 720p30 session beats "camera unavailable"; the
+            // composed Cinematic output stays 1080-class.
+            AppLog.w(
+                "CameraRoute",
+                "$captureMode session failed on camera $id at " +
+                    "${cfg.res}/${cfg.fpsRange.upper}fps; retrying 720p30"
+            )
+            val fallback = camera2Engine.negotiateAny(
+                id = id,
+                preferred = VideoRes.HD_720,
+                targetFps = 30,
+                allowFpsFallback = true
+            )
+            if (fallback != null) {
+                ok = camera2Engine.open(
+                    id, fallback, surface, ratio, torch = torchForSession,
+                    enableStillCapture = false
+                )
+                if (ok) cfg = fallback
+            }
+        }
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
@@ -3326,6 +3359,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         startZoom: Float,
         cameraIdOverride: String?
     ): Boolean {
+                // Every special-mode bind gets a brand-new preview view.
+                // Reusing the previous mode's TextureView kept its last
+                // frame frozen on screen (and its SurfaceTexture could
+                // already be destroyed) when the new session failed or
+                // was still opening.
+                camera2PreviewGeneration += 1
+                camera2Texture = null
+                camera2Surface = null
+                camera2LogSurface = null
+                camera2Active = false
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile != VideoColorProfile.OFF
                 ) {
@@ -3435,9 +3478,46 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         )
                         return true
                     }
-                    selectedLensId = timelapseId
-                    if (startCamera2(lens, startZoom, timelapseId)) {
-                        selectedLens = lens
+                    // Physical sensor first, then logical/hidden-logical,
+                    // then the main sensor: one refused auxiliary sensor
+                    // must not make the whole mode unavailable.
+                    val candidates = if (front) {
+                        listOf(timelapseId)
+                    } else {
+                        listOfNotNull(
+                            timelapseId,
+                            cameraPlan.logicalId,
+                            cameraPlan.hiddenLogicalId,
+                            cameraPlan.lensIds[LensType.WIDE]
+                        ).distinct()
+                    }
+                    var startedId: String? = null
+                    for (candidate in candidates) {
+                        selectedLensId = candidate
+                        if (startCamera2(lens, startZoom, candidate)) {
+                            startedId = candidate
+                            break
+                        }
+                        AppLog.w(
+                            "CameraRoute",
+                            "$captureMode bind failed on camera $candidate; " +
+                                "trying next candidate"
+                        )
+                        camera2PreviewGeneration += 1
+                        camera2Texture = null
+                        camera2Surface = null
+                        camera2Active = false
+                    }
+                    if (startedId != null) {
+                        selectedLens = if (!front &&
+                            startedId == cameraPlan.lensIds[LensType.WIDE] &&
+                            startedId != timelapseId
+                        ) {
+                            LensType.WIDE
+                        } else {
+                            lens
+                        }
+                        selectedLensId = startedId
                     } else {
                         camera2Active = false
                         cameraError = tr(
@@ -6553,6 +6633,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.camera2TextureState = camera2TextureState
     ui.camera2SurfaceState = camera2SurfaceState
     ui.camera2LogSurfaceState = camera2LogSurfaceState
+    ui.camera2PreviewGenerationState = camera2PreviewGenerationState
+    ui.recordingStartTimeState = recordingStartTimeState
     ui.dualActiveState = dualActiveState
     ui.timelapseRecordingState = timelapseRecordingState
     ui.timelapseFramesState = timelapseFramesState
@@ -6856,6 +6938,9 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
     var camera2Texture by ui.camera2TextureState
     var camera2Surface by ui.camera2SurfaceState
     var camera2LogSurface by ui.camera2LogSurfaceState
+    var camera2PreviewGeneration by ui.camera2PreviewGenerationState
+    var cameraError by ui.cameraErrorState
+    var isSwitchingLens by ui.isSwitchingLensState
     var dualActive by ui.dualActiveState
     var previewOrigin by ui.previewOriginState
     var focusPosition by ui.focusPositionState
@@ -6890,6 +6975,7 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile == VideoColorProfile.LOG10 && !dualActive
                 ) {
+                    key(camera2PreviewGeneration) {
                     AndroidView(
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
@@ -6914,7 +7000,8 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                         },
                         modifier = Modifier.requiredSize(cw, ch)
                     )
-                } else AndroidView(
+                    }
+                } else key(camera2PreviewGeneration) { AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             camera2ViewHolder[0] = this
@@ -6941,8 +7028,20 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                         }
                     },
                     modifier = Modifier.requiredSize(cw, ch)
-                )
+                ) }
             }
+        }
+
+        // Never show the previous mode frozen while a special Camera2
+        // mode is binding or after it failed: cover the stale preview
+        // until a real session is running.
+        if (captureMode != CaptureMode.LIVE && !starsMode &&
+            (cameraError != null || (isSwitchingLens && captureMode in setOf(
+                CaptureMode.CINEMATIC, CaptureMode.TIMELAPSE,
+                CaptureMode.SLOW_MOTION, CaptureMode.HORIZON_LOCK
+            )))
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
         }
 
         qrDialogText?.let { text ->
@@ -7227,6 +7326,7 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
     var currentCamera by ui.currentCameraState
     var imageCapture by ui.imageCaptureState
     var isRecording by ui.isRecordingState
+    var recordingStartTime by ui.recordingStartTimeState
     var nightSource by ui.nightSourceState
     var showPhotoProcessingDetails by ui.showPhotoProcessingDetailsState
     var shutterTick by ui.shutterTickState
@@ -7472,6 +7572,23 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
             )
         }
 
+        // Recording elapsed time, ticking in every video mode. It was
+        // lost when the UI split into sections: recordingStartTime was
+        // never passed through the state holder to this layer.
+        var recordingElapsedSeconds by remember { mutableLongStateOf(0L) }
+        LaunchedEffect(isRecording, recordingStartTime) {
+            if (!isRecording || recordingStartTime <= 0L) {
+                recordingElapsedSeconds = 0L
+                return@LaunchedEffect
+            }
+            while (true) {
+                recordingElapsedSeconds =
+                    ((System.currentTimeMillis() - recordingStartTime) / 1000L)
+                        .coerceAtLeast(0L)
+                delay(200L)
+            }
+        }
+
         // Blinking REC badge
         AnimatedVisibility(
             visible = isRecording,
@@ -7501,7 +7618,9 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                                     TimelapseMath.outputDurationSeconds(timelapseFrames).toLong()
                                 )
                         } else {
-                            "${tr("REC")} • ${activeVideoRes.label} • $activeFpsLabel"
+                            "${tr("REC")} • " +
+                                TimelapseMath.formatDuration(recordingElapsedSeconds) +
+                                " • ${activeVideoRes.label} • $activeFpsLabel"
                         },
                         color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold
                     )
