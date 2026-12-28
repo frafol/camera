@@ -77,23 +77,38 @@ class GlShaderLinkTest {
     private fun compileAndLink(name: String, vertex: String, fragment: String) {
         fun compile(type: Int, src: String): Int {
             val shader = GLES20.glCreateShader(type)
+            assertTrue("$name glCreateShader returned 0", shader != 0)
             GLES20.glShaderSource(shader, src)
             GLES20.glCompileShader(shader)
             val ok = IntArray(1)
             GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
             if (ok[0] == 0) {
-                fail("$name shader compile failed: " + GLES20.glGetShaderInfoLog(shader))
+                val log = GLES20.glGetShaderInfoLog(shader)
+                GLES20.glDeleteShader(shader)
+                fail("$name shader compile failed: $log")
             }
             return shader
         }
+        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vertex)
+        val fragmentShader = try {
+            compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+        } catch (e: Throwable) {
+            GLES20.glDeleteShader(vertexShader)
+            throw e
+        }
         val program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, compile(GLES20.GL_VERTEX_SHADER, vertex))
-        GLES20.glAttachShader(program, compile(GLES20.GL_FRAGMENT_SHADER, fragment))
+        assertTrue("$name glCreateProgram returned 0", program != 0)
+        GLES20.glAttachShader(program, vertexShader)
+        GLES20.glAttachShader(program, fragmentShader)
         GLES20.glLinkProgram(program)
+        GLES20.glDeleteShader(vertexShader)
+        GLES20.glDeleteShader(fragmentShader)
         val ok = IntArray(1)
         GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, ok, 0)
         if (ok[0] == 0) {
-            fail("$name program link failed: " + GLES20.glGetProgramInfoLog(program))
+            val log = GLES20.glGetProgramInfoLog(program)
+            GLES20.glDeleteProgram(program)
+            fail("$name program link failed: $log")
         }
         GLES20.glDeleteProgram(program)
     }
@@ -103,8 +118,23 @@ class GlShaderLinkTest {
         withEglContext(2) {
             compileAndLink("gl-8bit-oes", GlVideoShaders.vertex, GlVideoShaders.fragmentOes(false))
             compileAndLink("gl-8bit-2d", GlVideoShaders.vertex, GlVideoShaders.fragment2d(false))
+            compileAndLink(
+                "gl-fallback-oes",
+                GlVideoShaders.fallbackVertex,
+                GlVideoShaders.fallbackFragmentOes
+            )
+            compileAndLink(
+                "gl-fallback-2d",
+                GlVideoShaders.fallbackVertex,
+                GlVideoShaders.fallbackFragment2d
+            )
             compileAndLink("gl-denoise", GlVideoShaders.denoiseVertex, GlVideoShaders.denoiseFragment)
             compileAndLink("dual", DualShaders.vertex, DualShaders.fragment)
+            compileAndLink(
+                "dual-fallback",
+                DualShaders.fallbackVertex,
+                DualShaders.fallbackFragment
+            )
             compileAndLink(
                 "cinematic-downsample",
                 GlVideoShaders.cinematicVertex,
