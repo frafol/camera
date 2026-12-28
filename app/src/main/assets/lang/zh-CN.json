@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · 正在取消…",
   "{0} waiting": "{0} 个等待中",
   "Slow motion interpolation complete. Video saved to Gallery": "慢动作插帧完成。视频已保存到图库",
-  "Slow motion interpolation cancelled. The original video is saved.": "慢动作插帧已取消。原始视频已保存。"
+  "Slow motion interpolation cancelled. The original video is saved.": "慢动作插帧已取消。原始视频已保存。",
+  "Share via NFC": "通过 NFC 分享",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "将另一部手机触碰这部手机即可打开直播。另一部手机无需安装应用。",
+  "Link sent via NFC. The other phone should open the live stream.": "已通过 NFC 发送链接。另一部手机应会打开直播。",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC 已关闭。请打开 NFC，或使用二维码或复制链接。",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "这部手机不支持 NFC 标签模拟。请使用二维码或复制链接。",
+  "This NFC link has expired. Create a new link to try again.": "此 NFC 链接已过期。请创建新链接后重试。",
+  "New link": "新链接",
+  "Open NFC settings": "打开 NFC 设置",
+  "Link expires in {0}": "链接将在 {0} 后过期",
+  "Waiting for the other phone…": "正在等待另一部手机…"
 }

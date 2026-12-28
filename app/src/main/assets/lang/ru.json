@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Отмена…",
   "{0} waiting": "{0} в очереди",
   "Slow motion interpolation complete. Video saved to Gallery": "Интерполяция замедленной съёмки завершена. Видео сохранено в галерее",
-  "Slow motion interpolation cancelled. The original video is saved.": "Интерполяция замедленной съёмки отменена. Исходное видео сохранено."
+  "Slow motion interpolation cancelled. The original video is saved.": "Интерполяция замедленной съёмки отменена. Исходное видео сохранено.",
+  "Share via NFC": "Поделиться через NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Коснитесь другим телефоном этого телефона, чтобы открыть прямую трансляцию. На другом телефоне приложение не нужно.",
+  "Link sent via NFC. The other phone should open the live stream.": "Ссылка отправлена через NFC. На другом телефоне должна открыться прямая трансляция.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC выключен. Включите его либо используйте QR-код или скопируйте ссылку.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Эмуляция NFC-метки недоступна на этом телефоне. Используйте QR-код или скопируйте ссылку.",
+  "This NFC link has expired. Create a new link to try again.": "Срок действия этой NFC-ссылки истёк. Создайте новую ссылку и попробуйте снова.",
+  "New link": "Новая ссылка",
+  "Open NFC settings": "Открыть настройки NFC",
+  "Link expires in {0}": "Ссылка истечёт через {0}",
+  "Waiting for the other phone…": "Ожидание другого телефона…"
 }

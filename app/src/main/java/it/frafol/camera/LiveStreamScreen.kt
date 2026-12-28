@@ -3,10 +3,13 @@ package it.frafol.camera
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -28,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RadioButtonChecked
@@ -44,6 +48,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +67,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -76,11 +86,15 @@ fun LiveStreamScreen(
     highSpeedCameraSession: Boolean = false,
     onStart: (Boolean) -> Unit,
     onStop: () -> Unit,
+    onCreateShareLink: () -> LiveShareLink? = { null },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val glass = LocalLiquidGlass.current
     var showQr by remember { mutableStateOf(false) }
+    var qrUrl by remember { mutableStateOf<String?>(null) }
+    var showNfcShare by remember { mutableStateOf(false) }
+    var nfcShareLink by remember { mutableStateOf<LiveShareLink?>(null) }
     val hasAudioPermission = ContextCompat.checkSelfPermission(
         context, Manifest.permission.RECORD_AUDIO
     ) == PackageManager.PERMISSION_GRANTED
@@ -221,9 +235,25 @@ fun LiveStreamScreen(
                             Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
                         }
                         if (settings.connectionMode == LiveConnectionMode.WIFI) {
-                            OutlinedButton(onClick = { showQr = true }, enabled = status.url != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    qrUrl = onCreateShareLink()?.url ?: status.url
+                                    showQr = true
+                                },
+                                enabled = status.url != null
+                            ) {
                                 Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(17.dp))
                                 Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    nfcShareLink = onCreateShareLink()
+                                    showNfcShare = true
+                                },
+                                enabled = status.url != null
+                            ) {
+                                Icon(Icons.Rounded.Nfc, null, modifier = Modifier.size(17.dp))
+                                Text(tr("Share via NFC"), modifier = Modifier.padding(start = 6.dp))
                             }
                         }
                     }
@@ -351,7 +381,7 @@ fun LiveStreamScreen(
     }
 
     if (showQr) {
-        val bitmap = remember(status.url) { status.url?.let(::createStreamQr) }
+        val bitmap = remember(qrUrl) { qrUrl?.let(::createStreamQr) }
         AlertDialog(
             onDismissRequest = { showQr = false },
             title = { Text(tr("Open stream on another device")) },
@@ -359,12 +389,193 @@ fun LiveStreamScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     bitmap?.let { Image(it.asImageBitmap(), contentDescription = tr("Live stream QR code"), modifier = Modifier.size(220.dp)) }
                     Spacer(Modifier.height(8.dp))
-                    Text(status.url.orEmpty(), fontSize = 11.sp, textAlign = TextAlign.Center)
+                    Text(qrUrl.orEmpty(), fontSize = 11.sp, textAlign = TextAlign.Center)
                 }
             },
             confirmButton = { TextButton(onClick = { showQr = false }) { Text(tr("Close")) } }
         )
     }
+    if (showNfcShare) {
+        NfcLiveShareDialog(
+            link = nfcShareLink,
+            onRenew = { nfcShareLink = onCreateShareLink() },
+            onShowQr = { url ->
+                qrUrl = url
+                showNfcShare = false
+                showQr = true
+            },
+            onDismiss = { showNfcShare = false }
+        )
+    }
+}
+
+@Composable
+private fun NfcLiveShareDialog(
+    link: LiveShareLink?,
+    onRenew: () -> Unit,
+    onShowQr: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val readEvents by NfcLiveShare.readEvents.collectAsState()
+    val initialReadEvents = remember(link?.url) { readEvents }
+    var nowMs by remember(link?.url) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    var availability by remember(link?.url) {
+        mutableStateOf(NfcLiveShare.availability(context))
+    }
+    val expired = link == null || nowMs >= link.expiresAtElapsedMs
+    val sent = readEvents > initialReadEvents
+
+    LaunchedEffect(link?.url) {
+        while (true) {
+            nowMs = SystemClock.elapsedRealtime()
+            availability = NfcLiveShare.availability(context)
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+
+    DisposableEffect(link?.url, availability, expired) {
+        val shouldArm = link != null &&
+            availability == NfcLiveShareAvailability.SUPPORTED &&
+            !expired
+        if (shouldArm) {
+            NfcLiveShare.arm(link.url, link.expiresAtElapsedMs)
+            activity?.let { NfcLiveShare.setPreferredService(it, true) }
+        } else {
+            NfcLiveShare.disarm()
+            activity?.let { NfcLiveShare.setPreferredService(it, false) }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    NfcLiveShare.disarm()
+                    activity?.let { NfcLiveShare.setPreferredService(it, false) }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    availability = NfcLiveShare.availability(context)
+                    if (link != null &&
+                        availability == NfcLiveShareAvailability.SUPPORTED &&
+                        SystemClock.elapsedRealtime() < link.expiresAtElapsedMs
+                    ) {
+                        NfcLiveShare.arm(link.url, link.expiresAtElapsedMs)
+                        activity?.let { NfcLiveShare.setPreferredService(it, true) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            NfcLiveShare.disarm()
+            activity?.let { NfcLiveShare.setPreferredService(it, false) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Share via NFC")) },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Nfc,
+                    null,
+                    modifier = Modifier.size(42.dp),
+                    tint = if (sent) Color(0xFF80E6A2) else MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    when {
+                        sent -> tr(
+                            "Link sent via NFC. The other phone should open the live stream."
+                        )
+                        expired -> tr(
+                            "This NFC link has expired. Create a new link to try again."
+                        )
+                        availability == NfcLiveShareAvailability.DISABLED -> tr(
+                            "NFC is turned off. Turn it on, or use the QR code or copy the link."
+                        )
+                        availability == NfcLiveShareAvailability.UNSUPPORTED -> tr(
+                            "NFC tag emulation is not available on this phone. Use the QR code or copy the link."
+                        )
+                        else -> tr(
+                            "Tap the other phone against this phone to open the live stream. No app is needed on the other phone."
+                        )
+                    },
+                    textAlign = TextAlign.Center
+                )
+                if (!expired && link != null && !sent) {
+                    val remainingSeconds =
+                        ((link.expiresAtElapsedMs - nowMs + 999L) / 1_000L).coerceAtLeast(0L)
+                    Text(
+                        tr(
+                            "Link expires in {0}",
+                            SlowMotionLiveNotificationPolicy.formatRemaining(
+                                remainingSeconds * 1_000L
+                            )
+                        ),
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.65f)
+                    )
+                    Text(tr("Waiting for the other phone…"), fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = link != null && !expired,
+                        onClick = { link?.let { onShowQr(it.url) } }
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(16.dp))
+                        Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                    }
+                    OutlinedButton(
+                        enabled = link != null && !expired,
+                        onClick = {
+                            val clipboard =
+                                context.getSystemService(ClipboardManager::class.java)
+                            link?.let {
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("Live stream URL", it.url)
+                                )
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                        Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+                if (availability == NfcLiveShareAvailability.DISABLED) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
+                            } catch (_: Exception) {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                    )
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    ) {
+                        Text(tr("Open NFC settings"))
+                    }
+                }
+                if (expired) {
+                    Button(onClick = onRenew) {
+                        Text(tr("New link"))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Close")) }
+        }
+    )
 }
 
 @Composable

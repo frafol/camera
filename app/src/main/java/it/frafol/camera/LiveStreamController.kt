@@ -21,6 +21,11 @@ import org.webrtc.audio.AudioDeviceModule
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class LiveShareLink(
+    val url: String,
+    val expiresAtElapsedMs: Long
+)
+
 data class LiveStreamStatus(
     val isStarting: Boolean = false,
     val isRunning: Boolean = false,
@@ -76,6 +81,30 @@ class LiveStreamController(context: Context) {
     @Volatile private var networkJob: Job? = null
 
     fun loadSettings(): LiveStreamSettings = settingsStore.load()
+
+    /**
+     * Creates a five-minute viewer link for NFC/QR sharing. Only Wi-Fi
+     * sharing is supported: a USB/ADB URL points at the computer's
+     * forwarded loopback port, not at an address another phone can open.
+     */
+    fun createShareLink(): LiveShareLink? {
+        val currentStatus = mutableStatus.value
+        val currentEndpoint = endpoint ?: return null
+        val currentServer = server ?: return null
+        if (!currentStatus.isRunning ||
+            activeSettings?.connectionMode != LiveConnectionMode.WIFI
+        ) {
+            return null
+        }
+        val address = currentStatus.address ?: currentEndpoint.address
+        val (shareToken, expiresAt) = currentServer.issueShareToken(
+            android.os.SystemClock.elapsedRealtime()
+        )
+        return LiveShareLink(
+            url = LanAddressProvider.streamUrl(address, currentEndpoint.port, shareToken),
+            expiresAtElapsedMs = expiresAt
+        )
+    }
 
     fun saveSettings(settings: LiveStreamSettings) = settingsStore.save(settings)
 

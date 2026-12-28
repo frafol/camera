@@ -9,6 +9,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -33,6 +34,8 @@ class LanStreamServer(
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val token = ByteArray(24).also { SecureRandom().nextBytes(it) }
         .let { Base64.encodeToString(it, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING) }
+    @Volatile private var shareToken: String? = null
+    @Volatile private var shareTokenExpiresAtElapsedMs: Long = 0L
     @Volatile private var socket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
 
@@ -58,8 +61,45 @@ class LanStreamServer(
         return LanStreamEndpoint(address, port, token)
     }
 
+    /**
+     * Issues a short-lived viewer token for NFC/QR sharing. Issuing a new
+     * one revokes the previous share link; the main session token used by
+     * the on-screen URL is unaffected. An already-connected viewer is not
+     * disconnected at expiry, but new page/WebSocket requests are refused.
+     */
+    @Synchronized
+    fun issueShareToken(nowElapsedMs: Long, ttlMs: Long = SHARE_TOKEN_TTL_MS): Pair<String, Long> {
+        val bytes = ByteArray(18).also { SecureRandom().nextBytes(it) }
+        val issued = Base64.encodeToString(
+            bytes,
+            Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
+        )
+        val expiresAt = nowElapsedMs + ttlMs
+        shareToken = issued
+        shareTokenExpiresAtElapsedMs = expiresAt
+        return issued to expiresAt
+    }
+
+    @Synchronized
+    fun revokeShareToken() {
+        shareToken = null
+        shareTokenExpiresAtElapsedMs = 0L
+    }
+
+    internal fun isAuthorizedToken(candidate: String?, nowElapsedMs: Long): Boolean {
+        if (candidate.isNullOrEmpty()) return false
+        if (constantTimeEquals(candidate, token)) return true
+        return shareTokenValid(
+            candidate,
+            shareToken,
+            shareTokenExpiresAtElapsedMs,
+            nowElapsedMs
+        )
+    }
+
     @Synchronized
     fun stop() {
+        revokeShareToken()
         if (!running.getAndSet(false)) return
         val accept = acceptThread
         try { socket?.close() } catch (_: Exception) {}
@@ -198,7 +238,11 @@ class LanStreamServer(
                         return
                     }
                     companionDecision = decision
-                } else if (query["token"] != token) {
+                } else if (!isAuthorizedToken(
+                        query["token"],
+                        android.os.SystemClock.elapsedRealtime()
+                    )
+                ) {
                     socket.respond(403, "Forbidden", "text/plain", "Invalid stream token")
                     return
                 }
@@ -310,6 +354,25 @@ class LanStreamServer(
         /** True when a header block stays inside count/size budgets. */
         internal fun headersWithinLimits(count: Int, totalBytes: Int): Boolean =
             count <= MAX_HEADERS && totalBytes <= MAX_HEADER_BYTES
+
+        const val SHARE_TOKEN_TTL_MS = 5L * 60L * 1_000L
+
+        internal fun constantTimeEquals(candidate: String, expected: String): Boolean =
+            MessageDigest.isEqual(
+                candidate.toByteArray(StandardCharsets.UTF_8),
+                expected.toByteArray(StandardCharsets.UTF_8)
+            )
+
+        internal fun shareTokenValid(
+            candidate: String?,
+            shareToken: String?,
+            expiresAtElapsedMs: Long,
+            nowElapsedMs: Long
+        ): Boolean =
+            !candidate.isNullOrEmpty() &&
+                shareToken != null &&
+                nowElapsedMs < expiresAtElapsedMs &&
+                constantTimeEquals(candidate, shareToken)
 
         /** Camera Link sends no Origin; browsers always do. */
         internal fun companionOriginAllowed(origin: String?): Boolean =

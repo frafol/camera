@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Annuleren…",
   "{0} waiting": "{0} wachtend",
   "Slow motion interpolation complete. Video saved to Gallery": "Slow-motioninterpolatie voltooid. Video opgeslagen in Galerij",
-  "Slow motion interpolation cancelled. The original video is saved.": "Slow-motioninterpolatie geannuleerd. De originele video is opgeslagen."
+  "Slow motion interpolation cancelled. The original video is saved.": "Slow-motioninterpolatie geannuleerd. De originele video is opgeslagen.",
+  "Share via NFC": "Delen via NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Houd de andere telefoon tegen deze telefoon om de livestream te openen. Op de andere telefoon is geen app nodig.",
+  "Link sent via NFC. The other phone should open the live stream.": "Link verzonden via NFC. De andere telefoon zou de livestream moeten openen.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC staat uit. Zet het aan, of gebruik de QR-code of kopieer de link.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "NFC-tag-emulatie is niet beschikbaar op deze telefoon. Gebruik de QR-code of kopieer de link.",
+  "This NFC link has expired. Create a new link to try again.": "Deze NFC-link is verlopen. Maak een nieuwe link om het opnieuw te proberen.",
+  "New link": "Nieuwe link",
+  "Open NFC settings": "NFC-instellingen openen",
+  "Link expires in {0}": "Link verloopt over {0}",
+  "Waiting for the other phone…": "Wachten op de andere telefoon…"
 }

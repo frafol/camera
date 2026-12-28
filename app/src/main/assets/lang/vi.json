@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Đang hủy…",
   "{0} waiting": "{0} đang chờ",
   "Slow motion interpolation complete. Video saved to Gallery": "Nội suy quay chậm hoàn tất. Video đã lưu vào Thư viện",
-  "Slow motion interpolation cancelled. The original video is saved.": "Đã hủy nội suy quay chậm. Video gốc đã được lưu."
+  "Slow motion interpolation cancelled. The original video is saved.": "Đã hủy nội suy quay chậm. Video gốc đã được lưu.",
+  "Share via NFC": "Chia sẻ qua NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Chạm điện thoại kia vào điện thoại này để mở luồng trực tiếp. Điện thoại kia không cần ứng dụng.",
+  "Link sent via NFC. The other phone should open the live stream.": "Đã gửi liên kết qua NFC. Điện thoại kia sẽ mở luồng trực tiếp.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC đang tắt. Hãy bật NFC, hoặc dùng mã QR hay sao chép liên kết.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Giả lập thẻ NFC không khả dụng trên điện thoại này. Hãy dùng mã QR hoặc sao chép liên kết.",
+  "This NFC link has expired. Create a new link to try again.": "Liên kết NFC này đã hết hạn. Tạo liên kết mới để thử lại.",
+  "New link": "Liên kết mới",
+  "Open NFC settings": "Mở cài đặt NFC",
+  "Link expires in {0}": "Liên kết hết hạn sau {0}",
+  "Waiting for the other phone…": "Đang chờ điện thoại kia…"
 }

@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Anulowanie…",
   "{0} waiting": "{0} oczekujących",
   "Slow motion interpolation complete. Video saved to Gallery": "Interpolacja slow motion zakończona. Film zapisano w galerii",
-  "Slow motion interpolation cancelled. The original video is saved.": "Interpolacja slow motion anulowana. Oryginalny film jest zapisany."
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolacja slow motion anulowana. Oryginalny film jest zapisany.",
+  "Share via NFC": "Udostępnij przez NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Dotknij drugim telefonem tego telefonu, aby otworzyć transmisję na żywo. Na drugim telefonie nie jest potrzebna żadna aplikacja.",
+  "Link sent via NFC. The other phone should open the live stream.": "Link wysłany przez NFC. Drugi telefon powinien otworzyć transmisję na żywo.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC jest wyłączone. Włącz je albo użyj kodu QR lub skopiuj link.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Emulacja znacznika NFC nie jest dostępna na tym telefonie. Użyj kodu QR lub skopiuj link.",
+  "This NFC link has expired. Create a new link to try again.": "Ten link NFC wygasł. Utwórz nowy link, aby spróbować ponownie.",
+  "New link": "Nowy link",
+  "Open NFC settings": "Otwórz ustawienia NFC",
+  "Link expires in {0}": "Link wygasa za {0}",
+  "Waiting for the other phone…": "Oczekiwanie na drugi telefon…"
 }

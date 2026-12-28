@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Cancelling…",
   "{0} waiting": "{0} waiting",
   "Slow motion interpolation complete. Video saved to Gallery": "Slow motion interpolation complete. Video saved to Gallery",
-  "Slow motion interpolation cancelled. The original video is saved.": "Slow motion interpolation cancelled. The original video is saved."
+  "Slow motion interpolation cancelled. The original video is saved.": "Slow motion interpolation cancelled. The original video is saved.",
+  "Share via NFC": "Share via NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.",
+  "Link sent via NFC. The other phone should open the live stream.": "Link sent via NFC. The other phone should open the live stream.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC is turned off. Turn it on, or use the QR code or copy the link.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "NFC tag emulation is not available on this phone. Use the QR code or copy the link.",
+  "This NFC link has expired. Create a new link to try again.": "This NFC link has expired. Create a new link to try again.",
+  "New link": "New link",
+  "Open NFC settings": "Open NFC settings",
+  "Link expires in {0}": "Link expires in {0}",
+  "Waiting for the other phone…": "Waiting for the other phone…"
 }

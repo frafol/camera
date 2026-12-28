@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · キャンセル中…",
   "{0} waiting": "{0}件待機中",
   "Slow motion interpolation complete. Video saved to Gallery": "スローモーション補間が完了しました。動画をギャラリーに保存しました",
-  "Slow motion interpolation cancelled. The original video is saved.": "スローモーション補間をキャンセルしました。元の動画は保存されています。"
+  "Slow motion interpolation cancelled. The original video is saved.": "スローモーション補間をキャンセルしました。元の動画は保存されています。",
+  "Share via NFC": "NFCで共有",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "ライブ配信を開くには、もう一方のスマートフォンをこのスマートフォンにタッチしてください。もう一方にアプリは不要です。",
+  "Link sent via NFC. The other phone should open the live stream.": "NFCでリンクを送信しました。もう一方のスマートフォンでライブ配信が開くはずです。",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFCがオフです。オンにするか、QRコードを使うか、リンクをコピーしてください。",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "このスマートフォンではNFCタグエミュレーションを利用できません。QRコードを使うか、リンクをコピーしてください。",
+  "This NFC link has expired. Create a new link to try again.": "このNFCリンクは期限切れです。新しいリンクを作成して再試行してください。",
+  "New link": "新しいリンク",
+  "Open NFC settings": "NFC設定を開く",
+  "Link expires in {0}": "リンクは{0}で期限切れになります",
+  "Waiting for the other phone…": "もう一方のスマートフォンを待っています…"
 }

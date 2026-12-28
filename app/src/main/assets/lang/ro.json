@@ -1019,5 +1019,15 @@
   "{0}% · Cancelling…": "{0}% · Se anulează…",
   "{0} waiting": "{0} în așteptare",
   "Slow motion interpolation complete. Video saved to Gallery": "Interpolarea slow motion este completă. Videoclipul a fost salvat în Galerie",
-  "Slow motion interpolation cancelled. The original video is saved.": "Interpolarea slow motion a fost anulată. Videoclipul original este salvat."
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolarea slow motion a fost anulată. Videoclipul original este salvat.",
+  "Share via NFC": "Partajează prin NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Atinge celălalt telefon cu acesta pentru a deschide transmisia live. Pe celălalt telefon nu este nevoie de nicio aplicație.",
+  "Link sent via NFC. The other phone should open the live stream.": "Link trimis prin NFC. Celălalt telefon ar trebui să deschidă transmisia live.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC este oprit. Pornește-l sau folosește codul QR ori copiază linkul.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Emularea etichetei NFC nu este disponibilă pe acest telefon. Folosește codul QR sau copiază linkul.",
+  "This NFC link has expired. Create a new link to try again.": "Acest link NFC a expirat. Creează un link nou pentru a încerca din nou.",
+  "New link": "Link nou",
+  "Open NFC settings": "Deschide setările NFC",
+  "Link expires in {0}": "Linkul expiră în {0}",
+  "Waiting for the other phone…": "Se așteaptă celălalt telefon…"
 }
