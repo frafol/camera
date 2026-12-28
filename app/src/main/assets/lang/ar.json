@@ -816,6 +816,7 @@
   "Horizon Lock": "قفل الأفق",
   "Dual": "مزدوج",
   "HORIZON LOCK": "قفل الأفق",
+  "DUAL RECORDING": "التسجيل المزدوج",
   "DUAL": "مزدوج",
   "Video with the horizon kept level while you move": "فيديو مع بقاء الأفق مستويًا أثناء الحركة",
   "Front and rear cameras together, picture-in-picture": "الكاميرا الأمامية والخلفية معًا، صورة داخل صورة",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "إلغاء أجهزة كمبيوتر Camera Link الموثوقة",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "إلغاء كل كمبيوتر Camera Link موثوق؟ ستحتاج إلى رمز إقران الجلسة مرة أخرى.",
   "Revoke all": "إلغاء الكل",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "افتح Camera Link على الكمبيوتر واضغط اتصال. أدخل رمز الإقران المكوّن من 6 أرقام الظاهر على الهاتف في المرة الأولى؛ وتكون الاتصالات اللاحقة من الكمبيوتر نفسه موثوقة تلقائيًا. شاهد المعاينة هناك أو أضف مصدر Camera Link في OBS؛ ويُفعَّل صوت الميكروفون من Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "افتح Camera Link على الكمبيوتر واضغط اتصال. أدخل رمز الإقران المكوّن من 6 أرقام الظاهر على الهاتف في المرة الأولى؛ وتكون الاتصالات اللاحقة من الكمبيوتر نفسه موثوقة تلقائيًا. شاهد المعاينة هناك أو أضف مصدر Camera Link في OBS؛ ويُفعَّل صوت الميكروفون من Camera Link.",
+  "Recording stopped: {0}. Video saved to Gallery": "توقف التسجيل: {0}. تم حفظ الفيديو في المعرض",
+  "file size limit reached": "تم بلوغ حد حجم الملف",
+  "recorder error": "خطأ في المسجل",
+  "storage ran out": "نفدت المساحة",
+  "duration limit reached": "تم بلوغ حد المدة",
+  "camera source became inactive": "أصبح مصدر الكاميرا غير نشط",
+  "recording stopped early": "توقف التسجيل مبكرًا",
+  "Recording continued in a new file": "استمر التسجيل في ملف جديد",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "تعذّر إنهاء التسجيل. تم الاحتفاظ بالملف في المعرض للاسترداد",
+  "Recording stopped: {0}": "توقف التسجيل: {0}"
 }

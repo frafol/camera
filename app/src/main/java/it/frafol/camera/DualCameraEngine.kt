@@ -197,6 +197,60 @@ class DualCameraEngine(private val context: Context) {
     private val handler = Handler(thread.looper)
 
     @Volatile var onError: ((String) -> Unit)? = null
+    /** Storage ran out or the recorder reported an error; UI must stop and warn. */
+    @Volatile var onRecordingStoppedByLimit: ((String) -> Unit)? = null
+    /** Non-fatal recording notice (segment switch, unfinalized file kept). */
+    @Volatile var onRecordingWarning: ((String) -> Unit)? = null
+    @Volatile private var recorderLimitReached: Boolean = false
+    // Seamless segment fallback (setNextOutputFile, API 26+; minSdk 28)
+    // for devices/filesystems that cap one file below the dynamic limit.
+    // Serializes segment switches (recorder info listener thread)
+    // against stopRecording()'s final segment capture, so a switch
+    // landing during stop cannot orphan the new segment pending.
+    private val segmentLock = Any()
+    @Volatile private var nextOutputUri: Uri? = null
+    @Volatile private var nextOutputPfd: ParcelFileDescriptor? = null
+    @Volatile private var outputBaseName: String = "CAMERA"
+    @Volatile private var segmentIndex: Int = 1
+    // Limit handed to MediaRecorder before prepare(). It cannot be
+    // changed while recording (setMaxFileSize is only supported before
+    // prepare(); a late call has no reliable effect on the current
+    // file), so later segments keep it and free space is rechecked
+    // periodically instead; see storageCheckRunnable.
+    @Volatile private var recorderMaxFileSizeBytes: Long = 0L
+    @Volatile private var storageStopRequested: Boolean = false
+
+    /**
+     * Periodic free-space guard while recording. The recorder limit is
+     * fixed at prepare() time, so a segment switch cannot re-aim it at
+     * the space free then; without this check a later segment could
+     * record through the safety margin and fill the disk. Stops through
+     * the normal limit path, once, inside the margin.
+     */
+    private val storageCheckRunnable = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            if (!storageStopRequested &&
+                VideoRecordingPolicy.shouldStopForStorage(RecordingStorage.freeBytes())
+            ) {
+                storageStopRequested = true
+                recorderLimitReached = true
+                onRecordingStoppedByLimit?.invoke("storage ran out")
+                return
+            }
+            handler.postDelayed(this, 2_000L)
+        }
+    }
+
+    private fun startStorageCheck() {
+        storageStopRequested = false
+        handler.removeCallbacks(storageCheckRunnable)
+        handler.postDelayed(storageCheckRunnable, 2_000L)
+    }
+
+    private fun stopStorageCheck() {
+        handler.removeCallbacks(storageCheckRunnable)
+    }
     @Volatile var mainIsFront: Boolean = false
     @Volatile var pipCorner: DualPipCorner = DualPipCorner.TOP_RIGHT
     @Volatile var pipSize: DualPipSize = DualPipSize.MEDIUM
@@ -251,8 +305,8 @@ class DualCameraEngine(private val context: Context) {
     private var streamSize = Size(1920, 1080)
 
     private var recorder: MediaRecorder? = null
-    private var outputUri: Uri? = null
-    private var outputPfd: ParcelFileDescriptor? = null
+    @Volatile private var outputUri: Uri? = null
+    @Volatile private var outputPfd: ParcelFileDescriptor? = null
 
     private val posBuf: FloatBuffer = floatBuf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
     private val texBufs = arrayOf(
@@ -811,6 +865,7 @@ class DualCameraEngine(private val context: Context) {
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
             }
+            outputBaseName = name
             val uri = context.contentResolver
                 .insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
             val pfd = context.contentResolver.openFileDescriptor(uri, "w") ?: run {
@@ -847,6 +902,34 @@ class DualCameraEngine(private val context: Context) {
                 r.setAudioSamplingRate(settings?.audioSampleRate ?: 48_000)
             }
             r.setOrientationHint(0)
+            recorderLimitReached = false
+            segmentIndex = 1
+            // No fixed cap on API 30+: record into one file past 4 GB
+            // until the space free at start minus the safety margin is
+            // used. On API 28/29 the per-file limit stays below the
+            // 32-bit MP4 ceiling and segments carry the recording on.
+            recorderMaxFileSizeBytes = VideoRecordingPolicy.maxFileSizeBytes(
+                RecordingStorage.freeBytes(), Build.VERSION.SDK_INT
+            )
+            r.setMaxFileSize(recorderMaxFileSizeBytes)
+            r.setOnInfoListener { _, what, _ ->
+                when (what) {
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING ->
+                        prepareNextSegment()
+                    MediaRecorder.MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED ->
+                        onNextSegmentStarted()
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED,
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED -> {
+                        recorderLimitReached = true
+                        onRecordingStoppedByLimit?.invoke("storage ran out")
+                    }
+                }
+            }
+            r.setOnErrorListener { _, what, _ ->
+                recorderLimitReached = true
+                onRecordingStoppedByLimit?.invoke("recorder error")
+                Log.e(tag, "MediaRecorder error $what")
+            }
             r.prepare()
             recorder = r
             r.start()
@@ -857,6 +940,7 @@ class DualCameraEngine(private val context: Context) {
                 Unit
             }
             recording = true
+            startStorageCheck()
             true
         } catch (e: Exception) {
             Log.e(tag, "startRecording failed", e)
@@ -865,12 +949,80 @@ class DualCameraEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Prepares the seamless next segment when the current file nears a
+     * per-file cap (legacy 32-bit ceiling on API 28/29, or a filesystem
+     * cap) while useful space remains beyond the safety margin after
+     * this file reaches its limit. When the limit was derived from
+     * free space itself, no segment is prepared: recording stops at
+     * the limit and keeps the margin for finalizing.
+     */
+    private fun prepareNextSegment() = synchronized(segmentLock) {
+        val r = recorder ?: return@synchronized
+        if (nextOutputUri != null) return
+        val written = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+        val remainingToLimit = (recorderMaxFileSizeBytes - written).coerceAtLeast(0L)
+        if (!VideoRecordingPolicy.shouldPrepareNextSegment(
+                RecordingStorage.freeBytes(), remainingToLimit
+            )
+        ) return
+        val next = RecordingStorage.createPendingVideo(
+            context, "${outputBaseName}_part${segmentIndex + 1}.mp4"
+        ) ?: return
+        try {
+            r.setNextOutputFile(next.second.fileDescriptor)
+            nextOutputUri = next.first
+            nextOutputPfd = next.second
+        } catch (e: Exception) {
+            Log.w(tag, "setNextOutputFile failed; will stop at the limit", e)
+            try { next.second.close() } catch (_: Exception) {}
+            try { context.contentResolver.delete(next.first, null, null) } catch (_: Exception) {}
+        }
+    }
+
+    /** Recorder switched files seamlessly: publish the finished segment. */
+    private fun onNextSegmentStarted() = synchronized(segmentLock) {
+        // No prepared segment: stopRecording() already finalized the
+        // switch itself (callback delivered after stop), or this is a
+        // duplicate. Nothing left to swap or publish.
+        if (nextOutputUri == null) return@synchronized
+        val previousUri = outputUri
+        val previousPfd = outputPfd
+        outputUri = nextOutputUri
+        outputPfd = nextOutputPfd
+        nextOutputUri = null
+        nextOutputPfd = null
+        segmentIndex++
+        recorderLimitReached = false
+        try { previousPfd?.close() } catch (_: Exception) {}
+        if (previousUri != null) {
+            try { RecordingStorage.publish(context, previousUri) } catch (_: Exception) {}
+        }
+        // The limit cannot be re-aimed here: setMaxFileSize is only
+        // supported before prepare(), with no reliable effect while
+        // recording. The new
+        // segment keeps the initial per-file limit, and the periodic
+        // storage check stops recording inside the safety margin.
+        onRecordingWarning?.invoke("Recording continued in a new file")
+    }
+
+    private fun deleteNextSegment() {
+        try { nextOutputPfd?.close() } catch (_: Exception) {}
+        nextOutputPfd = null
+        nextOutputUri?.let {
+            try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {}
+        }
+        nextOutputUri = null
+    }
+
     private fun abortRecording() {
         recording = false
+        stopStorageCheck()
         sync { destroyWindow(recorderEgl); recorderEgl = EGL14.EGL_NO_SURFACE; Unit }
         try { recorder?.reset() } catch (_: Exception) {}
         try { recorder?.release() } catch (_: Exception) {}
         recorder = null
+        deleteNextSegment()
         try { outputPfd?.close() } catch (_: Exception) {}
         outputPfd = null
         outputUri?.let {
@@ -882,32 +1034,70 @@ class DualCameraEngine(private val context: Context) {
     fun stopRecording(): Uri? {
         if (!recording && recorder == null) return null
         val r = recorder
-        val uri = outputUri
-        var ok = true
+        var stopFailed = false
         recording = false
+        stopStorageCheck()
         sync { destroyWindow(recorderEgl); recorderEgl = EGL14.EGL_NO_SURFACE; Unit }
-        try { r?.stop() } catch (e: Exception) { Log.w(tag, "MediaRecorder.stop", e); ok = false }
+        try { r?.stop() } catch (e: Exception) {
+            Log.w(tag, "MediaRecorder.stop", e)
+            stopFailed = true
+        }
         try { r?.reset() } catch (_: Exception) {}
         try { r?.release() } catch (_: Exception) {}
         recorder = null
-        try { outputPfd?.close() } catch (_: Exception) {}
-        outputPfd = null
-        outputUri = null
-        if (uri != null) {
-            try {
-                if (ok) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val v = ContentValues().apply {
-                            put(MediaStore.Video.Media.IS_PENDING, 0)
-                        }
-                        context.contentResolver.update(uri, v, null, null)
-                    }
-                } else {
-                    context.contentResolver.delete(uri, null, null)
+        // Read the output URI only now, after the recorder has stopped:
+        // a segment switch during stop() publishes the previous file in
+        // onNextSegmentStarted and moves outputUri to the new segment,
+        // so a URI captured before stop() would republish the old file
+        // and leave the new segment pending. The lock keeps a switch
+        // callback from interleaving with this capture; if the recorder
+        // already switched but its callback has not run yet, the next
+        // file holds data and is adopted as the final segment here.
+        var uri: Uri? = null
+        var size = 0L
+        synchronized(segmentLock) {
+            uri = outputUri
+            var currentPfd = outputPfd
+            val nextUri = nextOutputUri
+            val nextSize = try { nextOutputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            if (nextUri != null && nextSize > 0L) {
+                try { currentPfd?.close() } catch (_: Exception) {}
+                uri?.let { previous ->
+                    try { RecordingStorage.publish(context, previous) } catch (_: Exception) {}
                 }
-            } catch (_: Exception) {}
+                uri = nextUri
+                currentPfd = nextOutputPfd
+                nextOutputUri = null
+                nextOutputPfd = null
+                segmentIndex++
+                recorderLimitReached = false
+            }
+            size = try { currentPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            deleteNextSegment()
+            try { currentPfd?.close() } catch (_: Exception) {}
+            outputPfd = null
+            outputUri = null
         }
-        return if (ok) uri else null
+        val finalUri = uri ?: return null
+        val ok = !stopFailed && !recorderLimitReached ||
+            RecordingStorage.isPlayable(context, finalUri)
+        return when {
+            ok -> {
+                try { RecordingStorage.publish(context, finalUri) } catch (_: Exception) {}
+                finalUri
+            }
+            size > 0L -> {
+                RecordingStorage.quarantine(context, finalUri, outputBaseName)
+                onRecordingWarning?.invoke(
+                    "Recording could not be finalized. The file was kept in Gallery for recovery"
+                )
+                null
+            }
+            else -> {
+                try { context.contentResolver.delete(finalUri, null, null) } catch (_: Exception) {}
+                null
+            }
+        }
     }
 
     // -------------------------------------------------------------- teardown --

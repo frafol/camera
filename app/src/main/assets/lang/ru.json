@@ -816,6 +816,7 @@
   "Horizon Lock": "Блокировка горизонта",
   "Dual": "Двойная",
   "HORIZON LOCK": "БЛОКИРОВКА ГОРИЗОНТА",
+  "DUAL RECORDING": "ДВОЙНАЯ ЗАПИСЬ",
   "DUAL": "ДВОЙНАЯ",
   "Video with the horizon kept level while you move": "Видео с выровненным горизонтом во время движения",
   "Front and rear cameras together, picture-in-picture": "Фронтальная и основная камеры вместе, картинка в картинке",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "Отозвать доверенные компьютеры Camera Link",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Отозвать каждый доверенный компьютер Camera Link? Им снова понадобится код сопряжения сессии.",
   "Revoke all": "Отозвать все",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Откройте Camera Link на компьютере и нажмите «Подключиться». В первый раз введите 6-значный код сопряжения, показанный на телефоне; последующие подключения с того же компьютера будут доверенными автоматически. Смотрите предпросмотр там или добавьте источник Camera Link в OBS; звук микрофона включается из Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Откройте Camera Link на компьютере и нажмите «Подключиться». В первый раз введите 6-значный код сопряжения, показанный на телефоне; последующие подключения с того же компьютера будут доверенными автоматически. Смотрите предпросмотр там или добавьте источник Camera Link в OBS; звук микрофона включается из Camera Link.",
+  "Recording stopped: {0}. Video saved to Gallery": "Запись остановлена: {0}. Видео сохранено в галерее",
+  "file size limit reached": "достигнут предел размера файла",
+  "recorder error": "ошибка рекордера",
+  "storage ran out": "нет свободного места",
+  "duration limit reached": "достигнут предел длительности",
+  "camera source became inactive": "источник камеры неактивен",
+  "recording stopped early": "запись остановлена раньше",
+  "Recording continued in a new file": "Запись продолжена в новом файле",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Не удалось завершить запись. Файл сохранён в Галерее для восстановления",
+  "Recording stopped: {0}": "Запись остановлена: {0}"
 }

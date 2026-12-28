@@ -816,6 +816,7 @@
   "Horizon Lock": "Ufuk Kilidi",
   "Dual": "Çift",
   "HORIZON LOCK": "UFUK KİLİDİ",
+  "DUAL RECORDING": "ÇİFT KAYIT",
   "DUAL": "ÇİFT",
   "Video with the horizon kept level while you move": "Hareket ederken ufku düz tutan video",
   "Front and rear cameras together, picture-in-picture": "Ön ve arka kamera birlikte, resim içinde resim",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "Güvenilen Camera Link bilgisayarlarını iptal et",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Güvenilen her Camera Link bilgisayarı iptal edilsin mi? Oturum eşleştirme koduna yeniden ihtiyaç duyacaklar.",
   "Revoke all": "Tümünü iptal et",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Bilgisayarda Camera Link'i açın ve Bağlan'a basın. İlk seferde telefonda gösterilen 6 haneli eşleştirme kodunu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Önizlemeyi orada izleyin veya OBS'ye Camera Link kaynağını ekleyin; mikrofon sesi Camera Link'ten açılır."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Bilgisayarda Camera Link'i açın ve Bağlan'a basın. İlk seferde telefonda gösterilen 6 haneli eşleştirme kodunu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Önizlemeyi orada izleyin veya OBS'ye Camera Link kaynağını ekleyin; mikrofon sesi Camera Link'ten açılır.",
+  "Recording stopped: {0}. Video saved to Gallery": "Kayıt durdu: {0}. Video Galeriye kaydedildi",
+  "file size limit reached": "dosya boyutu sınırına ulaşıldı",
+  "recorder error": "kaydedici hatası",
+  "storage ran out": "depolama doldu",
+  "duration limit reached": "süre sınırına ulaşıldı",
+  "camera source became inactive": "kamera kaynağı etkin değil",
+  "recording stopped early": "kayıt erken durdu",
+  "Recording continued in a new file": "Kayıt yeni bir dosyada devam etti",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Kayıt tamamlanamadı. Dosya kurtarma için Galeride saklandı",
+  "Recording stopped: {0}": "Kayıt durdu: {0}"
 }

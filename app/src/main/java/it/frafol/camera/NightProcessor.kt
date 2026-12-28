@@ -129,12 +129,14 @@ object NightProcessor {
             val ref = frames[stacked.refIndex]
             val uri = PhotoEnhancer.createPendingUri(context, name) ?: run {
                 bmp.recycle()
-                return null
+                return PhotoEnhancer.saveRaw(context, ref.jpeg, name)
             }
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                // A null stream or a false compress() must not publish an empty file.
+                val wrote = context.contentResolver.openOutputStream(uri)?.use { out ->
                     bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
-                }
+                } ?: false
+                if (!wrote) throw IllegalStateException("Night photo could not be written")
             } catch (t: Throwable) {
                 Log.w(TAG, "compress failed", t)
                 bmp.recycle()
@@ -195,9 +197,12 @@ object NightProcessor {
                 return null
             }
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                // A null stream or a false compress() must not publish an empty file;
+                // returning null lets the caller save a single frame instead.
+                val wrote = context.contentResolver.openOutputStream(uri)?.use { out ->
                     bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
-                }
+                } ?: false
+                if (!wrote) throw IllegalStateException("Stacked photo could not be written")
             } catch (t: Throwable) {
                 Log.w(TAG, "compress failed", t)
                 bmp.recycle()

@@ -200,11 +200,17 @@ object PhotoEnhancer {
             }
 
             PhotoProcessingMonitor.stage("Saving photo")
-            val uri = createPendingUri(context, name) ?: run { work.recycle(); return null }
+            val uri = createPendingUri(context, name) ?: run {
+                work.recycle()
+                return saveRaw(context, jpegBytes, name)
+            }
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Photo output stream unavailable")
+                val wrote = stream.use { out ->
                     work.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
                 }
+                if (!wrote) throw IllegalStateException("JPEG compress failed")
             } catch (t: Throwable) {
                 Log.w(TAG, "compress failed", t)
                 work.recycle()
@@ -253,13 +259,19 @@ object PhotoEnhancer {
 
     /** Saves the original bytes untouched (they already carry correct EXIF orientation). */
     internal fun saveRaw(context: Context, bytes: ByteArray, displayName: String): Uri? {
+        if (bytes.isEmpty()) return null
         val uri = createPendingUri(context, displayName) ?: return null
         return try {
-            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            // A null stream must fail loudly here: publishing anyway would leave an
+            // empty file in the Gallery and report success for a lost photo.
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Photo output stream unavailable")
+            stream.use { it.write(bytes) }
             publish(context, uri)
             uri
         } catch (t: Throwable) {
             Log.w(TAG, "saveRaw failed", t)
+            try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
             null
         }
     }

@@ -42,8 +42,12 @@ object PhotosphereStitcher {
 
     class Result(val uri: Uri?, val coverage: Double, val framesUsed: Int)
 
+    // Only the pixel array is kept: the decoded Bitmap is recycled as soon
+    // as its pixels are copied out, instead of holding both copies of every
+    // frame (tens of frames) for the whole stitch.
     private class LoadedFrame(
-        val bitmap: Bitmap,
+        val width: Int,
+        val height: Int,
         val pixels: IntArray,
         var basis: PhotosphereMath.CameraBasis,
         val tanHalfFovX: Double,
@@ -53,16 +57,44 @@ object PhotosphereStitcher {
         var gainB: Double = 1.0
     ) {
         fun sample(u: Double, v: Double): Int {
-            val x = (u * (bitmap.width - 1)).toInt().coerceIn(0, bitmap.width - 1)
-            val y = (v * (bitmap.height - 1)).toInt().coerceIn(0, bitmap.height - 1)
-            return pixels[y * bitmap.width + x]
+            val x = (u * (width - 1)).toInt().coerceIn(0, width - 1)
+            val y = (v * (height - 1)).toInt().coerceIn(0, height - 1)
+            return pixels[y * width + x]
         }
+    }
+
+    private const val MIN_OUTPUT_WIDTH = 2048
+    private const val MAX_OUTPUT_WIDTH = 8192
+
+    /**
+     * Output widths to attempt, in order: the requested width (clamped),
+     * then halved until the [MIN_OUTPUT_WIDTH] floor. A failed attempt
+     * (OOM or any other error) is retried at the next width, which also
+     * decodes the input frames smaller, so both sides shrink together.
+     */
+    fun retryWidths(requestedWidth: Int): List<Int> {
+        val start = requestedWidth.coerceIn(MIN_OUTPUT_WIDTH, MAX_OUTPUT_WIDTH)
+        val widths = mutableListOf(start)
+        var next = start / 2
+        while (next > MIN_OUTPUT_WIDTH) {
+            widths += next
+            next /= 2
+        }
+        if (widths.last() != MIN_OUTPUT_WIDTH) widths += MIN_OUTPUT_WIDTH
+        return widths
     }
 
     /**
      * Stitch [frames] into a 2:1 equirectangular JPEG of [outputWidth] px,
      * save to Gallery with GPano XMP. [onProgress] receives 0..1.
      * Returns coverage fraction actually filled (honest partial panoramas).
+     *
+     * Never throws for a stitch failure and never deletes the input frame
+     * files: an [OutOfMemoryError] or any other error (including one raised
+     * inside a composition worker thread) is retried at reduced output
+     * resolution per [retryWidths], and if every attempt fails the caller
+     * still has the frames and can offer Finish again. Cancellation is not
+     * retried.
      */
     fun stitchAndSave(
         context: Context,
@@ -75,95 +107,186 @@ object PhotosphereStitcher {
         onProgress: (Float) -> Unit
     ): Result {
         if (frames.size < 3) return Result(null, 0.0, 0)
-        val width = outputWidth.coerceIn(2048, 8192)
+        val widths = retryWidths(outputWidth)
+        var lastError: Throwable? = null
+        for ((attempt, width) in widths.withIndex()) {
+            if (isCancelled()) return Result(null, 0.0, 0)
+            try {
+                return stitchAtWidth(
+                    context, frames, width, jpegQuality, filePrefix,
+                    headingDeg, isCancelled, onProgress
+                )
+            } catch (error: OutOfMemoryError) {
+                lastError = error
+                AppLog.w(
+                    "PhotosphereStitcher",
+                    "Stitch at ${width}px ran out of memory " +
+                        "(attempt ${attempt + 1}/${widths.size})",
+                    error
+                )
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return Result(null, 0.0, 0)
+            } catch (error: Exception) {
+                lastError = error
+                AppLog.w(
+                    "PhotosphereStitcher",
+                    "Stitch at ${width}px failed (attempt ${attempt + 1}/${widths.size})",
+                    error
+                )
+            }
+            if (isCancelled()) return Result(null, 0.0, 0)
+            // The failed attempt's pixel arrays are unreachable now; ask for
+            // them back before the smaller attempt allocates its own.
+            try { System.gc() } catch (_: Exception) {}
+        }
+        lastError?.let {
+            AppLog.e("PhotosphereStitcher", "Photosphere stitching failed at every resolution", it)
+        }
+        return Result(null, 0.0, 0)
+    }
+
+    /**
+     * One stitch attempt at exactly [width] px. Throws on failure (OOM,
+     * worker-thread error, encode/save failure) so [stitchAndSave] can
+     * retry smaller; returns a null-uri [Result] only for cancellation or
+     * too few decodable frames, which a smaller retry cannot fix.
+     */
+    private fun stitchAtWidth(
+        context: Context,
+        frames: List<FrameInput>,
+        width: Int,
+        jpegQuality: Int,
+        filePrefix: String,
+        headingDeg: Double,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit
+    ): Result {
         val height = width / 2
 
         // Decode at a size matched to the output: a frame spans ~55 degrees
-        // of the 360, so outputWidth * 55/360 px across is full detail.
-        val maxFrameWidth = (width * 0.22).toInt().coerceIn(900, 2200)
+        // of the 360, so outputWidth * 55/360 px across is full detail. The
+        // floor is low enough that a reduced-resolution retry also decodes
+        // the frames smaller instead of repeating the same allocation.
+        val maxFrameWidth = (width * 0.22).toInt().coerceIn(512, 2200)
         val loaded = ArrayList<LoadedFrame>()
-        for ((index, input) in frames.withIndex()) {
-            if (isCancelled()) return Result(null, 0.0, loaded.size)
-            val bmp = decodeDownscaled(input.file, maxFrameWidth, input.rotationDeg) ?: continue
-            // Portrait main camera FOV estimate; refined by alignment search.
-            val aspect = bmp.width.toDouble() / bmp.height
-            val tanY = kotlin.math.tan(Math.toRadians(75.0 / 2))
-            val tanX = tanY * aspect
-            val pixels = IntArray(bmp.width * bmp.height)
-            bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-            loaded += LoadedFrame(bmp, pixels, input.basis, tanX, tanY)
-            onProgress(0.05f + 0.15f * (index + 1) / frames.size)
-        }
-        if (loaded.size < 3) return Result(null, 0.0, loaded.size)
+        var out: Bitmap? = null
+        try {
+            for ((index, input) in frames.withIndex()) {
+                if (isCancelled()) return Result(null, 0.0, loaded.size)
+                val bmp = decodeDownscaled(input.file, maxFrameWidth, input.rotationDeg)
+                    ?: continue
+                try {
+                    // Portrait main camera FOV estimate; refined by alignment search.
+                    val aspect = bmp.width.toDouble() / bmp.height
+                    val tanY = kotlin.math.tan(Math.toRadians(75.0 / 2))
+                    val tanX = tanY * aspect
+                    val pixels = IntArray(bmp.width * bmp.height)
+                    bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                    loaded += LoadedFrame(bmp.width, bmp.height, pixels, input.basis, tanX, tanY)
+                } finally {
+                    bmp.recycle()
+                }
+                onProgress(0.05f + 0.15f * (index + 1) / frames.size)
+            }
+            if (loaded.size < 3) return Result(null, 0.0, loaded.size)
 
-        refineAlignment(loaded, isCancelled)
-        onProgress(0.35f)
-        solveGains(loaded)
-        onProgress(0.45f)
+            refineAlignment(loaded, isCancelled)
+            onProgress(0.35f)
+            solveGains(loaded)
+            onProgress(0.45f)
 
-        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val allPixels = IntArray(width * height)
-        val covered = java.util.concurrent.atomic.AtomicLong(0)
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val framePitches = loaded.map { it.basis.yawPitch().second }
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val workers = (0 until threads).map { t ->
-            Thread {
-                val yStart = height * t / threads
-                val yEnd = height * (t + 1) / threads
-                for (py in yStart until yEnd) {
-                    if (isCancelled()) { cancelled.set(true); return@Thread }
-                    val rowPitch = 90.0 - (py + 0.5) / height * 180.0
-                    val candidates = loaded.indices.filter {
-                        abs(framePitches[it] - rowPitch) < 68.0 || abs(rowPitch) > 72.0
-                    }
-                    for (px in 0 until width) {
-                        val dir = PhotosphereMath.equirectDirection(px, py, width, height)
-                        var r = 0.0; var g = 0.0; var b = 0.0; var wSum = 0.0
-                        for (fi in candidates) {
-                            val frame = loaded[fi]
-                            if (dir.dot(frame.basis.forward) < 0.30) continue
-                            val uv = PhotosphereMath.projectToFrame(
-                                dir, frame.basis, frame.tanHalfFovX, frame.tanHalfFovY
-                            ) ?: continue
-                            val w = PhotosphereMath.blendWeight(uv.first, uv.second)
-                            if (w <= 0.0) continue
-                            val c = frame.sample(uv.first, uv.second)
-                            r += ((c shr 16) and 0xFF) * frame.gainR * w
-                            g += ((c shr 8) and 0xFF) * frame.gainG * w
-                            b += (c and 0xFF) * frame.gainB * w
-                            wSum += w
+            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            out = output
+            val allPixels = IntArray(width * height)
+            val covered = java.util.concurrent.atomic.AtomicLong(0)
+            val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+            // First worker failure, if any. Workers must not let an
+            // exception escape the thread: on Android an uncaught thread
+            // exception kills the process, and silently joining a dead
+            // worker would save a panorama with a missing band.
+            val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val framePitches = loaded.map { it.basis.yawPitch().second }
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+            val workers = (0 until threads).map { t ->
+                Thread {
+                    try {
+                        val yStart = height * t / threads
+                        val yEnd = height * (t + 1) / threads
+                        for (py in yStart until yEnd) {
+                            if (isCancelled()) { cancelled.set(true); return@Thread }
+                            if (workerError.get() != null) return@Thread
+                            val rowPitch = 90.0 - (py + 0.5) / height * 180.0
+                            val candidates = loaded.indices.filter {
+                                abs(framePitches[it] - rowPitch) < 68.0 || abs(rowPitch) > 72.0
+                            }
+                            for (px in 0 until width) {
+                                val dir = PhotosphereMath.equirectDirection(px, py, width, height)
+                                var r = 0.0; var g = 0.0; var b = 0.0; var wSum = 0.0
+                                for (fi in candidates) {
+                                    val frame = loaded[fi]
+                                    if (dir.dot(frame.basis.forward) < 0.30) continue
+                                    val uv = PhotosphereMath.projectToFrame(
+                                        dir, frame.basis, frame.tanHalfFovX, frame.tanHalfFovY
+                                    ) ?: continue
+                                    val w = PhotosphereMath.blendWeight(uv.first, uv.second)
+                                    if (w <= 0.0) continue
+                                    val c = frame.sample(uv.first, uv.second)
+                                    r += ((c shr 16) and 0xFF) * frame.gainR * w
+                                    g += ((c shr 8) and 0xFF) * frame.gainG * w
+                                    b += (c and 0xFF) * frame.gainB * w
+                                    wSum += w
+                                }
+                                allPixels[py * width + px] = if (wSum > 0.0) {
+                                    covered.incrementAndGet()
+                                    val rr = (r / wSum).toInt().coerceIn(0, 255)
+                                    val gg = (g / wSum).toInt().coerceIn(0, 255)
+                                    val bb = (b / wSum).toInt().coerceIn(0, 255)
+                                    (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                                } else {
+                                    0xFF000000.toInt()
+                                }
+                            }
+                            if (t == 0) onProgress(0.45f + 0.45f * (py - yStart + 1) / max(1, yEnd - yStart))
                         }
-                        allPixels[py * width + px] = if (wSum > 0.0) {
-                            covered.incrementAndGet()
-                            val rr = (r / wSum).toInt().coerceIn(0, 255)
-                            val gg = (g / wSum).toInt().coerceIn(0, 255)
-                            val bb = (b / wSum).toInt().coerceIn(0, 255)
-                            (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
-                        } else {
-                            0xFF000000.toInt()
-                        }
+                    } catch (error: Throwable) {
+                        workerError.compareAndSet(null, error)
                     }
-                    if (t == 0) onProgress(0.45f + 0.45f * (py - yStart + 1) / max(1, yEnd - yStart))
                 }
             }
-        }
-        workers.forEach { it.start() }
-        workers.forEach { it.join() }
-        if (cancelled.get()) return Result(null, 0.0, loaded.size)
-        out.setPixels(allPixels, 0, width, 0, 0, width, height)
-        val coveredPixels = covered.get()
-        val coverage = coveredPixels.toDouble() / (width.toLong() * height)
+            workers.forEach { it.start() }
+            workers.forEach { it.join() }
+            if (cancelled.get()) return Result(null, 0.0, loaded.size)
+            workerError.get()?.let { throw it }
+            output.setPixels(allPixels, 0, width, 0, 0, width, height)
+            val coveredPixels = covered.get()
+            val coverage = coveredPixels.toDouble() / (width.toLong() * height)
 
-        val jpeg = ByteArrayOutputStream().use { stream ->
-            out.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(80, 100), stream)
-            stream.toByteArray()
+            val jpeg = ByteArrayOutputStream().use { stream ->
+                val encoded = output.compress(
+                    Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(80, 100), stream
+                )
+                if (!encoded) throw IllegalStateException("Photosphere JPEG encode failed")
+                stream.toByteArray()
+            }
+            val xmp = PhotosphereMath.gpanoXmp(width, height, headingDeg, loaded.size)
+            val withXmp = PhotosphereMath.insertXmpIntoJpeg(jpeg, xmp)
+            // A failed save (e.g. disk full) throws so the retry can try a
+            // smaller JPEG instead of reporting a silent null.
+            val uri = saveToGallery(context, withXmp, filePrefix)
+                ?: throw IllegalStateException("Could not save photosphere to Gallery")
+            // The panorama is saved; a progress-callback failure here must
+            // not trigger a retry that would save a duplicate.
+            try { onProgress(1f) } catch (error: Exception) {
+                AppLog.w("PhotosphereStitcher", "Final progress callback failed", error)
+            }
+            return Result(uri, coverage, loaded.size)
+        } finally {
+            // Drop this attempt's allocations promptly, especially before a
+            // reduced-resolution retry. Input frame files are untouched.
+            out?.recycle()
+            loaded.clear()
         }
-        val xmp = PhotosphereMath.gpanoXmp(width, height, headingDeg, loaded.size)
-        val withXmp = PhotosphereMath.insertXmpIntoJpeg(jpeg, xmp)
-        val uri = saveToGallery(context, withXmp, filePrefix)
-        onProgress(1f)
-        return Result(uri, coverage, loaded.size)
     }
 
     /**
@@ -333,15 +456,19 @@ object PhotosphereStitcher {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         return try {
-            resolver.openOutputStream(uri)?.use { it.write(jpeg) }
+            // A null stream is a failed save, not an empty panorama.
+            val output = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open photosphere output")
+            output.use { it.write(jpeg) }
             if (Build.VERSION.SDK_INT >= 29) {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
             }
             uri
-        } catch (_: Exception) {
-            resolver.delete(uri, null, null)
+        } catch (error: Exception) {
+            AppLog.e("PhotosphereStitcher", "Could not save photosphere", error)
+            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
             null
         }
     }

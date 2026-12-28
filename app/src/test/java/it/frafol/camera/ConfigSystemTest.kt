@@ -67,7 +67,12 @@ class ConfigSystemTest {
 
     @Test fun registryHasNoSensitiveKeys() {
         val banned = listOf("port", "url", "token", "address", "path", "log", "update", "setup", "language")
+        // "log" here means diagnostic logs. These two keys are the LOG video
+        // profile (preview LUT / exposure lock), not log data, so they are
+        // allowlisted by exact name; any other log* key still fails.
+        val logProfileKeys = setOf("logPreviewLut", "logLockExposureIsoWb")
         for (e in ConfigRegistry.entries) {
+            if (e.key in logProfileKeys) continue
             assertFalse(e.key, banned.any { e.key.lowercase() == it || e.key.lowercase().startsWith(it) && it != "port" })
         }
         assertEquals(ConfigRegistry.entries.size, ConfigRegistry.entries.map { it.key }.distinct().size)
@@ -88,9 +93,9 @@ class ConfigSystemTest {
         assertEquals(ConfigValue.IntV(97), result.values["jpegQuality"])
         assertEquals(ConfigValue.Bool(true), result.values["ultraHdr"])
         assertEquals(ConfigValue.EnumV("UHD_4K"), result.values["lastVideoRes"])
-        assertEquals(0.25f, (result.values["saturation"] as ConfigValue.FloatV).value, 0.001f)
-        assertEquals(MappingQuality.EXACT, result.quality["saturation"])
-        assertEquals(MappingQuality.APPROXIMATE, result.quality["contrast"])
+        assertEquals(0.25f, (result.values["tuning.MAIN.PHOTO.saturation"] as ConfigValue.FloatV).value, 0.001f)
+        assertEquals(MappingQuality.EXACT, result.quality["tuning.MAIN.PHOTO.saturation"])
+        assertEquals(MappingQuality.APPROXIMATE, result.quality["tuning.MAIN.PHOTO.contrast"])
         assertTrue("pref_lib_saturation_key" in result.ignoredKeys)
         assertTrue("lib_sharpness_key" in result.ignoredKeys)
     }
@@ -106,8 +111,8 @@ class ConfigSystemTest {
         val result = GCamImport.convert(GCamImport.parseXml(xml))
         assertEquals(ConfigValue.EnumV("RATIO_4_3"), result.values["photoAspectRatio"])
         assertEquals(ConfigValue.EnumV("FPS_30"), result.values["lastFps"])
-        assertEquals(0.25f, (result.values["saturation"] as ConfigValue.FloatV).value, 0.001f)
-        assertEquals(MappingQuality.APPROXIMATE, result.quality["saturation"])
+        assertEquals(0.25f, (result.values["tuning.MAIN.PHOTO.saturation"] as ConfigValue.FloatV).value, 0.001f)
+        assertEquals(MappingQuality.APPROXIMATE, result.quality["tuning.MAIN.PHOTO.saturation"])
         assertTrue("ptchr_saturation_key" in result.ignoredKeys)
         assertTrue("pref_some_lib_path" in result.ignoredKeys)
     }

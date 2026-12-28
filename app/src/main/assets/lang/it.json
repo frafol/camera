@@ -816,6 +816,7 @@
   "Horizon Lock": "Blocco orizzonte",
   "Dual": "Doppia",
   "HORIZON LOCK": "BLOCCO ORIZZONTE",
+  "DUAL RECORDING": "REGISTRAZIONE DOPPIA",
   "DUAL": "DOPPIA",
   "Video with the horizon kept level while you move": "Video con l'orizzonte mantenuto in bolla mentre ti muovi",
   "Front and rear cameras together, picture-in-picture": "Fotocamera frontale e posteriore insieme, picture-in-picture",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "Revoca i computer Camera Link fidati",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Revocare ogni computer Camera Link fidato? Dovranno inserire di nuovo il codice di abbinamento di sessione.",
   "Revoke all": "Revoca tutti",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Apri Camera Link sul computer e premi Connetti. Inserisci il codice di abbinamento a 6 cifre mostrato sul telefono la prima volta; le connessioni successive dallo stesso computer sono fidate automaticamente. Guarda l'anteprima lì o aggiungi la sorgente Camera Link in OBS; l'audio del microfono si attiva da Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Apri Camera Link sul computer e premi Connetti. Inserisci il codice di abbinamento a 6 cifre mostrato sul telefono la prima volta; le connessioni successive dallo stesso computer sono fidate automaticamente. Guarda l'anteprima lì o aggiungi la sorgente Camera Link in OBS; l'audio del microfono si attiva da Camera Link.",
+  "Recording stopped: {0}. Video saved to Gallery": "Registrazione fermata: {0}. Video salvato in Galleria",
+  "file size limit reached": "limite dimensione file raggiunto",
+  "recorder error": "errore del registratore",
+  "storage ran out": "spazio esaurito",
+  "duration limit reached": "limite di durata raggiunto",
+  "camera source became inactive": "sorgente fotocamera non più attiva",
+  "recording stopped early": "registrazione fermata in anticipo",
+  "Recording continued in a new file": "Registrazione continuata in un nuovo file",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Registrazione non finalizzata. Il file è stato conservato in Galleria per il recupero",
+  "Recording stopped: {0}": "Registrazione fermata: {0}"
 }

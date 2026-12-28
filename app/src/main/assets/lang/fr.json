@@ -816,6 +816,7 @@
   "Horizon Lock": "Verrouillage d'horizon",
   "Dual": "Double",
   "HORIZON LOCK": "VERROUILLAGE D'HORIZON",
+  "DUAL RECORDING": "ENREGISTREMENT DOUBLE",
   "DUAL": "DOUBLE",
   "Video with the horizon kept level while you move": "Vidéo avec l'horizon maintenu à niveau pendant vos mouvements",
   "Front and rear cameras together, picture-in-picture": "Caméras avant et arrière ensemble, image dans l'image",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "Révoquer les ordinateurs Camera Link approuvés",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Révoquer tous les ordinateurs Camera Link approuvés ? Ils auront à nouveau besoin du code de jumelage de session.",
   "Revoke all": "Tout révoquer",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Ouvrez Camera Link sur l'ordinateur et appuyez sur Connecter. Saisissez le code de jumelage à 6 chiffres affiché sur le téléphone la première fois ; les connexions suivantes depuis le même ordinateur sont approuvées automatiquement. Regardez l'aperçu là ou ajoutez la source Camera Link dans OBS ; l'audio du microphone s'active depuis Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Ouvrez Camera Link sur l'ordinateur et appuyez sur Connecter. Saisissez le code de jumelage à 6 chiffres affiché sur le téléphone la première fois ; les connexions suivantes depuis le même ordinateur sont approuvées automatiquement. Regardez l'aperçu là ou ajoutez la source Camera Link dans OBS ; l'audio du microphone s'active depuis Camera Link.",
+  "Recording stopped: {0}. Video saved to Gallery": "Enregistrement arrêté : {0}. Vidéo enregistrée dans la galerie",
+  "file size limit reached": "limite de taille de fichier atteinte",
+  "recorder error": "erreur de l'enregistreur",
+  "storage ran out": "stockage plein",
+  "duration limit reached": "limite de durée atteinte",
+  "camera source became inactive": "source caméra inactive",
+  "recording stopped early": "enregistrement arrêté plus tôt",
+  "Recording continued in a new file": "Enregistrement poursuivi dans un nouveau fichier",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "L'enregistrement n'a pas pu être finalisé. Le fichier a été conservé dans la Galerie pour récupération",
+  "Recording stopped: {0}": "Enregistrement arrêté : {0}"
 }

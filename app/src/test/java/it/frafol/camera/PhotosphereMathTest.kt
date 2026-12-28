@@ -106,7 +106,7 @@ class PhotosphereMathTest {
             var basis = PhotosphereMath.CameraBasis.lookingAt(0.0, 0.0)
             var previousUv: Pair<Double, Double>? = null
             var angle = 0.0
-            while (angle <= 110.0) {
+            while (angle < 110.0) { // 55 steps of 2 deg = exactly 110 deg, past the pole
                 val stepped = basis.rotateAbout(basis.right, if (pole > 0) 2.0 else -2.0)
                 assertTrue(
                     "basis step at $angle deg toward $pole",

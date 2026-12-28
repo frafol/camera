@@ -816,6 +816,7 @@
   "Horizon Lock": "Horizonvergrendeling",
   "Dual": "Dubbel",
   "HORIZON LOCK": "HORIZONVERGRENDELING",
+  "DUAL RECORDING": "DUBBELE OPNAME",
   "DUAL": "DUBBEL",
   "Video with the horizon kept level while you move": "Video met de horizon waterpas terwijl je beweegt",
   "Front and rear cameras together, picture-in-picture": "Voor- en achtercamera samen, beeld-in-beeld",
@@ -986,5 +987,15 @@
   "Revoke trusted Camera Link computers": "Vertrouwde Camera Link-computers intrekken",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Elke vertrouwde Camera Link-computer intrekken? Ze hebben de sessie-koppelcode opnieuw nodig.",
   "Revoke all": "Alles intrekken",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link op de computer en druk op Verbinden. Voer de eerste keer de 6-cijferige koppelcode in die op de telefoon wordt getoond; latere verbindingen vanaf dezelfde computer worden automatisch vertrouwd. Bekijk daar de voorvertoning of voeg de Camera Link-bron toe in OBS; microfoonaudio wordt ingeschakeld vanuit Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link op de computer en druk op Verbinden. Voer de eerste keer de 6-cijferige koppelcode in die op de telefoon wordt getoond; latere verbindingen vanaf dezelfde computer worden automatisch vertrouwd. Bekijk daar de voorvertoning of voeg de Camera Link-bron toe in OBS; microfoonaudio wordt ingeschakeld vanuit Camera Link.",
+  "Recording stopped: {0}. Video saved to Gallery": "Opname gestopt: {0}. Video opgeslagen in galerij",
+  "file size limit reached": "bestandsgroottelimiet bereikt",
+  "recorder error": "recorderfout",
+  "storage ran out": "opslag vol",
+  "duration limit reached": "duurlimiet bereikt",
+  "camera source became inactive": "camerabron inactief",
+  "recording stopped early": "opname vroeg gestopt",
+  "Recording continued in a new file": "Opname voortgezet in een nieuw bestand",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Opname kon niet worden afgerond. Het bestand is in de Galerij bewaard voor herstel",
+  "Recording stopped: {0}": "Opname gestopt: {0}"
 }

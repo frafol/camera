@@ -62,6 +62,8 @@ class UsbH264Streamer(
     @Volatile var inputSurface: Surface? = null
         private set
     @Volatile private var drainThread: Thread? = null
+    /** Per-drain-thread stop signal: restart keeps [running] true. */
+    @Volatile private var drainStop: AtomicBoolean? = null
     @Volatile private var configBytes: ByteArray? = null
     @Volatile private var viewer: Viewer? = null
 
@@ -104,14 +106,18 @@ class UsbH264Streamer(
         settings = newSettings
         val thread = drainThread
         drainThread = null
-        // Stop feeding the old codec before releasing it; the viewer and its
-        // queue (including audio) are deliberately left untouched.
-        releaseEncoder()
+        // Signal this drain thread to stop and JOIN it before releasing the
+        // codec: releasing first raced dequeue/outputFormat/getOutputBuffer
+        // on the still-running drain loop. [running] stays true throughout,
+        // the viewer and its queue (including audio) are left untouched.
+        drainStop?.set(true)
+        drainStop = null
         if (thread != null && thread !== Thread.currentThread()) {
             try { thread.join(500) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
         }
+        releaseEncoder()
         width = newWidth.coerceAtLeast(2) / 2 * 2
         height = newHeight.coerceAtLeast(2) / 2 * 2
         configBytes = null
@@ -170,7 +176,9 @@ class UsbH264Streamer(
             inputSurface = codec.createInputSurface()
             codec.start()
             encoder = codec
-            drainThread = Thread({ drainEncoder(codec) }, "LiveUsbEncoder").apply {
+            val stopSignal = AtomicBoolean(false)
+            drainStop = stopSignal
+            drainThread = Thread({ drainEncoder(codec, stopSignal) }, "LiveUsbEncoder").apply {
                 isDaemon = true
                 start()
             }
@@ -198,6 +206,8 @@ class UsbH264Streamer(
         onViewerCountChanged(0)
         val thread = drainThread
         drainThread = null
+        drainStop?.set(true)
+        drainStop = null
         if (thread != null && thread !== Thread.currentThread()) {
             try { thread.join(500) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -307,24 +317,34 @@ class UsbH264Streamer(
         inputSurface = null
     }
 
-    private fun drainEncoder(codec: MediaCodec) {
+    private fun drainEncoder(codec: MediaCodec, stopSignal: AtomicBoolean) {
         val info = MediaCodec.BufferInfo()
-        while (running.get()) {
+        while (running.get() && !stopSignal.get()) {
             val index = try {
                 codec.dequeueOutputBuffer(info, 10_000)
             } catch (error: Exception) {
-                if (running.get()) AppLog.w("UsbH264Streamer", "Encoder output failed", error)
+                if (running.get() && !stopSignal.get()) {
+                    AppLog.w("UsbH264Streamer", "Encoder output failed", error)
+                }
                 break
             }
             when {
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val format = codec.outputFormat
-                    val csd0 = format.getByteBuffer("csd-0")?.toByteArray()
-                    val csd1 = format.getByteBuffer("csd-1")?.toByteArray()
-                    if (csd0 != null) {
-                        val config = if (csd1 != null) csd0 + csd1 else csd0
-                        configBytes = config
-                        viewer?.enqueueConfig(config)
+                    try {
+                        val format = codec.outputFormat
+                        val csd0 = format.getByteBuffer("csd-0")?.toByteArray()
+                        val csd1 = format.getByteBuffer("csd-1")?.toByteArray()
+                        if (csd0 != null) {
+                            val config = if (csd1 != null) csd0 + csd1 else csd0
+                            configBytes = config
+                            viewer?.enqueueConfig(config)
+                        }
+                    } catch (error: Exception) {
+                        // Codec released/stopped under us during restart.
+                        if (!stopSignal.get()) {
+                            AppLog.w("UsbH264Streamer", "Encoder format failed", error)
+                        }
+                        break
                     }
                 }
                 index >= 0 -> {
@@ -345,6 +365,10 @@ class UsbH264Streamer(
                                     viewer?.enqueueFrame(keyFrame, info.presentationTimeUs, data)
                                 }
                             }
+                        }
+                    } catch (error: Exception) {
+                        if (!stopSignal.get()) {
+                            AppLog.w("UsbH264Streamer", "Encoder buffer failed", error)
                         }
                     } finally {
                         try { codec.releaseOutputBuffer(index, false) } catch (_: Exception) {}
