@@ -195,6 +195,11 @@ class DualCameraEngine(private val context: Context) {
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val thread = HandlerThread("DualCameraEngine").apply { start() }
     private val handler = Handler(thread.looper)
+    // Tap-to-focus restore (rear): regions saved before the first tap,
+    // restored with AF cancel 3 s after the last tap.
+    private var focusRestoreRunnable: Runnable? = null
+    private var savedAfRegions: Array<MeteringRectangle>? = null
+    private var savedAeRegions: Array<MeteringRectangle>? = null
 
     @Volatile var onError: ((String) -> Unit)? = null
     /** Storage ran out or the recorder reported an error; UI must stop and warn. */
@@ -829,6 +834,11 @@ class DualCameraEngine(private val context: Context) {
             )
             handler.post {
                 try {
+                    focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+                    if (focusRestoreRunnable == null) {
+                        savedAfRegions = builder.get(CaptureRequest.CONTROL_AF_REGIONS)
+                        savedAeRegions = builder.get(CaptureRequest.CONTROL_AE_REGIONS)
+                    }
                     builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
                     builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
@@ -836,6 +846,24 @@ class DualCameraEngine(private val context: Context) {
                     session.capture(builder.build(), null, handler)
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
                         CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                    session.setRepeatingRequest(builder.build(), null, handler)
+                    val restore = Runnable {
+                        focusRestoreRunnable = null
+                        try {
+                            builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                                CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                            session.capture(builder.build(), null, handler)
+                            builder.set(CaptureRequest.CONTROL_AF_REGIONS, savedAfRegions)
+                            builder.set(CaptureRequest.CONTROL_AE_REGIONS, savedAeRegions)
+                            builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                                CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                            session.setRepeatingRequest(builder.build(), null, handler)
+                        } catch (_: Exception) {}
+                        savedAfRegions = null
+                        savedAeRegions = null
+                    }
+                    focusRestoreRunnable = restore
+                    handler.postDelayed(restore, 3_000L)
                 } catch (_: Exception) {}
             }
             true
@@ -1145,6 +1173,10 @@ class DualCameraEngine(private val context: Context) {
 
     /** Stops cameras and recording; the engine can be started again. */
     fun stop() {
+        focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+        focusRestoreRunnable = null
+        savedAfRegions = null
+        savedAeRegions = null
         stopCameras()
         sync {
             destroyWindow(previewEgl)

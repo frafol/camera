@@ -138,6 +138,12 @@ class Camera2VideoEngine(private val context: Context) {
     // This lets still capture use the exact sensor ID that the Video engine opens.
     @Volatile private var stillCaptureEnabled: Boolean = false
     private var stillReader: ImageReader? = null
+    @Volatile private var latestAeState: Int? = null
+    // Tap-to-focus restore: regions saved before the first tap, restored
+    // (with AF cancel) 3 s after the last tap.
+    private var focusRestoreRunnable: Runnable? = null
+    private var savedAfRegions: Array<MeteringRectangle>? = null
+    private var savedAeRegions: Array<MeteringRectangle>? = null
     private var stillAspectRatio: Float = 4f / 3f
     @Volatile private var displayRotationDegrees: Int = 0
 
@@ -1200,6 +1206,7 @@ class Camera2VideoEngine(private val context: Context) {
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                 latestSensorExposureNs = it
             }
+            latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
             if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
             if (slowMotionActive && sensorTimestamp > 0L) {
@@ -1396,6 +1403,66 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) { false }
     }
 
+
+    /**
+     * AE precapture sequence for flash stills (non-manual only): trigger
+     * precapture on the repeating request and wait for AE convergence
+     * (CONVERGED / FLASH_REQUIRED / LOCKED) with a timeout, so the flash
+     * exposure is metered instead of guessed. On timeout the capture
+     * proceeds anyway; a slow HAL must not block the shutter.
+     */
+    private suspend fun runAePrecapture() {
+        val b = requestBuilder ?: return
+        val s = session ?: return
+        if (highSpeedSession != null) return
+        try {
+            latestAeState = null
+            handler.post {
+                try {
+                    b.set(
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START
+                    )
+                    submitRepeatingRequest(b.build())
+                } catch (_: Exception) {}
+            }
+            val converged = withTimeoutOrNull(2_000L) {
+                while (true) {
+                    val state = latestAeState
+                    if (state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                        state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                        state == CaptureResult.CONTROL_AE_STATE_LOCKED
+                    ) break
+                    kotlinx.coroutines.delay(20L)
+                }
+                true
+            }
+            if (converged == null) {
+                Log.w(tag, "AE precapture did not converge in 2 s; capturing anyway")
+            }
+        } finally {
+            handler.post {
+                try {
+                    b.set(
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE
+                    )
+                    submitRepeatingRequest(b.build())
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /** Drops JPEGs left in the still reader by an earlier capture. */
+    private fun drainStaleStillImages(reader: ImageReader) {
+        try {
+            while (true) {
+                val stale = reader.acquireNextImage() ?: break
+                try { stale.close() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
     /** Capture one full-resolution JPEG from the currently open physical sensor. */
     suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
         val dev = device ?: return null
@@ -1405,6 +1472,26 @@ class Camera2VideoEngine(private val context: Context) {
 
         val captureStartedAtMs = SystemClock.elapsedRealtime()
         Log.i(tag, "still capture started camera=$cameraId jpegQuality=$jpegQuality flash=$flash")
+        // Flash stills meter first (manual exposure keeps AE OFF, so no
+        // precapture there), then drop any stale JPEG so this capture can
+        // never deliver the previous shot.
+        if (flash && !manualExposureEnabled && hasFlashUnit(cameraId)) {
+            runAePrecapture()
+        }
+        drainStaleStillImages(reader)
+        // Reject images timestamped before this capture was submitted: a
+        // stale frame can still land after the drain. Sensor timestamps
+        // are elapsed-realtime based when the HAL reports REALTIME,
+        // monotonic otherwise.
+        val timestampSource = try {
+            cameraId?.let {
+                manager.getCameraCharacteristics(it)
+                    .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+            }
+        } catch (_: Exception) { null }
+        val minImageTimestampNs = if (
+            timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        ) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
         val jpeg = withTimeoutOrNull(8_000L) {
             suspendCancellableCoroutine { continuation ->
                 val delivered = AtomicBoolean(false)
@@ -1412,7 +1499,13 @@ class Camera2VideoEngine(private val context: Context) {
                     var image: android.media.Image? = null
                     try {
                         image = source.acquireNextImage()
-                        if (image != null) {
+                        if (image != null && image.timestamp in 1 until minImageTimestampNs) {
+                            // Stale frame from an earlier capture: drop it
+                            // and keep waiting for this shot's JPEG.
+                            Log.w(tag, "Dropping stale still image ts=${image.timestamp}")
+                            image.close()
+                            image = null
+                        } else if (image != null) {
                             val buffer = image.planes[0].buffer
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
@@ -1628,12 +1721,36 @@ class Camera2VideoEngine(private val context: Context) {
             )
             handler.post {
                 try {
+                    // A new tap cancels the pending restore and keeps the
+                    // regions saved before the first tap.
+                    focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+                    if (focusRestoreRunnable == null) {
+                        savedAfRegions = b.get(CaptureRequest.CONTROL_AF_REGIONS)
+                        savedAeRegions = b.get(CaptureRequest.CONTROL_AE_REGIONS)
+                    }
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
                     if (highSpeedSession == null) s.capture(b.build(), null, handler)
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                     submitRepeatingRequest(b.build())
+                    val restore = Runnable {
+                        focusRestoreRunnable = null
+                        try {
+                            // Cancel the tap AF lock and restore the
+                            // metering regions from before the tap.
+                            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                            if (highSpeedSession == null) s.capture(b.build(), null, handler)
+                            b.set(CaptureRequest.CONTROL_AF_REGIONS, savedAfRegions)
+                            b.set(CaptureRequest.CONTROL_AE_REGIONS, savedAeRegions)
+                            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                            submitRepeatingRequest(b.build())
+                        } catch (_: Exception) {}
+                        savedAfRegions = null
+                        savedAeRegions = null
+                    }
+                    focusRestoreRunnable = restore
+                    handler.postDelayed(restore, 3_000L)
                 } catch (_: Exception) {}
             }
             true
@@ -1969,6 +2086,10 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun closeAll() {
+        focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+        focusRestoreRunnable = null
+        savedAfRegions = null
+        savedAeRegions = null
         hyperlapseActive = false
         hyperlapseGyroStabilization = false
         glHyperlapseStabilization = false
