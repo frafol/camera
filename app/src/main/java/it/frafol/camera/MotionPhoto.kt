@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
@@ -193,10 +194,43 @@ class MotionSampleBuffer(private val keepUs: Long = 4_500_000L) {
     }
 
     @Synchronized
+    fun latestPtsUs(): Long? = samples.lastOrNull()?.ptsUs
+
+    @Synchronized
     fun clear() = samples.clear()
 
     @Synchronized
     fun size(): Int = samples.size
+}
+
+/**
+ * Time-base alignment between the shutter instant and encoder PTS.
+ *
+ * The shutter is stamped with elapsedRealtime (includes deep sleep), but
+ * camera/encoder PTS are not guaranteed to share that base: with
+ * SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN they follow CLOCK_MONOTONIC, which
+ * stops in suspend. After any standby the two bases differ by the slept
+ * time, and extracting with the raw shutter stamp finds no window.
+ *
+ * The last received sample anchors both bases at (almost) the same real
+ * instant: its PTS, and the elapsedRealtime when it arrived. The shutter
+ * is then expressed in the encoder base by adding the short elapsed delta
+ * since that sample, which cannot contain a suspend while the app is in
+ * the foreground capturing. Pure logic, unit-tested with different bases.
+ */
+object MotionTimeBase {
+    fun alignShutterUs(
+        shutterElapsedUs: Long,
+        lastSamplePtsUs: Long?,
+        lastSampleElapsedUs: Long?
+    ): Long {
+        if (lastSamplePtsUs == null || lastSampleElapsedUs == null) return shutterElapsedUs
+        val deltaUs = shutterElapsedUs - lastSampleElapsedUs
+        // A stale anchor (encoder stalled / app backgrounded) is worse than
+        // the raw stamp: only trust deltas around the capture moment.
+        if (deltaUs < -2_000_000L || deltaUs > 2_000_000L) return shutterElapsedUs
+        return lastSamplePtsUs + deltaUs
+    }
 }
 
 /**
@@ -209,6 +243,8 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
     private var codec: MediaCodec? = null
     private var drainThread: Thread? = null
     @Volatile private var outputFormat: MediaFormat? = null
+    @Volatile private var lastSampleElapsedUs: Long? = null
+    @Volatile private var loggedTimeBase = false
     val buffer = MotionSampleBuffer()
 
     lateinit var surface: Surface
@@ -265,6 +301,7 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
                         out.position(info.offset)
                         out.limit(info.offset + info.size)
                         out.get(bytes)
+                        val receivedElapsedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
                         buffer.add(
                             MotionSample(
                                 ptsUs = info.presentationTimeUs,
@@ -272,6 +309,16 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
                                 data = bytes
                             )
                         )
+                        lastSampleElapsedUs = receivedElapsedUs
+                        if (!loggedTimeBase) {
+                            loggedTimeBase = true
+                            AppLog.i(
+                                "MotionPhoto",
+                                "encoder PTS base: firstSamplePtsUs=${info.presentationTimeUs} " +
+                                    "elapsedRealtimeUs=$receivedElapsedUs " +
+                                    "offsetUs=${receivedElapsedUs - info.presentationTimeUs}"
+                            )
+                        }
                     }
                     try { encoder.releaseOutputBuffer(index, false) } catch (_: Exception) {}
                 }
@@ -280,12 +327,26 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
     }
 
     /**
-     * Writes the MP4 around [shutterPtsUs] (encoder PTS base: elapsed realtime
-     * microseconds) to [file]. Returns the presentation timestamp of the
-     * shutter inside the video, or null when no usable samples exist.
+     * Writes the MP4 around [shutterElapsedUs] (elapsedRealtime stamp taken
+     * at the shutter) to [file]. The stamp is aligned onto the encoder PTS
+     * base via the last received sample (see [MotionTimeBase]); both bases
+     * and the offset are logged, since a device that has been in standby
+     * cannot be reproduced on demand. Returns the presentation timestamp
+     * of the shutter inside the video, or null when no usable samples exist.
      */
-    fun writeMp4(file: File, shutterPtsUs: Long, orientationHintDegrees: Int = 0): Long? {
+    fun writeMp4(file: File, shutterElapsedUs: Long, orientationHintDegrees: Int = 0): Long? {
         val format = outputFormat ?: return null
+        val lastPtsUs = buffer.latestPtsUs()
+        val shutterPtsUs = MotionTimeBase.alignShutterUs(
+            shutterElapsedUs, lastPtsUs, lastSampleElapsedUs
+        )
+        AppLog.i(
+            "MotionPhoto",
+            "shutter alignment: shutterElapsedUs=$shutterElapsedUs " +
+                "lastSamplePtsUs=$lastPtsUs lastSampleElapsedUs=$lastSampleElapsedUs " +
+                "alignedShutterPtsUs=$shutterPtsUs " +
+                "baseOffsetUs=${shutterElapsedUs - shutterPtsUs}"
+        )
         val samples = buffer.extract(shutterPtsUs)
         if (samples.isEmpty() || !samples.first().keyFrame) return null
         val firstPts = samples.first().ptsUs

@@ -997,5 +997,13 @@
   "recording stopped early": "perekaman berhenti lebih awal",
   "Recording continued in a new file": "Perekaman dilanjutkan dalam berkas baru",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Perekaman tidak dapat diselesaikan. Berkas disimpan di Galeri untuk pemulihan",
-  "Recording stopped: {0}": "Perekaman berhenti: {0}"
+  "Recording stopped: {0}": "Perekaman berhenti: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Interpolasi gerak lambat berhenti: ruang kosong tidak cukup. Video asli tersimpan.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Interpolasi gerak lambat berhenti: baterai terlalu rendah. Video asli tersimpan.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Interpolasi gerak lambat berhenti: ponsel terlalu panas. Video asli tersimpan.",
+  "Slow motion interpolation failed. The original video is saved.": "Interpolasi gerak lambat gagal. Video asli tersimpan.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolasi gerak lambat berhenti: memori habis. Video asli tersimpan.",
+  "Overwrite config": "Timpa konfigurasi",
+  "A config named {0} already exists. Overwrite it?": "Konfigurasi bernama {0} sudah ada. Timpa?",
+  "Overwrite": "Timpa"
 }

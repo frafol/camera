@@ -37,6 +37,7 @@ import ai.onnxruntime.OrtSession
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -398,17 +399,36 @@ object FrameInterpolator {
     }
 
     /** Download + verify the model; returns the file or null (classical fallback). */
-    fun ensureModel(context: Context, onProgress: (Float) -> Unit): File? {
+    fun ensureModel(
+        context: Context,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit
+    ): File? {
         val file = modelFile(context)
         if (file.exists() && file.length() == MODEL_BYTES && sha256(file) == MODEL_SHA256) return file
+        var connection: HttpURLConnection? = null
+        var part: File? = null
         return try {
+            if (isCancelled()) return null
             file.parentFile?.mkdirs()
-            val part = File(file.parentFile, file.name + ".part")
-            URL(MODEL_URL).openStream().use { input ->
+            part = File(file.parentFile, file.name + ".part")
+            connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+            }
+            connection.inputStream.use { input ->
                 FileOutputStream(part).use { output ->
                     val buf = ByteArray(64 * 1024)
                     var done = 0L
                     while (true) {
+                        // Cancel must stop the download, not only the
+                        // interpolation loop after it: the caller then
+                        // falls back to the classical algorithm.
+                        if (isCancelled()) {
+                            part.delete()
+                            return null
+                        }
                         val n = input.read(buf)
                         if (n <= 0) break
                         output.write(buf, 0, n)
@@ -417,14 +437,22 @@ object FrameInterpolator {
                     }
                 }
             }
-            if (part.length() != MODEL_BYTES || sha256(part) != MODEL_SHA256) {
+            if (isCancelled() || part.length() != MODEL_BYTES || sha256(part) != MODEL_SHA256) {
                 part.delete()
                 return null
             }
             if (file.exists()) file.delete()
             if (part.renameTo(file)) file else null
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.e("SlowMotion", "model download failed; classical fallback", error)
+            part?.delete()
             null
+        } catch (error: OutOfMemoryError) {
+            AppLog.e("SlowMotion", "model download out of memory; classical fallback", error)
+            part?.delete()
+            null
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) {}
         }
     }
 
@@ -675,18 +703,50 @@ class SlowMotionInterpolationService : Service() {
         }
     }
 
+    /** Failure must never be silent: log it and notify, original is safe. */
+    private fun notifyFailure(reason: String, error: Throwable? = null) {
+        if (error != null) AppLog.e("SlowMotion", "interpolation stopped: $reason", error)
+        else AppLog.e("SlowMotion", "interpolation stopped: $reason")
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL, tr("Slow motion"), NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val notification = Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(tr("Slow motion"))
+                .setContentText(reason)
+                .setStyle(Notification.BigTextStyle().bigText(reason))
+                .setAutoCancel(true)
+                .build()
+            manager.notify(4712, notification)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun process(source: Uri, captureFps: Int, factor: Int) {
         // Resource guards: space, battery, thermal state.
         val free = filesDir.usableSpace
-        if (free < 500L * 1024 * 1024) return
+        if (free < 500L * 1024 * 1024) {
+            notifyFailure(tr("Slow motion interpolation stopped: not enough free storage. The original video is saved."))
+            return
+        }
         val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
         val charging = (battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
-        if (!charging && level in 0..15) return
+        if (!charging && level in 0..15) {
+            notifyFailure(tr("Slow motion interpolation stopped: battery too low. The original video is saved."))
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) return
+            if (pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                notifyFailure(tr("Slow motion interpolation stopped: the phone is too hot. The original video is saved."))
+                return
+            }
         }
 
         val retriever = MediaMetadataRetriever()
@@ -699,7 +759,8 @@ class SlowMotionInterpolationService : Service() {
             retriever.setDataSource(this, source)
             val durationMs = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_DURATION
-            )?.toLongOrNull() ?: return
+            )?.toLongOrNull()
+                ?: throw IllegalStateException("source duration unreadable")
             val srcW = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
             )?.toIntOrNull() ?: 1920
@@ -714,9 +775,9 @@ class SlowMotionInterpolationService : Service() {
                 (durationMs * captureFps / 1000L).toInt(),
                 SlowMotionMath.MAX_CLIP_SECONDS * captureFps
             )
-            if (frameCount < 2) return
+            if (frameCount < 2) throw IllegalStateException("source clip too short")
 
-            val model = FrameInterpolator.ensureModel(this) { p ->
+            val model = FrameInterpolator.ensureModel(this, { cancelled }) { p ->
                 startForegroundWith((p * 10).roundToInt())
             }
             if (model != null) rife = FrameInterpolator.RifeSession.open(model)
@@ -733,8 +794,10 @@ class SlowMotionInterpolationService : Service() {
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
             }
-            outUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
-            outPfd = contentResolver.openFileDescriptor(outUri, "w") ?: return
+            outUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("could not create the output video")
+            outPfd = contentResolver.openFileDescriptor(outUri, "w")
+                ?: throw IllegalStateException("could not open the output video")
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(
@@ -752,8 +815,13 @@ class SlowMotionInterpolationService : Service() {
 
             var track = -1
             var muxerStarted = false
+            var samplesWritten = 0L
             val info = MediaCodec.BufferInfo()
             fun drain(endOfStream: Boolean) {
+                // At end of stream TRY_AGAIN_LATER is not completion: keep
+                // waiting for the EOS output buffer, with a hard deadline
+                // so a wedged encoder cannot hang the service forever.
+                val deadline = System.currentTimeMillis() + 15_000
                 while (true) {
                     val index = codec!!.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
                     when {
@@ -768,10 +836,18 @@ class SlowMotionInterpolationService : Service() {
                                 buffer.position(info.offset)
                                 buffer.limit(info.offset + info.size)
                                 muxer.writeSampleData(track, buffer, info)
+                                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                    samplesWritten++
+                                }
                             }
                             val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             codec.releaseOutputBuffer(index, false)
                             if (eos) return
+                        }
+                        endOfStream -> {
+                            if (System.currentTimeMillis() >= deadline) {
+                                throw IllegalStateException("encoder did not emit end of stream")
+                            }
                         }
                         else -> return
                     }
@@ -831,28 +907,68 @@ class SlowMotionInterpolationService : Service() {
                 }
                 startForegroundWith(10 + (90f * i / frameCount).roundToInt())
             }
-            val eosIndex = codec.dequeueInputBuffer(100_000)
-            if (eosIndex >= 0) {
+            if (!cancelled) {
+                // A negative index is TRY_AGAIN_LATER, not permission to
+                // skip EOS: retry, draining meanwhile, with a deadline.
+                var eosIndex = codec.dequeueInputBuffer(100_000)
+                val eosDeadline = System.currentTimeMillis() + 10_000
+                while (eosIndex < 0) {
+                    if (System.currentTimeMillis() >= eosDeadline) {
+                        throw IllegalStateException("encoder did not accept end of stream")
+                    }
+                    drain(false)
+                    eosIndex = codec.dequeueInputBuffer(100_000)
+                }
                 codec.queueInputBuffer(
                     eosIndex, 0, 0,
                     outputIndex * 1_000_000L / SlowMotionMath.PLAYBACK_FPS,
                     MediaCodec.BUFFER_FLAG_END_OF_STREAM
                 )
+                drain(true)
             }
-            drain(true)
-            val ok = !cancelled && outputIndex > 0
-            try { muxer.stop() } catch (_: Exception) {}
+            var ok = !cancelled && outputIndex > 0 && samplesWritten > 0 && muxerStarted
+            var muxerClosed = false
+            try {
+                muxer.stop()
+                muxerClosed = true
+            } catch (error: Exception) {
+                // A muxer that did not close cleanly may have left an
+                // unplayable MP4: never publish it as a saved video.
+                AppLog.e("SlowMotion", "interpolation muxer did not close", error)
+                ok = false
+            }
+            if (ok && !muxerClosed) ok = false
+            if (ok && outUri != null && !isPlayable(outUri)) ok = false
             if (outUri != null) {
                 if (ok && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val v = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
                     contentResolver.update(outUri, v, null, null)
                 } else if (!ok) {
                     contentResolver.delete(outUri, null, null)
+                    if (!cancelled) {
+                        notifyFailure(
+                            tr("Slow motion interpolation failed. The original video is saved.")
+                        )
+                    }
                 }
             }
-        } catch (_: Exception) {
+        } catch (error: OutOfMemoryError) {
+            outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
+            if (!cancelled) {
+                notifyFailure(
+                    tr("Slow motion interpolation stopped: out of memory. The original video is saved."),
+                    error
+                )
+            }
+        } catch (error: Exception) {
             // Original is untouched whatever happens here.
             outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
+            if (!cancelled) {
+                notifyFailure(
+                    tr("Slow motion interpolation failed. The original video is saved."),
+                    error
+                )
+            }
         } finally {
             try { rife?.close() } catch (_: Exception) {}
             try { codec?.stop() } catch (_: Exception) {}
@@ -860,6 +976,29 @@ class SlowMotionInterpolationService : Service() {
             try { muxer?.release() } catch (_: Exception) {}
             try { outPfd?.close() } catch (_: Exception) {}
             try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** Publish only a closed file that really opens as a video. */
+    private fun isPlayable(uri: Uri): Boolean {
+        val check = MediaMetadataRetriever()
+        return try {
+            check.setDataSource(this, uri)
+            val duration = check.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            val width = check.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+            val height = check.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+            duration > 0L && width > 0 && height > 0
+        } catch (error: Exception) {
+            AppLog.e("SlowMotion", "interpolated video is not playable", error)
+            false
+        } finally {
+            try { check.release() } catch (_: Exception) {}
         }
     }
 

@@ -997,5 +997,13 @@
   "recording stopped early": "enregistrement arrêté plus tôt",
   "Recording continued in a new file": "Enregistrement poursuivi dans un nouveau fichier",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "L'enregistrement n'a pas pu être finalisé. Le fichier a été conservé dans la Galerie pour récupération",
-  "Recording stopped: {0}": "Enregistrement arrêté : {0}"
+  "Recording stopped: {0}": "Enregistrement arrêté : {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Interpolation au ralenti arrêtée : espace libre insuffisant. La vidéo d'origine est enregistrée.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Interpolation au ralenti arrêtée : batterie trop faible. La vidéo d'origine est enregistrée.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Interpolation au ralenti arrêtée : le téléphone est trop chaud. La vidéo d'origine est enregistrée.",
+  "Slow motion interpolation failed. The original video is saved.": "L'interpolation au ralenti a échoué. La vidéo d'origine est enregistrée.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolation au ralenti arrêtée : mémoire insuffisante. La vidéo d'origine est enregistrée.",
+  "Overwrite config": "Écraser la configuration",
+  "A config named {0} already exists. Overwrite it?": "Une configuration nommée {0} existe déjà. L'écraser ?",
+  "Overwrite": "Écraser"
 }

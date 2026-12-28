@@ -997,5 +997,13 @@
   "recording stopped early": "înregistrare oprită mai devreme",
   "Recording continued in a new file": "Înregistrarea a continuat într-un fișier nou",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Înregistrarea nu a putut fi finalizată. Fișierul a fost păstrat în Galerie pentru recuperare",
-  "Recording stopped: {0}": "Înregistrare oprită: {0}"
+  "Recording stopped: {0}": "Înregistrare oprită: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Interpolarea slow motion s-a oprit: spațiu liber insuficient. Videoclipul original este salvat.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Interpolarea slow motion s-a oprit: baterie prea descărcată. Videoclipul original este salvat.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Interpolarea slow motion s-a oprit: telefonul este prea fierbinte. Videoclipul original este salvat.",
+  "Slow motion interpolation failed. The original video is saved.": "Interpolarea slow motion a eșuat. Videoclipul original este salvat.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolarea slow motion s-a oprit: memorie insuficientă. Videoclipul original este salvat.",
+  "Overwrite config": "Suprascrie configurația",
+  "A config named {0} already exists. Overwrite it?": "Există deja o configurație numită {0}. O suprascrii?",
+  "Overwrite": "Suprascrie"
 }

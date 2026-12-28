@@ -997,5 +997,13 @@
   "recording stopped early": "kayıt erken durdu",
   "Recording continued in a new file": "Kayıt yeni bir dosyada devam etti",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Kayıt tamamlanamadı. Dosya kurtarma için Galeride saklandı",
-  "Recording stopped: {0}": "Kayıt durdu: {0}"
+  "Recording stopped: {0}": "Kayıt durdu: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: yeterli boş alan yok. Orijinal video kaydedildi.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: pil çok düşük. Orijinal video kaydedildi.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: telefon çok sıcak. Orijinal video kaydedildi.",
+  "Slow motion interpolation failed. The original video is saved.": "Ağır çekim ara kare oluşturma başarısız oldu. Orijinal video kaydedildi.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: bellek doldu. Orijinal video kaydedildi.",
+  "Overwrite config": "Yapılandırmanın üzerine yaz",
+  "A config named {0} already exists. Overwrite it?": "{0} adlı bir yapılandırma zaten var. Üzerine yazılsın mı?",
+  "Overwrite": "Üzerine yaz"
 }

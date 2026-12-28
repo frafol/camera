@@ -997,5 +997,13 @@
   "recording stopped early": "توقف التسجيل مبكرًا",
   "Recording continued in a new file": "استمر التسجيل في ملف جديد",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "تعذّر إنهاء التسجيل. تم الاحتفاظ بالملف في المعرض للاسترداد",
-  "Recording stopped: {0}": "توقف التسجيل: {0}"
+  "Recording stopped: {0}": "توقف التسجيل: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "توقفت معالجة الحركة البطيئة: مساحة التخزين الحرة غير كافية. تم حفظ الفيديو الأصلي.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "توقفت معالجة الحركة البطيئة: البطارية منخفضة جدًا. تم حفظ الفيديو الأصلي.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "توقفت معالجة الحركة البطيئة: الهاتف ساخن جدًا. تم حفظ الفيديو الأصلي.",
+  "Slow motion interpolation failed. The original video is saved.": "فشلت معالجة الحركة البطيئة. تم حفظ الفيديو الأصلي.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "توقفت معالجة الحركة البطيئة: نفدت الذاكرة. تم حفظ الفيديو الأصلي.",
+  "Overwrite config": "الكتابة فوق الإعداد",
+  "A config named {0} already exists. Overwrite it?": "يوجد إعداد باسم {0} بالفعل. هل تريد الكتابة فوقه؟",
+  "Overwrite": "الكتابة فوق"
 }

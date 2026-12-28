@@ -1,6 +1,7 @@
 package it.frafol.camera.config
 
 import android.content.Intent
+import java.io.IOException
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,8 @@ fun ConfigScreen(
     var nameDialog by remember { mutableStateOf<String?>(null) } // pending preset name flow marker
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var confirmRestore by remember { mutableStateOf(false) }
+    // (preset name, action) waiting for overwrite confirmation.
+    var confirmOverwrite by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var hasUndo by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
     var presetAuthor by remember { mutableStateOf("") }
@@ -111,6 +114,9 @@ fun ConfigScreen(
                 val text = withContext(Dispatchers.IO) { store.readUri(uri) }
                 openImport(text, tr("Imported config"))
             } catch (e: ConfigFormatException) { toast(tr(e.message ?: "Invalid config file")) }
+            catch (e: IOException) { toast(tr("Could not open file")) }
+            catch (e: SecurityException) { toast(tr("Could not open file")) }
+            catch (e: Exception) { toast(tr("Could not open file")) }
         }
     }
     var pendingExportText by remember { mutableStateOf<String?>(null) }
@@ -133,14 +139,24 @@ fun ConfigScreen(
     fun finishChecklist(state: ChecklistState, selected: Set<String>) {
         val values = state.values.filterKeys { it in selected }
         when (state.kind) {
-            ChecklistKind.SAVE_PRESET -> scope.launch {
-                withContext(Dispatchers.IO) {
-                    store.save(
-                        ConfigDocument(presetName, presetAuthor, presetDesc, "", "", store.currentPhoneModel(), targets.profile.id, 1, values, emptyList()),
-                        values
-                    )
+            ChecklistKind.SAVE_PRESET -> {
+                fun doSave() {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                store.save(
+                                    ConfigDocument(presetName.trim(), presetAuthor, presetDesc, "", "", store.currentPhoneModel(), targets.profile.id, 1, values, emptyList()),
+                                    values
+                                )
+                            }
+                            checklist = null; refresh(); toast(tr("Config saved."))
+                        } catch (e: IOException) { toast(tr("Could not write file")) }
+                        catch (e: SecurityException) { toast(tr("Could not write file")) }
+                    }
                 }
-                checklist = null; refresh(); toast(tr("Config saved."))
+                if (ConfigFileNames.needsOverwriteConfirmation(presets.map { it.name }, presetName)) {
+                    confirmOverwrite = presetName.trim() to { doSave() }
+                } else doSave()
             }
             ChecklistKind.EXPORT_FILE -> {
                 pendingExportText = store.serialize(
@@ -156,20 +172,29 @@ fun ConfigScreen(
                     store.currentPhoneModel(), targets.profile.id, values
                 )
                 scope.launch {
-                    val file = withContext(Dispatchers.IO) { store.shareFile(presetName.ifBlank { "camera-config" }, text) }
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/json"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    checklist = null
-                    context.startActivity(Intent.createChooser(intent, tr("Share config")))
+                    try {
+                        val file = withContext(Dispatchers.IO) { store.shareFile(presetName.ifBlank { "camera-config" }, text) }
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        checklist = null
+                        context.startActivity(Intent.createChooser(intent, tr("Share config")))
+                    } catch (e: IOException) { toast(tr("Could not write file")) }
+                    catch (e: SecurityException) { toast(tr("Could not write file")) }
                 }
             }
             ChecklistKind.IMPORT -> {
                 scope.launch {
-                    withContext(Dispatchers.IO) { store.writeUndoBackup(targets, values.keys) }
+                    try {
+                        withContext(Dispatchers.IO) { store.writeUndoBackup(targets, values.keys) }
+                    } catch (e: IOException) {
+                        toast(tr("Could not write file")); return@launch
+                    } catch (e: SecurityException) {
+                        toast(tr("Could not write file")); return@launch
+                    }
                     ConfigRegistry.apply(targets, values)
                     checklist = null; refresh(); onApplied()
                     toast(tr("Config applied."))
@@ -259,10 +284,20 @@ fun ConfigScreen(
                                     }) { Text(tr("Load")) }
                                     TextButton(onClick = { renameTarget = doc.name; presetName = doc.name }) { Text(tr("Rename")) }
                                     TextButton(onClick = {
-                                        scope.launch { withContext(Dispatchers.IO) { store.duplicate(doc.name) }; refresh() }
+                                        scope.launch {
+                                            try { withContext(Dispatchers.IO) { store.duplicate(doc.name) } }
+                                            catch (e: IOException) { toast(tr("Could not write file")) }
+                                            catch (e: SecurityException) { toast(tr("Could not write file")) }
+                                            refresh()
+                                        }
                                     }) { Text(tr("Duplicate")) }
                                     TextButton(onClick = {
-                                        scope.launch { withContext(Dispatchers.IO) { store.delete(doc.name) }; refresh() }
+                                        scope.launch {
+                                            try { withContext(Dispatchers.IO) { store.delete(doc.name) } }
+                                            catch (e: IOException) { toast(tr("Could not write file")) }
+                                            catch (e: SecurityException) { toast(tr("Could not write file")) }
+                                            refresh()
+                                        }
                                     }) { Text(tr("Delete")) }
                                 }
                             }
@@ -294,7 +329,20 @@ fun ConfigScreen(
                         val action = nameDialog; val rename = renameTarget
                         nameDialog = null; renameTarget = null
                         if (rename != null) {
-                            scope.launch { withContext(Dispatchers.IO) { store.rename(rename, presetName.trim()) }; refresh() }
+                            fun doRename() {
+                                scope.launch {
+                                    try { withContext(Dispatchers.IO) { store.rename(rename, presetName.trim()) } }
+                                    catch (e: IOException) { toast(tr("Could not write file")) }
+                                    catch (e: SecurityException) { toast(tr("Could not write file")) }
+                                    refresh()
+                                }
+                            }
+                            if (ConfigFileNames.needsOverwriteConfirmation(
+                                    presets.map { it.name }, presetName, excluding = rename
+                                )
+                            ) {
+                                confirmOverwrite = presetName.trim() to { doRename() }
+                            } else doRename()
                         } else when (action) {
                             "save" -> currentChecklist(ChecklistKind.SAVE_PRESET, tr("Save config"))
                             "export" -> currentChecklist(ChecklistKind.EXPORT_FILE, tr("Export config"))
@@ -305,6 +353,19 @@ fun ConfigScreen(
             },
             dismissButton = {
                 TextButton(onClick = { nameDialog = null; renameTarget = null }) { Text(tr("Cancel")) }
+            }
+        )
+    }
+    confirmOverwrite?.let { (name, action) ->
+        AlertDialog(
+            onDismissRequest = { confirmOverwrite = null },
+            title = { Text(tr("Overwrite config")) },
+            text = { Text(tr("A config named {0} already exists. Overwrite it?", name)) },
+            confirmButton = {
+                TextButton(onClick = { confirmOverwrite = null; action() }) { Text(tr("Overwrite")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmOverwrite = null }) { Text(tr("Cancel")) }
             }
         )
     }

@@ -103,6 +103,33 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.variantForPackage("com.example.unknown"))
     }
 
+    @Test
+    fun cleanupRemovesStaleApksAndPartialsButKeepsPendingAndTarget() {
+        val dir = java.nio.file.Files.createTempDirectory("camera-updates").toFile()
+        try {
+            val staleApk = File(dir, "v1.0-generic-1.apk").apply { writeText("old") }
+            val partial = File(dir, "v1.1-generic-2.apk.download").apply { writeText("part") }
+            val pending = File(dir, "v1.2-generic-3.apk").apply { writeText("pending") }
+            val target = File(dir, "v1.3-generic-4.apk").apply { writeText("target") }
+            val unrelated = File(dir, "notes.txt").apply { writeText("keep") }
+            val removed = UpdateChecker.cleanupStaleCache(dir, pending.absolutePath, keep = target)
+            assertEquals(2, removed)
+            assertFalse(staleApk.exists())
+            assertFalse(partial.exists())
+            assertTrue(pending.exists())
+            assertTrue(target.exists())
+            assertTrue(unrelated.exists())
+            // Without a pending install, only the target survives.
+            assertEquals(1, UpdateChecker.cleanupStaleCache(dir, null, keep = target))
+            assertFalse(pending.exists())
+            assertTrue(target.exists())
+            // Missing directory is a no-op.
+            assertEquals(0, UpdateChecker.cleanupStaleCache(File(dir, "missing"), null))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun update(tag: String, prerelease: Boolean = false) =
         UpdateChecker.UpdateInfo(
             tag = tag,

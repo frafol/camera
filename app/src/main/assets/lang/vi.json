@@ -997,5 +997,13 @@
   "recording stopped early": "ghi dừng sớm",
   "Recording continued in a new file": "Đã tiếp tục ghi vào tệp mới",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Không thể hoàn tất bản ghi. Tệp đã được giữ trong Thư viện để khôi phục",
-  "Recording stopped: {0}": "Đã dừng ghi: {0}"
+  "Recording stopped: {0}": "Đã dừng ghi: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Nội suy quay chậm đã dừng: không đủ dung lượng trống. Video gốc đã được lưu.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Nội suy quay chậm đã dừng: pin quá thấp. Video gốc đã được lưu.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Nội suy quay chậm đã dừng: điện thoại quá nóng. Video gốc đã được lưu.",
+  "Slow motion interpolation failed. The original video is saved.": "Nội suy quay chậm thất bại. Video gốc đã được lưu.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Nội suy quay chậm đã dừng: hết bộ nhớ. Video gốc đã được lưu.",
+  "Overwrite config": "Ghi đè cấu hình",
+  "A config named {0} already exists. Overwrite it?": "Đã có cấu hình tên {0}. Ghi đè?",
+  "Overwrite": "Ghi đè"
 }

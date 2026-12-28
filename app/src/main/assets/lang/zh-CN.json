@@ -997,5 +997,13 @@
   "recording stopped early": "录制提前停止",
   "Recording continued in a new file": "已在新文件中继续录制",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "录制无法完成。文件已保留在图库中以便恢复",
-  "Recording stopped: {0}": "录制已停止：{0}"
+  "Recording stopped: {0}": "录制已停止：{0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "慢动作插帧已停止：可用空间不足。原始视频已保存。",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "慢动作插帧已停止：电量过低。原始视频已保存。",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "慢动作插帧已停止：手机过热。原始视频已保存。",
+  "Slow motion interpolation failed. The original video is saved.": "慢动作插帧失败。原始视频已保存。",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "慢动作插帧已停止：内存不足。原始视频已保存。",
+  "Overwrite config": "覆盖配置",
+  "A config named {0} already exists. Overwrite it?": "已存在名为 {0} 的配置。是否覆盖？",
+  "Overwrite": "覆盖"
 }

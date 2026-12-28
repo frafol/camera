@@ -997,5 +997,13 @@
   "recording stopped early": "रिकॉर्डिंग जल्दी रुकी",
   "Recording continued in a new file": "रिकॉर्डिंग नई फ़ाइल में जारी रही",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "रिकॉर्डिंग पूरी नहीं हो सकी। फ़ाइल पुनर्प्राप्ति के लिए गैलरी में रखी गई है",
-  "Recording stopped: {0}": "रिकॉर्डिंग रुकी: {0}"
+  "Recording stopped: {0}": "रिकॉर्डिंग रुकी: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "स्लो मोशन इंटरपोलेशन रुका: पर्याप्त खाली स्थान नहीं है। मूल वीडियो सहेजा गया है।",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "स्लो मोशन इंटरपोलेशन रुका: बैटरी बहुत कम है। मूल वीडियो सहेजा गया है।",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "स्लो मोशन इंटरपोलेशन रुका: फोन बहुत गर्म है। मूल वीडियो सहेजा गया है।",
+  "Slow motion interpolation failed. The original video is saved.": "स्लो मोशन इंटरपोलेशन विफल रहा। मूल वीडियो सहेजा गया है।",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "स्लो मोशन इंटरपोलेशन रुका: मेमोरी समाप्त हो गई। मूल वीडियो सहेजा गया है।",
+  "Overwrite config": "कॉन्फ़िगरेशन अधिलेखित करें",
+  "A config named {0} already exists. Overwrite it?": "{0} नाम का कॉन्फ़िगरेशन पहले से मौजूद है। अधिलेखित करें?",
+  "Overwrite": "अधिलेखित करें"
 }

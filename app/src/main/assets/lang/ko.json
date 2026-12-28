@@ -997,5 +997,13 @@
   "recording stopped early": "녹화가 일찍 중지되었습니다",
   "Recording continued in a new file": "새 파일에서 녹화를 계속했습니다",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "녹화를 마무리할 수 없었습니다. 파일은 복구를 위해 갤러리에 보관되었습니다",
-  "Recording stopped: {0}": "녹화가 중지되었습니다: {0}"
+  "Recording stopped: {0}": "녹화가 중지되었습니다: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "슬로 모션 보간이 중단되었습니다: 여유 공간이 부족합니다. 원본 동영상이 저장되었습니다.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "슬로 모션 보간이 중단되었습니다: 배터리가 너무 부족합니다. 원본 동영상이 저장되었습니다.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "슬로 모션 보간이 중단되었습니다: 휴대전화가 너무 뜨겁습니다. 원본 동영상이 저장되었습니다.",
+  "Slow motion interpolation failed. The original video is saved.": "슬로 모션 보간에 실패했습니다. 원본 동영상이 저장되었습니다.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "슬로 모션 보간이 중단되었습니다: 메모리가 부족합니다. 원본 동영상이 저장되었습니다.",
+  "Overwrite config": "구성 덮어쓰기",
+  "A config named {0} already exists. Overwrite it?": "{0} 이름의 구성이 이미 있습니다. 덮어쓸까요?",
+  "Overwrite": "덮어쓰기"
 }
