@@ -779,6 +779,7 @@ private class CameraInterfaceUiState {
     lateinit var slowMotionRecordingState: MutableState<Boolean>
     lateinit var slowNativeForActiveLensState: MutableState<Boolean>
     lateinit var cinematicStatsState: MutableState<CinematicStats>
+    lateinit var cinematicDebugViewState: MutableIntState
     lateinit var dualMainIsFrontState: MutableState<Boolean>
     lateinit var isActivelyZoomingState: MutableState<Boolean>
     lateinit var previewOriginState: MutableState<Offset>
@@ -1436,11 +1437,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val slowMotionNativeState = rememberUpdatedState(slowMotionNative)
     val slowMotionCaptureFpsState = rememberUpdatedState(slowMotionCaptureFps)
     val slowMotionFactorState = rememberUpdatedState(slowMotionFactor)
-    // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
+    // Cinematic: async person mask + output-space GL blur at 1080p30.
     val cinematicEngine = remember { CinematicMaskEngine(context) }
     val cinematicStatsState = remember { mutableStateOf(CinematicStats()) }
     var cinematicStats by cinematicStatsState
     var cinematicThermalWarned by remember { mutableStateOf(false) }
+    val cinematicDebugViewState = remember { mutableIntStateOf(0) }
     val dualMainIsFrontState = remember { mutableStateOf(settings.dualMainFront) }
     var dualMainIsFront by dualMainIsFrontState
     val horizonRollState = remember { mutableFloatStateOf(0f) }
@@ -1507,9 +1509,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     DisposableEffect(captureMode) {
         if (captureMode == CaptureMode.CINEMATIC) {
             cinematicThermalWarned = false
-            cinematicEngine.onMask = { mask, w, h, stats ->
-                camera2Engine.uploadCinematicMask(mask, w, h)
-                camera2Engine.setCinematicQuality(stats.quality)
+            cinematicEngine.onMask = { update ->
+                camera2Engine.uploadCinematicMask(update)
+                camera2Engine.setCinematicQuality(update.stats.quality)
+                val stats = update.stats
                 runOnMain {
                     cinematicStats = stats
                     if (stats.thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE &&
@@ -1524,21 +1527,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
             }
+            cinematicEngine.onStats = { stats ->
+                runOnMain { cinematicStats = stats }
+            }
             camera2Engine.setCinematicSinks(
-                frameSink = { bmp -> cinematicEngine.offer(bmp) },
-                statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) }
+                frameSink = { frame -> cinematicEngine.offer(frame) },
+                statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) },
+                uploadSink = { ms -> cinematicEngine.noteUploadMs(ms) }
             )
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
             cinematicEngine.start()
         } else {
             cinematicEngine.stop()
+            cinematicEngine.onStats = null
             camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
-            camera2Engine.setCinematicSinks(null, null)
+            camera2Engine.setCinematicSinks(null, null, null)
         }
         onDispose {
             cinematicEngine.stop()
+            cinematicEngine.onStats = null
             camera2Engine.setCinematic(false, settings.cinematicBlurIntensity)
-            camera2Engine.setCinematicSinks(null, null)
+            camera2Engine.setCinematicSinks(null, null, null)
         }
     }
     LaunchedEffect(captureMode, settings.cinematicBlurIntensity) {
@@ -6535,6 +6544,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.slowMotionRecordingState = slowMotionRecordingState
     ui.slowNativeForActiveLensState = slowNativeForActiveLensState
     ui.cinematicStatsState = cinematicStatsState
+    ui.cinematicDebugViewState = cinematicDebugViewState
     ui.dualMainIsFrontState = dualMainIsFrontState
     ui.isActivelyZoomingState = isActivelyZoomingState
     ui.previewOriginState = previewOriginState
@@ -7639,6 +7649,7 @@ private fun ColumnScope.CameraModeControls(ui: CameraInterfaceUiState) {
     var timelapseDimmed by ui.timelapseDimmedState
     var slowMotionRecording by ui.slowMotionRecordingState
     var cinematicStats by ui.cinematicStatsState
+    var cinematicDebugView by ui.cinematicDebugViewState
     var dualMainIsFront by ui.dualMainIsFrontState
     val horizonRollState = ui.horizonRollState
     val zoomDisplayState = ui.zoomDisplayState
@@ -8001,8 +8012,8 @@ AnimatedVisibility(
                 }
             }
 
-            // Cinematic controls: blur intensity plus measured mask rate /
-            // inference time, so a slow mask is visible instead of silent.
+            // Cinematic controls. Release HUD shows only subject/effect
+            // state; timing metrics and mask views are debug-build only.
             AnimatedVisibility(
                 visible = captureMode == CaptureMode.CINEMATIC,
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
@@ -8044,24 +8055,69 @@ AnimatedVisibility(
                         )
                     }
                     Text(
-                        text = if (cinematicStats.maskUpdatesPerSec > 0f) {
-                            tr(
-                                "Subject mask {0}/s • {1} ms",
-                                String.format(Locale.US, "%.0f", cinematicStats.maskUpdatesPerSec),
-                                String.format(Locale.US, "%.0f", cinematicStats.inferenceMs)
-                            ) + if (cinematicStats.quality != CinematicMath.Quality.FULL) {
-                                " • " + tr("quality reduced")
-                            } else {
-                                ""
-                            }
-                        } else {
-                            tr("Finding the subject...")
+                        text = when {
+                            cinematicStats.modelState ==
+                                PersonSegmenter.State.DOWNLOADING ->
+                                tr("Downloading person model...")
+                            cinematicStats.modelState ==
+                                PersonSegmenter.State.FAILED ->
+                                tr("Cinematic effect unavailable")
+                            !cinematicStats.effectEnabled &&
+                                cinematicStats.maskUpdatesPerSec > 0f ->
+                                tr("Cinematic effect paused: mask too slow")
+                            cinematicStats.maskUpdatesPerSec <= 0f ->
+                                tr("Finding the subject...")
+                            !cinematicStats.subjectPresent ->
+                                tr("No subject")
+                            cinematicStats.quality != CinematicMath.Quality.FULL ->
+                                tr("quality reduced")
+                            else -> tr("Subject found")
                         },
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
+                    if (BuildConfig.DEBUG) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "mask %.0f/s age %d ms read %.1f pre %.1f " +
+                                    "infer %.1f upload %.1f %s %s",
+                                cinematicStats.maskUpdatesPerSec,
+                                cinematicStats.maskAgeMs,
+                                cinematicStats.readbackMs,
+                                cinematicStats.preprocessMs,
+                                cinematicStats.inferenceMs,
+                                cinematicStats.uploadMs,
+                                cinematicStats.delegate,
+                                cinematicStats.quality.name
+                            ),
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 10.sp,
+                            maxLines = 2
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Off", "Mask", "Overlay").forEachIndexed { index, label ->
+                                TextButton(
+                                    onClick = {
+                                        cinematicDebugView = index
+                                        camera2Engine.setCinematicDebugView(index)
+                                    }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (cinematicDebugView == index) {
+                                            Color(0xFF8AB4F8)
+                                        } else {
+                                            Color.White
+                                        },
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 }

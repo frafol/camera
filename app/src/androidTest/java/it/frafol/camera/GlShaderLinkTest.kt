@@ -105,6 +105,21 @@ class GlShaderLinkTest {
             compileAndLink("gl-8bit-2d", GlVideoShaders.vertex, GlVideoShaders.fragment2d(false))
             compileAndLink("gl-denoise", GlVideoShaders.denoiseVertex, GlVideoShaders.denoiseFragment)
             compileAndLink("dual", DualShaders.vertex, DualShaders.fragment)
+            compileAndLink(
+                "cinematic-downsample",
+                GlVideoShaders.cinematicVertex,
+                GlVideoShaders.cinematicDownsampleFragment
+            )
+            compileAndLink(
+                "cinematic-kawase",
+                GlVideoShaders.cinematicVertex,
+                GlVideoShaders.cinematicKawaseFragment
+            )
+            compileAndLink(
+                "cinematic-compose",
+                GlVideoShaders.cinematicVertex,
+                GlVideoShaders.cinematicComposeFragment
+            )
         }
     }
 

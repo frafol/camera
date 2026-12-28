@@ -1029,5 +1029,10 @@
   "New link": "Link nou",
   "Open NFC settings": "Deschide setările NFC",
   "Link expires in {0}": "Linkul expiră în {0}",
-  "Waiting for the other phone…": "Se așteaptă celălalt telefon…"
+  "Waiting for the other phone…": "Se așteaptă celălalt telefon…",
+  "Downloading person model...": "Se descarcă modelul persoanei...",
+  "Cinematic effect unavailable": "Efectul cinematografic nu este disponibil",
+  "Cinematic effect paused: mask too slow": "Efect cinematografic întrerupt: masca este prea lentă",
+  "No subject": "Niciun subiect",
+  "Subject found": "Subiect găsit"
 }

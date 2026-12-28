@@ -1029,5 +1029,10 @@
   "New link": "Новая ссылка",
   "Open NFC settings": "Открыть настройки NFC",
   "Link expires in {0}": "Ссылка истечёт через {0}",
-  "Waiting for the other phone…": "Ожидание другого телефона…"
+  "Waiting for the other phone…": "Ожидание другого телефона…",
+  "Downloading person model...": "Загрузка модели человека...",
+  "Cinematic effect unavailable": "Киноэффект недоступен",
+  "Cinematic effect paused: mask too slow": "Киноэффект приостановлен: маска слишком медленная",
+  "No subject": "Нет объекта",
+  "Subject found": "Объект найден"
 }

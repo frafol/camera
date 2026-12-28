@@ -1029,5 +1029,10 @@
   "New link": "Yeni bağlantı",
   "Open NFC settings": "NFC ayarlarını aç",
   "Link expires in {0}": "Bağlantının süresi {0} içinde dolacak",
-  "Waiting for the other phone…": "Diğer telefon bekleniyor…"
+  "Waiting for the other phone…": "Diğer telefon bekleniyor…",
+  "Downloading person model...": "Kişi modeli indiriliyor...",
+  "Cinematic effect unavailable": "Sinematik efekt kullanılamıyor",
+  "Cinematic effect paused: mask too slow": "Sinematik efekt duraklatıldı: maske çok yavaş",
+  "No subject": "Konu yok",
+  "Subject found": "Konu bulundu"
 }

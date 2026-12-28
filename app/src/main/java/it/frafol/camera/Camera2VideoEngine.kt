@@ -99,10 +99,12 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var glHorizonMaxRollDeg = HorizonMath.MAX_ROLL_DEG
     @Volatile private var glHorizonRollDeg = 0f
     @Volatile private var glCinematicEnabled = false
-    @Volatile private var glCinematicIntensity = 0.65f
+    @Volatile private var glCinematicIntensity = 0.45f
     @Volatile private var glCinematicQuality = CinematicMath.Quality.FULL
-    @Volatile private var glCinematicFrameSink: ((android.graphics.Bitmap) -> Unit)? = null
+    @Volatile private var glCinematicFrameSink: ((CinematicFrame) -> Unit)? = null
     @Volatile private var glCinematicStatsSink: ((Long) -> Unit)? = null
+    @Volatile private var glCinematicUploadSink: ((Float) -> Unit)? = null
+    @Volatile private var glCinematicDebugView = 0
     @Volatile private var glStreamLookMatrix: FloatArray? = null
     @Volatile private var glStreamLookVignette = 0f
     @Volatile private var glStreamLookGrain = 0f
@@ -122,6 +124,8 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setCinematicQuality(glCinematicQuality)
         gl.cinematicFrameSink = glCinematicFrameSink
         gl.cinematicStatsSink = glCinematicStatsSink
+        gl.cinematicUploadSink = glCinematicUploadSink
+        gl.setCinematicDebugView(glCinematicDebugView)
         gl.setStreamLook(glStreamLookMatrix, glStreamLookVignette, glStreamLookGrain)
         gl.setHyperlapseStabilization(glHyperlapseStabilization)
         gl.setVideoColorProfile(videoColorProfile, logPreviewLut)
@@ -572,7 +576,7 @@ class Camera2VideoEngine(private val context: Context) {
         glHorizonRollDeg = rollDeg
         gl.setHorizonRoll(rollDeg)
     }
-    /** Cinematic mode: async u2netp mask + GL background blur (preview and recording). */
+    /** Cinematic mode: async person mask + output-space GL blur. */
     fun setCinematic(enabled: Boolean, intensity: Float) {
         glCinematicEnabled = enabled
         glCinematicIntensity = intensity
@@ -582,16 +586,23 @@ class Camera2VideoEngine(private val context: Context) {
         glCinematicQuality = quality
         gl.setCinematicQuality(quality)
     }
-    fun uploadCinematicMask(mask: FloatArray, width: Int, height: Int) =
-        gl.uploadCinematicMask(mask, width, height)
+    fun uploadCinematicMask(update: CinematicMaskUpdate) =
+        gl.uploadCinematicMask(update)
+    fun setCinematicDebugView(view: Int) {
+        glCinematicDebugView = view
+        gl.setCinematicDebugView(view)
+    }
     fun setCinematicSinks(
-        frameSink: ((android.graphics.Bitmap) -> Unit)?,
-        statsSink: ((Long) -> Unit)?
+        frameSink: ((CinematicFrame) -> Unit)?,
+        statsSink: ((Long) -> Unit)?,
+        uploadSink: ((Float) -> Unit)? = null
     ) {
         glCinematicFrameSink = frameSink
         glCinematicStatsSink = statsSink
+        glCinematicUploadSink = uploadSink
         gl.cinematicFrameSink = frameSink
         gl.cinematicStatsSink = statsSink
+        gl.cinematicUploadSink = uploadSink
     }
     fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) {
         glStreamLookMatrix = matrix?.copyOf()
@@ -1914,8 +1925,21 @@ class Camera2VideoEngine(private val context: Context) {
             r.setOutputFile(pfd.fileDescriptor)
             r.setVideoEncodingBitRate(effectiveBitrate)
             r.setVideoFrameRate(cfg.fpsRange.upper)
-            val recW = cfg.recordSize.height
-            val recH = if (videoAspect43) (recW * 4 / 3) / 2 * 2 else cfg.recordSize.width
+            // Cinematic composes in display-oriented output space, so a
+            // landscape phone records 1920x1080 instead of a portrait
+            // file containing a rotated scene. Other modes keep the
+            // established portrait recorder geometry.
+            val cinematicLandscape = glCinematicEnabled &&
+                (displayRotationDegrees == 90 || displayRotationDegrees == 270)
+            val recW = if (cinematicLandscape) cfg.recordSize.width else cfg.recordSize.height
+            val recH = when {
+                cinematicLandscape -> cfg.recordSize.height
+                // Cinematic output is canonical 16:9; a stale 4:3 video
+                // setting must not crop/stretch the composed frame.
+                glCinematicEnabled -> cfg.recordSize.width
+                videoAspect43 -> (recW * 4 / 3) / 2 * 2
+                else -> cfg.recordSize.width
+            }
             r.setVideoSize(recW, recH)
             r.setVideoEncoder(videoEncoder)
             if (audio) {

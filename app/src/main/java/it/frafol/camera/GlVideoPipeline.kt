@@ -160,55 +160,6 @@ internal object GlVideoShaders {
                 graded += noise * uGrain * 0.14;
                 return clamp(graded, 0.0, 1.0);
             }
-            float cineLum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
-            void main() {
-                if (uCinematic > 0.5) {
-                    vec3 sharp = texture2D(uTex, vTex).rgb;
-                    // Joint-bilateral mask upsampling: neighbours whose
-                    // luminance matches the sharp pixel weigh more, so the
-                    // cut-out edge follows real image edges instead of the
-                    // blocky low-resolution mask grid.
-                    float lc = cineLum(sharp);
-                    float mAcc = 0.0;
-                    float wAcc = 0.0;
-                    for (int j = -1; j <= 1; j++) {
-                        for (int i = -1; i <= 1; i++) {
-                            vec2 off = vec2(float(i), float(j)) * uMaskTexel;
-                            float m = texture2D(uMaskTex, vUv + off).r;
-                            // off is upright; rotate it forward into
-                            // texture space for the sharp neighbour sample.
-                            vec2 texOff = vec2(uUvRotCos * off.x + uUvRotSin * off.y,
-                                               -uUvRotSin * off.x + uUvRotCos * off.y);
-                            float l = cineLum(texture2D(uTex, vTex + texOff).rgb);
-                            float w = exp(-abs(l - lc) * 9.0) / (1.0 + float(i * i + j * j));
-                            mAcc += m * w;
-                            wAcc += w;
-                        }
-                    }
-                    float subject = smoothstep(0.32, 0.68, mAcc / max(wAcc, 1e-5));
-                    // Background blur from the reduced-resolution scene
-                    // texture with a 12-tap disc; radius scales with the
-                    // user intensity. vUv is upright frame space, matching
-                    // both the mask and the small scene texture.
-                    vec3 blurred = vec3(0.0);
-                    float r = uCineRadius;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.94, -0.34) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.34, -0.94) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.34, -0.94) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.94, -0.34) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.94, 0.34) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.34, 0.94) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.34, 0.94) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.94, 0.34) * r).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.71, -0.71) * r * 0.6).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.71, -0.71) * r * 0.6).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(-0.71, 0.71) * r * 0.6).rgb;
-                    blurred += texture2D(uBlurTex, vUv + vec2(0.71, 0.71) * r * 0.6).rgb;
-                    blurred /= 12.0;
-                    vec3 c = mix(blurred, sharp, subject);
-                    gl_FragColor = vec4(applyColorTransform(applyStreamLook(c) * uGain), uAlpha);
-                    return;
-                }
                 if (uBlur >= 0.002) {
                     vec2 d = vTex - vCenter;
                     vec3 acc = vec3(0.0);
@@ -232,7 +183,7 @@ internal object GlVideoShaders {
             }
         """.trimIndent()
         private val lookUniforms = "uniform float uLookEnabled; uniform vec4 uLookRow0; uniform vec4 uLookRow1; uniform vec4 uLookRow2; uniform vec3 uLookBias; uniform float uVignette; uniform float uGrain; uniform float uNoiseSeed; "
-        private val cineUniforms = "uniform float uCinematic; uniform sampler2D uMaskTex; uniform sampler2D uBlurTex; uniform float uCineRadius; uniform vec2 uMaskTexel; uniform mediump float uUvRotCos; uniform mediump float uUvRotSin; "
+        private val cineUniforms = "uniform float uCinematic; uniform mediump float uUvRotCos; uniform mediump float uUvRotSin; "
         // uUvRotCos/uUvRotSin are declared mediump in BOTH shaders above:
         // they are the only uniforms shared between vertex and fragment,
         // and GLSL ES requires a shared uniform to have the same precision
@@ -255,6 +206,90 @@ internal object GlVideoShaders {
                 "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
         }
 
+            val cinematicVertex = """
+                attribute vec4 aPos; attribute vec2 aTex;
+                varying vec2 vUv;
+                void main() {
+                    gl_Position = aPos;
+                    vUv = aTex;
+                }
+            """.trimIndent()
+            // Premultiplied background: rgb carries only background weight,
+            // alpha carries the weight itself. Blurring this cannot drag
+            // sharp subject colours into the background halo.
+            val cinematicDownsampleFragment = """
+                precision mediump float;
+                uniform sampler2D uSceneTex;
+                uniform sampler2D uMaskTex;
+                varying vec2 vUv;
+                void main() {
+                    vec3 scene = texture2D(uSceneTex, vUv).rgb;
+                    float subject = texture2D(uMaskTex, vUv).r;
+                    float background = 1.0 - subject;
+                    gl_FragColor = vec4(scene * background, background);
+                }
+            """.trimIndent()
+            val cinematicKawaseFragment = """
+                precision mediump float;
+                uniform sampler2D uTex;
+                uniform vec2 uOffset;
+                varying vec2 vUv;
+                void main() {
+                    vec4 c = texture2D(uTex, vUv + vec2(-uOffset.x, -uOffset.y));
+                    c += texture2D(uTex, vUv + vec2(uOffset.x, -uOffset.y));
+                    c += texture2D(uTex, vUv + vec2(-uOffset.x, uOffset.y));
+                    c += texture2D(uTex, vUv + vec2(uOffset.x, uOffset.y));
+                    gl_FragColor = c * 0.25;
+                }
+            """.trimIndent()
+            val cinematicComposeFragment = """
+                precision mediump float;
+                uniform sampler2D uSceneTex;
+                uniform sampler2D uBlurTex;
+                uniform sampler2D uMaskTex;
+                uniform vec2 uMaskTexel;
+                uniform vec2 uSceneTexel;
+                uniform float uEffectAlpha;
+                uniform float uGuidedTaps;
+                uniform float uDebugView;
+                varying vec2 vUv;
+                float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+                void main() {
+                    vec3 sharp = texture2D(uSceneTex, vUv).rgb;
+                    float lc = lum(sharp);
+                    float mAcc = 0.0;
+                    float wAcc = 0.0;
+                    for (int j = -1; j <= 1; j++) {
+                        for (int i = -1; i <= 1; i++) {
+                            bool cross = i == 0 || j == 0;
+                            bool useTap = uGuidedTaps > 8.5 ||
+                                (uGuidedTaps > 4.5 && cross) ||
+                                (uGuidedTaps <= 4.5 && i == 0 && j == 0);
+                            if (!useTap) continue;
+                            vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel;
+                            float m = texture2D(uMaskTex, vUv + maskOff).r;
+                            vec2 sceneOff = vec2(float(i), float(j)) * uSceneTexel * 4.0;
+                            float l = lum(texture2D(uSceneTex, vUv + sceneOff).rgb);
+                            float w = exp(-abs(l - lc) * 10.0) /
+                                (1.0 + float(i * i + j * j));
+                            mAcc += m * w;
+                            wAcc += w;
+                        }
+                    }
+                    float subject = smoothstep(0.35, 0.65, mAcc / max(wAcc, 1e-5));
+                    vec4 premult = texture2D(uBlurTex, vUv);
+                    vec3 blurred = premult.a > 0.03 ? premult.rgb / premult.a : sharp;
+                    vec3 composed = mix(blurred, sharp, subject);
+                    vec3 outColor = mix(sharp, composed, clamp(uEffectAlpha, 0.0, 1.0));
+                    if (uDebugView > 0.5 && uDebugView < 1.5) {
+                        outColor = vec3(subject);
+                    } else if (uDebugView >= 1.5) {
+                        vec3 tint = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), subject);
+                        outColor = mix(sharp, tint, 0.45);
+                    }
+                    gl_FragColor = vec4(outColor, 1.0);
+                }
+            """.trimIndent()
             val denoiseVertex = """
                 attribute vec4 aPos; attribute vec2 aTex; uniform mat4 uStm;
                 varying vec2 vTex; varying vec2 vUv;
@@ -474,33 +509,66 @@ class GlVideoPipeline(
     @Volatile private var hyperShiftX = 0f
     @Volatile private var hyperShiftY = 0f
     @Volatile private var hyperRollDeg = 0f
-    // Cinematic: subject mask (u2netp, async thread) + reduced-resolution
-    // scene texture; the fragment shader blurs the background from the
-    // small texture and keeps the subject sharp. Render never waits for
-    // inference: it uses the most recent mask uploaded here.
+    // Cinematic: person mask (async thread) + output-space composed FBO.
+    // The scene is rendered once at canonical output dimensions with the
+    // same zoom/rotation transforms as recording; mask, blur and compose
+    // all sample that frame in output UV space, and preview + encoder
+    // both draw the composed texture. That removes the old double-crop
+    // risk where vUv came from transformed texture coordinates while the
+    // mask/blur came from an already-rendered frame.
     @Volatile private var cinematicEnabled = false
-    // Internal reduced-resolution/analysis passes only. This must never
-    // overwrite cinematicEnabled: a UI disable arriving during a pass would
-    // otherwise be undone when the pass restored its stale snapshot.
     @Volatile private var cinematicInternalPass = false
-    @Volatile private var cinematicIntensity = 0.65f
+    @Volatile private var cinematicFinalPass = false
+    @Volatile private var cinematicIntensity = 0.45f
     @Volatile private var cinematicQuality = CinematicMath.Quality.FULL
-    @Volatile var cinematicFrameSink: ((android.graphics.Bitmap) -> Unit)? = null
+    @Volatile private var cinematicDebugView = 0
+    @Volatile var cinematicFrameSink: ((CinematicFrame) -> Unit)? = null
     @Volatile var cinematicStatsSink: ((Long) -> Unit)? = null
+    @Volatile var cinematicUploadSink: ((Float) -> Unit)? = null
     private var maskTex = 0
     private var maskW = 0
     private var maskH = 0
     @Volatile private var maskReady = false
-    private var cineTex = 0
-    private var cineFbo = 0
-    private var cineW = 0
-    private var cineH = 0
+    @Volatile private var maskFrameTimestampMs = 0L
+    @Volatile private var maskSubjectPresent = false
+    @Volatile private var maskEffectEnabled = false
+    private var cinematicEffectAlpha = 0f
+    private var lastCinematicComposeMs = 0L
+    private var sceneTex = 0
+    private var sceneFbo = 0
+    private var composedTex = 0
+    private var composedFbo = 0
+    private var composedW = 0
+    private var composedH = 0
+    @Volatile private var composedReady = false
+    private val blurTex = IntArray(2)
+    private val blurFbo = IntArray(2)
+    private var blurW = 0
+    private var blurH = 0
     private var cineFrameCount = 0L
     private var lastCineFrameNs = 0L
     private var analysisTex = 0
     private var analysisFbo = 0
-    private var analysisW = 0
-    private var analysisH = 0
+    private val analysisReadBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(CinematicMath.MASK_SIZE * CinematicMath.MASK_SIZE * 4)
+            .order(ByteOrder.nativeOrder())
+    private val analysisFlipBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(CinematicMath.MASK_SIZE * CinematicMath.MASK_SIZE * 4)
+            .order(ByteOrder.nativeOrder())
+    private val analysisRow = ByteArray(CinematicMath.MASK_SIZE * 4)
+    private val analysisBitmapPool = ArrayDeque<android.graphics.Bitmap>()
+    private var maskUploadBytes = ByteArray(0)
+    private var maskUploadBuffer: ByteBuffer? = null
+
+    private class CineProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aTex = GLES20.glGetAttribLocation(id, "aTex")
+        fun uniform(name: String): Int = GLES20.glGetUniformLocation(id, name)
+    }
+    private var cineDownProg: CineProg? = null
+    private var cineKawaseProg: CineProg? = null
+    private var cineComposeProg: CineProg? = null
+    private var cineProgramsFailed = false
     // Video colour profile: LOG10 transforms HLG in the shader (recorder
     // always log, preview optionally through the paired Rec.709 LUT);
     // FLAT8 is already tonemapped by the HAL and only disables the extra
@@ -780,22 +848,34 @@ class GlVideoPipeline(
         hyperRollDeg = correction.rollDeg
     }
 
-    /** CaptureResult.SENSOR_TIMESTAMP values from the Camera2 callback. */
     fun setCinematic(enabled: Boolean, intensity: Float) {
         cinematicEnabled = enabled
         cinematicIntensity = intensity.coerceIn(0f, 1f)
-        if (!enabled) maskReady = false
+        if (!enabled) {
+            maskReady = false
+            composedReady = false
+            cinematicEffectAlpha = 0f
+            if (started) handler.post { releaseCinematicResources() }
+        }
     }
 
     fun setCinematicQuality(quality: CinematicMath.Quality) {
         cinematicQuality = quality
     }
 
-    /** Uploads the newest subject mask on the GL thread; render uses it from the next frame. */
-    fun uploadCinematicMask(mask: FloatArray, width: Int, height: Int) {
-        if (width <= 0 || height <= 0 || mask.size < width * height) return
+    /** Debug only: 0 off, 1 mask only, 2 mask overlay. */
+    fun setCinematicDebugView(view: Int) {
+        cinematicDebugView = view.coerceIn(0, 2)
+    }
+
+    /** Uploads the newest person mask on the GL thread with its frame time. */
+    fun uploadCinematicMask(update: CinematicMaskUpdate) {
+        val width = update.width
+        val height = update.height
+        if (width <= 0 || height <= 0 || update.mask.size < width * height) return
         handler.post {
-            if (!started) return@post
+            if (!started || !cinematicEnabled) return@post
+            val uploadStart = SystemClock.elapsedRealtimeNanos()
             try {
                 EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
                 if (maskTex == 0) {
@@ -808,29 +888,94 @@ class GlVideoPipeline(
                     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
                     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
                 }
-                // Mask rows are top-first (bitmap order); GL v=0 is the first
-                // uploaded row and vUv.y=0 is the frame bottom, so flip here.
-                val bytes = ByteArray(width * height)
+                if (maskUploadBytes.size != width * height) {
+                    maskUploadBytes = ByteArray(width * height)
+                    maskUploadBuffer = ByteBuffer.allocateDirect(width * height)
+                        .order(ByteOrder.nativeOrder())
+                }
+                // Mask rows are top-first (bitmap order); GL v=0 is the
+                // first uploaded row and output vUv.y=0 is frame bottom.
                 for (y in 0 until height) {
                     val srcRow = (height - 1 - y) * width
                     val dstRow = y * width
                     for (x in 0 until width) {
-                        bytes[dstRow + x] = (mask[srcRow + x].coerceIn(0f, 1f) * 255f).toInt().toByte()
+                        maskUploadBytes[dstRow + x] =
+                            (update.mask[srcRow + x].coerceIn(0f, 1f) * 255f).toInt().toByte()
                     }
                 }
-                val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-                buf.put(bytes).position(0)
+                val buf = maskUploadBuffer ?: return@post
+                buf.clear()
+                buf.put(maskUploadBytes).position(0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
-                GLES20.glTexImage2D(
-                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
-                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf
-                )
+                if (maskW == width && maskH == height) {
+                    GLES20.glTexSubImage2D(
+                        GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                        GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf
+                    )
+                } else {
+                    GLES20.glTexImage2D(
+                        GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
+                        GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf
+                    )
+                }
                 maskW = width
                 maskH = height
+                maskFrameTimestampMs = update.frameTimestampMs
+                maskSubjectPresent = update.subjectPresent
+                maskEffectEnabled = update.effectEnabled
                 maskReady = true
             } catch (e: Exception) {
                 Log.w(tag, "cinematic mask upload failed", e)
+            } finally {
+                cinematicUploadSink?.invoke(
+                    (SystemClock.elapsedRealtimeNanos() - uploadStart) / 1_000_000f
+                )
             }
+        }
+    }
+
+    /** Deletes every Cinematic GL resource; called on mode exit/teardown. */
+    private fun releaseCinematicResources() {
+        if (display == EGL14.EGL_NO_DISPLAY || context == EGL14.EGL_NO_CONTEXT) return
+        try {
+            EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+            fun deleteTex(tex: Int) {
+                if (tex != 0) GLES20.glDeleteTextures(1, intArrayOf(tex), 0)
+            }
+            fun deleteFbo(fbo: Int) {
+                if (fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+            }
+            deleteTex(maskTex); maskTex = 0; maskW = 0; maskH = 0
+            deleteTex(sceneTex); sceneTex = 0
+            deleteFbo(sceneFbo); sceneFbo = 0
+            deleteTex(composedTex); composedTex = 0
+            deleteFbo(composedFbo); composedFbo = 0
+            for (i in 0..1) {
+                deleteTex(blurTex[i]); blurTex[i] = 0
+                deleteFbo(blurFbo[i]); blurFbo[i] = 0
+            }
+            deleteTex(analysisTex); analysisTex = 0
+            deleteFbo(analysisFbo); analysisFbo = 0
+            listOf(cineDownProg, cineKawaseProg, cineComposeProg).forEach { prog ->
+                if (prog != null) GLES20.glDeleteProgram(prog.id)
+            }
+            cineDownProg = null
+            cineKawaseProg = null
+            cineComposeProg = null
+            cineProgramsFailed = false
+            composedW = 0
+            composedH = 0
+            blurW = 0
+            blurH = 0
+            maskReady = false
+            composedReady = false
+            cinematicEffectAlpha = 0f
+            synchronized(analysisBitmapPool) {
+                analysisBitmapPool.forEach { it.recycle() }
+                analysisBitmapPool.clear()
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "cinematic cleanup failed", e)
         }
     }
 
@@ -1051,6 +1196,7 @@ class GlVideoPipeline(
                 target.inFlight.set(false)
             }
             streamTargets.clear()
+            releaseCinematicResources()
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer)
             if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
@@ -1062,6 +1208,8 @@ class GlVideoPipeline(
         maskReady = false
         cinematicFrameSink = null
         cinematicStatsSink = null
+        cinematicUploadSink = null
+        composedReady = false
         sensorTimestamps.clear()
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
@@ -1124,94 +1272,338 @@ class GlVideoPipeline(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+        )
         if (f == 0) {
             val arr = IntArray(1)
             GLES20.glGenFramebuffers(1, arr, 0)
             f = arr[0]
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, f)
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, t, 0)
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, t, 0
+        )
+        val complete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) ==
+            GLES20.GL_FRAMEBUFFER_COMPLETE
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        check(complete) { "Cinematic framebuffer incomplete ${w}x$h" }
         return t to f
     }
 
+    private fun ensureCinematicPrograms(): Boolean {
+        if (cineDownProg != null && cineKawaseProg != null && cineComposeProg != null) {
+            return true
+        }
+        if (cineProgramsFailed) return false
+        return try {
+            cineDownProg = CineProg(
+                buildProgram(
+                    GlVideoShaders.cinematicVertex,
+                    GlVideoShaders.cinematicDownsampleFragment
+                )
+            )
+            cineKawaseProg = CineProg(
+                buildProgram(
+                    GlVideoShaders.cinematicVertex,
+                    GlVideoShaders.cinematicKawaseFragment
+                )
+            )
+            cineComposeProg = CineProg(
+                buildProgram(
+                    GlVideoShaders.cinematicVertex,
+                    GlVideoShaders.cinematicComposeFragment
+                )
+            )
+            true
+        } catch (e: Throwable) {
+            Log.w(tag, "cinematic programs unavailable", e)
+            cineProgramsFailed = true
+            false
+        }
+    }
+
+    private fun drawCineQuad(prog: CineProg) {
+        GLES20.glEnableVertexAttribArray(prog.aPos)
+        GLES20.glVertexAttribPointer(prog.aPos, 2, GLES20.GL_FLOAT, false, 8, posBuf)
+        GLES20.glEnableVertexAttribArray(prog.aTex)
+        GLES20.glVertexAttribPointer(
+            prog.aTex, 2, GLES20.GL_FLOAT, false, 8, texBufs[0]
+        )
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(prog.aPos)
+        GLES20.glDisableVertexAttribArray(prog.aTex)
+    }
+
+    private fun bindCineTexture(unit: Int, tex: Int, prog: CineProg, uniform: String) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        val location = prog.uniform(uniform)
+        if (location >= 0) GLES20.glUniform1i(location, unit)
+    }
+
     /**
-     * Once per camera frame in Cinematic mode: renders the upright frame at
-     * reduced resolution for the background blur, and every
-     * [CinematicMath.ANALYSIS_EVERY_N_FRAMES] frames reads back a small
-     * upright bitmap for the async u2netp mask thread. The readback is the
-     * only synchronous cost and is bounded (<=320 px long side); inference
-     * itself never blocks rendering.
+     * Once per camera frame in Cinematic mode.
+     *
+     * 1. Render the scene once into the canonical output FBO
+     *    (1080x1920 portrait, 1920x1080 landscape) with recording zoom
+     *    and rotation. Preview and encoder later draw this same composed
+     *    texture, so their framing cannot diverge.
+     * 2. Downsample scene+mask to quarter resolution as premultiplied
+     *    background, dual-Kawase blur it, then compose with guided mask
+     *    upsampling in output UV space.
+     * 3. Offer the newest analysis frame (256x256) to the async person
+     *    segmenter. Readback buffers and bitmaps are pooled. A PBO path
+     *    was evaluated and rejected for this pipeline: the 8-bit GL
+     *    context is GLES2 (PBOs need GLES3), and forcing GLES3 for one
+     *    mode would put every other mode's context at risk. The bounded
+     *    256x256 readback is measured and reported in debug stats.
      */
     private fun runCinematicPasses() {
-        if (!cinematicEnabled) return
+        if (!cinematicEnabled || mode != Mode.NORMAL) {
+            composedReady = false
+            return
+        }
         val nowNs = SystemClock.elapsedRealtimeNanos()
         if (lastCineFrameNs > 0L) cinematicStatsSink?.invoke(nowNs - lastCineFrameNs)
         lastCineFrameNs = nowNs
         cineFrameCount++
+        val frameTimestampMs = SystemClock.elapsedRealtime()
         try {
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
-            val aspect = min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat()
-            // Reduced-resolution scene for background blur (upright).
-            val blurLong = cinematicQuality.blurLongSide
-            val bw = (blurLong * aspect).toInt().coerceAtLeast(16)
-            val bh = blurLong
-            if (cineTex == 0 || cineW != bw || cineH != bh) {
-                val (t, f) = ensureCineTarget(cineTex, cineFbo, bw, bh)
-                cineTex = t; cineFbo = f; cineW = bw; cineH = bh
+            val (outW, outH) = CinematicMath.outputDimensions(displayRotationDegrees)
+            val quality = cinematicQuality
+            val bw = (outW / quality.blurDivisor).coerceAtLeast(16)
+            val bh = (outH / quality.blurDivisor).coerceAtLeast(16)
+            if (sceneTex == 0 || composedW != outW || composedH != outH) {
+                ensureCineTarget(sceneTex, sceneFbo, outW, outH).let {
+                    sceneTex = it.first; sceneFbo = it.second
+                }
+                ensureCineTarget(composedTex, composedFbo, outW, outH).let {
+                    composedTex = it.first; composedFbo = it.second
+                }
+                composedW = outW
+                composedH = outH
+                blurW = 0
+                blurH = 0
             }
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cineFbo)
-            GLES20.glViewport(0, 0, bw, bh)
+            if (blurTex[0] == 0 || blurW != bw || blurH != bh) {
+                for (i in 0..1) {
+                    ensureCineTarget(blurTex[i], blurFbo[i], bw, bh).let {
+                        blurTex[i] = it.first; blurFbo[i] = it.second
+                    }
+                }
+                blurW = bw
+                blurH = bh
+            }
+
+            // Scene in output space.
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sceneFbo)
+            GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            // Draw raw without touching the UI-owned cinematicEnabled flag.
+            val aspect = outW.toFloat() / outH.toFloat()
             cinematicInternalPass = true
             try {
-                drawLive(liveRotation(), swZoom, 1f)
+                drawLive(
+                    liveRotation(), swZoom, 1f,
+                    horizonEnabled, aspect, horizonCropFor(aspect)
+                )
             } finally {
                 cinematicInternalPass = false
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
-            val sink = cinematicFrameSink ?: return
-            if (cineFrameCount % CinematicMath.ANALYSIS_EVERY_N_FRAMES != 0L) return
-            val aLong = cinematicQuality.analysisLongSide
-            val aw = (aLong * aspect).toInt().coerceAtLeast(16)
-            val ah = aLong
-            if (analysisTex == 0 || analysisW != aw || analysisH != ah) {
-                val (t, f) = ensureCineTarget(analysisTex, analysisFbo, aw, ah)
-                analysisTex = t; analysisFbo = f; analysisW = aw; analysisH = ah
+            val nowMs = SystemClock.elapsedRealtime()
+            val staleFade = if (maskReady) {
+                CinematicMath.staleFade(maskFrameTimestampMs, nowMs)
+            } else {
+                0f
             }
+            val targetAlpha = if (
+                maskReady && maskSubjectPresent && maskEffectEnabled &&
+                cinematicIntensity > 0.001f
+            ) {
+                staleFade
+            } else {
+                0f
+            }
+            val dtMs = if (lastCinematicComposeMs > 0L) {
+                (nowMs - lastCinematicComposeMs).coerceIn(1L, 100L).toFloat()
+            } else {
+                33f
+            }
+            lastCinematicComposeMs = nowMs
+            // Rise smoothly, but track a falling stale-fade immediately:
+            // smoothing the fall would keep applying a mask past 250 ms.
+            // No-subject/effect-paused falls use a shorter 80 ms constant.
+            cinematicEffectAlpha = when {
+                targetAlpha >= cinematicEffectAlpha -> {
+                    val alphaStep = 1f - exp(-dtMs / 120f)
+                    cinematicEffectAlpha +
+                        (targetAlpha - cinematicEffectAlpha) * alphaStep
+                }
+                maskReady && maskSubjectPresent && maskEffectEnabled -> targetAlpha
+                else -> {
+                    val alphaStep = 1f - exp(-dtMs / 80f)
+                    cinematicEffectAlpha +
+                        (targetAlpha - cinematicEffectAlpha) * alphaStep
+                }
+            }
+            if (targetAlpha == 0f && cinematicEffectAlpha < 0.01f) {
+                cinematicEffectAlpha = 0f
+            }
+
+            if (maskReady && ensureCinematicPrograms()) {
+                val down = cineDownProg!!
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[0])
+                GLES20.glViewport(0, 0, bw, bh)
+                GLES20.glUseProgram(down.id)
+                bindCineTexture(0, sceneTex, down, "uSceneTex")
+                bindCineTexture(1, maskTex, down, "uMaskTex")
+                drawCineQuad(down)
+
+                val kawase = cineKawaseProg!!
+                var readIndex = 0
+                val baseRadius = 0.25f + cinematicIntensity * 2.5f
+                for (pass in 0 until quality.blurPasses) {
+                    val writeIndex = 1 - readIndex
+                    val radius = baseRadius * (1f + pass * 0.85f)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
+                    GLES20.glViewport(0, 0, bw, bh)
+                    GLES20.glUseProgram(kawase.id)
+                    bindCineTexture(0, blurTex[readIndex], kawase, "uTex")
+                    val offsetLocation = kawase.uniform("uOffset")
+                    if (offsetLocation >= 0) {
+                        // Texel offsets: radius is in pixels on both axes,
+                        // so the blur is not stretched by the 9:16 aspect.
+                        GLES20.glUniform2f(
+                            offsetLocation,
+                            radius / bw.toFloat(),
+                            radius / bh.toFloat()
+                        )
+                    }
+                    drawCineQuad(kawase)
+                    readIndex = writeIndex
+                }
+
+                val compose = cineComposeProg!!
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, composedFbo)
+                GLES20.glViewport(0, 0, outW, outH)
+                GLES20.glUseProgram(compose.id)
+                bindCineTexture(0, sceneTex, compose, "uSceneTex")
+                bindCineTexture(1, blurTex[readIndex], compose, "uBlurTex")
+                bindCineTexture(2, maskTex, compose, "uMaskTex")
+                compose.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform2f(
+                        it,
+                        1f / maskW.coerceAtLeast(1),
+                        1f / maskH.coerceAtLeast(1)
+                    )
+                }
+                compose.uniform("uSceneTexel").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform2f(it, 1f / outW, 1f / outH)
+                }
+                compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform1f(it, cinematicEffectAlpha)
+                }
+                compose.uniform("uGuidedTaps").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform1f(it, quality.guidedTaps.toFloat())
+                }
+                compose.uniform("uDebugView").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform1f(
+                        it,
+                        if (BuildConfig.DEBUG) cinematicDebugView.toFloat() else 0f
+                    )
+                }
+                drawCineQuad(compose)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                composedReady = true
+            } else {
+                // No mask yet: preview/encoder draw the sharp scene FBO.
+                composedReady = false
+            }
+
+            val sink = cinematicFrameSink ?: return
+            if (cineFrameCount % quality.analysisEveryNFrames != 0L) return
+            val size = CinematicMath.MASK_SIZE
+            if (analysisTex == 0) {
+                ensureCineTarget(analysisTex, analysisFbo, size, size).let {
+                    analysisTex = it.first; analysisFbo = it.second
+                }
+            }
+            val bitmap = synchronized(analysisBitmapPool) {
+                if (analysisBitmapPool.isNotEmpty()) {
+                    analysisBitmapPool.removeFirst()
+                } else {
+                    null
+                }
+            } ?: android.graphics.Bitmap.createBitmap(
+                size, size, android.graphics.Bitmap.Config.ARGB_8888
+            )
+            val readbackStart = SystemClock.elapsedRealtimeNanos()
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFbo)
-            GLES20.glViewport(0, 0, aw, ah)
+            GLES20.glViewport(0, 0, size, size)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             cinematicInternalPass = true
+            cinematicFinalPass = true
             try {
-                drawLive(liveRotation(), swZoom, 1f)
+                val p = texProg
+                if (p == null) {
+                    synchronized(analysisBitmapPool) {
+                        if (analysisBitmapPool.size < 3 && !bitmap.isRecycled) {
+                            analysisBitmapPool.addLast(bitmap)
+                        } else if (!bitmap.isRecycled) {
+                            bitmap.recycle()
+                        }
+                    }
+                    return
+                }
+                draw(p, GLES20.GL_TEXTURE_2D, sceneTex, identity, 0, 1f, 1f)
             } finally {
+                cinematicFinalPass = false
                 cinematicInternalPass = false
             }
-            val buf = ByteBuffer.allocateDirect(aw * ah * 4).order(ByteOrder.nativeOrder())
-            GLES20.glReadPixels(0, 0, aw, ah, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            analysisReadBuffer.clear()
+            GLES20.glReadPixels(
+                0, 0, size, size,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisReadBuffer
+            )
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            buf.position(0)
-            val bmp = android.graphics.Bitmap.createBitmap(aw, ah, android.graphics.Bitmap.Config.ARGB_8888)
-            // GL rows are bottom-first; flip into bitmap order.
-            val rowBytes = aw * 4
-            val flipped = ByteBuffer.allocateDirect(aw * ah * 4).order(ByteOrder.nativeOrder())
-            val row = ByteArray(rowBytes)
-            for (y in 0 until ah) {
-                buf.position((ah - 1 - y) * rowBytes)
-                buf.get(row)
-                flipped.put(row)
+            analysisFlipBuffer.clear()
+            val rowBytes = size * 4
+            for (y in 0 until size) {
+                analysisReadBuffer.position((size - 1 - y) * rowBytes)
+                analysisReadBuffer.get(analysisRow)
+                analysisFlipBuffer.put(analysisRow)
             }
-            flipped.position(0)
-            bmp.copyPixelsFromBuffer(flipped)
-            sink(bmp)
+            analysisFlipBuffer.position(0)
+            bitmap.copyPixelsFromBuffer(analysisFlipBuffer)
+            val readbackMs =
+                (SystemClock.elapsedRealtimeNanos() - readbackStart) / 1_000_000f
+            sink(
+                CinematicFrame(
+                    bitmap = bitmap,
+                    timestampMs = frameTimestampMs,
+                    readbackMs = readbackMs,
+                    release = {
+                        synchronized(analysisBitmapPool) {
+                            if (analysisBitmapPool.size < 3 && !bitmap.isRecycled) {
+                                analysisBitmapPool.addLast(bitmap)
+                            } else if (!bitmap.isRecycled) {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                )
+            )
         } catch (e: Exception) {
             Log.w(tag, "cinematic pass failed", e)
+            composedReady = false
         }
     }
 
@@ -1548,7 +1940,15 @@ class GlVideoPipeline(
         currentRenderPreview = isPreview
         // Cover-fit the upright camera frame into the surface: a 4:3 recorder/preview surface crops the
         // 9:16 frame at top/bottom instead of squeezing it.
-        val frameAspect = (min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat()).coerceAtLeast(0.1f)
+        val cinematicFinal = cinematicEnabled && mode == Mode.NORMAL &&
+            sceneTex != 0 && composedW > 0 && composedH > 0 &&
+            videoColorProfile == VideoColorProfile.OFF
+        val frameAspect = if (cinematicFinal) {
+            composedW.toFloat() / composedH.toFloat()
+        } else {
+            (min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat())
+                .coerceAtLeast(0.1f)
+        }
         val surfAspect = w.toFloat() / h.toFloat()
         val vpW: Int
         val vpH: Int
@@ -1566,11 +1966,29 @@ class GlVideoPipeline(
         val horizonCrop = horizonCropFor(horizonAspect)
         when (mode) {
             Mode.NORMAL -> {
+                if (cinematicFinal) {
+                    // Preview and encoder sample the identical composed
+                    // output-space texture; only cover-fit differs.
+                    val finalTex = if (composedReady) composedTex else sceneTex
+                    cinematicFinalPass = true
+                    try {
+                        val prog = texProg
+                        if (prog != null) {
+                            draw(
+                                prog, GLES20.GL_TEXTURE_2D, finalTex,
+                                identity, 0, 1f, 1f
+                            )
+                        }
+                    } finally {
+                        cinematicFinalPass = false
+                    }
+                } else {
                 val sw = swZoom
                 val residualScale = if (TransitionTuning.zoomInterpolationEnabled && isPreview && !nativeZoom) {
                     (smoothRenderMag / (camMag.coerceAtLeast(0.05f) * sw)).coerceIn(0.82f, 1.28f)
                 } else 1f
                 drawLive(rot, residualScale * sw, 1f, horizonEnabled, horizonAspect, horizonCrop)
+                }
             }
             Mode.GAP -> drawHold(
                 0, curHold * (if (isPreview) curResidual else 1f), 1f,
@@ -1595,12 +2013,12 @@ class GlVideoPipeline(
         p: Prog, target: Int, tex: Int, matrix: FloatArray, rotDeg: Int, scale: Float, alpha: Float,
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
     ) {
-        val blur = if (mode == Mode.NORMAL || statPass) 0f else curBlur
+        val blur = if (mode == Mode.NORMAL || statPass || cinematicFinalPass) 0f else curBlur
         val profileActive = videoColorProfile != VideoColorProfile.OFF &&
-            !statPass && !streamRenderPass
+            !statPass && !streamRenderPass && !cinematicFinalPass
         val g = if (gainOn && !statPass && !profileActive) gain else ones
         val effectiveZoom = max(scale, camMag)
-        val sharpen = if (!profileActive && !statPass && blur < 0.002f && effectiveZoom > 1.04f) {
+        val sharpen = if (!profileActive && !statPass && !cinematicFinalPass && blur < 0.002f && effectiveZoom > 1.04f) {
             TransitionTuning.effectiveGlSharpen * ((effectiveZoom - 1.04f) / 1.5f).coerceIn(0f, 1f)
         } else 0f
 
@@ -1612,7 +2030,7 @@ class GlVideoPipeline(
         GLES20.glUniform1f(p.uScale, scale.coerceAtLeast(0.01f))
         // Horizon Lock is preview+recorder only: never the statistics pass
         // (meanOf) and never the LIVE stream/encoder passes.
-        val horizonActive = applyHorizon && horizonEnabled && !statPass && !streamRenderPass
+        val horizonActive = applyHorizon && horizonEnabled && !statPass && !streamRenderPass && !cinematicFinalPass && !cinematicInternalPass
         if (p.uHorizonCos >= 0) {
             val rad = if (horizonActive) {
                 HorizonMath.clampRoll(horizonSmoothedRollDeg, horizonMaxRollDeg).toDouble() *
@@ -1629,7 +2047,7 @@ class GlVideoPipeline(
             GLES20.glUniform1f(p.uHorizonCrop, if (horizonActive) horizonCrop.coerceAtLeast(1f) else 1f)
         }
         // Hyperlapse correction is preview+recorder only, like Horizon Lock.
-        val hyperActive = hyperlapseEnabled && !statPass && !streamRenderPass
+        val hyperActive = hyperlapseEnabled && !statPass && !streamRenderPass && !cinematicFinalPass && !cinematicInternalPass
         if (p.uHyperCrop >= 0) {
             if (hyperActive) {
                 // aTex axes rotate with the quad: rotate the shift into
@@ -1676,11 +2094,7 @@ class GlVideoPipeline(
             GLES20.glUniform1f(p.uGrain, look.grain)
             GLES20.glUniform1f(p.uNoiseSeed, (SystemClock.elapsedRealtime() % 1000L) / 1000f)
         }
-        val cineActive = cinematicEnabled && !cinematicInternalPass && maskReady &&
-            cineTex != 0 && !statPass && !streamRenderPass && !profileActive
-        if (p.uCinematic >= 0) GLES20.glUniform1f(p.uCinematic, if (cineActive) 1f else 0f)
-        // Keep sampler units assigned on every draw as well as at creation:
-        // mask/blur must never fall back to unit 0 beside samplerExternalOES.
+        if (p.uCinematic >= 0) GLES20.glUniform1f(p.uCinematic, 0f)
         if (p.uMaskTex >= 0) GLES20.glUniform1i(p.uMaskTex, 1)
         if (p.uBlurTex >= 0) GLES20.glUniform1i(p.uBlurTex, 2)
         val (uvRotCos, uvRotSin) = when (((rotDeg % 360) + 360) % 360) {
@@ -1691,30 +2105,6 @@ class GlVideoPipeline(
         }
         if (p.uUvRotCos >= 0) GLES20.glUniform1f(p.uUvRotCos, uvRotCos)
         if (p.uUvRotSin >= 0) GLES20.glUniform1f(p.uUvRotSin, uvRotSin)
-        if (cineActive) {
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
-            if (p.uMaskTex >= 0) GLES20.glUniform1i(p.uMaskTex, 1)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cineTex)
-            if (p.uBlurTex >= 0) GLES20.glUniform1i(p.uBlurTex, 2)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            if (p.uCineRadius >= 0) {
-                // Radius in upright UV units: intensity scaled, quality
-                // degradation shrinks it instead of dropping frames.
-                GLES20.glUniform1f(
-                    p.uCineRadius,
-                    0.004f + cinematicIntensity * 0.020f * cinematicQuality.blurRadiusScale
-                )
-            }
-            if (p.uMaskTexel >= 0) {
-                GLES20.glUniform2f(
-                    p.uMaskTexel,
-                    1f / maskW.coerceAtLeast(1),
-                    1f / maskH.coerceAtLeast(1)
-                )
-            }
-        }
         if (p.uColorTransform >= 0) {
             val transform = when {
                 !profileActive || internalColorPass -> 0f

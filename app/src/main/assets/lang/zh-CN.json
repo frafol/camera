@@ -1029,5 +1029,10 @@
   "New link": "新链接",
   "Open NFC settings": "打开 NFC 设置",
   "Link expires in {0}": "链接将在 {0} 后过期",
-  "Waiting for the other phone…": "正在等待另一部手机…"
+  "Waiting for the other phone…": "正在等待另一部手机…",
+  "Downloading person model...": "正在下载人物模型...",
+  "Cinematic effect unavailable": "电影效果不可用",
+  "Cinematic effect paused: mask too slow": "电影效果已暂停：蒙版太慢",
+  "No subject": "无主体",
+  "Subject found": "已找到主体"
 }

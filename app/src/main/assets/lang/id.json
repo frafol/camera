@@ -1029,5 +1029,10 @@
   "New link": "Tautan baru",
   "Open NFC settings": "Buka pengaturan NFC",
   "Link expires in {0}": "Tautan kedaluwarsa dalam {0}",
-  "Waiting for the other phone…": "Menunggu ponsel lain…"
+  "Waiting for the other phone…": "Menunggu ponsel lain…",
+  "Downloading person model...": "Mengunduh model orang...",
+  "Cinematic effect unavailable": "Efek sinematik tidak tersedia",
+  "Cinematic effect paused: mask too slow": "Efek sinematik dijeda: masker terlalu lambat",
+  "No subject": "Tidak ada subjek",
+  "Subject found": "Subjek ditemukan"
 }

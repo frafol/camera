@@ -233,7 +233,7 @@ object ConfigRegistry {
             get = { t -> ConfigValue.Bool(t.settings.logPreviewLut) }, set = { t, it -> t.settings.logPreviewLut = (it as ConfigValue.Bool).value }),
         entry("video", "logLockExposureIsoWb", "Lock exposure ISO and white balance", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.logLockExposureIsoWb) }, set = { t, it -> t.settings.logLockExposureIsoWb = (it as ConfigValue.Bool).value }),
-        entry("video", "cinematicBlurIntensity", "Cinematic background blur", ConfigType.FloatIn(0f..1f), ConfigValue.FloatV(0.65f), deviceSpecific = false,
+        entry("video", "cinematicBlurIntensity", "Cinematic background blur", ConfigType.FloatIn(0f..1f), ConfigValue.FloatV(0.45f), deviceSpecific = false,
             get = { t -> ConfigValue.FloatV(t.settings.cinematicBlurIntensity) }, set = { t, it -> t.settings.cinematicBlurIntensity = (it as ConfigValue.FloatV).value }),
         entry("video", "hyperlapseSpeed", "Hyperlapse speed", ConfigType.EnumNames(HyperlapseSpeed.entries.map { it.name }), ConfigValue.EnumV("X2"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.hyperlapseSpeed.name) }, set = { t, it -> t.settings.hyperlapseSpeed = HyperlapseSpeed.valueOf((it as ConfigValue.EnumV).name) }),
