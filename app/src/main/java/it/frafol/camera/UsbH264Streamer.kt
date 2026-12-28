@@ -331,11 +331,11 @@ class UsbH264Streamer(
         if (encoder === codec) encoder = null
         if (inputSurface === surface) inputSurface = null
         if (codec == null && surface == null) return
-        val deferred = releaseAfterThreadEnds(thread, "LiveUsbEncoderReaper") != null {
+        val deferred = releaseAfterThreadEnds(thread, "LiveUsbEncoderReaper") {
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
             try { surface?.release() } catch (_: Exception) {}
-        }
+        } != null
         if (deferred) {
             AppLog.w(
                 "UsbH264Streamer",
