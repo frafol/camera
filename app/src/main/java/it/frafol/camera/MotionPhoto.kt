@@ -356,6 +356,7 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
         val info = MediaCodec.BufferInfo()
         var lastSyncRequestMs = 0L
         while (running.get()) {
+          try {
             val nowMs = System.currentTimeMillis()
             if (nowMs - lastSyncRequestMs >= 500L) {
                 lastSyncRequestMs = nowMs
@@ -403,6 +404,12 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
                     try { encoder.releaseOutputBuffer(index, false) } catch (_: Exception) {}
                 }
             }
+          } catch (error: Throwable) {
+            // A codec/buffer failure on this daemon thread must never
+            // take the whole app down at startup or while shooting.
+            AppLog.w("MotionPhoto", "encoder drain stopped", error)
+            break
+          }
         }
     }
 
