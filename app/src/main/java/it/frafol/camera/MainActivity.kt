@@ -2915,56 +2915,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return true
     }
 
-    suspend fun bindCameraForLens(
+
+    /**
+     * Special-mode binds (LOG/Flat, Timelapse/Slow/Cinematic, Horizon,
+     * Dual, Live) extracted from bindCameraForLens: the combined method
+     * exceeded the JVM 64 KB method limit. Returns true when the mode
+     * was handled here (success or reported error), false to fall
+     * through to the generic CameraX/Camera2 bind.
+     */
+    suspend fun bindSpecialMode(
         lens: LensType,
-        front: Boolean = isFrontCamera,
-        startZoom: Float = zoomTargetRef[0],
-        cameraIdOverride: String? = null
-    ) {
-        val provider = cameraProvider ?: return
-        bindMutex.withLock {
-            cameraBindGeneration += 1L
-            val thisBindGeneration = cameraBindGeneration
-            fps60SelectionResolved = false
-            fps60FeatureActive = false
-            negotiatedVideoRes = null
-            var currentLogicalMode = isLogicalCameraMode()
-            isSwitchingLens = true
-            try {
-                cameraError = null
-                zoomTargetRef[0] = startZoom
-                zoomDisplayState.floatValue = startZoom
-
-                val previousCamera = currentCamera
-                currentCamera = null
-                observedZoom?.removeObserver(zoomObserver)
-                observedZoom = null
-
-                suspend fun releasePreviousSession(camera: Camera?) {
-                    provider.unbindAll()
-                    if (!awaitCameraClosed(camera, 1800L)) {
-                        delay(140)
-                        provider.unbindAll()
-                        if (!awaitCameraClosed(camera, 1400L)) {
-                            throw IllegalStateException("The previous sensor did not release the CameraX session")
-                        }
-                    }
-                    delay(120)
-                }
-
-                releasePreviousSession(previousCamera)
-                delay(80)
-
-                // Leaving Dual recording: release both concurrent cameras
-                // before any other engine opens a sensor.
-                if (captureMode != CaptureMode.DUAL_RECORDING && dualActive) {
-                    // Await both concurrent devices closed before the next
-                    // engine opens a sensor (serialized by bindMutex).
-                    dualEngine.stopAndAwait()
-                    dualActive = false
-                    dualRecording = false
-                }
-
+        front: Boolean,
+        startZoom: Float,
+        cameraIdOverride: String?
+    ): Boolean {
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile != VideoColorProfile.OFF
                 ) {
@@ -3018,7 +2982,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 "Flat is not available on this lens"
                             }
                         )
-                        return@withLock
+                        return true
                     }
                     selectedLensId = profileId
                     if (startCamera2(lens, startZoom, profileId)) {
@@ -3033,7 +2997,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.TIMELAPSE ||
@@ -3070,7 +3034,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 "Timelapse is not available on this phone"
                             }
                         )
-                        return@withLock
+                        return true
                     }
                     selectedLensId = timelapseId
                     if (startCamera2(lens, startZoom, timelapseId)) {
@@ -3085,7 +3049,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.HORIZON_LOCK) {
@@ -3102,7 +3066,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     if (horizonId == null) {
                         cameraError = tr("Horizon Lock is not available on this phone")
-                        return@withLock
+                        return true
                     }
                     selectedLensId = horizonId
                     if (startCamera2(lens, startZoom, horizonId)) {
@@ -3113,7 +3077,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "Horizon Lock could not start the Camera2 pipeline on this phone"
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.DUAL_RECORDING) {
@@ -3138,7 +3102,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             caps.dualUnavailableReasonKey
                                 ?: "This phone does not support front and rear cameras at the same time"
                         )
-                        return@withLock
+                        return true
                     }
                     // Show the GL preview overlay so its TextureView appears.
                     dualActive = true
@@ -3149,7 +3113,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (tex == null) {
                         dualActive = false
                         cameraError = tr("Unable to start the camera")
-                        return@withLock
+                        return true
                     }
                     tex.setDefaultBufferSize(
                         1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2
@@ -3206,7 +3170,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "Dual recording could not start: this phone refused concurrent front and rear cameras"
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.LIVE) {
@@ -3245,24 +3209,81 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (requestedId == null) {
                         liveController.reportCameraError("No compatible camera is available for LIVE")
                         cameraError = tr("Camera not available")
-                        return@withLock
+                        return true
                     }
                     selectedLensId = requestedId
                     camera2Active = false
                     camera2Recording = false
                     if (startCamera2(lens, startZoom, requestedId)) {
                         selectedLens = lens
-                        return@withLock
+                        return true
                     }
                     camera2Active = false
                     if (useHiddenLogical) {
                         hiddenLogicalFailed = true
                         AppLog.w("CameraRoute", "Hidden logical camera $requestedId failed; using single sensors")
                         scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
-                        return@withLock
+                        return true
                     }
                     cameraError = tr("Unable to start the camera")
                     liveController.reportCameraError("Unable to start the camera")
+                    return true
+                }
+
+        return false
+    }
+
+    suspend fun bindCameraForLens(
+        lens: LensType,
+        front: Boolean = isFrontCamera,
+        startZoom: Float = zoomTargetRef[0],
+        cameraIdOverride: String? = null
+    ) {
+        val provider = cameraProvider ?: return
+        bindMutex.withLock {
+            cameraBindGeneration += 1L
+            val thisBindGeneration = cameraBindGeneration
+            fps60SelectionResolved = false
+            fps60FeatureActive = false
+            negotiatedVideoRes = null
+            var currentLogicalMode = isLogicalCameraMode()
+            isSwitchingLens = true
+            try {
+                cameraError = null
+                zoomTargetRef[0] = startZoom
+                zoomDisplayState.floatValue = startZoom
+
+                val previousCamera = currentCamera
+                currentCamera = null
+                observedZoom?.removeObserver(zoomObserver)
+                observedZoom = null
+
+                suspend fun releasePreviousSession(camera: Camera?) {
+                    provider.unbindAll()
+                    if (!awaitCameraClosed(camera, 1800L)) {
+                        delay(140)
+                        provider.unbindAll()
+                        if (!awaitCameraClosed(camera, 1400L)) {
+                            throw IllegalStateException("The previous sensor did not release the CameraX session")
+                        }
+                    }
+                    delay(120)
+                }
+
+                releasePreviousSession(previousCamera)
+                delay(80)
+
+                // Leaving Dual recording: release both concurrent cameras
+                // before any other engine opens a sensor.
+                if (captureMode != CaptureMode.DUAL_RECORDING && dualActive) {
+                    // Await both concurrent devices closed before the next
+                    // engine opens a sensor (serialized by bindMutex).
+                    dualEngine.stopAndAwait()
+                    dualActive = false
+                    dualRecording = false
+                }
+
+                if (bindSpecialMode(lens, front, startZoom, cameraIdOverride)) {
                     return@withLock
                 }
 
@@ -4307,12 +4328,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    fun executePhotoOrPortraitShutterNow() {
+
+    /**
+     * Direct Camera2 still capture, extracted from
+     * executePhotoOrPortraitShutterNow to keep both methods well under
+     * the JVM 64 KB method limit. Returns true when handled here.
+     */
+    fun executeCamera2PhotoShutter(): Boolean {
         // Independent camera IDs are opened directly through Camera2 in Photo mode.
         // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
         // would either fail to select the auxiliary ID or silently capture from the wide camera.
         if (captureMode == CaptureMode.PHOTO && camera2Active) {
-            if (isProcessingCamera2Photo) return
+            if (isProcessingCamera2Photo) return true
             camera2CaptureGeneration += 1
             val captureGeneration = camera2CaptureGeneration
             shutterTick++
@@ -4458,8 +4485,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
             }
-            return
+            return true
         }
+        return false
+    }
+
+    fun executePhotoOrPortraitShutterNow() {
+        if (executeCamera2PhotoShutter()) return
 
         val capture = imageCapture ?: return
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION && isProcessingNight) return
