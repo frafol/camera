@@ -10,7 +10,7 @@ import kotlin.math.exp
 /**
  * Cinematic mode: 1080p30 video with a blurred background.
  *
- * A person-specific MediaPipe Selfie Segmenter mask ([PersonSegmenter])
+ * A person-specific Selfie Segmentation mask ([PersonSegmenter])
  * runs asynchronously on the newest offered frame only. The GL renderer
  * never waits for inference and fades the effect out when the mask is
  * stale, no person is present, or the measured mask rate is too slow for

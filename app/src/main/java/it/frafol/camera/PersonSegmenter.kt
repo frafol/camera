@@ -1,39 +1,37 @@
 package it.frafol.camera
 
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.framework.image.ByteBufferExtractor
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.core.Delegate
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter
 import it.frafol.camera.AppLog as Log
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.security.MessageDigest
 
 /**
- * MediaPipe Selfie Segmenter (person/background), 256x256 float16 model.
+ * Person segmentation for Cinematic, downloaded on first use.
  *
- * Model: Google MediaPipe `selfie_segmenter.tflite`, Apache License 2.0,
- * 249,537 bytes, SHA-256 pinned below. It is downloaded once from
- * Google's pinned model URL and verified before use, like the large
- * Portrait models; the binary cannot travel through the repository
- * snapshot push. Until it is ready Cinematic stays sharp instead of
- * falling back to a salient-object mask that invents a subject in an
- * empty room.
+ * The model is Google's MediaPipe Selfie Segmentation network converted
+ * to ONNX (Apache License 2.0), pinned by revision, byte size and
+ * SHA-256 below. It runs on the ONNX Runtime already shipped for
+ * Portrait/Slow Motion, so Cinematic adds no native runtime to the APK:
+ * the previous MediaPipe Tasks dependency bundled tens of MB of native
+ * libraries into every variant for this one 256x256 model. The model
+ * itself (462,352 bytes) is fetched only when Cinematic is first opened,
+ * verified before use and cached for offline use. Until it is ready
+ * Cinematic stays sharp instead of falling back to a salient-object
+ * mask that invents a subject in an empty room.
  *
- * The official MediaPipe Tasks runtime is required: the model contains
- * MediaPipe's `Convolution2DTransposeBias` custom op, which a plain
- * LiteRT Interpreter does not register. GPU delegate first, CPU retry
- * on creation or inference failure. Output is the person confidence
- * mask; probabilities are used as-is, never min-max normalised.
+ * Input is RGB scaled to 0..1 in NCHW order; output `alphas` is the raw
+ * person probability. Probabilities are used as-is, never min-max
+ * normalised. NNAPI is tried first, then XNNPACK, then plain CPU; a
+ * provider that fails to create or run is dropped for the next one.
  */
 class PersonSegmenter(context: Context) {
     enum class State { NOT_STARTED, DOWNLOADING, READY, FAILED }
@@ -50,11 +48,14 @@ class PersonSegmenter(context: Context) {
     @Volatile var delegateName: String = ""
         private set
 
-    private var segmenter: ImageSegmenter? = null
+    private var session: OrtSession? = null
+    private var sessionOptions: OrtSession.SessionOptions? = null
     private var downloadThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var nextRetryMs = 0L
     private val mask = FloatArray(INPUT_SIZE * INPUT_SIZE)
+    private val inputData = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
+    private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
 
     private fun modelFile(): File =
         File(File(appContext.filesDir, "cinematic_models").apply { mkdirs() }, MODEL_FILE)
@@ -97,8 +98,18 @@ class PersonSegmenter(context: Context) {
                     setRequestProperty("User-Agent", "CameraEdge")
                 }
                 if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                var got = 0L
                 conn.inputStream.use { input ->
-                    FileOutputStream(part).use { out -> input.copyTo(out) }
+                    FileOutputStream(part).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            got += read
+                            if (got > MODEL_BYTES) error("model larger than pinned size")
+                            out.write(buf, 0, read)
+                        }
+                    }
                 }
                 if (!verified(part)) error("model SHA-256 mismatch")
                 if (file.exists()) file.delete()
@@ -118,37 +129,42 @@ class PersonSegmenter(context: Context) {
         }, "CinematicModelDownload").apply { isDaemon = true; start() }
     }
 
-    private fun createSegmenter(delegate: Delegate): ImageSegmenter {
-        val bytes = modelFile().readBytes()
-        val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-        buffer.put(bytes).rewind()
-        val base = BaseOptions.builder()
-            .setModelAssetBuffer(buffer)
-            .setDelegate(delegate)
-            .build()
-        val options = ImageSegmenter.ImageSegmenterOptions.builder()
-            .setBaseOptions(base)
-            .setRunningMode(RunningMode.IMAGE)
-            .setOutputConfidenceMasks(true)
-            .setOutputCategoryMask(false)
-            .build()
-        return ImageSegmenter.createFromOptions(appContext, options)
+    private fun createSession(provider: String): OrtSession {
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(
+                Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            )
+            setInterOpNumThreads(1)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            when (provider) {
+                PROVIDER_NNAPI -> addNnapi()
+                PROVIDER_XNNPACK -> addXnnpack(emptyMap())
+            }
+        }
+        return try {
+            OrtEnvironment.getEnvironment()
+                .createSession(modelFile().absolutePath, options)
+                .also { sessionOptions = options }
+        } catch (e: Throwable) {
+            try { options.close() } catch (_: Throwable) {}
+            throw e
+        }
     }
 
-    private fun ensureSegmenter(): ImageSegmenter? {
-        segmenter?.let { return it }
+    private fun ensureSession(): OrtSession? {
+        session?.let { return it }
         if (SystemClock.elapsedRealtime() < nextRetryMs) return null
         ensureModelAsync()
         if (state != State.READY) return null
-        for (delegate in listOf(Delegate.GPU, Delegate.CPU)) {
+        for (provider in PROVIDERS) {
             try {
-                val created = createSegmenter(delegate)
-                segmenter = created
-                delegateName = delegate.name
-                Log.i(TAG, "person segmenter delegate=$delegateName")
+                val created = createSession(provider)
+                session = created
+                delegateName = provider
+                Log.i(TAG, "person segmenter provider=$provider")
                 return created
             } catch (e: Throwable) {
-                Log.w(TAG, "person segmenter $delegate init failed", e)
+                Log.w(TAG, "person segmenter $provider init failed", e)
             }
         }
         state = State.FAILED
@@ -156,56 +172,65 @@ class PersonSegmenter(context: Context) {
         return null
     }
 
-    private fun resetSegmenter() {
-        try { segmenter?.close() } catch (_: Throwable) {}
-        segmenter = null
+    private fun resetSession() {
+        try { session?.close() } catch (_: Throwable) {}
+        session = null
+        try { sessionOptions?.close() } catch (_: Throwable) {}
+        sessionOptions = null
         delegateName = ""
     }
 
-    private fun runOnce(seg: ImageSegmenter, src: Bitmap): Result? {
+    private fun runOnce(sess: OrtSession, src: Bitmap): Result? {
         val preprocessStart = SystemClock.elapsedRealtimeNanos()
         val scaled = if (src.width == INPUT_SIZE && src.height == INPUT_SIZE) {
             src
         } else {
             Bitmap.createScaledBitmap(src, INPUT_SIZE, INPUT_SIZE, true)
         }
-        val image = BitmapImageBuilder(scaled).build()
+        try {
+            scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+        } finally {
+            if (scaled !== src) scaled.recycle()
+        }
+        val plane = INPUT_SIZE * INPUT_SIZE
+        for (i in 0 until plane) {
+            val c = pixels[i]
+            inputData[i] = ((c shr 16) and 0xFF) / 255f
+            inputData[plane + i] = ((c shr 8) and 0xFF) / 255f
+            inputData[2 * plane + i] = (c and 0xFF) / 255f
+        }
         val preprocessMs =
             (SystemClock.elapsedRealtimeNanos() - preprocessStart) / 1_000_000f
+        val inferenceStart = SystemClock.elapsedRealtimeNanos()
+        val inputName = sess.inputNames.iterator().next()
+        val outputName = sess.outputNames.iterator().next()
+        val tensor = OnnxTensor.createTensor(
+            OrtEnvironment.getEnvironment(),
+            FloatBuffer.wrap(inputData),
+            longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
+        )
         try {
-            val inferenceStart = SystemClock.elapsedRealtimeNanos()
-            val result = seg.segment(image)
-            val inferenceMs =
-                (SystemClock.elapsedRealtimeNanos() - inferenceStart) / 1_000_000f
-            val masks = result.confidenceMasks().orElse(null) ?: return null
-            try {
-                if (masks.isEmpty()) return null
-                // This model has one output channel (person probability).
-                // If a future model returns per-class masks, the person
-                // class is last (labels: background, person).
-                val confidence = masks.last()
-                if (confidence.width != INPUT_SIZE || confidence.height != INPUT_SIZE) {
+            sess.run(mapOf(inputName to tensor), setOf(outputName)).use { result ->
+                val out = result[0] as OnnxTensor
+                val buffer = out.floatBuffer
+                if (buffer.remaining() < mask.size) {
                     Log.w(
                         TAG,
-                        "confidence mask ${confidence.width}x${confidence.height}, " +
-                            "expected ${INPUT_SIZE}x$INPUT_SIZE"
+                        "person mask ${buffer.remaining()} values, " +
+                            "expected ${mask.size}"
                     )
                     return null
                 }
-                val buffer = ByteBufferExtractor.extract(confidence)
-                buffer.order(ByteOrder.nativeOrder()).rewind()
                 for (i in mask.indices) {
-                    mask[i] = buffer.float.coerceIn(0f, 1f)
+                    mask[i] = buffer.get(i).coerceIn(0f, 1f)
                 }
-                return Result(mask, preprocessMs, inferenceMs)
-            } finally {
-                masks.forEach { try { it.close() } catch (_: Throwable) {} }
-                try { result.categoryMask().orElse(null)?.close() } catch (_: Throwable) {}
             }
         } finally {
-            try { image.close() } catch (_: Throwable) {}
-            if (scaled !== src) scaled.recycle()
+            tensor.close()
         }
+        val inferenceMs =
+            (SystemClock.elapsedRealtimeNanos() - inferenceStart) / 1_000_000f
+        return Result(mask, preprocessMs, inferenceMs)
     }
 
     /**
@@ -215,45 +240,46 @@ class PersonSegmenter(context: Context) {
      */
     fun segment(src: Bitmap): Result? {
         if (closed) return null
-        val seg = ensureSegmenter() ?: return null
-        return try {
-            runOnce(seg, src)
-        } catch (e: Throwable) {
-            Log.w(TAG, "person inference failed delegate=$delegateName", e)
-            val wasGpu = delegateName == Delegate.GPU.name
-            resetSegmenter()
-            if (!wasGpu) {
-                state = State.FAILED
-                nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                return null
-            }
-            // One immediate CPU retry when the GPU delegate was the cause.
-            val retry = try {
-                createSegmenter(Delegate.CPU).also {
-                    segmenter = it
-                    delegateName = Delegate.CPU.name
-                }
-            } catch (retryError: Throwable) {
-                Log.w(TAG, "person CPU init failed", retryError)
-                state = State.FAILED
-                nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                return null
-            }
+        var sess = ensureSession() ?: return null
+        while (true) {
             try {
-                runOnce(retry, src)
-            } catch (retryError: Throwable) {
-                Log.w(TAG, "person CPU retry failed", retryError)
-                resetSegmenter()
-                state = State.FAILED
-                nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                null
+                return runOnce(sess, src)
+            } catch (e: Throwable) {
+                val failedProvider = delegateName
+                Log.w(TAG, "person inference failed provider=$failedProvider", e)
+                resetSession()
+                val nextIndex = PROVIDERS.indexOf(failedProvider) + 1
+                if (nextIndex !in PROVIDERS.indices) {
+                    state = State.FAILED
+                    nextRetryMs =
+                        SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                    return null
+                }
+                // One immediate retry on the next provider: an NNAPI
+                // driver that rejects this graph must not kill the mode.
+                sess = try {
+                    createSession(PROVIDERS[nextIndex]).also {
+                        session = it
+                        delegateName = PROVIDERS[nextIndex]
+                    }
+                } catch (retryError: Throwable) {
+                    Log.w(
+                        TAG,
+                        "person ${PROVIDERS[nextIndex]} init failed",
+                        retryError
+                    )
+                    state = State.FAILED
+                    nextRetryMs =
+                        SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                    return null
+                }
             }
         }
     }
 
     fun close() {
         closed = true
-        resetSegmenter()
+        resetSession()
         // Download is bounded by connect/read timeouts and checks state on
         // completion; do not block mode teardown on the network.
         downloadThread = null
@@ -262,13 +288,19 @@ class PersonSegmenter(context: Context) {
     companion object {
         private const val TAG = "PersonSegmenter"
         private const val RETRY_BACKOFF_MS = 30_000L
+        private const val PROVIDER_NNAPI = "NNAPI"
+        private const val PROVIDER_XNNPACK = "XNNPACK"
+        private const val PROVIDER_CPU = "CPU"
+        private val PROVIDERS =
+            listOf(PROVIDER_NNAPI, PROVIDER_XNNPACK, PROVIDER_CPU)
         const val INPUT_SIZE = 256
-        const val MODEL_FILE = "selfie_segmenter.tflite"
-        const val MODEL_BYTES = 249_537L
+        const val MODEL_FILE = "mediapipe_selfie_segmentation.onnx"
+        const val MODEL_BYTES = 462_352L
         const val MODEL_SHA256 =
-            "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b"
+            "3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad"
         const val MODEL_URL =
-            "https://storage.googleapis.com/mediapipe-models/image_segmenter/" +
-                "selfie_segmenter/float16/1/selfie_segmenter.tflite"
+            "https://huggingface.co/onnx-community/" +
+                "mediapipe_selfie_segmentation/resolve/" +
+                "be49485c8e027524be38591817fc5cd31bd9d00e/onnx/model.onnx"
     }
 }
