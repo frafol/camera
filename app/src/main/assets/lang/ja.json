@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "目標ビットレート：{0} Mbps",
   "Low-latency profile": "低遅延プロファイル",
   "Microphone audio": "マイク音声",
+  "Microphone active": "マイク使用中",
   "Start transmission": "配信を開始",
   "The video is sent directly over the local network. No cloud or relay is used.": "映像はローカルネットワーク経由で直接送信されます。クラウドや中継サーバーは使用されません。",
   "Open stream on another device": "別のデバイスで配信を開く",

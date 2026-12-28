@@ -26,6 +26,13 @@ class WebRtcSessionManager(
     )
 
     private val clients = ConcurrentHashMap<String, Client>()
+    // PeerConnection.close()/dispose() must not run on the ICE callback
+    // (signaling) thread: closing from inside its own callback can
+    // deadlock the native signaling thread. All closes go through this
+    // single-thread executor instead.
+    private val closeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "WebRtcClose").apply { isDaemon = true }
+    }
     private val nextId = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = settings
 
@@ -146,9 +153,20 @@ class WebRtcSessionManager(
     private fun closeClient(id: String) {
         val client = clients.remove(id) ?: return
         if (!client.closed.compareAndSet(false, true)) return
-        try { client.connection.close() } catch (_: Exception) {}
-        try { client.connection.dispose() } catch (_: Exception) {}
-        onConnectedViewersChanged(connectedCount())
+        // Off the callback thread (see closeExecutor): ICE FAILED/CLOSED
+        // arrives on the signaling thread, where close/dispose can hang.
+        try {
+            closeExecutor.execute {
+                try { client.connection.close() } catch (_: Exception) {}
+                try { client.connection.dispose() } catch (_: Exception) {}
+                onConnectedViewersChanged(connectedCount())
+            }
+        } catch (_: Exception) {
+            // Executor already shut down: still release the connection.
+            try { client.connection.close() } catch (_: Exception) {}
+            try { client.connection.dispose() } catch (_: Exception) {}
+            onConnectedViewersChanged(connectedCount())
+        }
     }
 
     private fun createDescription(connection: PeerConnection): SessionDescription {

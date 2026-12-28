@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Taxa de bits desejada: {0} Mbps",
   "Low-latency profile": "Perfil de baixa latência",
   "Microphone audio": "Áudio do microfone",
+  "Microphone active": "Microfone ativo",
   "Start transmission": "Iniciar a transmissão",
   "The video is sent directly over the local network. No cloud or relay is used.": "O vídeo é enviado diretamente pela rede local. Não é usada nenhuma nuvem nem retransmissor.",
   "Open stream on another device": "Abrir a transmissão noutro dispositivo",

@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Целевой битрейт: {0} Mbps",
   "Low-latency profile": "Профиль с низкой задержкой",
   "Microphone audio": "Звук микрофона",
+  "Microphone active": "Микрофон активен",
   "Start transmission": "Начать трансляцию",
   "The video is sent directly over the local network. No cloud or relay is used.": "Видео отправляется напрямую по локальной сети. Облако или ретранслятор не используются.",
   "Open stream on another device": "Открыть трансляцию на другом устройстве",

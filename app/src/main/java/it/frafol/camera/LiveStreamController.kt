@@ -33,7 +33,9 @@ data class LiveStreamStatus(
     val bitrateBps: Int = 8_000_000,
     val error: String? = null,
     /** Pairing code for Camera Link desktop (USB and Wi-Fi), per session. */
-    val pairingCode: String? = null
+    val pairingCode: String? = null,
+    /** True while the microphone is actually capturing for the stream. */
+    val microphoneActive: Boolean = false
 )
 
 class LiveStreamController(context: Context) {
@@ -206,7 +208,8 @@ class LiveStreamController(context: Context) {
                 resolution = settings.resolution,
                 fps = settings.fps,
                 bitrateBps = settings.bitrateBps,
-                pairingCode = pairingCode?.code
+                pairingCode = pairingCode?.code,
+                microphoneActive = audioEnabled
             )
             if (settings.connectionMode == LiveConnectionMode.WIFI) {
                 watchNetworkAddress(settings.connectionMode)
@@ -275,15 +278,32 @@ class LiveStreamController(context: Context) {
     private fun setUsbAudioEnabled(enabled: Boolean) {
         synchronized(usbAudioLock) {
             if (enabled) {
-                if (activeSettings?.connectionMode != LiveConnectionMode.USB_ADB &&
-                    usbStreamer == null
+                // Privacy gate, both transports: the desktop command alone
+                // never turns the microphone on. The in-app switch must be
+                // on and RECORD_AUDIO granted (capture re-checks too).
+                val permissionGranted = appContext.checkSelfPermission(
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!LiveAudioPolicy.companionAudioAllowed(
+                        inAppSwitchOn = activeSettings?.audioEnabled == true,
+                        permissionGranted = permissionGranted,
+                        desktopEnabled = true
+                    ) || usbStreamer == null
                 ) {
+                    AppLog.w(
+                        "LiveStream",
+                        "Desktop asked for companion audio but the in-app switch " +
+                            "or microphone permission is off; staying silent"
+                    )
                     return
                 }
                 val capture = usbAudioCapture ?: UsbAudioCapture(appContext) { packet ->
                     usbStreamer?.enqueueAudioPacket(packet)
                 }.also { usbAudioCapture = it }
                 usbAudioEnabledByDesktop = capture.start()
+                mutableStatus.value = mutableStatus.value.copy(
+                    microphoneActive = usbAudioEnabledByDesktop
+                )
                 if (!usbAudioEnabledByDesktop) {
                     AppLog.w(
                         "LiveStream",
@@ -292,6 +312,7 @@ class LiveStreamController(context: Context) {
                 }
             } else {
                 usbAudioEnabledByDesktop = false
+                mutableStatus.value = mutableStatus.value.copy(microphoneActive = false)
                 try { usbAudioCapture?.stop() } catch (_: Exception) {}
                 usbAudioCapture = null
                 usbStreamer?.clearAudio()
@@ -331,7 +352,7 @@ class LiveStreamController(context: Context) {
     }
 
     fun updateSettings(settings: LiveStreamSettings) {
-        if (settings.connectionMode != LiveConnectionMode.USB_ADB) setUsbAudioEnabled(false)
+        if (!settings.audioEnabled) setUsbAudioEnabled(false)
         settingsStore.save(settings)
         if (mutableStatus.value.isRunning) activeSettings = settings
         sessions?.updateSettings(settings)
@@ -404,7 +425,8 @@ class LiveStreamController(context: Context) {
             port = null,
             connectedViewers = 0,
             error = null,
-            pairingCode = null
+            pairingCode = null,
+            microphoneActive = false
         )
         pairingCode = null
     }

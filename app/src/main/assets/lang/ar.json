@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "معدل البت المستهدف: {0} Mbps",
   "Low-latency profile": "ملف تعريف منخفض زمن الانتقال",
   "Microphone audio": "صوت الميكروفون",
+  "Microphone active": "الميكروفون نشط",
   "Start transmission": "بدء الإرسال",
   "The video is sent directly over the local network. No cloud or relay is used.": "يُرسل الفيديو مباشرة عبر الشبكة المحلية. لا تُستخدم سحابة أو مرحّل.",
   "Open stream on another device": "فتح البث على جهاز آخر",

@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Цільовий бітрейт: {0} Mbps",
   "Low-latency profile": "Профіль із низькою затримкою",
   "Microphone audio": "Звук мікрофона",
+  "Microphone active": "Мікрофон активний",
   "Start transmission": "Почати трансляцію",
   "The video is sent directly over the local network. No cloud or relay is used.": "Відео надсилається напряму локальною мережею. Хмара чи ретранслятор не використовуються.",
   "Open stream on another device": "Відкрити трансляцію на іншому пристрої",

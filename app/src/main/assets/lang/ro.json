@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Rată de biți țintă: {0} Mbps",
   "Low-latency profile": "Profil cu latență redusă",
   "Microphone audio": "Audio de la microfon",
+  "Microphone active": "Microfon activ",
   "Start transmission": "Pornește transmisia",
   "The video is sent directly over the local network. No cloud or relay is used.": "Videoclipul este trimis direct prin rețeaua locală. Nu se folosește cloud sau relay.",
   "Open stream on another device": "Deschide fluxul pe alt dispozitiv",

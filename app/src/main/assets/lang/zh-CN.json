@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "目标码率：{0} Mbps",
   "Low-latency profile": "低延迟配置",
   "Microphone audio": "麦克风音频",
+  "Microphone active": "麦克风已启用",
   "Start transmission": "开始传输",
   "The video is sent directly over the local network. No cloud or relay is used.": "视频通过本地网络直接发送。不使用云端或中继服务器。",
   "Open stream on another device": "在其他设备上打开直播流",

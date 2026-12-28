@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Target bitrate: {0} Mbps",
   "Low-latency profile": "Profil latensi rendah",
   "Microphone audio": "Audio mikrofon",
+  "Microphone active": "Mikrofon aktif",
   "Start transmission": "Mulai siaran",
   "The video is sent directly over the local network. No cloud or relay is used.": "Video dikirim langsung melalui jaringan lokal. Tidak menggunakan cloud atau relay.",
   "Open stream on another device": "Buka streaming di perangkat lain",

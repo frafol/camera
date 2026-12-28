@@ -219,6 +219,23 @@ fun LiveStreamScreen(
                             }
                         }
                     }
+                    if (status.microphoneActive) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.RadioButtonChecked, null,
+                                tint = Color(0xFFFF4E56), modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                tr("Microphone active"),
+                                color = Color(0xFFFF8A80),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     Text(
                         tr("Connected viewers: {0}", status.connectedViewers),
                         color = Color.White,
@@ -284,12 +301,7 @@ fun LiveStreamScreen(
                     )
                     Button(
                         onClick = {
-                            if (!hasAudioPermission &&
-                                (settings.audioEnabled ||
-                                    // Companion audio is enabled later from
-                                    // Camera Link, so ask up front.
-                                    true)
-                            ) {
+                            if (!hasAudioPermission && settings.audioEnabled) {
                                 audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             } else {
                                 onStart(hasAudioPermission)
@@ -412,20 +424,14 @@ private fun LiveStreamSettingsControls(
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(
-            checked = settings.audioEnabled &&
-                settings.connectionMode == LiveConnectionMode.WIFI,
-            enabled = audioControlsEnabled &&
-                settings.connectionMode == LiveConnectionMode.WIFI,
+            // The in-app switch gates companion audio on both transports:
+            // Camera Link can only switch the mic on while this is on.
+            checked = settings.audioEnabled,
+            enabled = audioControlsEnabled,
             onCheckedChange = { onSettingsChanged(settings.copy(audioEnabled = it)) }
         )
         Text(
-            tr(
-                if (settings.connectionMode != LiveConnectionMode.WIFI) {
-                    "Microphone audio (switched on from Camera Link)"
-                } else {
-                    "Microphone audio"
-                }
-            ),
+            tr("Microphone audio"),
             color = Color.White, fontSize = 12.sp
         )
     }

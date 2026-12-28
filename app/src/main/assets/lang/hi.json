@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "लक्ष्य बिटरेट: {0} Mbps",
   "Low-latency profile": "कम-विलंबता प्रोफ़ाइल",
   "Microphone audio": "माइक्रोफ़ोन ऑडियो",
+  "Microphone active": "माइक्रोफ़ोन सक्रिय है",
   "Start transmission": "ट्रांसमिशन शुरू करें",
   "The video is sent directly over the local network. No cloud or relay is used.": "वीडियो सीधे स्थानीय नेटवर्क पर भेजा जाता है। कोई क्लाउड या रिले उपयोग नहीं होता।",
   "Open stream on another device": "दूसरे डिवाइस पर स्ट्रीम खोलें",
