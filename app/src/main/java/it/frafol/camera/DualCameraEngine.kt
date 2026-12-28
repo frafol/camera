@@ -197,6 +197,9 @@ class DualCameraEngine(private val context: Context) {
     private val handler = Handler(thread.looper)
 
     @Volatile var onError: ((String) -> Unit)? = null
+    /** MediaRecorder hit the file-size limit or reported an error; UI must stop and warn. */
+    @Volatile var onRecordingStoppedByLimit: ((String) -> Unit)? = null
+    @Volatile private var recorderLimitReached: Boolean = false
     @Volatile var mainIsFront: Boolean = false
     @Volatile var pipCorner: DualPipCorner = DualPipCorner.TOP_RIGHT
     @Volatile var pipSize: DualPipSize = DualPipSize.MEDIUM
@@ -847,6 +850,21 @@ class DualCameraEngine(private val context: Context) {
                 r.setAudioSamplingRate(settings?.audioSampleRate ?: 48_000)
             }
             r.setOrientationHint(0)
+            recorderLimitReached = false
+            r.setMaxFileSize(VideoRecordingPolicy.MAX_FILE_SIZE_BYTES)
+            r.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED ||
+                    what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
+                ) {
+                    recorderLimitReached = true
+                    onRecordingStoppedByLimit?.invoke("file size limit reached")
+                }
+            }
+            r.setOnErrorListener { _, what, _ ->
+                recorderLimitReached = true
+                onRecordingStoppedByLimit?.invoke("recorder error")
+                Log.e(tag, "MediaRecorder error $what")
+            }
             r.prepare()
             recorder = r
             r.start()
@@ -886,7 +904,14 @@ class DualCameraEngine(private val context: Context) {
         var ok = true
         recording = false
         sync { destroyWindow(recorderEgl); recorderEgl = EGL14.EGL_NO_SURFACE; Unit }
-        try { r?.stop() } catch (e: Exception) { Log.w(tag, "MediaRecorder.stop", e); ok = false }
+        try { r?.stop() } catch (e: Exception) {
+            Log.w(tag, "MediaRecorder.stop", e)
+            // At the file-size limit the recorder has already stopped
+            // internally and stop() throws; the file on disk is valid and
+            // must be published, not deleted. Same for any nonempty file.
+            val size = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            ok = recorderLimitReached || size > 0L
+        }
         try { r?.reset() } catch (_: Exception) {}
         try { r?.release() } catch (_: Exception) {}
         recorder = null

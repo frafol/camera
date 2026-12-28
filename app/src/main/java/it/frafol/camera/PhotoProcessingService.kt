@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import it.frafol.camera.AppLog as Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,6 +53,20 @@ data class PhotoProcessingRequest(
 
 data class PhotoProcessingResult(val uri: Uri, val label: String)
 
+/** Pure queue policy, kept separate so ordering/retry decisions are unit-testable. */
+internal object PhotoQueuePolicy {
+    /** Total processing attempts before a queued photo is given up on (poison-photo guard). */
+    const val MAX_ATTEMPTS = 3
+
+    fun attemptsAfterFailure(currentAttempts: Int): Int = currentAttempts.coerceAtLeast(0) + 1
+
+    fun shouldGiveUp(attemptsAfterFailure: Int): Boolean = attemptsAfterFailure >= MAX_ATTEMPTS
+
+    /** Oldest first (by enqueue date, not by random UUID file name); name breaks ties deterministically. */
+    fun <T> sortedByDate(items: List<T>, createdAtMs: (T) -> Long, name: (T) -> String): List<T> =
+        items.sortedWith(compareBy<T> { createdAtMs(it) }.thenBy { name(it) })
+}
+
 /** Durable, app-private input queue plus a service that survives the camera Activity closing. */
 object PhotoProcessingQueue {
     private const val TAG = "PhotoProcessingQueue"
@@ -59,6 +74,9 @@ object PhotoProcessingQueue {
     private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _completed = MutableSharedFlow<PhotoProcessingResult>(extraBufferCapacity = 8)
     val completed = _completed.asSharedFlow()
+    private val _failed = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /** Localized message for a photo that could not be saved at all (shown as a toast). */
+    val failed = _failed.asSharedFlow()
 
     private fun directory(context: Context): File = File(context.applicationContext.filesDir, DIR_NAME)
 
@@ -73,6 +91,8 @@ object PhotoProcessingQueue {
             if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Cannot create photo queue")
             val json = JSONObject()
                 .put("id", id)
+                .put("createdAt", System.currentTimeMillis())
+                .put("attempts", 0)
                 .put("rotation", request.fallbackRotationDeg)
                 .put("mirror", request.mirrorHorizontal)
                 .put("strength", request.strength.toDouble())
@@ -98,9 +118,24 @@ object PhotoProcessingQueue {
                     if (!temp.renameTo(jpeg)) throw IllegalStateException("Cannot commit queued JPEG")
                     Log.i(TAG, "queued photo id=$id bytes=${request.jpegBytes.size} neural=${request.neuralDenoise}")
                 } catch (error: Throwable) {
-                    Log.e(TAG, "could not persist queued photo id=$id", error)
+                    // enqueue() already returned, so the caller believes this photo is
+                    // safe. Persisting the queue copy failed: save the untouched
+                    // original to the Gallery instead of silently dropping the shot,
+                    // and tell the user if even that is impossible.
+                    Log.e(TAG, "could not persist queued photo id=$id; saving original", error)
+                    val uri = try {
+                        PhotoEnhancer.saveRaw(app, request.jpegBytes, request.displayNamePrefix + ".jpg")
+                    } catch (saveError: Throwable) {
+                        Log.e(TAG, "could not save original for queued photo id=$id", saveError)
+                        null
+                    }
                     metadata.delete()
                     temp.delete()
+                    if (uri != null) {
+                        completed(uri, request.resultLabel)
+                    } else {
+                        failed(tr("Photo error: {0}", tr("try again")))
+                    }
                 }
             }
             return id
@@ -126,10 +161,45 @@ object PhotoProcessingQueue {
         }
     }
 
-    internal fun jobs(context: Context): List<File> = directory(context).listFiles()
-        ?.filter { it.isFile && it.extension == "json" }
-        ?.sortedBy { it.name }
-        .orEmpty()
+    /** Pending manifests, oldest photo first. Legacy manifests without a date use the file time. */
+    internal fun jobs(context: Context): List<File> {
+        val manifests = directory(context).listFiles()
+            ?.filter { it.isFile && it.extension == "json" }
+            .orEmpty()
+        if (manifests.size < 2) return manifests
+        val createdAt = manifests.associateWith { manifest ->
+            read(manifest)?.optLong("createdAt", 0L)?.takeIf { it > 0L } ?: manifest.lastModified()
+        }
+        return PhotoQueuePolicy.sortedByDate(manifests, { createdAt[it] ?: it.lastModified() }, { it.name })
+    }
+
+    internal fun count(context: Context): Int = directory(context).listFiles()
+        ?.count { it.isFile && it.extension == "json" } ?: 0
+
+    /**
+     * Persists one more failed attempt in the manifest and returns the new attempt
+     * count, so a poison photo is eventually dropped instead of blocking the queue
+     * (and being retried) on every launch forever.
+     */
+    internal fun recordFailedAttempt(manifest: File, json: JSONObject): Int {
+        val attempts = PhotoQueuePolicy.attemptsAfterFailure(json.optInt("attempts", 0))
+        try {
+            if (json.optLong("createdAt", 0L) <= 0L) json.put("createdAt", manifest.lastModified())
+            json.put("attempts", attempts)
+            val temp = File(manifest.parentFile, manifest.name + ".tmp")
+            FileOutputStream(temp).use { out ->
+                out.write(json.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!temp.renameTo(manifest)) {
+                temp.delete()
+                FileOutputStream(manifest).use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "could not record failed attempt for ${manifest.name}", error)
+        }
+        return attempts
+    }
 
     internal fun read(file: File): JSONObject? = try {
         JSONObject(file.readText(Charsets.UTF_8))
@@ -140,6 +210,10 @@ object PhotoProcessingQueue {
 
     internal fun completed(uri: Uri, label: String) {
         _completed.tryEmit(PhotoProcessingResult(uri, label))
+    }
+
+    internal fun failed(message: String) {
+        _failed.tryEmit(message)
     }
 }
 
@@ -212,43 +286,65 @@ class PhotoProcessingService : Service() {
         return START_STICKY
     }
 
-    /** Returns true when a failed item was preserved for a retry on the next app launch. */
+    /**
+     * Drains the queue oldest-first. Returns true when a failed item was preserved
+     * for a retry on the next app launch. A photo that keeps failing is dropped
+     * after [PhotoQueuePolicy.MAX_ATTEMPTS] attempts (with a last try at saving the
+     * untouched original, and a notice to the user) instead of blocking every
+     * later photo forever; other queued photos still process in the same drain.
+     */
     private suspend fun processPendingJobs(): Boolean {
+        var retryOnNextLaunch = false
+        val attemptedThisDrain = mutableSetOf<String>()
         while (true) {
-            val manifest = PhotoProcessingQueue.jobs(this).firstOrNull() ?: return false
+            val manifest = PhotoProcessingQueue.jobs(this)
+                .firstOrNull { it.nameWithoutExtension !in attemptedThisDrain }
+                ?: return retryOnNextLaunch
+            attemptedThisDrain.add(manifest.nameWithoutExtension)
             val json = PhotoProcessingQueue.read(manifest)
             if (json == null) {
+                File(manifest.parentFile, manifest.nameWithoutExtension + ".jpg").delete()
                 manifest.delete()
                 continue
             }
             val id = json.optString("id", manifest.nameWithoutExtension)
             val jpeg = File(manifest.parentFile, "$id.jpg")
+            val displayNamePrefix = json.optString("prefix", "Camera")
+            val resultLabel = json.optString("resultLabel", "Photo saved to Gallery")
+            // The writer may still be persisting the JPEG; if it fails it removes
+            // the manifest (after saving the original itself), so stop waiting then.
             val ready = withTimeoutOrNull(INPUT_READY_TIMEOUT_MS) {
-                while (!jpeg.isFile) delay(200L)
-                true
+                while (!jpeg.isFile && manifest.isFile) delay(200L)
+                jpeg.isFile
             } == true
             if (!ready) {
-                Log.e(TAG, "queued JPEG did not become ready id=$id")
-                manifest.delete()
+                if (manifest.isFile) {
+                    Log.e(TAG, "queued JPEG did not become ready id=$id")
+                    File(manifest.parentFile, "$id.jpg.tmp").delete()
+                    manifest.delete()
+                    PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
+                }
                 continue
             }
 
+            var bytes: ByteArray? = null
             try {
-                val bytes = withContext(Dispatchers.IO) { jpeg.readBytes() }
+                val jpegBytes = withContext(Dispatchers.IO) { jpeg.readBytes() }
+                bytes = jpegBytes
                 val request = PhotoProcessingRequest(
-                    jpegBytes = bytes,
+                    jpegBytes = jpegBytes,
                     fallbackRotationDeg = json.optInt("rotation", 0),
                     mirrorHorizontal = json.optBoolean("mirror", false),
                     strength = json.optDouble("strength", 0.0).toFloat(),
                     jpegQuality = json.optInt("quality", 95),
-                    displayNamePrefix = json.optString("prefix", "Camera"),
+                    displayNamePrefix = displayNamePrefix,
                     colorBoost = json.optDouble("colorBoost", 0.0).toFloat(),
                     colorBoostExtra = json.optDouble("colorBoostExtra", 0.0).toFloat(),
                     cropZoom = json.optDouble("cropZoom", 1.0).toFloat(),
                     neuralDenoise = json.optBoolean("neural", false),
                     fallbackSensorIso = json.optInt("iso", 0),
                     fallbackExposureSeconds = json.optDouble("exposureSeconds", 0.0),
-                    resultLabel = json.optString("resultLabel", "Photo saved to Gallery")
+                    resultLabel = resultLabel
                 )
                 Log.i(TAG, "processing persisted photo id=$id neural=${request.neuralDenoise}")
                 val uri = withContext(Dispatchers.IO) {
@@ -277,14 +373,42 @@ class PhotoProcessingService : Service() {
                     jpeg.delete()
                     manifest.delete()
                     Log.i(TAG, "background post-processing finished id=$id uri=$uri")
-                } else {
-                    // Retain the source and manifest so a later app launch can retry after storage recovers.
-                    Log.e(TAG, "could not save queued photo id=$id; leaving it for retry")
-                    return true
+                    continue
                 }
+                Log.e(TAG, "could not save queued photo id=$id")
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 Log.e(TAG, "background post-processing failed id=$id", error)
-                return true
+            }
+
+            // Failure path (save returned null, or processing threw).
+            val attempts = PhotoProcessingQueue.recordFailedAttempt(manifest, json)
+            if (!PhotoQueuePolicy.shouldGiveUp(attempts)) {
+                Log.e(TAG, "queued photo id=$id failed attempt $attempts/${PhotoQueuePolicy.MAX_ATTEMPTS}; leaving it for retry")
+                retryOnNextLaunch = true
+                continue
+            }
+            Log.e(TAG, "giving up on queued photo id=$id after $attempts attempts")
+            val original = bytes
+            val savedUri = if (original != null && original.isNotEmpty()) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        PhotoEnhancer.saveRaw(this@PhotoProcessingService, original, "$displayNamePrefix.jpg")
+                    }
+                } catch (error: Throwable) {
+                    Log.e(TAG, "last-resort save of queued photo id=$id failed", error)
+                    null
+                }
+            } else {
+                null
+            }
+            jpeg.delete()
+            manifest.delete()
+            if (savedUri != null) {
+                PhotoProcessingQueue.completed(savedUri, resultLabel)
+            } else {
+                PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
             }
         }
     }
@@ -295,7 +419,7 @@ class PhotoProcessingService : Service() {
     }
 
     private fun buildNotification(snapshot: PhotoProcessingSnapshot): Notification {
-        val pending = PhotoProcessingQueue.jobs(this).size
+        val pending = PhotoProcessingQueue.count(this)
         val title = tr("Photo processing")
         val text = when {
             snapshot.active && snapshot.totalUnits > 0 ->

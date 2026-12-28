@@ -73,6 +73,37 @@ class TimelapseEngineTest {
     }
 
     @Test
+    fun storageStopUsesReserveNotStartThreshold() {
+        val reserve = TimelapseRecordingPolicy.STOP_RESERVE_BYTES
+        assertTrue(TimelapseRecordingPolicy.shouldStopForStorage(0L))
+        assertTrue(TimelapseRecordingPolicy.shouldStopForStorage(reserve - 1L))
+        assertTrue(!TimelapseRecordingPolicy.shouldStopForStorage(reserve))
+        assertTrue(!TimelapseRecordingPolicy.shouldStopForStorage(Long.MAX_VALUE))
+        // Unknown free space (StatFs failed) must not kill a recording.
+        assertTrue(!TimelapseRecordingPolicy.shouldStopForStorage(-1L))
+
+        // Between reserve and start threshold: too little to start a new
+        // session, but a running one may continue and finalize gracefully.
+        val between = TimelapseResourceCheck(200L * 1024L * 1024L, 100, true)
+        assertTrue(between.lowStorage)
+        assertTrue(!between.shouldStopForStorage)
+        assertTrue(TimelapseResourceCheck(100L * 1024L * 1024L, 100, true).shouldStopForStorage)
+        assertTrue(!TimelapseResourceCheck(-1L, 100, true).shouldStopForStorage)
+    }
+
+    @Test
+    fun cleanlyClosedMuxerIsPublishableDespiteEncoderError() {
+        // Frames muxed and muxer stopped cleanly: preserve the video even
+        // though stop() only reaches this decision with a fatalError set.
+        assertTrue(TimelapseRecordingPolicy.isPublishable(1L, muxerClosedCleanly = true))
+        assertTrue(TimelapseRecordingPolicy.isPublishable(600L, muxerClosedCleanly = true))
+        // No index (muxer never closed cleanly) or no frames: not playable.
+        assertTrue(!TimelapseRecordingPolicy.isPublishable(600L, muxerClosedCleanly = false))
+        assertTrue(!TimelapseRecordingPolicy.isPublishable(0L, muxerClosedCleanly = true))
+        assertTrue(!TimelapseRecordingPolicy.isPublishable(0L, muxerClosedCleanly = false))
+    }
+
+    @Test
     fun allIntervalsAreExposed() {
         assertEquals(
             listOf(0.5, 1.0, 2.0, 5.0, 10.0, 30.0),

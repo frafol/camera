@@ -436,6 +436,9 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var recording: Boolean = false
         private set
     @Volatile var onFatalError: ((String) -> Unit)? = null
+    /** MediaRecorder hit the file-size limit or reported an error; UI must stop and warn. */
+    @Volatile var onRecordingStoppedByLimit: ((String) -> Unit)? = null
+    @Volatile private var recorderLimitReached: Boolean = false
 
     val currentConfig: VideoConfig? get() = config
     val isOpen: Boolean get() = device != null && session != null
@@ -1610,8 +1613,13 @@ class Camera2VideoEngine(private val context: Context) {
                 }
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-            val pfd = context.contentResolver.openFileDescriptor(uri, "w") ?: return false
             outputUri = uri
+            val pfd = context.contentResolver.openFileDescriptor(uri, "w") ?: run {
+                // Do not leave an empty pending entry in MediaStore.
+                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                outputUri = null
+                return false
+            }
             outputPfd = pfd
 
             val effectiveBitrate = settings?.videoBitrateMode?.bps?.takeIf { it > 0 } ?: cfg.bitrate
@@ -1637,6 +1645,21 @@ class Camera2VideoEngine(private val context: Context) {
                 r.setAudioSamplingRate(aSampleRate)
             }
             r.setOrientationHint(0)
+            recorderLimitReached = false
+            r.setMaxFileSize(VideoRecordingPolicy.MAX_FILE_SIZE_BYTES)
+            r.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED ||
+                    what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
+                ) {
+                    recorderLimitReached = true
+                    onRecordingStoppedByLimit?.invoke("file size limit reached")
+                }
+            }
+            r.setOnErrorListener { _, what, _ ->
+                recorderLimitReached = true
+                onRecordingStoppedByLimit?.invoke("recorder error")
+                Log.e(tag, "MediaRecorder error $what")
+            }
             r.prepare()
             recorder = r
             recorderSurface = r.surface
@@ -1734,7 +1757,14 @@ class Camera2VideoEngine(private val context: Context) {
         frozenExposureNs = null
         refreshProParameters()
         gl.setRecorder(null, 0)
-        try { r?.stop() } catch (e: Exception) { Log.w(tag, "MediaRecorder.stop", e); ok = false }
+        try { r?.stop() } catch (e: Exception) {
+            Log.w(tag, "MediaRecorder.stop", e)
+            // At the file-size limit the recorder has already stopped
+            // internally and stop() throws; the file on disk is valid and
+            // must be published, not deleted. Same for any nonempty file.
+            val size = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            ok = recorderLimitReached || size > 0L
+        }
         try { r?.reset() } catch (_: Exception) {}
         try { r?.release() } catch (_: Exception) {}
         recorder = null

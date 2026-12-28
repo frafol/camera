@@ -986,5 +986,12 @@
   "Revoke trusted Camera Link computers": "विश्वसनीय Camera Link कंप्यूटर निरस्त करें",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "हर विश्वसनीय Camera Link कंप्यूटर निरस्त करें? उन्हें सत्र पेयरिंग कोड फिर से चाहिए होगा।",
   "Revoke all": "सभी निरस्त करें",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "कंप्यूटर पर Camera Link खोलें और Connect दबाएँ। पहली बार फ़ोन पर दिखाया गया 6 अंकों का पेयरिंग कोड डालें; उसी कंप्यूटर से बाद के कनेक्शन अपने आप विश्वसनीय होते हैं। वहाँ पूर्वावलोकन देखें या OBS में Camera Link स्रोत जोड़ें; माइक्रोफ़ोन ऑडियो Camera Link से चालू किया जाता है।"
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "कंप्यूटर पर Camera Link खोलें और Connect दबाएँ। पहली बार फ़ोन पर दिखाया गया 6 अंकों का पेयरिंग कोड डालें; उसी कंप्यूटर से बाद के कनेक्शन अपने आप विश्वसनीय होते हैं। वहाँ पूर्वावलोकन देखें या OBS में Camera Link स्रोत जोड़ें; माइक्रोफ़ोन ऑडियो Camera Link से चालू किया जाता है।",
+  "Recording stopped: {0}. Video saved to Gallery": "रिकॉर्डिंग रुकी: {0}. वीडियो गैलरी में सहेजा गया",
+  "file size limit reached": "फ़ाइल आकार सीमा पूरी हुई",
+  "recorder error": "रिकॉर्डर त्रुटि",
+  "storage ran out": "स्टोरेज खत्म",
+  "duration limit reached": "अवधि सीमा पूरी हुई",
+  "camera source became inactive": "कैमरा स्रोत निष्क्रिय हुआ",
+  "recording stopped early": "रिकॉर्डिंग जल्दी रुकी"
 }

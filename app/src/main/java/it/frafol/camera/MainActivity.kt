@@ -844,8 +844,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         SlowMotionInterpolationService.resumePending(context)
         val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
         if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
-        PhotoProcessingQueue.completed.collect { result ->
-            capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
+        launch {
+            PhotoProcessingQueue.completed.collect { result ->
+                capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
+            }
+        }
+        launch {
+            PhotoProcessingQueue.failed.collect { message ->
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
     LaunchedEffect(capturedMedia) {
@@ -1143,6 +1150,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
         dualRecording || timelapseRecording || slowMotionRecording
+
+    // stopRecording is a local function declared far below; error callbacks
+    // registered earlier reach it (and await its Job) through this ref.
+    val stopRecordingRef = remember { arrayOfNulls<() -> Job>(1) }
 
     // Horizon Lock: feed the GL pipeline with the tracked roll only while the
     // mode is selected; leaving the mode un-levels the frame immediately.
@@ -3100,7 +3111,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualEngine.pipSize = settings.dualPipSize
                     dualEngine.setTorch(isFlashOn)
                     dualEngine.onError = { message ->
-                        runOnMain { cameraError = message }
+                        runOnMain {
+                            cameraError = message
+                            // Finalize the file instead of leaving the
+                            // recorder running against a dead camera.
+                            if (dualRecording) stopRecordingRef[0]?.invoke()
+                        }
                     }
                     var startedRoute: DualLensRouting.Route? = null
                     for (candidate in startCandidates) {
@@ -3604,6 +3620,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         liveSettings = liveSettings.copy(fps = 30)
                         liveController.updateSettings(liveSettings)
                     }
+                    // Finalize any active recording (timelapse/slow motion
+                    // encoders, service and wake lock included) before the
+                    // camera is closed and restarted.
+                    if (recordingActive()) {
+                        try { stopRecordingRef[0]?.invoke()?.join() } catch (_: Exception) {}
+                    }
                     try { camera2Engine.closeAll() } catch (_: Exception) {}
                     if (usesHiddenLogical()) {
                         hiddenLogicalFailed = true
@@ -3618,15 +3640,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
+    // MediaRecorder file-size limit / recorder error: stop through the
+    // normal path so the file is finalized and published, and tell the user
+    // why, instead of leaving the UI in REC over a silently stopped file.
+    LaunchedEffect(Unit) {
+        val onLimit: (String) -> Unit = { reasonKey ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (recordingActive()) {
+                    Toast.makeText(
+                        context,
+                        tr("Recording stopped: {0}. Video saved to Gallery", tr(reasonKey)),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    stopRecordingRef[0]?.invoke()
+                }
+            }
+        }
+        camera2Engine.onRecordingStoppedByLimit = onLimit
+        dualEngine.onRecordingStoppedByLimit = onLimit
+    }
+
     LaunchedEffect(cameraProvider, previewView) {
         val provider = cameraProvider ?: return@LaunchedEffect
         cameraPlan = MultiCameraHelper.analyze(context, provider.availableCameraInfos, profile)
         selectedLensId = cameraPlan.lensIds[selectedLens]
         bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
     }
-
-    // stopRecording is a local function declared below startRecording.
-    val stopRecordingRef = remember { arrayOfNulls<() -> Unit>(1) }
 
     fun startRecording() {
         if (!captureMode.isVideoLike) return
@@ -3669,7 +3708,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 width = outWidth,
                 height = outHeight,
                 codecSetting = settings.timelapseCodec,
-                filePrefix = settings.filePrefix.videoPrefix
+                filePrefix = settings.filePrefix.videoPrefix,
+                // Engine re-checks free space on its drain thread and asks
+                // for a graceful stop before the disk fills; the HUD effect
+                // below performs the same stop as a backstop.
+                onLowStorage = {
+                    timelapseStopRequested = true
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        Toast.makeText(
+                            context,
+                            tr("Not enough free storage for timelapse"),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             )
             if (surface == null) {
                 Toast.makeText(
@@ -3941,10 +3993,34 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         isRecording = false
                         activeRecording = null
                         applyProParametersToActiveCamera()
+                        val uri = event.outputResults.outputUri
                         if (!event.hasError()) {
-                            capturedMedia = CapturedMedia(event.outputResults.outputUri, true, tr("Video saved to Gallery"))
+                            capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
                         } else {
-                            Toast.makeText(context, tr("Recording not completed ({0})", event.error), Toast.LENGTH_LONG).show()
+                            // Some errors stop the recording early but leave
+                            // a valid file (storage full, size limit, source
+                            // inactive): show it in the gallery and say why
+                            // it stopped instead of claiming it failed.
+                            val size = try {
+                                context.contentResolver.openFileDescriptor(uri, "r")
+                                    ?.use { it.statSize } ?: 0L
+                            } catch (_: Exception) { 0L }
+                            if (VideoRecordingPolicy.isSavedDespiteError(
+                                    event.error, uri != Uri.EMPTY, size
+                                )
+                            ) {
+                                capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
+                                Toast.makeText(
+                                    context,
+                                    tr(
+                                        "Recording stopped: {0}. Video saved to Gallery",
+                                        tr(VideoRecordingPolicy.stopReasonKey(event.error))
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(context, tr("Recording not completed ({0})", event.error), Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }
@@ -4742,26 +4818,39 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         photosphereSession.stitchProgress = 0f
         val frames = ArrayList(photosphereSession.frames)
         scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                PhotosphereStitcher.stitchAndSave(
-                    context = context,
-                    frames = frames,
-                    outputWidth = settings.photosphereQuality.outputWidth,
-                    jpegQuality = maxOf(settings.jpegQuality, 92),
-                    filePrefix = settings.filePrefix.photoPrefix,
-                    headingDeg = photosphereSession.startYawDeg,
-                    isCancelled = { photosphereSession.stitchCancelled },
-                    onProgress = { photosphereSession.stitchProgress = it }
-                )
-            }
-            photosphereSession.stitching = false
-            if (result.uri != null) {
-                photosphereSession.resultUri = result.uri
-                photosphereSession.resultCoverage = result.coverage.toFloat()
-                capturedMedia = CapturedMedia(result.uri, false, tr("Photosphere saved to Gallery"))
-                vibrate(30)
-            } else if (!photosphereSession.stitchCancelled) {
-                Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    PhotosphereStitcher.stitchAndSave(
+                        context = context,
+                        frames = frames,
+                        outputWidth = settings.photosphereQuality.outputWidth,
+                        jpegQuality = maxOf(settings.jpegQuality, 92),
+                        filePrefix = settings.filePrefix.photoPrefix,
+                        headingDeg = photosphereSession.startYawDeg,
+                        isCancelled = { photosphereSession.stitchCancelled },
+                        onProgress = { photosphereSession.stitchProgress = it }
+                    )
+                }
+                if (result.uri != null) {
+                    photosphereSession.resultUri = result.uri
+                    photosphereSession.resultCoverage = result.coverage.toFloat()
+                    capturedMedia = CapturedMedia(result.uri, false, tr("Photosphere saved to Gallery"))
+                    vibrate(30)
+                } else if (!photosphereSession.stitchCancelled) {
+                    // Frames are preserved (session and files untouched), so
+                    // Finish can simply be tapped again.
+                    Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                AppLog.e("Photosphere", "Photosphere stitching failed", error)
+                if (!photosphereSession.stitchCancelled) {
+                    Toast.makeText(context, tr("Photosphere stitching error"), Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                // Reset even when stitching throws, or the session would be
+                // stuck showing the stitching state with controls disabled.
+                photosphereSession.stitching = false
             }
         }
     }
@@ -4841,10 +4930,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    fun stopRecording() {
+    fun stopRecording(): Job {
         rippleTick++
         val previousStop = camera2StopJob
-        camera2StopJob = scope.launch {
+        val job = scope.launch {
             previousStop?.join()
             if (timelapseRecording) {
                 timelapseStopRequested = false
@@ -4952,6 +5041,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 vibrate(25)
             } catch (_: Exception) {}
         }
+        camera2StopJob = job
+        return job
     }
 
     stopRecordingRef[0] = { stopRecording() }
@@ -5202,13 +5293,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     .coerceAtLeast(0L)
             // Storage/battery are re-checked during the session, not only
             // at start: a long timelapse can fill the phone or drain it.
+            // Storage uses the stop reserve, not the higher start
+            // threshold, so a session may use most of the space that was
+            // free when it began and still finalize before the disk is full.
             if (++resourceCheckCounter >= 40) {
                 resourceCheckCounter = 0
                 val resources = timelapseEngine.checkResources()
-                if (resources.lowStorage || resources.lowBattery) {
+                if (resources.shouldStopForStorage || resources.lowBattery) {
                     Toast.makeText(
                         context,
-                        if (resources.lowStorage) {
+                        if (resources.shouldStopForStorage) {
                             tr("Not enough free storage for timelapse")
                         } else {
                             tr(

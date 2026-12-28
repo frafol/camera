@@ -986,5 +986,12 @@
   "Revoke trusted Camera Link computers": "Vertrauenswürdige Camera-Link-Computer widerrufen",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Jeden vertrauenswürdigen Camera-Link-Computer widerrufen? Sie brauchen den Sitzungs-Kopplungscode erneut.",
   "Revoke all": "Alle widerrufen",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Öffne Camera Link auf dem Computer und drücke auf Verbinden. Gib beim ersten Mal den 6-stelligen Kopplungscode ein, der auf dem Telefon angezeigt wird; spätere Verbindungen von demselben Computer sind automatisch vertrauenswürdig. Sieh dir dort die Vorschau an oder füge die Camera-Link-Quelle in OBS hinzu; Mikrofon-Audio wird in Camera Link eingeschaltet."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Öffne Camera Link auf dem Computer und drücke auf Verbinden. Gib beim ersten Mal den 6-stelligen Kopplungscode ein, der auf dem Telefon angezeigt wird; spätere Verbindungen von demselben Computer sind automatisch vertrauenswürdig. Sieh dir dort die Vorschau an oder füge die Camera-Link-Quelle in OBS hinzu; Mikrofon-Audio wird in Camera Link eingeschaltet.",
+  "Recording stopped: {0}. Video saved to Gallery": "Aufnahme gestoppt: {0}. Video in Galerie gespeichert",
+  "file size limit reached": "Dateigrößenlimit erreicht",
+  "recorder error": "Recorder-Fehler",
+  "storage ran out": "Speicher voll",
+  "duration limit reached": "Dauerlimit erreicht",
+  "camera source became inactive": "Kameraquelle inaktiv",
+  "recording stopped early": "Aufnahme früh gestoppt"
 }

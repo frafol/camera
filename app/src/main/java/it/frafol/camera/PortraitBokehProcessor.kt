@@ -1,6 +1,5 @@
 package it.frafol.camera
 
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -14,8 +13,6 @@ import android.graphics.PointF
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore
 import androidx.camera.core.ImageProxy
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
@@ -56,10 +53,17 @@ object PortraitBokehProcessor {
         filePrefix: String,
         enhanceStrength: Float = 0f
     ): Uri? {
+        val fileName = "${filePrefix}_PORTRAIT_" +
+            SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis()) + ".jpg"
+        var originalBytes: ByteArray? = null
+        var pendingUri: Uri? = null
+        var finalBitmap: Bitmap? = null
+        var uprightBitmap: Bitmap? = null
         return try {
             val buffer = imageProxy.planes[0].buffer
             val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
+            originalBytes = bytes
             val rotation = imageProxy.imageInfo.rotationDegrees
 
             val exifRotation = try {
@@ -72,11 +76,13 @@ object PortraitBokehProcessor {
                 }
             } catch (_: Exception) { rotation }
 
-            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IllegalStateException("Portrait photo could not be decoded")
             val upright = transformBitmap(raw, exifRotation, mirrorHorizontal)
+            uprightBitmap = upright
             if (upright !== raw) raw.recycle()
 
-            val finalBitmap = applyOpticalBokeh(
+            finalBitmap = applyOpticalBokeh(
                 context = context,
                 source = upright,
                 subjectNorm = subjectNorm,
@@ -84,37 +90,39 @@ object PortraitBokehProcessor {
                 blurStrength = blurStrength,
                 lightingMode = lightingMode
             )
-            if (finalBitmap !== upright) upright.recycle()
+            if (finalBitmap !== upright) { upright.recycle(); uprightBitmap = null }
+            val processed = finalBitmap ?: throw IllegalStateException("Portrait processing produced no image")
             if (enhanceStrength > 0f) {
-                try { PhotoEnhancer.enhanceInPlace(finalBitmap, enhanceStrength) } catch (_: Throwable) {}
+                try { PhotoEnhancer.enhanceInPlace(processed, enhanceStrength) } catch (_: Throwable) {}
             }
 
-            val fileName = "${filePrefix}_PORTRAIT_" +
-                SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                    context.contentResolver.update(uri, done, null, null)
-                }
-            }
-            finalBitmap.recycle()
+            val uri = PhotoEnhancer.createPendingUri(context, fileName)
+                ?: throw IllegalStateException("Portrait photo could not be created in the Gallery")
+            pendingUri = uri
+            // A null stream or a false compress() must not publish an empty file:
+            // both fall through to saving the untouched original below.
+            val wrote = context.contentResolver.openOutputStream(uri)?.use { out ->
+                processed.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
+            } ?: false
+            if (!wrote) throw IllegalStateException("Portrait photo could not be written")
+            PhotoEnhancer.publish(context, uri)
+            pendingUri = null
             uri
         } catch (e: Throwable) {
             e.printStackTrace()
-            null
+            // Never lose the shot because bokeh/save failed: keep the original.
+            pendingUri?.let { uri ->
+                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            }
+            val original = originalBytes
+            if (original != null && original.isNotEmpty()) {
+                try { PhotoEnhancer.saveRaw(context, original, fileName) } catch (_: Throwable) { null }
+            } else {
+                null
+            }
         } finally {
+            if (uprightBitmap !== finalBitmap) uprightBitmap?.recycle()
+            finalBitmap?.recycle()
             imageProxy.close()
         }
     }

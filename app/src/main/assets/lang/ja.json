@@ -986,5 +986,12 @@
   "Revoke trusted Camera Link computers": "信頼済み Camera Link コンピューターを取り消す",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "信頼済み Camera Link コンピューターをすべて取り消しますか？セッションペアリングコードが再び必要になります。",
   "Revoke all": "すべて取り消す",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "コンピューターで Camera Link を開き、「接続」を押してください。初回はスマートフォンに表示される 6 桁のペアリングコードを入力してください。同じコンピューターからの次回以降の接続は自動的に信頼されます。そこでプレビューを見るか、OBS に Camera Link ソースを追加してください。マイク音声は Camera Link からオンにします。"
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "コンピューターで Camera Link を開き、「接続」を押してください。初回はスマートフォンに表示される 6 桁のペアリングコードを入力してください。同じコンピューターからの次回以降の接続は自動的に信頼されます。そこでプレビューを見るか、OBS に Camera Link ソースを追加してください。マイク音声は Camera Link からオンにします。",
+  "Recording stopped: {0}. Video saved to Gallery": "録画を停止しました: {0}。動画をギャラリーに保存しました",
+  "file size limit reached": "ファイルサイズ上限に達しました",
+  "recorder error": "レコーダーエラー",
+  "storage ran out": "ストレージ不足",
+  "duration limit reached": "録画時間上限に達しました",
+  "camera source became inactive": "カメラソースが無効になりました",
+  "recording stopped early": "録画が早期に停止しました"
 }

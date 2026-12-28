@@ -986,5 +986,12 @@
   "Revoke trusted Camera Link computers": "신뢰할 수 있는 Camera Link 컴퓨터 취소",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "신뢰할 수 있는 모든 Camera Link 컴퓨터를 취소하시겠습니까? 세션 페어링 코드가 다시 필요합니다.",
   "Revoke all": "모두 취소",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "컴퓨터에서 Camera Link를 열고 연결을 누르세요. 처음에는 휴대폰에 표시된 6자리 페어링 코드를 입력하세요. 같은 컴퓨터에서의 이후 연결은 자동으로 신뢰됩니다. 거기서 미리보기를 보거나 OBS에 Camera Link 소스를 추가하세요. 마이크 오디오는 Camera Link에서 켭니다."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "컴퓨터에서 Camera Link를 열고 연결을 누르세요. 처음에는 휴대폰에 표시된 6자리 페어링 코드를 입력하세요. 같은 컴퓨터에서의 이후 연결은 자동으로 신뢰됩니다. 거기서 미리보기를 보거나 OBS에 Camera Link 소스를 추가하세요. 마이크 오디오는 Camera Link에서 켭니다.",
+  "Recording stopped: {0}. Video saved to Gallery": "녹화가 중지되었습니다: {0}. 동영상이 갤러리에 저장되었습니다",
+  "file size limit reached": "파일 크기 제한에 도달했습니다",
+  "recorder error": "레코더 오류",
+  "storage ran out": "저장 공간 부족",
+  "duration limit reached": "녹화 시간 제한에 도달했습니다",
+  "camera source became inactive": "카메라 소스가 비활성화되었습니다",
+  "recording stopped early": "녹화가 일찍 중지되었습니다"
 }
