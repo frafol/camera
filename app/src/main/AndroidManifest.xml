@@ -54,16 +54,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Opening a .camcfg (or GCam .xml) from another app opens the import screen. -->
+            <!-- Opening a .camcfg from another app opens the import screen.
+                 Restricted to the .camcfg path (host="*" is required for
+                 pathPattern to match) so generic JSON/XML/binary files are
+                 not claimed; .camcfg files are usually served as
+                 application/octet-stream or application/json. GCam .xml
+                 import stays available through the in-app file picker. -->
             <intent-filter android:label="Camera config">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/json" />
-                <data android:mimeType="text/xml" />
-                <data android:mimeType="application/xml" />
                 <data android:pathPattern=".*\\.camcfg" />
                 <data android:pathPattern=".*\\..*\\.camcfg" />
                 <data android:pathPattern=".*\\..*\\..*\\.camcfg" />

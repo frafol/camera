@@ -1074,7 +1074,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 it.frafol.camera.config.ConfigStore(context).readUri(uri)
             }
         }.getOrNull()
-        if (pendingConfigText != null) { showSettings = false; showConfigs = true }
+        if (pendingConfigText != null) {
+            showSettings = false; showConfigs = true
+        } else {
+            // Read failed (permission revoked, file gone, too large):
+            // say so instead of silently doing nothing.
+            android.widget.Toast.makeText(
+                context, tr("Could not open file"), android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
     }
     var proRanges by remember { mutableStateOf(ProRanges.DEFAULT) }
     var isSwitchingLens by remember { mutableStateOf(false) }
@@ -1167,6 +1175,26 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
         dualRecording || timelapseRecording || slowMotionRecording
+
+    /**
+     * Realigns UI res/fps state from settings after reset/import/undo/
+     * device-defaults changed them behind the remembered state, sanitizing
+     * against this phone's capabilities (LOG/Flat profile included)
+     * before any rebind reads them.
+     */
+    fun realignVideoStateFromSettings() {
+        settings.sanitize(caps)
+        selectedRes = settings.lastVideoRes
+        selectedFps = settings.lastFps
+    }
+
+    /** Rebinds the current mode (any engine) unless a recording is running. */
+    fun rebindIfNotRecording() {
+        if (recordingActive()) return
+        scope.launch {
+            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+        }
+    }
 
     // stopRecording is a local function declared far below; error callbacks
     // registered earlier reach it (and await its Job) through this ref.
@@ -7595,9 +7623,11 @@ AnimatedVisibility(
                 tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false
-                    if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
-                        scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
-                    }
+                    // Reset inside Settings changes res/fps/profile too:
+                    // realign + sanitize, then rebind any mode that is
+                    // not recording so engines pick the new values up.
+                    realignVideoStateFromSettings()
+                    rebindIfNotRecording()
                 }
             )
             }
@@ -7614,12 +7644,13 @@ AnimatedVisibility(
                     initialImportText = pendingConfigText,
                     onConsumeInitialImport = { pendingConfigText = null },
                     onApplied = {
+                        // Reset/import/undo/device-defaults may have changed
+                        // res/fps/LOG profile in settings: realign UI state
+                        // and sanitize capabilities before rebinding, in
+                        // every mode, unless a recording is running.
+                        realignVideoStateFromSettings()
                         applyProParametersToActiveCamera()
-                        if (!recordingActive() && captureMode == CaptureMode.VIDEO) {
-                            scope.launch {
-                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                            }
-                        }
+                        rebindIfNotRecording()
                     },
                     onDismiss = { showConfigs = false }
                 )

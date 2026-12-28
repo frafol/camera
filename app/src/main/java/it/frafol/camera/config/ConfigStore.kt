@@ -147,6 +147,7 @@ class ConfigStore(private val context: Context) {
     /** Restore device-profile defaults (same values as Reset, plus Pro/Live defaults). */
     fun restoreProfileDefaults(t: ConfigTargets) {
         t.settings.resetAll()
+        t.settings.sanitize(t.caps)
         // Pro look/manual back to neutral defaults through the registry defaults.
         val proDefaults = ConfigRegistry.entries.filter { it.section == "pro" }
             .associate { it.key to it.defaultValue }
