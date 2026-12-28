@@ -331,6 +331,38 @@ object DualPipLayout {
     /** Which camera is fullscreen: swapping flips main and PiP. */
     fun mainIsFrontAfterSwap(mainIsFront: Boolean): Boolean = !mainIsFront
 
+    /** A tap resolved to one camera plus coords inside that camera's frame. */
+    data class FocusTarget(val isFront: Boolean, val nx: Float, val ny: Float, val inPip: Boolean)
+
+    /**
+     * Resolves a normalized preview tap to the camera actually shown
+     * there: taps inside the PiP window target the PiP camera with coords
+     * remapped into the PiP frame, other taps target the fullscreen
+     * camera. Swapping main/PiP (mainIsFront) flips both. The front
+     * preview is mirrored, so front coords are un-mirrored here; the
+     * caller still applies sensor-orientation mapping.
+     */
+    fun focusTarget(
+        nx: Float,
+        ny: Float,
+        mainIsFront: Boolean,
+        corner: DualPipCorner,
+        size: DualPipSize
+    ): FocusTarget {
+        val rect = pipRect(1080, 1920, corner, size)
+        val left = rect.left / 1080f
+        val top = rect.top / 1920f
+        val width = rect.width / 1080f
+        val height = rect.height / 1920f
+        val inPip = width > 0f && height > 0f &&
+            nx in left..(left + width) && ny in top..(top + height)
+        val isFront = if (inPip) !mainIsFront else mainIsFront
+        var tx = if (inPip) ((nx - left) / width).coerceIn(0f, 1f) else nx.coerceIn(0f, 1f)
+        val ty = if (inPip) ((ny - top) / height).coerceIn(0f, 1f) else ny.coerceIn(0f, 1f)
+        if (isFront) tx = 1f - tx
+        return FocusTarget(isFront, tx, ty, inPip)
+    }
+
     /**
      * Dual recording is capped at 1080p30: two concurrent sensors plus the GL
      * composite and one encoder is already a heavy load, and many HALs only
