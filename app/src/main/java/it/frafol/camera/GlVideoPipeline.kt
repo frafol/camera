@@ -267,6 +267,7 @@ internal object GlVideoShaders {
                 uniform sampler2D uSceneTex;
                 uniform sampler2D uMaskTex;
                 uniform vec2 uMaskTexel;
+                uniform float uMaskDilate;
                 varying vec2 vUv;
                 void main() {
                     vec3 scene = texture2D(uSceneTex, vUv).rgb;
@@ -276,14 +277,14 @@ internal object GlVideoShaders {
                     // the premultiplied background and reappear as a
                     // ghost halo around legs/hair after the Kawase passes.
                     float subject = texture2D(uMaskTex, vUv).r;
-                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x, 0.0)).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(uMaskTexel.x, 0.0)).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(0.0, uMaskTexel.y)).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(0.0, uMaskTexel.y)).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv + uMaskTexel).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv - uMaskTexel).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x, -uMaskTexel.y)).r);
-                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(-uMaskTexel.x, uMaskTexel.y)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(0.0, uMaskTexel.y * uMaskDilate)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(0.0, uMaskTexel.y * uMaskDilate)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + uMaskTexel * uMaskDilate).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - uMaskTexel * uMaskDilate).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, -uMaskTexel.y * uMaskDilate)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(-uMaskTexel.x * uMaskDilate, uMaskTexel.y * uMaskDilate)).r);
                     float background = 1.0 - smoothstep(0.06, 0.42, subject);
                     gl_FragColor = vec4(scene * background, background);
                 }
@@ -310,6 +311,7 @@ internal object GlVideoShaders {
                 uniform vec2 uMaskTexel;
                 uniform float uEffectAlpha;
                 uniform float uGuidedTaps;
+                uniform float uMaskDilate;
                 uniform float uDebugView;
                 varying vec2 vUv;
                 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -326,7 +328,7 @@ internal object GlVideoShaders {
                                 (uGuidedTaps > 4.5 && cross) ||
                                 (uGuidedTaps <= 4.5 && i == 0 && j == 0);
                             if (!useTap) continue;
-                            vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel;
+                            vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel * max(uMaskDilate * 0.65, 1.0);
                             float m = texture2D(uMaskTex, vUv + maskOff).r;
                             // Guided samples sit at neighbouring mask
                             // centres in the same UV space; the old
@@ -603,6 +605,8 @@ class GlVideoPipeline(
     @Volatile private var maskEffectEnabled = false
     @Volatile private var maskPeriodMs = 0f
     @Volatile private var maskRate = 0f
+    @Volatile private var maskEffectStrength = 0f
+    @Volatile private var maskDilateTexels = 1f
     @Volatile var cinematicAnalysisReadySink: (() -> Boolean)? = null
     private var cinematicEffectAlpha = 0f
     private var lastCinematicComposeMs = 0L
@@ -622,12 +626,14 @@ class GlVideoPipeline(
     private var analysisTex = 0
     private var analysisFbo = 0
     private val analysisReadBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(CinematicMath.MASK_SIZE * CinematicMath.MASK_SIZE * 4)
+        ByteBuffer.allocateDirect(CinematicMath.MASK_SHORT_SIDE * CinematicMath.MASK_LONG_SIDE * 4)
             .order(ByteOrder.nativeOrder())
     private val analysisFlipBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(CinematicMath.MASK_SIZE * CinematicMath.MASK_SIZE * 4)
+        ByteBuffer.allocateDirect(CinematicMath.MASK_SHORT_SIDE * CinematicMath.MASK_LONG_SIDE * 4)
             .order(ByteOrder.nativeOrder())
-    private val analysisRow = ByteArray(CinematicMath.MASK_SIZE * 4)
+    private val analysisRow = ByteArray(CinematicMath.MASK_LONG_SIDE * 4)
+    private var analysisW = 0
+    private var analysisH = 0
     private val analysisBitmapPool = ArrayDeque<android.graphics.Bitmap>()
     private var maskUploadBytes = ByteArray(0)
     private var maskUploadBuffer: ByteBuffer? = null
@@ -888,6 +894,7 @@ class GlVideoPipeline(
         maskReady = false
         composedReady = false
         cinematicEffectAlpha = 0f
+        maskEffectStrength = 0f
     }
 
     /** Turns the video denoise on/off (live). [strength] 1.0 = default (0.6 light .. 1.4 strong). */
@@ -958,6 +965,7 @@ class GlVideoPipeline(
             maskReady = false
             composedReady = false
             cinematicEffectAlpha = 0f
+            maskEffectStrength = 0f
             if (started) handler.post { releaseCinematicResources() }
         }
     }
@@ -1030,6 +1038,8 @@ class GlVideoPipeline(
                 maskEffectEnabled = update.effectEnabled
                 maskPeriodMs = update.stats.maskPeriodMs
                 maskRate = update.stats.maskUpdatesPerSec
+                maskEffectStrength = update.effectStrength
+                maskDilateTexels = update.dilateTexels
                 maskReady = true
             } catch (e: Exception) {
                 Log.w(tag, "cinematic mask upload failed", e)
@@ -1074,6 +1084,8 @@ class GlVideoPipeline(
             composedH = 0
             blurW = 0
             blurH = 0
+            analysisW = 0
+            analysisH = 0
             maskReady = false
             composedReady = false
             cinematicEffectAlpha = 0f
@@ -1523,7 +1535,7 @@ class GlVideoPipeline(
      *    was evaluated and rejected for this pipeline: the 8-bit GL
      *    context is GLES2 (PBOs need GLES3), and forcing GLES3 for one
      *    mode would put every other mode's context at risk. The bounded
-     *    256x256 readback is measured and reported in debug stats.
+     *    rectangular analysis readback is measured and reported in debug stats.
      */
     private fun runCinematicPasses() {
         if (!cinematicEnabled || mode != Mode.NORMAL) {
@@ -1587,10 +1599,16 @@ class GlVideoPipeline(
                 0f
             }
             val targetAlpha = if (
-                maskReady && maskSubjectPresent && maskEffectEnabled &&
+                maskReady && maskEffectEnabled &&
+                (maskSubjectPresent || maskEffectStrength > 0.001f) &&
                 cinematicIntensity > 0.001f
             ) {
-                staleFade * CinematicMath.rateStrength(maskRate)
+                // First mask has no measured rate yet: do not zero the
+                // effect until the second mask. Held masks carry their
+                // own gradual strength and never snap sharp.
+                val rate = if (maskRate <= 0f) 1f
+                    else CinematicMath.rateStrength(maskRate)
+                staleFade * rate * maskEffectStrength.coerceIn(0f, 1f)
             } else {
                 0f
             }
@@ -1620,6 +1638,9 @@ class GlVideoPipeline(
                 GLES20.glUseProgram(down.id)
                 bindCineTexture(0, sceneTex, down, "uSceneTex")
                 bindCineTexture(1, maskTex, down, "uMaskTex")
+                down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform1f(it, maskDilateTexels)
+                }
                 down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
                     GLES20.glUniform2f(
                         it,
@@ -1667,6 +1688,9 @@ class GlVideoPipeline(
                         1f / maskH.coerceAtLeast(1)
                     )
                 }
+                compose.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform1f(it, maskDilateTexels)
+                }
                 compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
                     GLES20.glUniform1f(it, cinematicEffectAlpha)
                 }
@@ -1694,24 +1718,25 @@ class GlVideoPipeline(
             // inference thread would only replace. This keeps the
             // rendered frame rate and the displayed mask fresher.
             if (cinematicAnalysisReadySink?.invoke() == false) return
-            val size = CinematicMath.MASK_SIZE
-            if (analysisTex == 0) {
-                ensureCineTarget(analysisTex, analysisFbo, size, size).let {
+            val (sizeW, sizeH) = CinematicMath.analysisDimensions(outH >= outW)
+            if (analysisTex == 0 || analysisW != sizeW || analysisH != sizeH) {
+                ensureCineTarget(analysisTex, analysisFbo, sizeW, sizeH).let {
                     analysisTex = it.first; analysisFbo = it.second
                 }
+                analysisW = sizeW; analysisH = sizeH
             }
             val bitmap = synchronized(analysisBitmapPool) {
-                if (analysisBitmapPool.isNotEmpty()) {
-                    analysisBitmapPool.removeFirst()
-                } else {
-                    null
+                val pooled = analysisBitmapPool.firstOrNull {
+                    it.width == sizeW && it.height == sizeH
                 }
+                if (pooled != null) analysisBitmapPool.remove(pooled)
+                pooled
             } ?: android.graphics.Bitmap.createBitmap(
-                size, size, android.graphics.Bitmap.Config.ARGB_8888
+                sizeW, sizeH, android.graphics.Bitmap.Config.ARGB_8888
             )
             val readbackStart = SystemClock.elapsedRealtimeNanos()
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFbo)
-            GLES20.glViewport(0, 0, size, size)
+            GLES20.glViewport(0, 0, sizeW, sizeH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             cinematicInternalPass = true
@@ -1735,14 +1760,14 @@ class GlVideoPipeline(
             }
             analysisReadBuffer.clear()
             GLES20.glReadPixels(
-                0, 0, size, size,
+                0, 0, sizeW, sizeH,
                 GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisReadBuffer
             )
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             analysisFlipBuffer.clear()
-            val rowBytes = size * 4
-            for (y in 0 until size) {
-                analysisReadBuffer.position((size - 1 - y) * rowBytes)
+            val rowBytes = sizeW * 4
+            for (y in 0 until sizeH) {
+                analysisReadBuffer.position((sizeH - 1 - y) * rowBytes)
                 analysisReadBuffer.get(analysisRow)
                 analysisFlipBuffer.put(analysisRow)
             }

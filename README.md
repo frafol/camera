@@ -142,20 +142,23 @@ the second camera.
   kept sharp, audio recorded as in Video mode. Blur intensity is adjustable
   in the HUD (moderate 45% by default for new installs) and in
   Settings > Video, and persists in the config registry.
-- The mask comes from Google's MediaPipe Selfie Segmentation person
-  model converted to ONNX (256x256, Apache License 2.0, 462,352 bytes).
-  It is downloaded only on first opening Cinematic, from a pinned
-  revision and verified by size and SHA-256 before use, then cached for
-  offline use. It runs on the ONNX Runtime already shipped for Portrait
-  and Slow Motion. NNAPI, XNNPACK and CPU are timed over their first
-  runs and the fastest measured provider is kept, because the first
-  provider that merely creates is not always the fastest. No MediaPipe Tasks
-  native libraries are bundled in the APK. Raw person probabilities are
-  used as-is, never min-max normalised, so an empty room produces no
-  subject and the effect fades out instead of blurring around invented
-  noise. Until the model is ready (for example first use offline)
-  Cinematic stays sharp. Portrait mode still uses its separate
-  u2netp/silueta/MiDaS pipeline.
+- The mask comes from MODNet person matting (Apache License 2.0,
+  25,888,640 bytes), downloaded only on first opening Cinematic from a
+  pinned revision, verified by size and SHA-256 before use, then cached
+  for offline use. It is never bundled in the APK. Input is portrait
+  224x384 / landscape 384x224 at full quality (no square stretch), and
+  lower quality levels shrink the model long side, which is the real
+  inference cost. While MODNet downloads, or if that download fails,
+  the small MediaPipe Selfie Segmentation ONNX model (462,352 bytes,
+  also pinned/verified/downloaded on demand) is the fallback; the app
+  upgrades to MODNet automatically once it is cached. Both run on the
+  ONNX Runtime already shipped for Portrait and Slow Motion. NNAPI,
+  XNNPACK and CPU are timed over their first runs and the fastest
+  measured provider is kept. Raw matting alpha is used with only a
+  fixed gentle calibration, never min-max normalisation, so an empty
+  room produces no subject. Until any model is ready (for example
+  first use offline) Cinematic stays sharp. Portrait mode still uses
+  its separate u2netp/silueta/MiDaS pipeline.
 - The scene is rendered once into a canonical output frame
   (1080x1920 portrait, 1920x1080 landscape) with recording rotation and
   zoom. Mask, premultiplied subject-excluded background, dual-Kawase blur
@@ -163,19 +166,22 @@ the second camera.
   upsampling and composition all share that output space, and preview and
   encoder draw the same composed texture. Inference is asynchronous,
   latest-frame-wins and timestamped, and the GL readback is skipped
-  while inference is busy. Presence uses a temporal state machine
-  (brief weak masks from a partial subject do not snap the room sharp),
-  per-pixel smoothing is asymmetric (fast acquisition, slower release),
-  the previous mask is shifted by the estimated global camera motion
-  before smoothing, and the stale-mask deadline adapts to the measured
-  mask period so a slower rate weakens the effect gradually instead of
-  flickering. The blur source excludes a dilated subject mask, so
-  subject-edge colours cannot leak back as a halo.
-- Quality degradation reduces real work: blur passes, blur resolution
-  and guided-upsample taps first, analysis cadence only at the lowest
-  level. If the mask rate stays below 5 updates/s, the effect pauses
-  and the video stays sharp rather than showing a misregistered
-  cut-out; it probes again after five seconds.
+  while inference is busy.
+- Once a subject has been seen, a weak, empty or failed mask never
+  fails open to the sharp original. The last good mask is warped by
+  the estimated global camera motion on every offered frame, held at
+  full strength through brief evidence loss, then faded gradually to
+  zero by 1.8 s. Per-pixel smoothing is asymmetric (fast acquisition,
+  slower release), mask dilation grows with measured motion speed and
+  mask age so a pan does not eat the subject, and a slower mask rate
+  weakens the effect gradually instead of switching it off. The blur
+  source excludes a dilated subject mask, so subject-edge colours
+  cannot leak back as a halo. AppLog records model/provider, mask
+  dimensions, rate, age, timings, subject area/mean, held state,
+  effect strength, motion speed and subject acquire/lose events.
+- Quality degradation reduces real work: model input long side, blur
+  passes, blur resolution and guided-upsample taps first, analysis
+  cadence only at the lowest level.
   The release HUD shows only subject/effect state. Debug builds also show
   mask rate/age and readback/preprocess/inference/upload timings, plus
   mask-only and mask-overlay views.
