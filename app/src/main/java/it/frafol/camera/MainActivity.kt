@@ -1188,13 +1188,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         selectedFps = settings.lastFps
     }
 
-    /** Rebinds the current mode (any engine) unless a recording is running. */
-    fun rebindIfNotRecording() {
-        if (recordingActive()) return
-        scope.launch {
-            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-        }
-    }
 
     // stopRecording is a local function declared far below; error callbacks
     // registered earlier reach it (and await its Job) through this ref.
@@ -3656,6 +3649,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
+
+    /** Rebinds the current mode (any engine) unless a recording is running. */
+    fun rebindIfNotRecording() {
+        if (recordingActive()) return
+        scope.launch {
+            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+        }
+    }
 
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
