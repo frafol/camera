@@ -267,7 +267,9 @@ class Camera2VideoEngine(private val context: Context) {
                 fpsRange = android.util.Range(rate.fps, rate.fps),
                 bitrate = bitrateFor(VideoRes.FHD_1080, rate.fps),
                 zoomMin = zr?.lower ?: 1f,
-                zoomMax = zr?.upper ?: 1f,
+                zoomMax = zr?.upper
+                    ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                        .coerceAtLeast(1f),
                 highSpeed = true
             )
         } catch (e: Exception) {
@@ -314,9 +316,7 @@ class Camera2VideoEngine(private val context: Context) {
             b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, cfg.fpsRange)
             b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio.coerceIn(cfg.zoomMin, cfg.zoomMax))
-            }
+            applyZoomToBuilder(b, zoomRatio.coerceIn(cfg.zoomMin, cfg.zoomMax))
             requestBuilder = b
             submitRepeatingRequest(b.build())
             true
@@ -772,7 +772,10 @@ class Camera2VideoEngine(private val context: Context) {
                 return VideoConfig(
                     res = res, recordSize = size, previewSize = preview, fpsRange = fpsRange,
                     bitrate = bitrateFor(res, targetFps),
-                    zoomMin = zr?.lower ?: 1f, zoomMax = zr?.upper ?: 1f,
+                    zoomMin = zr?.lower ?: 1f,
+                    zoomMax = zr?.upper
+                        ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                            .coerceAtLeast(1f),
                     highSpeed = highSpeedRange != null
                 )
             }
@@ -1090,6 +1093,36 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+
+    /**
+     * Applies [ratio] to a request builder on every API level: native
+     * CONTROL_ZOOM_RATIO on API 30+, centered SCALER_CROP_REGION on
+     * API 28/29 where the zoom-ratio key does not exist. Used by the
+     * preview/record repeating request, still capture and native
+     * slow motion so zoom behaves the same in all of them.
+     */
+    private fun applyZoomToBuilder(b: CaptureRequest.Builder, ratio: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
+            return
+        }
+        val id = cameraId ?: return
+        try {
+            val active = manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+            val crop = ZoomCropMath.centeredCrop(active.width(), active.height(), ratio)
+            b.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                android.graphics.Rect(
+                    active.left + crop.left,
+                    active.top + crop.top,
+                    active.left + crop.left + crop.width,
+                    active.top + crop.top + crop.height
+                )
+            )
+        } catch (_: Exception) {}
+    }
+
     private fun buildRequest(dev: CameraDevice): CaptureRequest.Builder {
         val b = dev.createCaptureRequest(
             if (stillCaptureEnabled && !photoPreviewVideoStyle) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
@@ -1104,9 +1137,7 @@ class Camera2VideoEngine(private val context: Context) {
             if (stillCaptureEnabled) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
-        }
+        applyZoomToBuilder(b, zoomRatio)
         if (torchOn && config?.highSpeed != true) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         if (!stillCaptureEnabled) {
             // Real-time ISP noise reduction + mild edge: the HIGH_QUALITY still pipeline can
@@ -1556,9 +1587,7 @@ class Camera2VideoEngine(private val context: Context) {
                         set(CaptureRequest.CONTROL_AF_MODE, afMode)
                         set(CaptureRequest.JPEG_QUALITY, jpegQuality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, ((jpegOrientation % 360) + 360) % 360)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
-                        }
+                        applyZoomToBuilder(this, zoomRatio)
                         applyProOptionsToBuilder(this)
                         // Flash keys LAST: applyProOptionsToBuilder writes CONTROL_AE_MODE
                         // (ON, or OFF for manual exposure) and used to overwrite the
@@ -1649,9 +1678,7 @@ class Camera2VideoEngine(private val context: Context) {
             zoomRatio = target
             lastZoomDispatchNs = SystemClock.elapsedRealtimeNanos()
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    b.set(CaptureRequest.CONTROL_ZOOM_RATIO, target)
-                }
+                applyZoomToBuilder(b, target)
                 submitRepeatingRequest(b.build())
             } catch (_: Exception) {}
         }
