@@ -997,5 +997,13 @@
   "recording stopped early": "запись остановлена раньше",
   "Recording continued in a new file": "Запись продолжена в новом файле",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Не удалось завершить запись. Файл сохранён в Галерее для восстановления",
-  "Recording stopped: {0}": "Запись остановлена: {0}"
+  "Recording stopped: {0}": "Запись остановлена: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Интерполяция замедленной съёмки остановлена: недостаточно свободного места. Исходное видео сохранено.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Интерполяция замедленной съёмки остановлена: слишком низкий заряд батареи. Исходное видео сохранено.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Интерполяция замедленной съёмки остановлена: телефон слишком горячий. Исходное видео сохранено.",
+  "Slow motion interpolation failed. The original video is saved.": "Интерполяция замедленной съёмки не удалась. Исходное видео сохранено.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Интерполяция замедленной съёмки остановлена: недостаточно памяти. Исходное видео сохранено.",
+  "Overwrite config": "Перезаписать конфигурацию",
+  "A config named {0} already exists. Overwrite it?": "Конфигурация с именем {0} уже существует. Перезаписать её?",
+  "Overwrite": "Перезаписать"
 }

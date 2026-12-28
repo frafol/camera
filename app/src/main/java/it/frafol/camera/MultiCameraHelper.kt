@@ -143,7 +143,7 @@ object MultiCameraHelper {
                 out.append(String.format(Locale.US, "• ID %s (hidden logical): zoom %.2f–%.2fx, physical [%s]\n", id, zMin, zMax, sensors))
             } catch (_: Exception) {}
         }
-        return if (out.isEmpty()) "Hidden logical cameras: none\\n" else out.toString()
+        return if (out.isEmpty()) "Hidden logical cameras: none\n" else out.toString()
     }
 
     /** An unlisted rear logical camera that contains every lens in use and whose zoom range reaches them all. */

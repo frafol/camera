@@ -997,5 +997,13 @@
   "recording stopped early": "opname vroeg gestopt",
   "Recording continued in a new file": "Opname voortgezet in een nieuw bestand",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Opname kon niet worden afgerond. Het bestand is in de Galerij bewaard voor herstel",
-  "Recording stopped: {0}": "Opname gestopt: {0}"
+  "Recording stopped: {0}": "Opname gestopt: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Slow-motioninterpolatie gestopt: onvoldoende vrije ruimte. De originele video is opgeslagen.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Slow-motioninterpolatie gestopt: batterij te leeg. De originele video is opgeslagen.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Slow-motioninterpolatie gestopt: de telefoon is te heet. De originele video is opgeslagen.",
+  "Slow motion interpolation failed. The original video is saved.": "Slow-motioninterpolatie mislukt. De originele video is opgeslagen.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Slow-motioninterpolatie gestopt: onvoldoende geheugen. De originele video is opgeslagen.",
+  "Overwrite config": "Configuratie overschrijven",
+  "A config named {0} already exists. Overwrite it?": "Er bestaat al een configuratie met de naam {0}. Overschrijven?",
+  "Overwrite": "Overschrijven"
 }

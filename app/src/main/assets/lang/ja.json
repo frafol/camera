@@ -997,5 +997,13 @@
   "recording stopped early": "録画が早期に停止しました",
   "Recording continued in a new file": "新しいファイルで録画を続けました",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "録画を完了できませんでした。ファイルは復旧用にギャラリーに保持されています",
-  "Recording stopped: {0}": "録画を停止しました: {0}"
+  "Recording stopped: {0}": "録画を停止しました: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "スローモーション補間を停止しました: 空き容量が不足しています。元の動画は保存されています。",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "スローモーション補間を停止しました: バッテリー残量が少なすぎます。元の動画は保存されています。",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "スローモーション補間を停止しました: スマートフォンが熱くなりすぎています。元の動画は保存されています。",
+  "Slow motion interpolation failed. The original video is saved.": "スローモーション補間に失敗しました。元の動画は保存されています。",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "スローモーション補間を停止しました: メモリ不足です。元の動画は保存されています。",
+  "Overwrite config": "設定を上書き",
+  "A config named {0} already exists. Overwrite it?": "{0} という名前の設定が既に存在します。上書きしますか？",
+  "Overwrite": "上書き"
 }

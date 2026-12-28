@@ -163,6 +163,9 @@ object UpdateChecker {
      */
     suspend fun check(context: Context, manual: Boolean): CheckResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
+        // Startup/manual check: drop stale APKs and partial downloads from
+        // earlier updates, keeping only a pending-install APK.
+        cleanupStaleCache(app)
         if (!manual && !isEnabled(app)) return@withContext CheckResult.UpToDate
         val variant = variantForPackage(app.packageName) ?: return@withContext CheckResult.UpToDate
 
@@ -244,6 +247,9 @@ object UpdateChecker {
             val expectedSha256 = parseSha256Sums(fetchSums(sumsUrl), "Camera-${info.variant}.apk")
                 ?: throw IllegalStateException(MISSING_SUMS_ERROR)
             val apkFile = File(updatesDir, "$safeTag-${info.variant}-$assetKey.apk")
+            // Before downloading: remove stale APK/.download files, keeping
+            // this target (verified-cache reuse) and any pending install.
+            cleanupStaleCache(app, keep = apkFile)
             if (!apkFile.isFile || apkFile.length() <= 0L || info.size > 0L && apkFile.length() != info.size) {
                 downloadApk(info.url, apkFile, info.size, onProgress)
             }
@@ -257,8 +263,12 @@ object UpdateChecker {
             // A manually selected experimental APK may keep the same versionCode. Let Android's
             // package installer decide whether it can replace the installed package.
             val archiveInfo = app.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
-                ?: throw IllegalStateException("Downloaded file is not a valid APK")
+            if (archiveInfo == null) {
+                apkFile.delete()
+                throw IllegalStateException("Downloaded file is not a valid APK")
+            }
             if (archiveInfo.packageName != app.packageName) {
+                apkFile.delete()
                 throw IllegalStateException("APK package ${archiveInfo.packageName} does not match ${app.packageName}")
             }
             if (archiveInfo.longVersionCode < installedVersionCode(app)) {
@@ -267,6 +277,37 @@ object UpdateChecker {
             }
             apkFile
         }
+
+    /**
+     * Removes stale update downloads (old APKs and `.download` partials)
+     * from the updates cache. The pending-install APK (waiting for the
+     * "install unknown apps" permission) and [keep] (the current download
+     * target) are preserved. Returns how many files were removed.
+     */
+    internal fun cleanupStaleCache(context: Context, keep: File? = null): Int {
+        val app = context.applicationContext
+        val pendingPath = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PENDING_APK, null)
+        return cleanupStaleCache(File(app.cacheDir, "updates"), pendingPath, keep)
+    }
+
+    internal fun cleanupStaleCache(dir: File, pendingPath: String?, keep: File? = null): Int {
+        if (!dir.isDirectory) return 0
+        val preserve = listOfNotNull(pendingPath?.let { File(it) }, keep)
+            .map { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+            .toSet()
+        var removed = 0
+        dir.listFiles().orEmpty().forEach { file ->
+            if (!file.isFile) return@forEach
+            val stale = file.name.endsWith(".apk", ignoreCase = true) ||
+                file.name.endsWith(".download", ignoreCase = true)
+            if (!stale) return@forEach
+            val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+            if (path in preserve) return@forEach
+            if (file.delete()) removed++
+        }
+        return removed
+    }
 
     /** Complete a deferred install after the user enables "Install unknown apps" for this app. */
     fun installPendingIfAllowed(context: Context) {

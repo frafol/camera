@@ -997,5 +997,13 @@
   "recording stopped early": "recording stopped early",
   "Recording continued in a new file": "Recording continued in a new file",
   "Recording could not be finalized. The file was kept in Gallery for recovery": "Recording could not be finalized. The file was kept in Gallery for recovery",
-  "Recording stopped: {0}": "Recording stopped: {0}"
+  "Recording stopped: {0}": "Recording stopped: {0}",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Slow motion interpolation stopped: not enough free storage. The original video is saved.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Slow motion interpolation stopped: battery too low. The original video is saved.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Slow motion interpolation stopped: the phone is too hot. The original video is saved.",
+  "Slow motion interpolation failed. The original video is saved.": "Slow motion interpolation failed. The original video is saved.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Slow motion interpolation stopped: out of memory. The original video is saved.",
+  "Overwrite config": "Overwrite config",
+  "A config named {0} already exists. Overwrite it?": "A config named {0} already exists. Overwrite it?",
+  "Overwrite": "Overwrite"
 }
