@@ -1014,5 +1014,10 @@
   "USB microphone": "USB-мікрофон",
   "Bluetooth microphone": "Bluetooth-мікрофон",
   "External microphone": "Зовнішній мікрофон",
-  "Start recording": "Почати запис"
+  "Start recording": "Почати запис",
+  "{0}% · about {1} left": "{0}% · залишилося приблизно {1}",
+  "{0}% · Cancelling…": "{0}% · Скасування…",
+  "{0} waiting": "{0} в очікуванні",
+  "Slow motion interpolation complete. Video saved to Gallery": "Інтерполяцію уповільненої зйомки завершено. Відео збережено в галереї",
+  "Slow motion interpolation cancelled. The original video is saved.": "Інтерполяцію уповільненої зйомки скасовано. Оригінальне відео збережено."
 }

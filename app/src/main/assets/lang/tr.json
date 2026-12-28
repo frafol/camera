@@ -1014,5 +1014,10 @@
   "USB microphone": "USB mikrofon",
   "Bluetooth microphone": "Bluetooth mikrofon",
   "External microphone": "Harici mikrofon",
-  "Start recording": "Kaydı başlat"
+  "Start recording": "Kaydı başlat",
+  "{0}% · about {1} left": "{0}% · yaklaşık {1} kaldı",
+  "{0}% · Cancelling…": "{0}% · İptal ediliyor…",
+  "{0} waiting": "{0} bekliyor",
+  "Slow motion interpolation complete. Video saved to Gallery": "Ağır çekim ara kare oluşturma tamamlandı. Video Galeriye kaydedildi",
+  "Slow motion interpolation cancelled. The original video is saved.": "Ağır çekim ara kare oluşturma iptal edildi. Orijinal video kaydedildi."
 }

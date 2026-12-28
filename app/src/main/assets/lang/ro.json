@@ -1014,5 +1014,10 @@
   "USB microphone": "Microfon USB",
   "Bluetooth microphone": "Microfon Bluetooth",
   "External microphone": "Microfon extern",
-  "Start recording": "Începe înregistrarea"
+  "Start recording": "Începe înregistrarea",
+  "{0}% · about {1} left": "{0}% · au rămas aproximativ {1}",
+  "{0}% · Cancelling…": "{0}% · Se anulează…",
+  "{0} waiting": "{0} în așteptare",
+  "Slow motion interpolation complete. Video saved to Gallery": "Interpolarea slow motion este completă. Videoclipul a fost salvat în Galerie",
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolarea slow motion a fost anulată. Videoclipul original este salvat."
 }

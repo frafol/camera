@@ -1014,5 +1014,10 @@
   "USB microphone": "USB माइक्रोफ़ोन",
   "Bluetooth microphone": "Bluetooth माइक्रोफ़ोन",
   "External microphone": "बाहरी माइक्रोफ़ोन",
-  "Start recording": "रिकॉर्डिंग शुरू करें"
+  "Start recording": "रिकॉर्डिंग शुरू करें",
+  "{0}% · about {1} left": "{0}% · लगभग {1} बचे हैं",
+  "{0}% · Cancelling…": "{0}% · रद्द किया जा रहा है…",
+  "{0} waiting": "{0} प्रतीक्षा में",
+  "Slow motion interpolation complete. Video saved to Gallery": "स्लो मोशन इंटरपोलेशन पूरा हुआ। वीडियो गैलरी में सहेजा गया",
+  "Slow motion interpolation cancelled. The original video is saved.": "स्लो मोशन इंटरपोलेशन रद्द किया गया। मूल वीडियो सहेजा गया है।"
 }

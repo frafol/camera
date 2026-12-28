@@ -27,10 +27,13 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
 import android.view.Surface
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -750,6 +753,49 @@ object FrameInterpolator {
 }
 
 /**
+ * Pure progress policy for the system Live Update. Kept separate from the
+ * notification builder so throttling and ETA behaviour are unit-testable.
+ */
+object SlowMotionLiveNotificationPolicy {
+    const val UPDATE_INTERVAL_MS = 500L
+    const val ETA_REFRESH_MS = 1_000L
+
+    fun shouldUpdate(
+        lastPercent: Int,
+        lastUpdatedAtMs: Long,
+        percent: Int,
+        nowMs: Long,
+        force: Boolean
+    ): Boolean {
+        if (force || lastPercent < 0 || percent >= 100) return true
+        val elapsed = nowMs - lastUpdatedAtMs
+        return if (percent != lastPercent) {
+            elapsed >= UPDATE_INTERVAL_MS
+        } else {
+            elapsed >= ETA_REFRESH_MS
+        }
+    }
+
+    fun estimateRemainingMs(startedAtMs: Long, nowMs: Long, percent: Int): Long? {
+        if (percent !in 5..99) return null
+        val elapsed = nowMs - startedAtMs
+        if (elapsed <= 0L) return null
+        return elapsed * (100L - percent) / percent
+    }
+
+    fun formatRemaining(remainingMs: Long): String {
+        val totalSeconds = ((remainingMs + 999L) / 1_000L).coerceAtLeast(1L)
+        val minutes = totalSeconds / 60L
+        val seconds = totalSeconds % 60L
+        return if (minutes == 0L) {
+            "${seconds}s"
+        } else {
+            "${minutes}m ${seconds.toString().padStart(2, '0')}s"
+        }
+    }
+}
+
+/**
  * Foreground service that interpolates a saved slow-motion original after
  * recording (never in real time). The original is always kept; progress,
  * cancellation and restart-without-losing-the-original are supported.
@@ -759,6 +805,12 @@ class SlowMotionInterpolationService : Service() {
     @Volatile private var cancelled = false
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var foregroundStarted = false
+    @Volatile private var currentPercent = 0
+    @Volatile private var jobStartedAtMs = 0L
+    @Volatile private var lastNotificationPercent = -1
+    @Volatile private var lastNotificationAtMs = 0L
+    @Volatile private var promotionCapabilityLogged = false
 
     private data class Job(val source: Uri, val captureFps: Int, val factor: Int)
 
@@ -772,6 +824,7 @@ class SlowMotionInterpolationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             cancelled = true
+            if (foregroundStarted) updateProgress(currentPercent, force = true)
             return START_NOT_STICKY
         }
         val source = intent?.getStringExtra(EXTRA_SOURCE)?.let { Uri.parse(it) }
@@ -783,8 +836,13 @@ class SlowMotionInterpolationService : Service() {
         }
         synchronized(queue) { queue.addLast(Job(source, captureFps, factor)) }
         PhotoProcessingMonitor.slowMotionStarted()
-        if (worker?.isAlive == true) return START_NOT_STICKY
-        startForegroundWith(0)
+        if (worker?.isAlive == true) {
+            // Refresh the waiting count in the existing Live Update.
+            updateProgress(currentPercent, force = true)
+            return START_NOT_STICKY
+        }
+        resetProgressState()
+        startForegroundWith(0, force = true)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "camera:slowmo-interpolate")
             .apply { acquire(30 * 60 * 1000L) }
@@ -795,14 +853,27 @@ class SlowMotionInterpolationService : Service() {
                         if (queue.isEmpty()) null else queue.removeFirst()
                     } ?: break
                     cancelled = false
+                    resetProgressState()
+                    updateProgress(0, force = true)
+                    var completedUri: Uri? = null
                     try {
-                        process(job.source, job.captureFps, job.factor)
+                        completedUri = process(job.source, job.captureFps, job.factor)
                     } finally {
                         PhotoProcessingMonitor.slowMotionFinished()
+                    }
+                    when {
+                        completedUri != null -> notifyCompletion(completedUri)
+                        cancelled -> notifyCancelled()
+                    }
+                    val hasNext = synchronized(queue) { queue.isNotEmpty() }
+                    if (hasNext) {
+                        resetProgressState()
+                        updateProgress(0, force = true)
                     }
                 }
             } finally {
                 try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+                foregroundStarted = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -810,71 +881,255 @@ class SlowMotionInterpolationService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startForegroundWith(percent: Int) {
-        PhotoProcessingMonitor.slowMotionProgress(percent)
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private fun resetProgressState() {
+        currentPercent = 0
+        jobStartedAtMs = SystemClock.elapsedRealtime()
+        lastNotificationPercent = -1
+        lastNotificationAtMs = 0L
+    }
+
+    private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, tr("Slow motion"), NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(
+                    CHANNEL,
+                    tr("Slow motion"),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = tr("Interpolating slow motion")
+                    // Default importance is needed for the status-bar Live
+                    // Update chip on some Android 16 builds; keep it silent.
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
             )
         }
-        val cancelIntent = PendingIntent.getService(
-            this, 1,
-            Intent(this, SlowMotionInterpolationService::class.java).setAction(ACTION_CANCEL),
+    }
+
+    /**
+     * Updates both progress surfaces: the in-app processing pill and the
+     * system Live Update. The latter is a promoted ongoing notification
+     * (Android 16+ status-bar chip / lock-screen card); on older Android,
+     * or when the user has disabled promotion, the same notification is
+     * the ordinary foreground-service progress notification.
+     */
+    private fun updateProgress(percent: Int, force: Boolean = false) {
+        val boundedPercent = percent.coerceIn(0, 100)
+        currentPercent = boundedPercent
+        PhotoProcessingMonitor.slowMotionProgress(boundedPercent)
+
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!SlowMotionLiveNotificationPolicy.shouldUpdate(
+                lastNotificationPercent,
+                lastNotificationAtMs,
+                boundedPercent,
+                nowMs,
+                force
+            )
+        ) {
+            return
+        }
+        lastNotificationPercent = boundedPercent
+        lastNotificationAtMs = nowMs
+
+        ensureNotificationChannel()
+        if (!promotionCapabilityLogged) {
+            promotionCapabilityLogged = true
+            try {
+                val canPromote =
+                    NotificationManagerCompat.from(this).canPostPromotedNotifications()
+                AppLog.i(
+                    "SlowMotion",
+                    "live update promotion available=$canPromote sdk=${Build.VERSION.SDK_INT}"
+                )
+            } catch (error: Exception) {
+                AppLog.w("SlowMotion", "could not check live update promotion", error)
+            }
+        }
+
+        val notification = buildLiveNotification(boundedPercent, nowMs)
+        try {
+            if (!foregroundStarted) {
+                // FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING exists from API 35,
+                // not 34: on Android 14 it crashes. Mirror
+                // PhotoProcessingService: mediaProcessing on 35+, dataSync
+                // below (both declared in the manifest).
+                when {
+                    Build.VERSION.SDK_INT >= 35 -> startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+                    )
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                    else -> startForeground(NOTIFICATION_ID, notification)
+                }
+                foregroundStarted = true
+            } else {
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+            }
+        } catch (error: SecurityException) {
+            // POST_NOTIFICATIONS can be denied; interpolation itself must
+            // continue and the in-app pill remains available.
+            AppLog.w("SlowMotion", "live update notification permission unavailable", error)
+        }
+    }
+
+    // Kept as the call-site name used by model download and frame progress.
+    private fun startForegroundWith(percent: Int, force: Boolean = false) =
+        updateProgress(percent, force)
+
+    private fun buildLiveNotification(percent: Int, nowMs: Long): Notification {
+        val waiting = synchronized(queue) { queue.size }
+        val remainingMs = SlowMotionLiveNotificationPolicy.estimateRemainingMs(
+            jobStartedAtMs,
+            nowMs,
+            percent
+        )
+        var text = when {
+            cancelled -> tr("{0}% · Cancelling…", percent)
+            remainingMs != null -> tr(
+                "{0}% · about {1} left",
+                percent,
+                SlowMotionLiveNotificationPolicy.formatRemaining(remainingMs)
+            )
+            else -> "$percent%"
+        }
+        if (waiting > 0) {
+            text += " · " + tr("{0} waiting", waiting)
+        }
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = Notification.Builder(this, CHANNEL)
+        val cancelIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, SlowMotionInterpolationService::class.java)
+                .setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val progressStyle = NotificationCompat.ProgressStyle()
+        if (percent == 0) {
+            progressStyle.setProgressIndeterminate(true)
+        } else {
+            progressStyle.setProgress(percent)
+        }
+        return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(tr("Interpolating slow motion"))
-            .setContentText("$percent%")
-            .setProgress(100, percent, percent == 0)
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true)
+            .setShortCriticalText("$percent%")
+            .setProgress(100, percent, percent == 0)
+            .setStyle(progressStyle)
+            .setForegroundServiceBehavior(
+                NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+            )
             .addAction(
-                Notification.Action.Builder(null, tr("Cancel"), cancelIntent).build()
+                android.R.drawable.ic_menu_close_clear_cancel,
+                tr("Cancel"),
+                cancelIntent
             )
             .build()
-        // FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING exists from API 35, not
-        // 34: on Android 14 it crashes. Mirror PhotoProcessingService:
-        // mediaProcessing on 35+, dataSync below (both declared in the
-        // manifest, both permissions already present).
-        when {
-            Build.VERSION.SDK_INT >= 35 ->
-                startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                startForeground(4711, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            else -> startForeground(4711, notification)
+    }
+
+    private fun notifyTerminal(
+        title: String,
+        text: String,
+        icon: Int,
+        contentUri: Uri? = null
+    ) {
+        try {
+            ensureNotificationChannel()
+            val contentIntent = if (contentUri != null) {
+                PendingIntent.getActivity(
+                    this,
+                    2,
+                    Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(contentUri, "video/mp4")
+                        .addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                        ),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getActivity(
+                    this,
+                    3,
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val notification = NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(icon)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(contentIntent)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(this)
+                .notify(TERMINAL_NOTIFICATION_ID, notification)
+        } catch (error: Exception) {
+            AppLog.w("SlowMotion", "could not post interpolation result notification", error)
         }
+    }
+
+    private fun notifyCompletion(uri: Uri) {
+        notifyTerminal(
+            tr("Slow motion"),
+            tr("Slow motion interpolation complete. Video saved to Gallery"),
+            android.R.drawable.ic_media_play,
+            uri
+        )
+    }
+
+    private fun notifyCancelled() {
+        notifyTerminal(
+            tr("Slow motion"),
+            tr("Slow motion interpolation cancelled. The original video is saved."),
+            android.R.drawable.ic_menu_close_clear_cancel
+        )
     }
 
     /** Failure must never be silent: log it and notify, original is safe. */
     private fun notifyFailure(reason: String, error: Throwable? = null) {
         if (error != null) AppLog.e("SlowMotion", "interpolation stopped: $reason", error)
         else AppLog.e("SlowMotion", "interpolation stopped: $reason")
-        try {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL, tr("Slow motion"), NotificationManager.IMPORTANCE_LOW)
-                )
-            }
-            val notification = Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                .setContentTitle(tr("Slow motion"))
-                .setContentText(reason)
-                .setStyle(Notification.BigTextStyle().bigText(reason))
-                .setAutoCancel(true)
-                .build()
-            manager.notify(4712, notification)
-        } catch (_: Exception) {
-        }
+        notifyTerminal(
+            tr("Slow motion"),
+            reason,
+            android.R.drawable.ic_dialog_alert
+        )
     }
 
-    private fun process(source: Uri, captureFps: Int, factor: Int) {
+    private fun process(source: Uri, captureFps: Int, factor: Int): Uri? {
         // Resource guards: space, battery, thermal state.
         val free = filesDir.usableSpace
         if (free < 500L * 1024 * 1024) {
             notifyFailure(tr("Slow motion interpolation stopped: not enough free storage. The original video is saved."))
-            return
+            return null
         }
         val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -882,13 +1137,13 @@ class SlowMotionInterpolationService : Service() {
         val charging = (battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         if (!charging && level in 0..15) {
             notifyFailure(tr("Slow motion interpolation stopped: battery too low. The original video is saved."))
-            return
+            return null
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
                 notifyFailure(tr("Slow motion interpolation stopped: the phone is too hot. The original video is saved."))
-                return
+                return null
             }
         }
 
@@ -1123,6 +1378,11 @@ class SlowMotionInterpolationService : Service() {
                     }
                 }
             }
+            if (ok && outUri != null) {
+                updateProgress(100, force = true)
+                return outUri
+            }
+            return null
         } catch (error: OutOfMemoryError) {
             outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
             if (!cancelled) {
@@ -1131,6 +1391,7 @@ class SlowMotionInterpolationService : Service() {
                     error
                 )
             }
+            return null
         } catch (error: Exception) {
             // Original is untouched whatever happens here.
             outUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) {} }
@@ -1140,6 +1401,7 @@ class SlowMotionInterpolationService : Service() {
                     error
                 )
             }
+            return null
         } finally {
             try { rife?.close() } catch (_: Exception) {}
             try { codec?.stop() } catch (_: Exception) {}
@@ -1251,7 +1513,9 @@ class SlowMotionInterpolationService : Service() {
     }
 
     companion object {
-        private const val CHANNEL = "slowmo-interpolate"
+        private const val CHANNEL = "slowmo-interpolate-live"
+        private const val NOTIFICATION_ID = 4711
+        private const val TERMINAL_NOTIFICATION_ID = 4712
         private const val ACTION_CANCEL = "it.frafol.camera.SLOWMO_CANCEL"
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_CAPTURE_FPS = "captureFps"

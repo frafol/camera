@@ -1014,5 +1014,10 @@
   "USB microphone": "USBマイク",
   "Bluetooth microphone": "Bluetoothマイク",
   "External microphone": "外部マイク",
-  "Start recording": "録画を開始"
+  "Start recording": "録画を開始",
+  "{0}% · about {1} left": "{0}% · 残り約{1}",
+  "{0}% · Cancelling…": "{0}% · キャンセル中…",
+  "{0} waiting": "{0}件待機中",
+  "Slow motion interpolation complete. Video saved to Gallery": "スローモーション補間が完了しました。動画をギャラリーに保存しました",
+  "Slow motion interpolation cancelled. The original video is saved.": "スローモーション補間をキャンセルしました。元の動画は保存されています。"
 }

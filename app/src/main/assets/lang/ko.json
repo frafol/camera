@@ -1014,5 +1014,10 @@
   "USB microphone": "USB 마이크",
   "Bluetooth microphone": "Bluetooth 마이크",
   "External microphone": "외부 마이크",
-  "Start recording": "녹화 시작"
+  "Start recording": "녹화 시작",
+  "{0}% · about {1} left": "{0}% · 약 {1} 남음",
+  "{0}% · Cancelling…": "{0}% · 취소 중…",
+  "{0} waiting": "{0}개 대기 중",
+  "Slow motion interpolation complete. Video saved to Gallery": "슬로 모션 보간 완료. 동영상이 갤러리에 저장되었습니다",
+  "Slow motion interpolation cancelled. The original video is saved.": "슬로 모션 보간이 취소되었습니다. 원본 동영상이 저장되었습니다."
 }

@@ -1014,5 +1014,10 @@
   "USB microphone": "USB 麦克风",
   "Bluetooth microphone": "蓝牙麦克风",
   "External microphone": "外部麦克风",
-  "Start recording": "开始录制"
+  "Start recording": "开始录制",
+  "{0}% · about {1} left": "{0}% · 剩余约 {1}",
+  "{0}% · Cancelling…": "{0}% · 正在取消…",
+  "{0} waiting": "{0} 个等待中",
+  "Slow motion interpolation complete. Video saved to Gallery": "慢动作插帧完成。视频已保存到图库",
+  "Slow motion interpolation cancelled. The original video is saved.": "慢动作插帧已取消。原始视频已保存。"
 }

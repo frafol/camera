@@ -1014,5 +1014,10 @@
   "USB microphone": "USB-Mikrofon",
   "Bluetooth microphone": "Bluetooth-Mikrofon",
   "External microphone": "Externes Mikrofon",
-  "Start recording": "Aufnahme starten"
+  "Start recording": "Aufnahme starten",
+  "{0}% · about {1} left": "{0}% · noch etwa {1}",
+  "{0}% · Cancelling…": "{0}% · Wird abgebrochen…",
+  "{0} waiting": "{0} wartend",
+  "Slow motion interpolation complete. Video saved to Gallery": "Slow-Motion-Interpolation abgeschlossen. Video in der Galerie gespeichert",
+  "Slow motion interpolation cancelled. The original video is saved.": "Slow-Motion-Interpolation abgebrochen. Das Originalvideo ist gespeichert."
 }

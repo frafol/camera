@@ -1014,5 +1014,10 @@
   "USB microphone": "USB-microfoon",
   "Bluetooth microphone": "Bluetooth-microfoon",
   "External microphone": "Externe microfoon",
-  "Start recording": "Opname starten"
+  "Start recording": "Opname starten",
+  "{0}% · about {1} left": "{0}% · nog ongeveer {1}",
+  "{0}% · Cancelling…": "{0}% · Annuleren…",
+  "{0} waiting": "{0} wachtend",
+  "Slow motion interpolation complete. Video saved to Gallery": "Slow-motioninterpolatie voltooid. Video opgeslagen in Galerij",
+  "Slow motion interpolation cancelled. The original video is saved.": "Slow-motioninterpolatie geannuleerd. De originele video is opgeslagen."
 }

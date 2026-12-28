@@ -1014,5 +1014,10 @@
   "USB microphone": "ميكروفون USB",
   "Bluetooth microphone": "ميكروفون Bluetooth",
   "External microphone": "ميكروفون خارجي",
-  "Start recording": "بدء التسجيل"
+  "Start recording": "بدء التسجيل",
+  "{0}% · about {1} left": "{0}% · تبقّى نحو {1}",
+  "{0}% · Cancelling…": "{0}% · جارٍ الإلغاء…",
+  "{0} waiting": "{0} في الانتظار",
+  "Slow motion interpolation complete. Video saved to Gallery": "اكتملت معالجة الحركة البطيئة. تم حفظ الفيديو في المعرض",
+  "Slow motion interpolation cancelled. The original video is saved.": "أُلغيت معالجة الحركة البطيئة. تم حفظ الفيديو الأصلي."
 }

@@ -1014,5 +1014,10 @@
   "USB microphone": "Mikrofon USB",
   "Bluetooth microphone": "Mikrofon Bluetooth",
   "External microphone": "Mikrofon eksternal",
-  "Start recording": "Mulai merekam"
+  "Start recording": "Mulai merekam",
+  "{0}% · about {1} left": "{0}% · sekitar {1} lagi",
+  "{0}% · Cancelling…": "{0}% · Membatalkan…",
+  "{0} waiting": "{0} menunggu",
+  "Slow motion interpolation complete. Video saved to Gallery": "Interpolasi gerak lambat selesai. Video tersimpan di Galeri",
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolasi gerak lambat dibatalkan. Video asli tersimpan."
 }

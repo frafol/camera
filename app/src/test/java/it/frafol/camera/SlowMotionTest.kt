@@ -77,4 +77,47 @@ class SlowMotionTest {
             SlowMotionMath.frameDifference(black, black)
         ))
     }
+
+    @Test
+    fun liveNotificationUpdatesAreThrottled() {
+        assertTrue(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(-1, 0L, 0, 0L, false)
+        )
+        assertFalse(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(10, 1_000L, 11, 1_499L, false)
+        )
+        assertTrue(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(10, 1_000L, 11, 1_500L, false)
+        )
+        // Same percent still refreshes ETA once a second.
+        assertFalse(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(10, 1_000L, 10, 1_999L, false)
+        )
+        assertTrue(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(10, 1_000L, 10, 2_000L, false)
+        )
+        assertTrue(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(99, 1_000L, 100, 1_001L, false)
+        )
+        assertTrue(
+            SlowMotionLiveNotificationPolicy.shouldUpdate(10, 1_000L, 10, 1_001L, true)
+        )
+    }
+
+    @Test
+    fun liveNotificationEtaAndFormatting() {
+        assertNull(SlowMotionLiveNotificationPolicy.estimateRemainingMs(0L, 10_000L, 4))
+        assertEquals(
+            30_000L,
+            SlowMotionLiveNotificationPolicy.estimateRemainingMs(0L, 30_000L, 50)
+        )
+        assertEquals(
+            10_000L,
+            SlowMotionLiveNotificationPolicy.estimateRemainingMs(0L, 90_000L, 90)
+        )
+        assertNull(SlowMotionLiveNotificationPolicy.estimateRemainingMs(0L, 90_000L, 100))
+        assertEquals("1s", SlowMotionLiveNotificationPolicy.formatRemaining(1L))
+        assertEquals("59s", SlowMotionLiveNotificationPolicy.formatRemaining(58_001L))
+        assertEquals("2m 05s", SlowMotionLiveNotificationPolicy.formatRemaining(125_000L))
+    }
 }

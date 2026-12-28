@@ -1014,5 +1014,10 @@
   "USB microphone": "Micrô USB",
   "Bluetooth microphone": "Micrô Bluetooth",
   "External microphone": "Micrô ngoài",
-  "Start recording": "Bắt đầu ghi"
+  "Start recording": "Bắt đầu ghi",
+  "{0}% · about {1} left": "{0}% · còn khoảng {1}",
+  "{0}% · Cancelling…": "{0}% · Đang hủy…",
+  "{0} waiting": "{0} đang chờ",
+  "Slow motion interpolation complete. Video saved to Gallery": "Nội suy quay chậm hoàn tất. Video đã lưu vào Thư viện",
+  "Slow motion interpolation cancelled. The original video is saved.": "Đã hủy nội suy quay chậm. Video gốc đã được lưu."
 }
