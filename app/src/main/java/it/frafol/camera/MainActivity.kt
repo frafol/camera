@@ -113,6 +113,14 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.State
+import androidx.compose.runtime.NonSkippableComposable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -691,6 +699,160 @@ private fun orientationReferenceDegrees(rotation: Int): Float = when (rotation) 
 
 private fun normalizeAngleDegrees(angle: Float): Float = ((angle + 540f) % 360f) - 180f
 
+
+/**
+ * State and actions shared by the split [CameraInterface] UI sections.
+ * Snapshot-state fields point at the exact states owned by CameraInterface;
+ * plain fields and action references are refreshed before the UI is composed.
+ * Passing this one holder keeps every section lambda capture list small
+ * instead of recreating the 181-capture lambda that failed dex verification.
+ */
+private class CameraInterfaceUiState {
+    lateinit var levelReferenceDegreesState: MutableFloatState
+    lateinit var currentCameraState: MutableState<Camera?>
+    lateinit var imageCaptureState: MutableState<ImageCapture?>
+    lateinit var isRecordingState: MutableState<Boolean>
+    lateinit var isProcessingPortraitState: MutableState<Boolean>
+    lateinit var portraitNativeState: MutableState<Boolean?>
+    lateinit var nightSourceState: MutableState<NightSource?>
+    lateinit var isProcessingNightState: MutableState<Boolean>
+    lateinit var nightProcessingState: MutableState<Boolean>
+    lateinit var nightShotState: MutableIntState
+    lateinit var nightTotalState: MutableIntState
+    lateinit var showPhotoProcessingDetailsState: MutableState<Boolean>
+    lateinit var shutterTickState: MutableIntState
+    lateinit var rippleTickState: MutableIntState
+    lateinit var shutterPressedState: MutableState<Boolean>
+    lateinit var flipTurnsState: MutableIntState
+    lateinit var capturedMediaState: MutableState<CapturedMedia?>
+    lateinit var lastMediaState: MutableState<CapturedMedia?>
+    lateinit var lastPhotoMediaState: MutableState<CapturedMedia?>
+    lateinit var sharePhotoIdState: MutableState<Long?>
+    lateinit var qrHitState: MutableState<QrScanner.Hit?>
+    lateinit var qrShownState: MutableState<QrScanner.Hit?>
+    lateinit var qrDialogTextState: MutableState<String?>
+    lateinit var countdownRemainingState: MutableIntState
+    lateinit var selectedResState: MutableState<VideoRes>
+    lateinit var activeVideoResState: MutableState<VideoRes>
+    lateinit var selectedFpsState: MutableState<TargetFps>
+    lateinit var captureModeState: MutableState<CaptureMode>
+    lateinit var frontFlashActiveState: MutableState<Boolean>
+    lateinit var activePortraitApertureState: MutableFloatState
+    lateinit var portraitSubjectNormState: MutableState<PointF>
+    lateinit var macroManualFocusEnabledState: MutableState<Boolean>
+    lateinit var macroManualFocusRatioState: MutableFloatState
+    lateinit var peakingPointsState: MutableState<List<Offset>>
+    lateinit var cameraPlanState: MutableState<BackCameraPlan>
+    lateinit var selectedLensState: MutableState<LensType>
+    lateinit var selectedLensIdState: MutableState<String?>
+    lateinit var isFrontCameraState: MutableState<Boolean>
+    lateinit var liveSettingsState: MutableState<LiveStreamSettings>
+    lateinit var isFlashOnState: MutableState<Boolean>
+    lateinit var activeHasFlashState: MutableState<Boolean?>
+    lateinit var showSettingsState: MutableState<Boolean>
+    lateinit var showConfigsState: MutableState<Boolean>
+    lateinit var pendingConfigTextState: MutableState<String?>
+    lateinit var showModesPageState: MutableState<Boolean>
+    lateinit var proRangesState: MutableState<ProRanges>
+    lateinit var isSwitchingLensState: MutableState<Boolean>
+    lateinit var cameraErrorState: MutableState<String?>
+    lateinit var supportedFpsRangesState: MutableState<Set<Range<Int>>>
+    lateinit var activeFpsLabelState: MutableState<String>
+    lateinit var activeCameraIdState: MutableState<String?>
+    lateinit var activeSessionFpsRangeState: MutableState<Range<Int>?>
+    lateinit var rejectedLive60ConfigurationsState: MutableState<Set<String>>
+    lateinit var showLiveConnectionPickerState: MutableState<Boolean>
+    lateinit var micChooserOptionsState: MutableState<List<MicOption>?>
+    lateinit var micChooserSelectedIdState: MutableIntState
+    lateinit var micChoiceBypassState: MutableState<Boolean>
+    lateinit var showUsbTutorialState: MutableState<Boolean>
+    lateinit var usbTutorialStepState: MutableIntState
+    lateinit var camera2ActiveState: MutableState<Boolean>
+    lateinit var camera2TextureState: MutableState<SurfaceTexture?>
+    lateinit var camera2SurfaceState: MutableState<Surface?>
+    lateinit var camera2LogSurfaceState: MutableState<Surface?>
+    lateinit var dualActiveState: MutableState<Boolean>
+    lateinit var timelapseRecordingState: MutableState<Boolean>
+    lateinit var timelapseFramesState: MutableLongState
+    lateinit var timelapseElapsedSecondsState: MutableLongState
+    lateinit var timelapseDimmedState: MutableState<Boolean>
+    lateinit var slowMotionRecordingState: MutableState<Boolean>
+    lateinit var slowNativeForActiveLensState: MutableState<Boolean>
+    lateinit var cinematicStatsState: MutableState<CinematicStats>
+    lateinit var dualMainIsFrontState: MutableState<Boolean>
+    lateinit var isActivelyZoomingState: MutableState<Boolean>
+    lateinit var previewOriginState: MutableState<Offset>
+    lateinit var focusPositionState: MutableState<Offset?>
+    lateinit var focusMarkerVisibleState: MutableState<Boolean>
+    lateinit var focusMarkerSuccessState: MutableState<Boolean>
+    lateinit var rollDegrees: MutableFloatState
+    lateinit var photoProcessingState: State<PhotoProcessingSnapshot>
+    lateinit var liveStatusState: State<LiveStreamStatus>
+    lateinit var horizonRollState: MutableFloatState
+    lateinit var zoomDisplayState: MutableFloatState
+    lateinit var context: Context
+    var compactUiWidth: Dp = 0.dp
+    var uiSideInset: Dp = 0.dp
+    var uiRotationDegrees: Float = 0f
+    lateinit var lifecycleOwner: androidx.lifecycle.LifecycleOwner
+    lateinit var scope: CoroutineScope
+    lateinit var profile: DeviceProfile
+    lateinit var settings: CameraSettingsState
+    lateinit var camera2ViewHolder: Array<TextureView?>
+    lateinit var photosphereSession: PhotosphereSession
+    lateinit var caps: DeviceCapabilities
+    lateinit var availableModes: List<CaptureMode>
+    lateinit var liveController: LiveStreamController
+    var logicalMode: Boolean = false
+    lateinit var pro: ProControls
+    lateinit var tuningStore: it.frafol.camera.tuning.ImageTuningStore
+    lateinit var camera2Engine: Camera2VideoEngine
+    lateinit var dualEngine: DualCameraEngine
+    lateinit var zoomTargetRef: FloatArray
+    lateinit var springCurrentLog: FloatArray
+    lateinit var springTargetLog: FloatArray
+    lateinit var previewView: PreviewView
+    var starsMode: Boolean = false
+    var previewAspect: Float = 1f
+    lateinit var evAppliedRef: FloatArray
+    lateinit var macroLensNow: () -> LensType
+    lateinit var usesPhysicalSensorsVideo: (Int?) -> Boolean
+    lateinit var facingSupportsVideoColorProfile: (Boolean) -> Boolean
+    lateinit var recordingActive: () -> Boolean
+    lateinit var realignVideoStateFromSettings: () -> Unit
+    lateinit var sensorZoomFactor: (LensType) -> Float
+    lateinit var activePhysicalFactor: () -> Float
+    lateinit var vibrate: (Long?) -> Unit
+    lateinit var zoomBounds: () -> Pair<Float, Float>
+    lateinit var applyDisplayZoom: (Float, Boolean) -> Unit
+    lateinit var switchLens: (LensType, Float, String?) -> Unit
+    lateinit var pushZoom: (Float, Boolean) -> Unit
+    lateinit var userZoom: (Float) -> Unit
+    lateinit var animateZoomTo: (Float) -> Unit
+    lateinit var applyProParametersToActiveCamera: () -> Unit
+    lateinit var evBounds: () -> Pair<Float, Float>
+    lateinit var applyEvOnly: () -> Unit
+    lateinit var setExposure: (Float) -> Unit
+    lateinit var nudgeExposure: (Float) -> Unit
+    lateinit var supportsFps: (Int) -> Boolean
+    lateinit var bindCameraForLens: suspend (LensType, Boolean, Float, String?, Boolean) -> Unit
+    lateinit var rebindIfNotRecording: () -> Unit
+    lateinit var startRecording: () -> Unit
+    lateinit var cancelCountdown: () -> Unit
+    lateinit var finishPhotosphere: () -> Unit
+    lateinit var capturePhotosphereFrame: (Int) -> Unit
+    lateinit var triggerShutterWithOptionalTimer: () -> Unit
+    lateinit var stopRecording: () -> Job
+    lateinit var toggleRecording: () -> Unit
+    lateinit var changeCaptureMode: (CaptureMode) -> Unit
+    lateinit var requestCaptureMode: (CaptureMode) -> Unit
+    lateinit var selectLiveConnectionMode: (LiveConnectionMode) -> Unit
+    lateinit var selectFps: (TargetFps) -> Unit
+    lateinit var cancelPhotosphere: () -> Unit
+    lateinit var selectResolution: (VideoRes) -> Unit
+    lateinit var focusAt: (Offset) -> Unit
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
@@ -706,7 +868,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // of letting the counter-rotation handle the roll (1.8.0 field report).
     val modeRotationLock = remember { mutableStateOf(false) }
     val rollDegrees = remember { mutableFloatStateOf(0f) }
-    var levelReferenceDegrees by remember { mutableFloatStateOf(0f) }
+    val levelReferenceDegreesState = remember { mutableFloatStateOf(0f) }
+    var levelReferenceDegrees by levelReferenceDegreesState
     DisposableEffect(context) {
         var pendingRotation: Int? = null
         var pendingSinceMs = 0L
@@ -811,8 +974,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var currentCamera by remember { mutableStateOf<Camera?>(null) }
-    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    val currentCameraState = remember { mutableStateOf<Camera?>(null) }
+    var currentCamera by currentCameraState
+    val imageCaptureState = remember { mutableStateOf<ImageCapture?>(null) }
+    var imageCapture by imageCaptureState
     var lastBindUsedUltraHdr by remember { mutableStateOf(false) }
     var ultraHdrBroken by remember { mutableStateOf(false) }
     // Motion Photo / RAW: set when binding that combination fails on this
@@ -833,19 +998,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         videoCapture?.targetRotation = deviceRotation
     }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
-    var isRecording by remember { mutableStateOf(false) }
-    var isProcessingPortrait by remember { mutableStateOf(false) }
+    val isRecordingState = remember { mutableStateOf(false) }
+    var isRecording by isRecordingState
+    val isProcessingPortraitState = remember { mutableStateOf(false) }
+    var isProcessingPortrait by isProcessingPortraitState
     // null = not decided yet, true = the phone's own portrait pipeline is used, false = our neural fallback
-    var portraitNative by remember { mutableStateOf<Boolean?>(null) }
+    val portraitNativeState = remember { mutableStateOf<Boolean?>(null) }
+    var portraitNative by portraitNativeState
     // Night: how the night photo is produced on this camera (null = not decided yet / not in Night mode)
-    var nightSource by remember { mutableStateOf<NightSource?>(null) }
-    var isProcessingNight by remember { mutableStateOf(false) }
+    val nightSourceState = remember { mutableStateOf<NightSource?>(null) }
+    var nightSource by nightSourceState
+    val isProcessingNightState = remember { mutableStateOf(false) }
+    var isProcessingNight by isProcessingNightState
     // Overlapping multi-frame jobs reference-count the flag above, so a
     // second shot cannot leave it stuck on (see NightProcessingGate).
     val nightGate = remember { NightProcessingGate() }
-    var nightProcessing by remember { mutableStateOf(false) }
-    var nightShot by remember { mutableIntStateOf(0) }
-    var nightTotal by remember { mutableIntStateOf(0) }
+    val nightProcessingState = remember { mutableStateOf(false) }
+    var nightProcessing by nightProcessingState
+    val nightShotState = remember { mutableIntStateOf(0) }
+    var nightShot by nightShotState
+    val nightTotalState = remember { mutableIntStateOf(0) }
+    var nightTotal by nightTotalState
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
     // Registry of still operations actually in flight (grabbing,
     // background stacking, portrait/motion processing, Photosphere),
@@ -857,26 +1030,39 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             registry.onCountChanged = { count -> captureOperationCount = count }
         }
     }
-    val photoProcessing by PhotoProcessingMonitor.snapshot.collectAsState()
-    var showPhotoProcessingDetails by remember { mutableStateOf(false) }
+    val photoProcessingState = PhotoProcessingMonitor.snapshot.collectAsState()
+    val photoProcessing by photoProcessingState
+    val showPhotoProcessingDetailsState = remember { mutableStateOf(false) }
+    var showPhotoProcessingDetails by showPhotoProcessingDetailsState
     LaunchedEffect(photoProcessing.pendingPhotos, photoProcessing.slowMotionJobs) {
         if (photoProcessing.pendingPhotos == 0 && photoProcessing.slowMotionJobs == 0) {
             showPhotoProcessingDetails = false
         }
     }
     var camera2CaptureGeneration by remember { mutableIntStateOf(0) }
-    var shutterTick by remember { mutableIntStateOf(0) }
-    var rippleTick by remember { mutableIntStateOf(0) }
-    var shutterPressed by remember { mutableStateOf(false) }
-    var flipTurns by remember { mutableIntStateOf(0) }
-    var capturedMedia by remember { mutableStateOf<CapturedMedia?>(null) }
-    var lastMedia by remember { mutableStateOf<CapturedMedia?>(null) }
-    var lastPhotoMedia by remember { mutableStateOf<CapturedMedia?>(null) }
-    var sharePhotoId by remember { mutableStateOf<Long?>(null) }
+    val shutterTickState = remember { mutableIntStateOf(0) }
+    var shutterTick by shutterTickState
+    val rippleTickState = remember { mutableIntStateOf(0) }
+    var rippleTick by rippleTickState
+    val shutterPressedState = remember { mutableStateOf(false) }
+    var shutterPressed by shutterPressedState
+    val flipTurnsState = remember { mutableIntStateOf(0) }
+    var flipTurns by flipTurnsState
+    val capturedMediaState = remember { mutableStateOf<CapturedMedia?>(null) }
+    var capturedMedia by capturedMediaState
+    val lastMediaState = remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastMedia by lastMediaState
+    val lastPhotoMediaState = remember { mutableStateOf<CapturedMedia?>(null) }
+    var lastPhotoMedia by lastPhotoMediaState
+    val sharePhotoIdState = remember { mutableStateOf<Long?>(null) }
+    var sharePhotoId by sharePhotoIdState
     val camera2ViewHolder = remember { arrayOfNulls<TextureView>(1) }
-    var qrHit by remember { mutableStateOf<QrScanner.Hit?>(null) }
-    var qrShown by remember { mutableStateOf<QrScanner.Hit?>(null) }
-    var qrDialogText by remember { mutableStateOf<String?>(null) }
+    val qrHitState = remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrHit by qrHitState
+    val qrShownState = remember { mutableStateOf<QrScanner.Hit?>(null) }
+    var qrShown by qrShownState
+    val qrDialogTextState = remember { mutableStateOf<String?>(null) }
+    var qrDialogText by qrDialogTextState
     val lastQrScanAt = remember { AtomicLong(0L) }
     val lastQrFoundAt = remember { AtomicLong(0L) }
     LaunchedEffect(Unit) {
@@ -912,28 +1098,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (sharePhotoId == shownForPhoto) sharePhotoId = null
     }
     var recordingStartTime by remember { mutableLongStateOf(0L) }
-    var countdownRemaining by remember { mutableIntStateOf(0) }
+    val countdownRemainingState = remember { mutableIntStateOf(0) }
+    var countdownRemaining by countdownRemainingState
     var countdownJob by remember { mutableStateOf<Job?>(null) }
 
-    var selectedRes by remember { mutableStateOf(settings.lastVideoRes) }
-    var activeVideoRes by remember { mutableStateOf(VideoRes.FHD_1080) }
+    val selectedResState = remember { mutableStateOf(settings.lastVideoRes) }
+    var selectedRes by selectedResState
+    val activeVideoResState = remember { mutableStateOf(VideoRes.FHD_1080) }
+    var activeVideoRes by activeVideoResState
     var negotiatedVideoRes by remember { mutableStateOf<VideoRes?>(null) }
-    var selectedFps by remember { mutableStateOf(settings.lastFps) }
-    var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
+    val selectedFpsState = remember { mutableStateOf(settings.lastFps) }
+    var selectedFps by selectedFpsState
+    val captureModeState = remember { mutableStateOf(CaptureMode.PHOTO) }
+    var captureMode by captureModeState
     val photosphereSession = remember { PhotosphereSession() }
-    var frontFlashActive by remember { mutableStateOf(false) }
+    val frontFlashActiveState = remember { mutableStateOf(false) }
+    var frontFlashActive by frontFlashActiveState
 
     // Dedicated Portrait & Macro states
-    var activePortraitAperture by remember { mutableFloatStateOf(settings.portraitAperture) }
-    var portraitSubjectNorm by remember { mutableStateOf(PointF(0.5f, 0.40f)) }
-    var macroManualFocusEnabled by remember { mutableStateOf(false) }
-    var macroManualFocusRatio by remember { mutableFloatStateOf(0.85f) } // 0 = infinity, 1 = close-up macro
-    var peakingPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    val activePortraitApertureState = remember { mutableFloatStateOf(settings.portraitAperture) }
+    var activePortraitAperture by activePortraitApertureState
+    val portraitSubjectNormState = remember { mutableStateOf(PointF(0.5f, 0.40f)) }
+    var portraitSubjectNorm by portraitSubjectNormState
+    val macroManualFocusEnabledState = remember { mutableStateOf(false) }
+    var macroManualFocusEnabled by macroManualFocusEnabledState
+    val macroManualFocusRatioState = remember { mutableFloatStateOf(0.85f) } // 0 = infinity, 1 = close-up macro
+    var macroManualFocusRatio by macroManualFocusRatioState
+    val peakingPointsState = remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var peakingPoints by peakingPointsState
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { analysisExecutor.shutdown() } }
 
     var failedLogicalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var cameraPlan by remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
+    val cameraPlanState = remember { mutableStateOf(MultiCameraHelper.analyze(context, profile = profile)) }
+    var cameraPlan by cameraPlanState
     val hasUltraWide = cameraPlan.lensIds.containsKey(LensType.ULTRAWIDE)
     val hasTelephoto = cameraPlan.lensIds.containsKey(LensType.TELEPHOTO)
     // What the hardware actually exposes: the UI shows only supported controls
@@ -960,9 +1158,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun macroLensNow(): LensType =
         profile.macroLens?.takeIf { cameraPlan.lensIds.containsKey(it) } ?: cameraPlan.macroLens
 
-    var selectedLens by remember { mutableStateOf(LensType.WIDE) }
-    var selectedLensId by remember { mutableStateOf<String?>(null) }
-    var isFrontCamera by remember { mutableStateOf(false) }
+    val selectedLensState = remember { mutableStateOf(LensType.WIDE) }
+    var selectedLens by selectedLensState
+    val selectedLensIdState = remember { mutableStateOf<String?>(null) }
+    var selectedLensId by selectedLensIdState
+    val isFrontCameraState = remember { mutableStateOf(false) }
+    var isFrontCamera by isFrontCameraState
     // Lens/front/zoom snapshot taken when entering Stars, restored on leaving it.
     var preStarsState by remember { mutableStateOf<Triple<Boolean, LensType, Float>?>(null) }
 
@@ -972,7 +1173,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Declared before the camera-route helpers: in LIVE they must know the selected frame
     // rate, because the 60 FPS route (physical sensors) differs from the 30 FPS route.
     val liveController = remember { LiveStreamController(context) }
-    var liveSettings by remember { mutableStateOf(liveController.loadSettings()) }
+    val liveSettingsState = remember { mutableStateOf(liveController.loadSettings()) }
+    var liveSettings by liveSettingsState
 
     // A logical camera is only a usable native lens switch when its advertised zoom range reaches
     // every detected auxiliary lens. Some HALs expose multiple physical sensors but report 1.0x
@@ -1080,13 +1282,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         else -> LensType.WIDE
     }
     val logicalMode = isLogicalCameraMode()
-    var isFlashOn by remember { mutableStateOf(false) }
+    val isFlashOnState = remember { mutableStateOf(false) }
+    var isFlashOn by isFlashOnState
     // Flash unit on the currently bound lens (per-lens: ultra-wide/tele often have none)
-    var activeHasFlash by remember { mutableStateOf<Boolean?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showConfigs by remember { mutableStateOf(false) }
-    var pendingConfigText by remember { mutableStateOf<String?>(null) }
-    var showModesPage by remember { mutableStateOf(false) }
+    val activeHasFlashState = remember { mutableStateOf<Boolean?>(null) }
+    var activeHasFlash by activeHasFlashState
+    val showSettingsState = remember { mutableStateOf(false) }
+    var showSettings by showSettingsState
+    val showConfigsState = remember { mutableStateOf(false) }
+    var showConfigs by showConfigsState
+    val pendingConfigTextState = remember { mutableStateOf<String?>(null) }
+    var pendingConfigText by pendingConfigTextState
+    val showModesPageState = remember { mutableStateOf(false) }
+    var showModesPage by showModesPageState
     val pro = remember { ProControls(context) }
     val tuningStore = remember { it.frafol.camera.tuning.ImageTuningStore(context).also { it.migrateProLook(pro) } }
     fun tuningNow() = tuningStore.get(
@@ -1111,13 +1319,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             ).show()
         }
     }
-    var proRanges by remember { mutableStateOf(ProRanges.DEFAULT) }
-    var isSwitchingLens by remember { mutableStateOf(false) }
-    var cameraError by remember { mutableStateOf<String?>(null) }
-    var supportedFpsRanges by remember { mutableStateOf<Set<Range<Int>>>(emptySet()) }
-    var activeFpsLabel by remember { mutableStateOf(tr("Automatic")) }
-    var activeCameraId by remember { mutableStateOf<String?>(null) }
-    var activeSessionFpsRange by remember { mutableStateOf<Range<Int>?>(null) }
+    val proRangesState = remember { mutableStateOf(ProRanges.DEFAULT) }
+    var proRanges by proRangesState
+    val isSwitchingLensState = remember { mutableStateOf(false) }
+    var isSwitchingLens by isSwitchingLensState
+    val cameraErrorState = remember { mutableStateOf<String?>(null) }
+    var cameraError by cameraErrorState
+    val supportedFpsRangesState = remember { mutableStateOf<Set<Range<Int>>>(emptySet()) }
+    var supportedFpsRanges by supportedFpsRangesState
+    val activeFpsLabelState = remember { mutableStateOf(tr("Automatic")) }
+    var activeFpsLabel by activeFpsLabelState
+    val activeCameraIdState = remember { mutableStateOf<String?>(null) }
+    var activeCameraId by activeCameraIdState
+    val activeSessionFpsRangeState = remember { mutableStateOf<Range<Int>?>(null) }
+    var activeSessionFpsRange by activeSessionFpsRangeState
     var fps60SelectionResolved by remember { mutableStateOf(false) }
     var fps60FeatureActive by remember { mutableStateOf(false) }
     var cameraBindGeneration by remember { mutableLongStateOf(0L) }
@@ -1128,15 +1343,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Dual recording (front+rear concurrent cameras, GL PiP composite)
     val dualEngine = remember { DualCameraEngine(context) }
     val horizonRollTracker = remember { HorizonRollTracker(context) }
-    val liveStatus by liveController.status.collectAsState()
-    var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showLiveConnectionPicker by remember { mutableStateOf(false) }
+    val liveStatusState = liveController.status.collectAsState()
+    val liveStatus by liveStatusState
+    val rejectedLive60ConfigurationsState = remember { mutableStateOf<Set<String>>(emptySet()) }
+    var rejectedLive60Configurations by rejectedLive60ConfigurationsState
+    val showLiveConnectionPickerState = remember { mutableStateOf(false) }
+    var showLiveConnectionPicker by showLiveConnectionPickerState
     // External-microphone chooser shown before a recording starts.
-    var micChooserOptions by remember { mutableStateOf<List<MicOption>?>(null) }
-    var micChooserSelectedId by remember { mutableIntStateOf(-1) }
-    var micChoiceBypass by remember { mutableStateOf(false) }
-    var showUsbTutorial by remember { mutableStateOf(false) }
-    var usbTutorialStep by remember { mutableIntStateOf(0) }
+    val micChooserOptionsState = remember { mutableStateOf<List<MicOption>?>(null) }
+    var micChooserOptions by micChooserOptionsState
+    val micChooserSelectedIdState = remember { mutableIntStateOf(-1) }
+    var micChooserSelectedId by micChooserSelectedIdState
+    val micChoiceBypassState = remember { mutableStateOf(false) }
+    var micChoiceBypass by micChoiceBypassState
+    val showUsbTutorialState = remember { mutableStateOf(false) }
+    var showUsbTutorial by showUsbTutorialState
+    val usbTutorialStepState = remember { mutableIntStateOf(0) }
+    var usbTutorialStep by usbTutorialStepState
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
         if (liveStatus.isRunning) LiveStreamService.updateNotification(context, liveStatus)
         else if (!liveStatus.isStarting) LiveStreamService.stop(context)
@@ -1164,23 +1387,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val (outputWidth, outputHeight) = camera2Engine.liveOutputDimensions()
         liveController.onOutputDimensionsChanged(outputWidth, outputHeight)
     }
-    var camera2Active by remember { mutableStateOf(false) }
+    val camera2ActiveState = remember { mutableStateOf(false) }
+    var camera2Active by camera2ActiveState
     var camera2Recording by remember { mutableStateOf(false) }
-    var camera2Texture by remember { mutableStateOf<SurfaceTexture?>(null) }
-    var camera2Surface by remember { mutableStateOf<Surface?>(null) }
-    var camera2LogSurface by remember { mutableStateOf<Surface?>(null) }
+    val camera2TextureState = remember { mutableStateOf<SurfaceTexture?>(null) }
+    var camera2Texture by camera2TextureState
+    val camera2SurfaceState = remember { mutableStateOf<Surface?>(null) }
+    var camera2Surface by camera2SurfaceState
+    val camera2LogSurfaceState = remember { mutableStateOf<Surface?>(null) }
+    var camera2LogSurface by camera2LogSurfaceState
     var camera2StartJob by remember { mutableStateOf<Job?>(null) }
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
-    var dualActive by remember { mutableStateOf(false) }
+    val dualActiveState = remember { mutableStateOf(false) }
+    var dualActive by dualActiveState
     var dualRecording by remember { mutableStateOf(false) }
     var recordingKeptWarning by remember { mutableStateOf(false) }
     // Timelapse (phase 1): MediaCodec/Muxer engine fed by the GL gate.
     val timelapseEngine = remember { TimelapseEngine(context) }
-    var timelapseRecording by remember { mutableStateOf(false) }
-    var timelapseFrames by remember { mutableLongStateOf(0L) }
-    var timelapseElapsedSeconds by remember { mutableLongStateOf(0L) }
+    val timelapseRecordingState = remember { mutableStateOf(false) }
+    var timelapseRecording by timelapseRecordingState
+    val timelapseFramesState = remember { mutableLongStateOf(0L) }
+    var timelapseFrames by timelapseFramesState
+    val timelapseElapsedSecondsState = remember { mutableLongStateOf(0L) }
+    var timelapseElapsedSeconds by timelapseElapsedSecondsState
     var timelapseStartElapsedMs by remember { mutableLongStateOf(0L) }
-    var timelapseDimmed by remember { mutableStateOf(false) }
+    val timelapseDimmedState = remember { mutableStateOf(false) }
+    var timelapseDimmed by timelapseDimmedState
     var timelapseStopRequested by remember { mutableStateOf(false) }
     // Hyperlapse (Timelapse style): gyro trajectory stabilization when the
     // camera timestamps align with the gyro clock, OIS/EIS only otherwise.
@@ -1189,24 +1421,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Slow motion: native high speed when the HAL exposes it, interpolated
     // fallback otherwise; the label is always honest in UI and file name.
     val slowMotionEngine = remember { SlowMotionEngine(context) }
-    var slowMotionRecording by remember { mutableStateOf(false) }
+    val slowMotionRecordingState = remember { mutableStateOf(false) }
+    var slowMotionRecording by slowMotionRecordingState
     var slowMotionNative by remember { mutableStateOf(false) }
     var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
     var slowMotionFactor by remember { mutableIntStateOf(2) }
     // Native slow-motion availability is per sensor, not per phone:
     // the label must follow the lens actually bound.
-    var slowNativeForActiveLens by remember { mutableStateOf(false) }
+    val slowNativeForActiveLensState = remember { mutableStateOf(false) }
+    var slowNativeForActiveLens by slowNativeForActiveLensState
     var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
-    val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
-    val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
+    val timelapseRecordingUpdatedState = rememberUpdatedState(timelapseRecording)
+    val slowMotionRecordingUpdatedState = rememberUpdatedState(slowMotionRecording)
     val slowMotionNativeState = rememberUpdatedState(slowMotionNative)
     val slowMotionCaptureFpsState = rememberUpdatedState(slowMotionCaptureFps)
     val slowMotionFactorState = rememberUpdatedState(slowMotionFactor)
     // Cinematic: async u2netp mask thread + GL background blur at 1080p30.
     val cinematicEngine = remember { CinematicMaskEngine(context) }
-    var cinematicStats by remember { mutableStateOf(CinematicStats()) }
+    val cinematicStatsState = remember { mutableStateOf(CinematicStats()) }
+    var cinematicStats by cinematicStatsState
     var cinematicThermalWarned by remember { mutableStateOf(false) }
-    var dualMainIsFront by remember { mutableStateOf(settings.dualMainFront) }
+    val dualMainIsFrontState = remember { mutableStateOf(settings.dualMainFront) }
+    var dualMainIsFront by dualMainIsFrontState
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
         dualRecording || timelapseRecording || slowMotionRecording
@@ -1338,7 +1574,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- 120 HZ PHYSICS ZOOM ENGINE (ZERO ROOT RECOMPOSITIONS, ZERO MICRO-STUTTER) ----
     val zoomDisplayState = remember { mutableFloatStateOf(1f) }
     val visualBridgeScaleState = remember { mutableFloatStateOf(1f) }
-    var isActivelyZooming by remember { mutableStateOf(false) }
+    val isActivelyZoomingState = remember { mutableStateOf(false) }
+    var isActivelyZooming by isActivelyZoomingState
 
     val zoomTargetRef = remember { floatArrayOf(1f) }
     val appliedZoomRef = remember { floatArrayOf(1f) }
@@ -1408,7 +1645,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
     val previewAspect = livePreviewAspect()
-    var previewOrigin by remember { mutableStateOf(Offset.Zero) }
+    val previewOriginState = remember { mutableStateOf(Offset.Zero) }
+    var previewOrigin by previewOriginState
     var boundVideoAspect by remember { mutableStateOf(settings.videoAspectRatio) }
     val bindMutex = remember { Mutex() }
     DisposableEffect(camera2Engine, liveController, dualEngine) {
@@ -1422,13 +1660,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     pendingStop?.join()
                     // Activity destroyed mid-recording: finalize files and
                     // release service/wake lock/gyro instead of leaking them.
-                    if (timelapseRecordingState.value) {
+                    if (timelapseRecordingUpdatedState.value) {
                         camera2Engine.endTimelapse()
                         hyperlapseGyro.stop()
                         timelapseEngine.stop()
                         TimelapseService.stop(context)
                     }
-                    if (slowMotionRecordingState.value) {
+                    if (slowMotionRecordingUpdatedState.value) {
                         slowMotionAutoStopJob?.cancel()
                         val wasNative = slowMotionNativeState.value
                         val captureFps = slowMotionCaptureFpsState.value
@@ -1456,9 +1694,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
     }
-    var focusPosition by remember { mutableStateOf<Offset?>(null) }
-    var focusMarkerVisible by remember { mutableStateOf(false) }
-    var focusMarkerSuccess by remember { mutableStateOf(true) }
+    val focusPositionState = remember { mutableStateOf<Offset?>(null) }
+    var focusPosition by focusPositionState
+    val focusMarkerVisibleState = remember { mutableStateOf(false) }
+    var focusMarkerVisible by focusMarkerVisibleState
+    val focusMarkerSuccessState = remember { mutableStateOf(true) }
+    var focusMarkerSuccess by focusMarkerSuccessState
     var focusMarkerKey by remember { mutableLongStateOf(0L) }
 
     var observedZoom by remember { mutableStateOf<LiveData<androidx.camera.core.ZoomState>?>(null) }
@@ -6221,6 +6462,151 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     val glassTiltFn: () -> Float = remember { { rollDegrees.floatValue } }
+    // Refresh the single UI state holder before composing the split sections.
+    val ui = remember { CameraInterfaceUiState() }
+    ui.levelReferenceDegreesState = levelReferenceDegreesState
+    ui.currentCameraState = currentCameraState
+    ui.imageCaptureState = imageCaptureState
+    ui.isRecordingState = isRecordingState
+    ui.isProcessingPortraitState = isProcessingPortraitState
+    ui.portraitNativeState = portraitNativeState
+    ui.nightSourceState = nightSourceState
+    ui.isProcessingNightState = isProcessingNightState
+    ui.nightProcessingState = nightProcessingState
+    ui.nightShotState = nightShotState
+    ui.nightTotalState = nightTotalState
+    ui.showPhotoProcessingDetailsState = showPhotoProcessingDetailsState
+    ui.shutterTickState = shutterTickState
+    ui.rippleTickState = rippleTickState
+    ui.shutterPressedState = shutterPressedState
+    ui.flipTurnsState = flipTurnsState
+    ui.capturedMediaState = capturedMediaState
+    ui.lastMediaState = lastMediaState
+    ui.lastPhotoMediaState = lastPhotoMediaState
+    ui.sharePhotoIdState = sharePhotoIdState
+    ui.qrHitState = qrHitState
+    ui.qrShownState = qrShownState
+    ui.qrDialogTextState = qrDialogTextState
+    ui.countdownRemainingState = countdownRemainingState
+    ui.selectedResState = selectedResState
+    ui.activeVideoResState = activeVideoResState
+    ui.selectedFpsState = selectedFpsState
+    ui.captureModeState = captureModeState
+    ui.frontFlashActiveState = frontFlashActiveState
+    ui.activePortraitApertureState = activePortraitApertureState
+    ui.portraitSubjectNormState = portraitSubjectNormState
+    ui.macroManualFocusEnabledState = macroManualFocusEnabledState
+    ui.macroManualFocusRatioState = macroManualFocusRatioState
+    ui.peakingPointsState = peakingPointsState
+    ui.cameraPlanState = cameraPlanState
+    ui.selectedLensState = selectedLensState
+    ui.selectedLensIdState = selectedLensIdState
+    ui.isFrontCameraState = isFrontCameraState
+    ui.liveSettingsState = liveSettingsState
+    ui.isFlashOnState = isFlashOnState
+    ui.activeHasFlashState = activeHasFlashState
+    ui.showSettingsState = showSettingsState
+    ui.showConfigsState = showConfigsState
+    ui.pendingConfigTextState = pendingConfigTextState
+    ui.showModesPageState = showModesPageState
+    ui.proRangesState = proRangesState
+    ui.isSwitchingLensState = isSwitchingLensState
+    ui.cameraErrorState = cameraErrorState
+    ui.supportedFpsRangesState = supportedFpsRangesState
+    ui.activeFpsLabelState = activeFpsLabelState
+    ui.activeCameraIdState = activeCameraIdState
+    ui.activeSessionFpsRangeState = activeSessionFpsRangeState
+    ui.rejectedLive60ConfigurationsState = rejectedLive60ConfigurationsState
+    ui.showLiveConnectionPickerState = showLiveConnectionPickerState
+    ui.micChooserOptionsState = micChooserOptionsState
+    ui.micChooserSelectedIdState = micChooserSelectedIdState
+    ui.micChoiceBypassState = micChoiceBypassState
+    ui.showUsbTutorialState = showUsbTutorialState
+    ui.usbTutorialStepState = usbTutorialStepState
+    ui.camera2ActiveState = camera2ActiveState
+    ui.camera2TextureState = camera2TextureState
+    ui.camera2SurfaceState = camera2SurfaceState
+    ui.camera2LogSurfaceState = camera2LogSurfaceState
+    ui.dualActiveState = dualActiveState
+    ui.timelapseRecordingState = timelapseRecordingState
+    ui.timelapseFramesState = timelapseFramesState
+    ui.timelapseElapsedSecondsState = timelapseElapsedSecondsState
+    ui.timelapseDimmedState = timelapseDimmedState
+    ui.slowMotionRecordingState = slowMotionRecordingState
+    ui.slowNativeForActiveLensState = slowNativeForActiveLensState
+    ui.cinematicStatsState = cinematicStatsState
+    ui.dualMainIsFrontState = dualMainIsFrontState
+    ui.isActivelyZoomingState = isActivelyZoomingState
+    ui.previewOriginState = previewOriginState
+    ui.focusPositionState = focusPositionState
+    ui.focusMarkerVisibleState = focusMarkerVisibleState
+    ui.focusMarkerSuccessState = focusMarkerSuccessState
+    ui.rollDegrees = rollDegrees
+    ui.photoProcessingState = photoProcessingState
+    ui.liveStatusState = liveStatusState
+    ui.horizonRollState = horizonRollState
+    ui.zoomDisplayState = zoomDisplayState
+    ui.context = context
+    ui.compactUiWidth = compactUiWidth
+    ui.uiSideInset = uiSideInset
+    ui.uiRotationDegrees = uiRotationDegrees
+    ui.lifecycleOwner = lifecycleOwner
+    ui.scope = scope
+    ui.profile = profile
+    ui.settings = settings
+    ui.camera2ViewHolder = camera2ViewHolder
+    ui.photosphereSession = photosphereSession
+    ui.caps = caps
+    ui.availableModes = availableModes
+    ui.liveController = liveController
+    ui.logicalMode = logicalMode
+    ui.pro = pro
+    ui.tuningStore = tuningStore
+    ui.camera2Engine = camera2Engine
+    ui.dualEngine = dualEngine
+    ui.zoomTargetRef = zoomTargetRef
+    ui.springCurrentLog = springCurrentLog
+    ui.springTargetLog = springTargetLog
+    ui.previewView = previewView
+    ui.starsMode = starsMode
+    ui.previewAspect = previewAspect
+    ui.evAppliedRef = evAppliedRef
+    ui.macroLensNow = ::macroLensNow
+    ui.usesPhysicalSensorsVideo = ::usesPhysicalSensorsVideo
+    ui.facingSupportsVideoColorProfile = ::facingSupportsVideoColorProfile
+    ui.recordingActive = ::recordingActive
+    ui.realignVideoStateFromSettings = ::realignVideoStateFromSettings
+    ui.sensorZoomFactor = ::sensorZoomFactor
+    ui.activePhysicalFactor = ::activePhysicalFactor
+    ui.vibrate = ::vibrate
+    ui.zoomBounds = ::zoomBounds
+    ui.applyDisplayZoom = ::applyDisplayZoom
+    ui.switchLens = ::switchLens
+    ui.pushZoom = ::pushZoom
+    ui.userZoom = ::userZoom
+    ui.animateZoomTo = ::animateZoomTo
+    ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
+    ui.evBounds = ::evBounds
+    ui.applyEvOnly = ::applyEvOnly
+    ui.setExposure = ::setExposure
+    ui.nudgeExposure = ::nudgeExposure
+    ui.supportsFps = ::supportsFps
+    ui.bindCameraForLens = ::bindCameraForLens
+    ui.rebindIfNotRecording = ::rebindIfNotRecording
+    ui.startRecording = ::startRecording
+    ui.cancelCountdown = ::cancelCountdown
+    ui.finishPhotosphere = ::finishPhotosphere
+    ui.capturePhotosphereFrame = ::capturePhotosphereFrame
+    ui.triggerShutterWithOptionalTimer = ::triggerShutterWithOptionalTimer
+    ui.stopRecording = ::stopRecording
+    ui.toggleRecording = ::toggleRecording
+    ui.changeCaptureMode = ::changeCaptureMode
+    ui.requestCaptureMode = ::requestCaptureMode
+    ui.selectLiveConnectionMode = ::selectLiveConnectionMode
+    ui.selectFps = ::selectFps
+    ui.cancelPhotosphere = ::cancelPhotosphere
+    ui.selectResolution = ::selectResolution
+    ui.focusAt = ::focusAt
     CompositionLocalProvider(
         LocalLiquidGlass provides settings.liquidGlass,
         LocalGlassMotion provides glassMotion,
@@ -6228,6 +6614,66 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         LocalGlassTilt provides glassTiltFn
     ) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        CameraLiveAndPreviewLayer(ui)
+        CameraPreviewOverlays(ui)
+        CameraTopAndStatusLayer(ui)
+        if (!ui.starsMode) Column(
+            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = ui.compactUiWidth).fillMaxWidth()
+                .navigationBarsPadding()
+                .background(
+                    if (ui.settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
+                    else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
+                )
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CameraModeControls(ui)
+            CameraDockControls(ui)
+        }
+        CameraDialogsAndSettings(ui)
+    }
+    }
+}
+
+
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun BoxScope.CameraLiveAndPreviewLayer(ui: CameraInterfaceUiState) {
+    var captureMode by ui.captureModeState
+    var cameraPlan by ui.cameraPlanState
+    var selectedLens by ui.selectedLensState
+    var selectedLensId by ui.selectedLensIdState
+    var isFrontCamera by ui.isFrontCameraState
+    var liveSettings by ui.liveSettingsState
+    var proRanges by ui.proRangesState
+    var activeCameraId by ui.activeCameraIdState
+    var rejectedLive60Configurations by ui.rejectedLive60ConfigurationsState
+    var previewOrigin by ui.previewOriginState
+    val liveStatus by ui.liveStatusState
+    val context = ui.context
+    val scope = ui.scope
+    val settings = ui.settings
+    val caps = ui.caps
+    val liveController = ui.liveController
+    val pro = ui.pro
+    val camera2Engine = ui.camera2Engine
+    val zoomTargetRef = ui.zoomTargetRef
+    val previewView = ui.previewView
+    val previewAspect = ui.previewAspect
+    fun usesPhysicalSensorsVideo(liveTargetFps: Int? = null): Boolean = ui.usesPhysicalSensorsVideo(liveTargetFps)
+    fun vibrate(customMs: Long? = null) = ui.vibrate(customMs)
+    val applyProParametersToActiveCamera = ui.applyProParametersToActiveCamera
+    suspend fun bindCameraForLens(lens: LensType, front: Boolean = isFrontCamera, startZoom: Float = zoomTargetRef[0], cameraIdOverride: String? = null) = ui.bindCameraForLens(lens, front, startZoom, cameraIdOverride, false)
         if (captureMode == CaptureMode.LIVE) {
             val liveResolutions = LiveStreamResolution.entries.filter { it.toVideoRes() in caps.supportedResolutions }
             val supportedLiveResolutions = liveResolutions.ifEmpty { listOf(LiveStreamResolution.HD_720) }
@@ -6351,7 +6797,62 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         }
+}
 
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
+    var levelReferenceDegrees by ui.levelReferenceDegreesState
+    var currentCamera by ui.currentCameraState
+    var portraitNative by ui.portraitNativeState
+    var isProcessingNight by ui.isProcessingNightState
+    var nightProcessing by ui.nightProcessingState
+    var nightShot by ui.nightShotState
+    var nightTotal by ui.nightTotalState
+    var qrHit by ui.qrHitState
+    var qrShown by ui.qrShownState
+    var qrDialogText by ui.qrDialogTextState
+    var captureMode by ui.captureModeState
+    var activePortraitAperture by ui.activePortraitApertureState
+    var portraitSubjectNorm by ui.portraitSubjectNormState
+    var peakingPoints by ui.peakingPointsState
+    var camera2Active by ui.camera2ActiveState
+    var camera2Texture by ui.camera2TextureState
+    var camera2Surface by ui.camera2SurfaceState
+    var camera2LogSurface by ui.camera2LogSurfaceState
+    var dualActive by ui.dualActiveState
+    var previewOrigin by ui.previewOriginState
+    var focusPosition by ui.focusPositionState
+    var focusMarkerVisible by ui.focusMarkerVisibleState
+    var focusMarkerSuccess by ui.focusMarkerSuccessState
+    val rollDegrees = ui.rollDegrees
+    val compactUiWidth = ui.compactUiWidth
+    val uiRotationDegrees = ui.uiRotationDegrees
+    val lifecycleOwner = ui.lifecycleOwner
+    val settings = ui.settings
+    val camera2ViewHolder = ui.camera2ViewHolder
+    val caps = ui.caps
+    val pro = ui.pro
+    val zoomTargetRef = ui.zoomTargetRef
+    val previewView = ui.previewView
+    val starsMode = ui.starsMode
+    val previewAspect = ui.previewAspect
+    val evAppliedRef = ui.evAppliedRef
+    val userZoom = ui.userZoom
+    val evBounds = ui.evBounds
+    val applyEvOnly = ui.applyEvOnly
+    val setExposure = ui.setExposure
+    val nudgeExposure = ui.nudgeExposure
+    val focusAt = ui.focusAt
         // Direct Camera2/OpenGL preview for independently exposed physical sensors (Photo and Video)
         if ((camera2Active || dualActive) && captureMode != CaptureMode.LIVE && !starsMode) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
@@ -6682,7 +7183,64 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         }
+}
 
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
+    var currentCamera by ui.currentCameraState
+    var imageCapture by ui.imageCaptureState
+    var isRecording by ui.isRecordingState
+    var nightSource by ui.nightSourceState
+    var showPhotoProcessingDetails by ui.showPhotoProcessingDetailsState
+    var shutterTick by ui.shutterTickState
+    var countdownRemaining by ui.countdownRemainingState
+    var activeVideoRes by ui.activeVideoResState
+    var captureMode by ui.captureModeState
+    var activePortraitAperture by ui.activePortraitApertureState
+    var macroManualFocusEnabled by ui.macroManualFocusEnabledState
+    var cameraPlan by ui.cameraPlanState
+    var isFrontCamera by ui.isFrontCameraState
+    var isFlashOn by ui.isFlashOnState
+    var activeHasFlash by ui.activeHasFlashState
+    var showSettings by ui.showSettingsState
+    var showModesPage by ui.showModesPageState
+    var isSwitchingLens by ui.isSwitchingLensState
+    var activeFpsLabel by ui.activeFpsLabelState
+    var camera2Active by ui.camera2ActiveState
+    var dualActive by ui.dualActiveState
+    var timelapseFrames by ui.timelapseFramesState
+    var timelapseElapsedSeconds by ui.timelapseElapsedSecondsState
+    var slowNativeForActiveLens by ui.slowNativeForActiveLensState
+    var isActivelyZooming by ui.isActivelyZoomingState
+    val photoProcessing by ui.photoProcessingState
+    val zoomDisplayState = ui.zoomDisplayState
+    val context = ui.context
+    val compactUiWidth = ui.compactUiWidth
+    val uiRotationDegrees = ui.uiRotationDegrees
+    val settings = ui.settings
+    val photosphereSession = ui.photosphereSession
+    val caps = ui.caps
+    val availableModes = ui.availableModes
+    val pro = ui.pro
+    val camera2Engine = ui.camera2Engine
+    val dualEngine = ui.dualEngine
+    val starsMode = ui.starsMode
+    fun vibrate(customMs: Long? = null) = ui.vibrate(customMs)
+    val cancelCountdown = ui.cancelCountdown
+    val finishPhotosphere = ui.finishPhotosphere
+    val capturePhotosphereFrame = ui.capturePhotosphereFrame
+    val requestCaptureMode = ui.requestCaptureMode
+    val cancelPhotosphere = ui.cancelPhotosphere
         // Capture feedback: shutter blink + lens-switch veil
         ShutterBlink(tick = shutterTick)
         AnimatedVisibility(
@@ -7051,19 +7609,52 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 onClose = { photosphereSession.resultUri = null }
             )
         }
+}
 
-        // Bottom panel
-        if (!starsMode) Column(
-            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = compactUiWidth).fillMaxWidth()
-                .navigationBarsPadding()
-                .background(
-                    if (settings.liquidGlass) Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000), Color(0x99000000)))
-                    else Brush.verticalGradient(listOf(Color.Transparent, Color(0xF5111318), Color(0xFF111318)))
-                )
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun ColumnScope.CameraModeControls(ui: CameraInterfaceUiState) {
+    var currentCamera by ui.currentCameraState
+    var captureMode by ui.captureModeState
+    var activePortraitAperture by ui.activePortraitApertureState
+    var macroManualFocusEnabled by ui.macroManualFocusEnabledState
+    var macroManualFocusRatio by ui.macroManualFocusRatioState
+    var cameraPlan by ui.cameraPlanState
+    var selectedLens by ui.selectedLensState
+    var isFrontCamera by ui.isFrontCameraState
+    var isFlashOn by ui.isFlashOnState
+    var proRanges by ui.proRangesState
+    var timelapseRecording by ui.timelapseRecordingState
+    var timelapseFrames by ui.timelapseFramesState
+    var timelapseElapsedSeconds by ui.timelapseElapsedSecondsState
+    var timelapseDimmed by ui.timelapseDimmedState
+    var slowMotionRecording by ui.slowMotionRecordingState
+    var cinematicStats by ui.cinematicStatsState
+    var dualMainIsFront by ui.dualMainIsFrontState
+    val horizonRollState = ui.horizonRollState
+    val zoomDisplayState = ui.zoomDisplayState
+    val scope = ui.scope
+    val settings = ui.settings
+    val caps = ui.caps
+    val pro = ui.pro
+    val camera2Engine = ui.camera2Engine
+    val dualEngine = ui.dualEngine
+    val zoomTargetRef = ui.zoomTargetRef
+    val macroLensNow = ui.macroLensNow
+    val sensorZoomFactor = ui.sensorZoomFactor
+    fun vibrate(customMs: Long? = null) = ui.vibrate(customMs)
+    val animateZoomTo = ui.animateZoomTo
+    val applyProParametersToActiveCamera = ui.applyProParametersToActiveCamera
+    suspend fun bindCameraForLens(lens: LensType, front: Boolean = isFrontCamera, startZoom: Float = zoomTargetRef[0], cameraIdOverride: String? = null) = ui.bindCameraForLens(lens, front, startZoom, cameraIdOverride, false)
             // Dedicated PORTRAIT mode controls
 AnimatedVisibility(
                 visible = captureMode == CaptureMode.PORTRAIT,
@@ -7473,7 +8064,66 @@ AnimatedVisibility(
                     )
                 }
             }
+}
 
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun ColumnScope.CameraDockControls(ui: CameraInterfaceUiState) {
+    var isRecording by ui.isRecordingState
+    var isProcessingPortrait by ui.isProcessingPortraitState
+    var isProcessingNight by ui.isProcessingNightState
+    var rippleTick by ui.rippleTickState
+    var shutterPressed by ui.shutterPressedState
+    var flipTurns by ui.flipTurnsState
+    var lastMedia by ui.lastMediaState
+    var lastPhotoMedia by ui.lastPhotoMediaState
+    var sharePhotoId by ui.sharePhotoIdState
+    var captureMode by ui.captureModeState
+    var cameraPlan by ui.cameraPlanState
+    var selectedLens by ui.selectedLensState
+    var selectedLensId by ui.selectedLensIdState
+    var isFrontCamera by ui.isFrontCameraState
+    var isFlashOn by ui.isFlashOnState
+    var showModesPage by ui.showModesPageState
+    var dualMainIsFront by ui.dualMainIsFrontState
+    val liveStatus by ui.liveStatusState
+    val zoomDisplayState = ui.zoomDisplayState
+    val context = ui.context
+    val uiRotationDegrees = ui.uiRotationDegrees
+    val scope = ui.scope
+    val profile = ui.profile
+    val settings = ui.settings
+    val caps = ui.caps
+    val availableModes = ui.availableModes
+    val dualEngine = ui.dualEngine
+    val zoomTargetRef = ui.zoomTargetRef
+    val springCurrentLog = ui.springCurrentLog
+    val springTargetLog = ui.springTargetLog
+    val starsMode = ui.starsMode
+    val facingSupportsVideoColorProfile = ui.facingSupportsVideoColorProfile
+    val recordingActive = ui.recordingActive
+    val activePhysicalFactor = ui.activePhysicalFactor
+    fun vibrate(customMs: Long? = null) = ui.vibrate(customMs)
+    val zoomBounds = ui.zoomBounds
+    fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) = ui.switchLens(targetLens, startDisplayZoom, targetId)
+    fun pushZoom(requested: Float, publishToUi: Boolean = true) = ui.pushZoom(requested, publishToUi)
+    val userZoom = ui.userZoom
+    val animateZoomTo = ui.animateZoomTo
+    suspend fun bindCameraForLens(lens: LensType, front: Boolean = isFrontCamera, startZoom: Float = zoomTargetRef[0], cameraIdOverride: String? = null) = ui.bindCameraForLens(lens, front, startZoom, cameraIdOverride, false)
+    val startRecording = ui.startRecording
+    val triggerShutterWithOptionalTimer = ui.triggerShutterWithOptionalTimer
+    val stopRecording = ui.stopRecording
+    val toggleRecording = ui.toggleRecording
+    val requestCaptureMode = ui.requestCaptureMode
             // Dynamic lens selector: shows as many lenses as the device actually exposes
 AnimatedVisibility(
                 visible = !isFrontCamera && captureMode != CaptureMode.DUAL_RECORDING &&
@@ -7765,8 +8415,72 @@ AnimatedVisibility(
                 else Spacer(Modifier.size(DockButtonSize))
                 }
             }
-        }
+}
 
+/**
+ * Split out of [CameraInterface] so no single Compose lambda captures
+ * the whole camera state. The former CompositionLocalProvider content
+ * lambda took 181 captured values (368 registers) and Android's dex
+ * verifier rejected it at startup with a register type mismatch.
+ * Sections receive one state holder and are non-skippable: the holder
+ * fields are refreshed by CameraInterface on every recomposition, and
+ * delegated properties below read/write the original snapshot states.
+ */
+@NonSkippableComposable
+@Composable
+private fun BoxScope.CameraDialogsAndSettings(ui: CameraInterfaceUiState) {
+    var capturedMedia by ui.capturedMediaState
+    var selectedRes by ui.selectedResState
+    var activeVideoRes by ui.activeVideoResState
+    var selectedFps by ui.selectedFpsState
+    var captureMode by ui.captureModeState
+    var frontFlashActive by ui.frontFlashActiveState
+    var cameraPlan by ui.cameraPlanState
+    var selectedLens by ui.selectedLensState
+    var liveSettings by ui.liveSettingsState
+    var showSettings by ui.showSettingsState
+    var showConfigs by ui.showConfigsState
+    var pendingConfigText by ui.pendingConfigTextState
+    var showModesPage by ui.showModesPageState
+    var cameraError by ui.cameraErrorState
+    var supportedFpsRanges by ui.supportedFpsRangesState
+    var activeCameraId by ui.activeCameraIdState
+    var activeSessionFpsRange by ui.activeSessionFpsRangeState
+    var showLiveConnectionPicker by ui.showLiveConnectionPickerState
+    var micChooserOptions by ui.micChooserOptionsState
+    var micChooserSelectedId by ui.micChooserSelectedIdState
+    var micChoiceBypass by ui.micChoiceBypassState
+    var showUsbTutorial by ui.showUsbTutorialState
+    var usbTutorialStep by ui.usbTutorialStepState
+    var camera2Active by ui.camera2ActiveState
+    var timelapseRecording by ui.timelapseRecordingState
+    var timelapseElapsedSeconds by ui.timelapseElapsedSecondsState
+    var timelapseDimmed by ui.timelapseDimmedState
+    val context = ui.context
+    val compactUiWidth = ui.compactUiWidth
+    val uiSideInset = ui.uiSideInset
+    val profile = ui.profile
+    val settings = ui.settings
+    val caps = ui.caps
+    val availableModes = ui.availableModes
+    val liveController = ui.liveController
+    val logicalMode = ui.logicalMode
+    val pro = ui.pro
+    val tuningStore = ui.tuningStore
+    val starsMode = ui.starsMode
+    fun usesPhysicalSensorsVideo(liveTargetFps: Int? = null): Boolean = ui.usesPhysicalSensorsVideo(liveTargetFps)
+    val recordingActive = ui.recordingActive
+    val realignVideoStateFromSettings = ui.realignVideoStateFromSettings
+    fun applyDisplayZoom(displayZoom: Float, publishToUi: Boolean = true) = ui.applyDisplayZoom(displayZoom, publishToUi)
+    val applyProParametersToActiveCamera = ui.applyProParametersToActiveCamera
+    val supportsFps = ui.supportsFps
+    val rebindIfNotRecording = ui.rebindIfNotRecording
+    val startRecording = ui.startRecording
+    val changeCaptureMode = ui.changeCaptureMode
+    val requestCaptureMode = ui.requestCaptureMode
+    val selectLiveConnectionMode = ui.selectLiveConnectionMode
+    val selectFps = ui.selectFps
+    val selectResolution = ui.selectResolution
         if (timelapseDimmed && timelapseRecording) {
             Box(
                 Modifier.fillMaxSize().background(Color.Black)
@@ -8075,9 +8789,8 @@ micChooserOptions?.let { options ->
                 )
             }
         }
-    }
-    }
 }
+
 
 // ---- ISOLATED LEAF COMPONENTS FOR ZERO RECOMPOSITIONS DURING 120HZ ZOOM ----
 
