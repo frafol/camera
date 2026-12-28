@@ -158,6 +158,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -254,6 +255,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -813,6 +815,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var motionPhotoBroken by remember { mutableStateOf(false) }
     var rawJpegBroken by remember { mutableStateOf(false) }
     var lastBindUsedMotionPhoto by remember { mutableStateOf(false) }
+    // Camera2 still route (independent sensor IDs) has its own Motion
+    // Photo recorder fed by the GL pipeline; it never went through the
+    // CameraX bind that creates the second preview stream, so Camera2
+    // shots used to save as plain JPEGs with no recorder/composition.
+    var camera2MotionActive by remember { mutableStateOf(false) }
+    var camera2MotionBroken by remember { mutableStateOf(false) }
     var lastBindUsedRawJpeg by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     LaunchedEffect(deviceRotation, imageCapture, videoCapture) {
@@ -827,14 +835,29 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Night: how the night photo is produced on this camera (null = not decided yet / not in Night mode)
     var nightSource by remember { mutableStateOf<NightSource?>(null) }
     var isProcessingNight by remember { mutableStateOf(false) }
+    // Overlapping multi-frame jobs reference-count the flag above, so a
+    // second shot cannot leave it stuck on (see NightProcessingGate).
+    val nightGate = remember { NightProcessingGate() }
     var nightProcessing by remember { mutableStateOf(false) }
     var nightShot by remember { mutableIntStateOf(0) }
     var nightTotal by remember { mutableIntStateOf(0) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
+    // Registry of still operations actually in flight (grabbing,
+    // background stacking, portrait/motion processing, Photosphere),
+    // including overlapping ones finishing out of order. Rebinds defer
+    // until it empties; the count drives recomposition/effects.
+    var captureOperationCount by remember { mutableIntStateOf(0) }
+    val captureOperations = remember {
+        CaptureOperationRegistry().also { registry ->
+            registry.onCountChanged = { count -> captureOperationCount = count }
+        }
+    }
     val photoProcessing by PhotoProcessingMonitor.snapshot.collectAsState()
     var showPhotoProcessingDetails by remember { mutableStateOf(false) }
-    LaunchedEffect(photoProcessing.pendingPhotos) {
-        if (photoProcessing.pendingPhotos == 0) showPhotoProcessingDetails = false
+    LaunchedEffect(photoProcessing.pendingPhotos, photoProcessing.slowMotionJobs) {
+        if (photoProcessing.pendingPhotos == 0 && photoProcessing.slowMotionJobs == 0) {
+            showPhotoProcessingDetails = false
+        }
     }
     var camera2CaptureGeneration by remember { mutableIntStateOf(0) }
     var shutterTick by remember { mutableIntStateOf(0) }
@@ -1037,6 +1060,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
+            captureMode != CaptureMode.TIMELAPSE &&
+            captureMode != CaptureMode.SLOW_MOTION &&
+            captureMode != CaptureMode.CINEMATIC &&
             !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
@@ -1070,7 +1096,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 it.frafol.camera.config.ConfigStore(context).readUri(uri)
             }
         }.getOrNull()
-        if (pendingConfigText != null) { showSettings = false; showConfigs = true }
+        if (pendingConfigText != null) {
+            showSettings = false; showConfigs = true
+        } else {
+            // Read failed (permission revoked, file gone, too large):
+            // say so instead of silently doing nothing.
+            android.widget.Toast.makeText(
+                context, tr("Could not open file"), android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
     }
     var proRanges by remember { mutableStateOf(ProRanges.DEFAULT) }
     var isSwitchingLens by remember { mutableStateOf(false) }
@@ -1091,6 +1125,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val liveStatus by liveController.status.collectAsState()
     var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showLiveConnectionPicker by remember { mutableStateOf(false) }
+    // External-microphone chooser shown before a recording starts.
+    var micChooserOptions by remember { mutableStateOf<List<MicOption>?>(null) }
+    var micChooserSelectedId by remember { mutableIntStateOf(-1) }
+    var micChoiceBypass by remember { mutableStateOf(false) }
     var showUsbTutorial by remember { mutableStateOf(false) }
     var usbTutorialStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
@@ -1149,6 +1187,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var slowMotionNative by remember { mutableStateOf(false) }
     var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
     var slowMotionFactor by remember { mutableIntStateOf(2) }
+    // Native slow-motion availability is per sensor, not per phone:
+    // the label must follow the lens actually bound.
+    var slowNativeForActiveLens by remember { mutableStateOf(false) }
     var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
     val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
     val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
@@ -1163,6 +1204,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val horizonRollState = remember { mutableFloatStateOf(0f) }
     fun recordingActive(): Boolean = activeRecording != null || camera2Recording ||
         dualRecording || timelapseRecording || slowMotionRecording
+
+    /**
+     * A still acquisition is in flight (HDR/Burst/Long Exposure/Night
+     * multi-frame stacking, Camera2 still, portrait processing or a
+     * Photosphere capture/stitch). Rebinding the camera now would tear
+     * the session out from under it, so rebinds are deferred until the
+     * last acquisition finishes (see bindCameraForLens).
+     */
+    fun captureAcquisitionActive(): Boolean = captureOperations.isActive ||
+        captureOperationCount > 0 || isProcessingNight ||
+        isProcessingCamera2Photo || isProcessingPortrait ||
+        photosphereSession.capturing || photosphereSession.stitching
+
+    var pendingRebindAfterAcquisition by remember { mutableStateOf(false) }
+
+    /**
+     * Realigns UI res/fps state from settings after reset/import/undo/
+     * device-defaults changed them behind the remembered state, sanitizing
+     * against this phone's capabilities (LOG/Flat profile included)
+     * before any rebind reads them.
+     */
+    fun realignVideoStateFromSettings() {
+        settings.sanitize(caps)
+        selectedRes = settings.lastVideoRes
+        selectedFps = settings.lastFps
+    }
+
 
     // stopRecording is a local function declared far below; error callbacks
     // registered earlier reach it (and await its Job) through this ref.
@@ -1581,7 +1649,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
         if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
-            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC ||
+            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.SLOW_MOTION ||
+            captureMode == CaptureMode.CINEMATIC ||
             videoColorProfileNow() != VideoColorProfile.OFF) {
             Toast.makeText(
                 context,
@@ -1601,7 +1670,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
-        if (isSwitchingLens) return
+        if (isSwitchingLens || captureAcquisitionActive()) return
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val profile = videoColorProfileNow()
@@ -1620,17 +1689,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
-			val reqFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps
-				else camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+			val reqFps = when (captureMode) {
+                CaptureMode.LIVE -> liveSettings.fps
+                // Retry 60 on the new lens even if the previous lens
+                // fell back to 30: availability is per-sensor.
+                CaptureMode.SLOW_MOTION -> 60
+                CaptureMode.TIMELAPSE, CaptureMode.CINEMATIC -> 30
+                else -> camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+            }
 			val cfg = if (photoSession) {
 				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
 			} else {
 				camera2Engine.negotiateAny(
 					id = id,
-					preferred = current?.res ?: selectedRes,
+					preferred = if (captureMode == CaptureMode.SLOW_MOTION) {
+                        VideoRes.FHD_1080
+                    } else {
+                        current?.res ?: selectedRes
+                    },
 					targetFps = reqFps,
 					allowFpsFallback = videoColorProfileNow() == VideoColorProfile.OFF &&
-                        (captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching())
+                        (captureMode == CaptureMode.LIVE ||
+                            captureMode == CaptureMode.SLOW_MOTION ||
+                            !supportsNativeLensSwitching()),
+                    preferFpsOverResolution = captureMode == CaptureMode.SLOW_MOTION
 				)
 			}
 			if (cfg == null) {
@@ -1690,9 +1772,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxZoomRatio = cfg.zoomMax
                         activeCameraId = id
                         activeVideoRes = cfg.res
+                        activeFpsLabel = "${cfg.fpsRange.upper} FPS"
+                        if (captureMode == CaptureMode.SLOW_MOTION) {
+                            slowNativeForActiveLens =
+                                camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
+                        }
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.setCameraFormat(cfg.res, cfg.fpsRange.upper)
-                        } else if (reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
+                        } else if (captureMode != CaptureMode.SLOW_MOTION &&
+                            reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
                             selectedFps = TargetFps.FPS_30
                             settings.lastFps = TargetFps.FPS_30
                             settings.save()
@@ -2442,6 +2530,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             // encoder. If preview+still+encoder cannot bind together, the
             // bind fallback marks it broken and the toggle hides.
             lastBindUsedMotionPhoto = motionPhotoActive()
+            camera2MotionActive = false
             if (lastBindUsedMotionPhoto) {
                 val motionPreview = Preview.Builder()
                     .setResolutionSelector(
@@ -2714,6 +2803,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             CaptureMode.LIVE -> liveSettings.resolution.toVideoRes()
             // Cinematic is defined at 1080p30: mask + blur cost scales with pixels.
             CaptureMode.CINEMATIC -> VideoRes.FHD_1080
+            // Slow motion captures at most 1080p (native formats and the
+            // interpolation pipeline are 1080-class); asking the HAL for
+            // the selected 4K at 60 fps made the main sensor fail with
+            // ERROR_CAMERA_DEVICE while the UI still showed 30 FPS.
+            CaptureMode.SLOW_MOTION -> VideoRes.FHD_1080
             else -> selectedRes
         }
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
@@ -2738,13 +2832,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 preferred = requestedResolution,
                 targetFps = reqFps,
                 allowFpsFallback = profile == VideoColorProfile.OFF &&
-                    captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
+                    captureMode != CaptureMode.LIVE && !starsMode &&
+                    (captureMode == CaptureMode.SLOW_MOTION || !supportsNativeLensSwitching()),
+                preferFpsOverResolution = captureMode == CaptureMode.SLOW_MOTION
             )
         }) ?: run {
-            if (photoSession && camera2Active) {
-                camera2Engine.closeAll()
-                camera2Active = false
-            }
+            // Negotiation failed: never leave the previous session running
+            // behind a failed bind (LOG/Flat included).
+            camera2Engine.closeAll()
+            camera2Active = false
             return false
         }
         if (photoSession) {
@@ -2766,6 +2862,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2LogSurface
             }
             if (logSurface == null) {
+                camera2Engine.closeAll()
                 camera2Active = false
                 return false
             }
@@ -2776,6 +2873,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Texture
             }
             if (tex == null) {
+                camera2Engine.closeAll()
                 camera2Active = false
                 return false
             }
@@ -2856,10 +2954,78 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         }
+        if (!ok && captureMode == CaptureMode.SLOW_MOTION) {
+            // The HAL can advertise a 60 fps format and still refuse the
+            // session (ERROR_CAMERA_DEVICE on the main sensor). Retry
+            // once at 30 fps / 720p: interpolated slow motion from a
+            // real 30 fps capture beats "unavailable" on that lens.
+            AppLog.w(
+                "CameraRoute",
+                "Slow motion session failed on camera $id at ${cfg.res}/${cfg.fpsRange.upper}fps; retrying 720p30"
+            )
+            val fallback = camera2Engine.negotiateAny(
+                id = id,
+                preferred = VideoRes.HD_720,
+                targetFps = 30,
+                allowFpsFallback = true
+            )
+            if (fallback != null) {
+                ok = camera2Engine.open(
+                    id, fallback, surface, ratio, torch = torchForSession,
+                    enableStillCapture = false
+                )
+                if (ok) cfg = fallback
+            }
+        }
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
+            camera2MotionActive = false
             return false
+        }
+        if (captureMode == CaptureMode.SLOW_MOTION) {
+            slowNativeForActiveLens =
+                camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
+            AppLog.i(
+                "CameraRoute",
+                "Slow motion bound camera=$id res=${cfg.res} fps=${cfg.fpsRange.upper} " +
+                    "nativeForLens=$slowNativeForActiveLens"
+            )
+        }
+        // Motion Photo on the Camera2 still route: the GL pipeline
+        // renders every preview frame upright into the always-on
+        // encoder (its recorder output is idle in Photo mode), so no
+        // extra HAL stream is needed. Detach/stop in every other
+        // Camera2 mode, where that GL output belongs to recording.
+        if (photoSession && motionPhotoActive() && !camera2MotionBroken) {
+            try {
+                motionRecorderRef[0]?.stop()
+                val recorder = MotionPhotoRecorder(1080, 1920)
+                recorder.start()
+                motionRecorderRef[0] = recorder
+                camera2Engine.setMotionPhotoSurface(recorder.surface)
+                camera2MotionActive = true
+                AppLog.i(
+                    "MotionPhoto",
+                    "Camera2 recorder started camera=$id size=1080x1920 " +
+                        "stream=${cfg.previewSize.width}x${cfg.previewSize.height}"
+                )
+            } catch (error: Exception) {
+                AppLog.w("MotionPhoto", "Camera2 recorder failed to start camera=$id", error)
+                camera2Engine.setMotionPhotoSurface(null)
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+                camera2MotionActive = false
+                camera2MotionBroken = true
+            }
+        } else {
+            if (camera2MotionActive) {
+                camera2Engine.setMotionPhotoSurface(null)
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+                AppLog.i("MotionPhoto", "Camera2 recorder stopped (mode=$captureMode)")
+            }
+            camera2MotionActive = false
         }
         minZoomRatio = cfg.zoomMin
         maxZoomRatio = cfg.zoomMax
@@ -2888,62 +3054,36 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return true
     }
 
-    suspend fun bindCameraForLens(
+
+    /**
+     * Special-mode binds (LOG/Flat, Timelapse/Slow/Cinematic, Horizon,
+     * Dual, Live) extracted from bindCameraForLens: the combined method
+     * exceeded the JVM 64 KB method limit. Returns true when the mode
+     * was handled here (success or reported error), false to fall
+     * through to the generic CameraX/Camera2 bind.
+     */
+    suspend fun bindSpecialMode(
         lens: LensType,
-        front: Boolean = isFrontCamera,
-        startZoom: Float = zoomTargetRef[0],
-        cameraIdOverride: String? = null
-    ) {
-        val provider = cameraProvider ?: return
-        bindMutex.withLock {
-            cameraBindGeneration += 1L
-            val thisBindGeneration = cameraBindGeneration
-            fps60SelectionResolved = false
-            fps60FeatureActive = false
-            negotiatedVideoRes = null
-            var currentLogicalMode = isLogicalCameraMode()
-            isSwitchingLens = true
-            try {
-                cameraError = null
-                zoomTargetRef[0] = startZoom
-                zoomDisplayState.floatValue = startZoom
-
-                val previousCamera = currentCamera
-                currentCamera = null
-                observedZoom?.removeObserver(zoomObserver)
-                observedZoom = null
-
-                suspend fun releasePreviousSession(camera: Camera?) {
-                    provider.unbindAll()
-                    if (!awaitCameraClosed(camera, 1800L)) {
-                        delay(140)
-                        provider.unbindAll()
-                        if (!awaitCameraClosed(camera, 1400L)) {
-                            throw IllegalStateException("The previous sensor did not release the CameraX session")
-                        }
-                    }
-                    delay(120)
-                }
-
-                releasePreviousSession(previousCamera)
-                delay(80)
-
-                // Leaving Dual recording: release both concurrent cameras
-                // before any other engine opens a sensor.
-                if (captureMode != CaptureMode.DUAL_RECORDING && dualActive) {
-                    // Await both concurrent devices closed before the next
-                    // engine opens a sensor (serialized by bindMutex).
-                    dualEngine.stopAndAwait()
-                    dualActive = false
-                    dualRecording = false
-                }
-
+        front: Boolean,
+        startZoom: Float,
+        cameraIdOverride: String?
+    ): Boolean {
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile != VideoColorProfile.OFF
                 ) {
                     // LOG/Flat exist only on the Camera2/GL pipeline: CameraX
                     // cannot request HLG10 or the flat tonemap curve, so there
                     // is no silent fallback to a normal SDR recording.
+                    // Close the previous session and drop stale CameraX use
+                    // cases first: if no lens supports the profile, or the
+                    // Camera2 start fails, nothing may keep running behind
+                    // the error and the record button must not reach an
+                    // unbound videoCapture.
+                    camera2Engine.closeAll()
+                    camera2Active = false
+                    camera2Recording = false
+                    videoCapture = null
+                    imageCapture = null
                     val profile = settings.videoColorProfile
                     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                     val frontId = manager.cameraIdList.firstOrNull { id ->
@@ -2981,7 +3121,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 "Flat is not available on this lens"
                             }
                         )
-                        return@withLock
+                        return true
                     }
                     selectedLensId = profileId
                     if (startCamera2(lens, startZoom, profileId)) {
@@ -2996,7 +3136,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.TIMELAPSE ||
@@ -3017,23 +3157,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             } catch (_: Exception) { false }
                         }
                     } else {
-                        when {
-                            usesHiddenLogical() -> cameraPlan.hiddenLogicalId
-                            supportsNativeLensSwitching() ->
-                                cameraPlan.logicalId ?: cameraPlan.lensIds[lens]
-                            else -> cameraIdOverride ?: cameraPlan.lensIds[lens]
-                                ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
-                        }
+                        // Physical sensor first: these modes switch lenses
+                        // by reopening the sensor (zoom before recording),
+                        // and per-lens fps/native availability differs.
+                        // The logical camera hid that: zooming toward the
+                        // ultra-wide never switched sensor and the main
+                        // sensor's 60 fps session failed behind a logical
+                        // zoom range that promised it.
+                        cameraIdOverride ?: cameraPlan.lensIds[lens]
+                            ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
                     }
                     if (timelapseId == null) {
                         cameraError = tr(
-                            if (captureMode == CaptureMode.CINEMATIC) {
-                                "Cinematic is not available on this phone"
-                            } else {
-                                "Timelapse is not available on this phone"
+                            when (captureMode) {
+                                CaptureMode.CINEMATIC -> "Cinematic is not available on this phone"
+                                CaptureMode.SLOW_MOTION -> "Slow motion is not available on this phone"
+                                else -> "Timelapse is not available on this phone"
                             }
                         )
-                        return@withLock
+                        return true
                     }
                     selectedLensId = timelapseId
                     if (startCamera2(lens, startZoom, timelapseId)) {
@@ -3041,14 +3183,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     } else {
                         camera2Active = false
                         cameraError = tr(
-                            if (captureMode == CaptureMode.CINEMATIC) {
-                                "Cinematic could not start the Camera2 pipeline on this phone"
-                            } else {
-                                "Timelapse could not start the Camera2 pipeline on this phone"
+                            when (captureMode) {
+                                CaptureMode.CINEMATIC ->
+                                    "Cinematic could not start the Camera2 pipeline on this phone"
+                                CaptureMode.SLOW_MOTION ->
+                                    "Slow motion could not start the Camera2 pipeline on this phone"
+                                else ->
+                                    "Timelapse could not start the Camera2 pipeline on this phone"
                             }
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.HORIZON_LOCK) {
@@ -3065,7 +3210,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                     if (horizonId == null) {
                         cameraError = tr("Horizon Lock is not available on this phone")
-                        return@withLock
+                        return true
                     }
                     selectedLensId = horizonId
                     if (startCamera2(lens, startZoom, horizonId)) {
@@ -3076,7 +3221,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "Horizon Lock could not start the Camera2 pipeline on this phone"
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.DUAL_RECORDING) {
@@ -3101,7 +3246,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             caps.dualUnavailableReasonKey
                                 ?: "This phone does not support front and rear cameras at the same time"
                         )
-                        return@withLock
+                        return true
                     }
                     // Show the GL preview overlay so its TextureView appears.
                     dualActive = true
@@ -3112,7 +3257,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (tex == null) {
                         dualActive = false
                         cameraError = tr("Unable to start the camera")
-                        return@withLock
+                        return true
                     }
                     tex.setDefaultBufferSize(
                         1080, ((1080f / livePreviewAspect()).toInt() / 2) * 2
@@ -3169,7 +3314,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "Dual recording could not start: this phone refused concurrent front and rear cameras"
                         )
                     }
-                    return@withLock
+                    return true
                 }
 
                 if (captureMode == CaptureMode.LIVE) {
@@ -3208,24 +3353,90 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (requestedId == null) {
                         liveController.reportCameraError("No compatible camera is available for LIVE")
                         cameraError = tr("Camera not available")
-                        return@withLock
+                        return true
                     }
                     selectedLensId = requestedId
                     camera2Active = false
                     camera2Recording = false
                     if (startCamera2(lens, startZoom, requestedId)) {
                         selectedLens = lens
-                        return@withLock
+                        return true
                     }
                     camera2Active = false
                     if (useHiddenLogical) {
                         hiddenLogicalFailed = true
                         AppLog.w("CameraRoute", "Hidden logical camera $requestedId failed; using single sensors")
                         scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
-                        return@withLock
+                        return true
                     }
                     cameraError = tr("Unable to start the camera")
                     liveController.reportCameraError("Unable to start the camera")
+                    return true
+                }
+
+        return false
+    }
+
+    suspend fun bindCameraForLens(
+        lens: LensType,
+        front: Boolean = isFrontCamera,
+        startZoom: Float = zoomTargetRef[0],
+        cameraIdOverride: String? = null,
+        force: Boolean = false
+    ) {
+        // Never tear the session down under an active still acquisition
+        // (HDR/Burst/Long Exposure/Night/Camera2 still/portrait/
+        // Photosphere): defer and rebind the then-current state when
+        // the last acquisition finishes. Fatal-error restart forces it.
+        if (!force && captureAcquisitionActive()) {
+            pendingRebindAfterAcquisition = true
+            return
+        }
+        val provider = cameraProvider ?: return
+        bindMutex.withLock {
+            cameraBindGeneration += 1L
+            val thisBindGeneration = cameraBindGeneration
+            fps60SelectionResolved = false
+            fps60FeatureActive = false
+            negotiatedVideoRes = null
+            var currentLogicalMode = isLogicalCameraMode()
+            isSwitchingLens = true
+            try {
+                cameraError = null
+                zoomTargetRef[0] = startZoom
+                zoomDisplayState.floatValue = startZoom
+
+                val previousCamera = currentCamera
+                currentCamera = null
+                observedZoom?.removeObserver(zoomObserver)
+                observedZoom = null
+
+                suspend fun releasePreviousSession(camera: Camera?) {
+                    provider.unbindAll()
+                    if (!awaitCameraClosed(camera, 1800L)) {
+                        delay(140)
+                        provider.unbindAll()
+                        if (!awaitCameraClosed(camera, 1400L)) {
+                            throw IllegalStateException("The previous sensor did not release the CameraX session")
+                        }
+                    }
+                    delay(120)
+                }
+
+                releasePreviousSession(previousCamera)
+                delay(80)
+
+                // Leaving Dual recording: release both concurrent cameras
+                // before any other engine opens a sensor.
+                if (captureMode != CaptureMode.DUAL_RECORDING && dualActive) {
+                    // Await both concurrent devices closed before the next
+                    // engine opens a sensor (serialized by bindMutex).
+                    dualEngine.stopAndAwait()
+                    dualActive = false
+                    dualRecording = false
+                }
+
+                if (bindSpecialMode(lens, front, startZoom, cameraIdOverride)) {
                     return@withLock
                 }
 
@@ -3613,6 +3824,44 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
 
+    /**
+     * Rebinds the current mode (any engine) unless a recording or a Live
+     * transmission (Wi-Fi or USB) is running/starting: rebinding would
+     * tear down the live session and its companion connection.
+     */
+    fun rebindIfNotRecording() {
+        if (recordingActive()) return
+        if (liveStatus.isRunning || liveStatus.isStarting) return
+        if (captureAcquisitionActive()) {
+            pendingRebindAfterAcquisition = true
+            return
+        }
+        scope.launch {
+            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+        }
+    }
+
+    // Deferred rebind: run it once the last still acquisition finishes,
+    // unless a recording or Live session has taken over meanwhile.
+    LaunchedEffect(
+        pendingRebindAfterAcquisition,
+        captureOperationCount,
+        isProcessingNight,
+        isProcessingCamera2Photo,
+        isProcessingPortrait,
+        photosphereSession.capturing,
+        photosphereSession.stitching
+    ) {
+        if (!pendingRebindAfterAcquisition || captureAcquisitionActive()) {
+            return@LaunchedEffect
+        }
+        pendingRebindAfterAcquisition = false
+        if (recordingActive() || liveStatus.isRunning || liveStatus.isStarting) {
+            return@LaunchedEffect
+        }
+        bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+    }
+
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -3647,7 +3896,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     camera2Recording = false
                     isRecording = false
                     Toast.makeText(context, tr("Camera2: {0}. Restarting the camera.", msg), Toast.LENGTH_LONG).show()
-                    bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
+                    bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], force = true)
                 }
             }
         }
@@ -3695,7 +3944,54 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun startRecording() {
         if (!captureMode.isVideoLike) return
+        // External microphone connected: let the user pick the input before
+        // anything starts, in every mode that records audio (Video incl.
+        // LOG/Flat and Cinematic, Horizon Lock, Dual). Cancelling the
+        // chooser cancels the recording. Timelapse/slow motion have no
+        // audio track and never ask.
+        if (micChoiceBypass) {
+            micChoiceBypass = false
+        } else {
+            val micOptions = MicDevices.options(context)
+            val micPermission = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (MicChoicePolicy.shouldAsk(
+                    modeHasAudio = MicChoicePolicy.modeHasAudio(captureMode),
+                    audioEnabled = settings.audioEnabled,
+                    hasPermission = micPermission,
+                    options = micOptions
+                )
+            ) {
+                micChooserOptions = micOptions
+                micChooserSelectedId =
+                    micOptions.firstOrNull { it.external }?.id ?: micOptions.first().id
+                return
+            }
+            // No external microphone (or no audio): no prompt, and any
+            // choice from a previous recording is discarded so the system
+            // default microphone is used.
+            settings.micDeviceId = -1
+        }
         rippleTick++
+        if (captureMode == CaptureMode.VIDEO &&
+            videoColorProfileNow() != VideoColorProfile.OFF && !camera2Active
+        ) {
+            // LOG/Flat bind failed: no CameraX fallback, and videoCapture
+            // from a previous bind would be stale/unbound.
+            Toast.makeText(
+                context,
+                tr(
+                    if (videoColorProfileNow() == VideoColorProfile.LOG10) {
+                        "LOG 10-bit could not start on this phone"
+                    } else {
+                        "Flat could not start on this phone"
+                    }
+                ),
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         if (captureMode == CaptureMode.TIMELAPSE) {
             if (timelapseRecording) return
             if (!camera2Active) {
@@ -3982,7 +4278,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             when (videoColorProfileNow()) {
                                 VideoColorProfile.LOG10 -> "LOG 10-bit could not start on this phone"
                                 VideoColorProfile.FLAT8 -> "Flat could not start on this phone"
-                                VideoColorProfile.OFF -> "Unable to start 60 FPS video"
+                                VideoColorProfile.OFF ->
+                                    if (selectedFps == TargetFps.FPS_60) "Unable to start 60 FPS video"
+                                    else "Unable to start the video"
                             }
                         ),
                         Toast.LENGTH_LONG
@@ -4109,7 +4407,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val camera = currentCamera
         val trails = settings.longExposureStyle == LongExposureStyle.TRAILS
         val evRange = (minOf(2f, minOf(caps.evMax, -caps.evMin)) * tuningNow().hdrStrength).coerceAtLeast(0f)
-        isProcessingNight = true
+        isProcessingNight = nightGate.begin()
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.EXTRA_MODE)
         nightProcessing = false
         nightShot = 0
         nightTotal = when (mode) {
@@ -4179,23 +4478,38 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             savedLabel = tr("HDR photo saved to Gallery")
                         }
                     }
-                    CaptureMode.LONG_EXPOSURE -> {
+                    CaptureMode.LONG_EXPOSURE -> supervisorScope {
+                        // Supervisor + catch inside each add: an OOM in
+                        // acc.add must surface as "Capture error" from the
+                        // outer catch, not cancel the whole shutter scope
+                        // or leave a half-accumulated stack to finish.
                         val acc = ExtraModes.LongExposure(trails)
+                        val addFailed = java.util.concurrent.atomic.AtomicBoolean(false)
                         var pending: Deferred<Boolean>? = null
                         var grabbed = 0
                         var attempts = 0
-                        while (grabbed < nightTotal && attempts < nightTotal + 3) {
+                        while (grabbed < nightTotal && attempts < nightTotal + 3 && !addFailed.get()) {
                             attempts++
                             val frame = NightProcessor.grabFrame(context, capture) ?: continue
                             grabbed++
                             nightShot = grabbed
                             val previous = pending
                             pending = async(Dispatchers.Default) {
-                                previous?.await()
-                                acc.add(frame)
+                                try {
+                                    previous?.await()
+                                    if (addFailed.get()) false else acc.add(frame)
+                                } catch (t: Throwable) {
+                                    if (t is kotlinx.coroutines.CancellationException) throw t
+                                    AppLog.e("LongExposure", "Frame accumulation failed", t)
+                                    addFailed.set(true)
+                                    false
+                                }
                             }
                         }
                         pending?.await()
+                        if (addFailed.get()) {
+                            throw IllegalStateException("Long exposure accumulation failed")
+                        }
                         if (acc.count > 0) {
                             nightProcessing = true
                             savedUri = withContext(Dispatchers.Default) {
@@ -4218,19 +4532,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (evBackup != null) {
                     try { ExtraModes.restoreEvIndex(context, camera, evBackup) } catch (_: Throwable) {}
                 }
-                nightProcessing = false
-                isProcessingNight = false
-                nightShot = 0
+                isProcessingNight = nightGate.end()
+                if (!isProcessingNight) {
+                    nightProcessing = false
+                    nightShot = 0
+                }
+                operation.close()
             }
         }
     }
 
-    fun executePhotoOrPortraitShutterNow() {
+
+    /**
+     * Direct Camera2 still capture, extracted from
+     * executePhotoOrPortraitShutterNow to keep both methods well under
+     * the JVM 64 KB method limit. Returns true when handled here.
+     */
+    fun executeCamera2PhotoShutter(): Boolean {
         // Independent camera IDs are opened directly through Camera2 in Photo mode.
         // The JPEG must come from that same CameraDevice; asking CameraX ImageCapture here
         // would either fail to select the auxiliary ID or silently capture from the wide camera.
         if (captureMode == CaptureMode.PHOTO && camera2Active) {
-            if (isProcessingCamera2Photo) return
+            if (isProcessingCamera2Photo) return true
             camera2CaptureGeneration += 1
             val captureGeneration = camera2CaptureGeneration
             shutterTick++
@@ -4255,8 +4578,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val multi = maxOf(if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1, if (!isFlashOn) tuningNow().mergedFrames else 1)
             val sharpenAmount = lensTuning?.sharpen ?: 0f
             val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
+            val motionRecorder = if (camera2MotionActive) motionRecorderRef[0] else null
+            val motionShutterElapsedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            AppLog.i(
+                "MotionPhoto",
+                "Camera2 shutter motionRequested=${settings.motionPhoto} " +
+                    "motionActive=$camera2MotionActive recorder=${motionRecorder != null} " +
+                    "bufferSamples=${motionRecorder?.buffer?.size()}"
+            )
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERA2_STILL)
             if (multi > 1) {
-                isProcessingNight = true
+                isProcessingNight = nightGate.begin()
                 nightProcessing = false
                 nightShot = 0
                 nightTotal = multi
@@ -4283,6 +4615,48 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // The camera is free as soon as the JPEG(s) are in memory. Post-processing
                     // continues on the background dispatcher and must not block another exposure.
                     if (camera2CaptureGeneration == captureGeneration) isProcessingCamera2Photo = false
+                    // Motion Photo tail (+1.5 s), then extract the MP4.
+                    // The clip travels with the photo through stacking,
+                    // the processing queue and the enhancer, and is
+                    // composed last: any re-encode before composition
+                    // would strip the XMP container and orphan the video.
+                    var motionMp4Bytes: ByteArray? = null
+                    var motionPresentationUs = -1L
+                    if (motionRecorder != null && frames.isNotEmpty()) {
+                        val waitMs = (motionShutterElapsedUs + 1_500_000L -
+                            SystemClock.elapsedRealtimeNanos() / 1_000L) / 1_000L
+                        if (waitMs > 0) delay(waitMs)
+                        val extracted = withContext(Dispatchers.IO) {
+                            val mp4File = java.io.File(
+                                context.cacheDir, "motion_camera2_$fileName.mp4"
+                            )
+                            try {
+                                // GL already rendered the clip upright.
+                                val presentationUs = motionRecorder.writeMp4(
+                                    mp4File, motionShutterElapsedUs, 0
+                                )
+                                if (presentationUs != null && mp4File.length() > 0) {
+                                    presentationUs to mp4File.readBytes()
+                                } else {
+                                    null
+                                }
+                            } catch (error: Exception) {
+                                AppLog.w("MotionPhoto", "Camera2 MP4 extraction failed", error)
+                                null
+                            } finally {
+                                try { mp4File.delete() } catch (_: Exception) {}
+                            }
+                        }
+                        if (extracted != null) {
+                            motionPresentationUs = extracted.first
+                            motionMp4Bytes = extracted.second
+                        }
+                        AppLog.i(
+                            "MotionPhoto",
+                            "Camera2 extraction mp4Bytes=${motionMp4Bytes?.size} " +
+                                "presentationUs=$motionPresentationUs"
+                        )
+                    }
                     val jpeg: ByteArray? = frames.firstOrNull()?.jpeg
                     var stackedUri: Uri? = null
                     if (frames.size >= 2) {
@@ -4309,7 +4683,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             fallbackSensorIso = capturedSensorIso,
                             fallbackExposureSeconds = capturedExposureSeconds,
                             cropZoom = swCrop,
-                            resultLabel = tr("Photo saved to Gallery")
+                            resultLabel = tr("Photo saved to Gallery"),
+                            motionMp4Bytes = motionMp4Bytes,
+                            motionPresentationUs = motionPresentationUs
                         )
                         queuedForBackground = PhotoProcessingQueue.enqueue(context, request) != null
                         if (queuedForBackground) null else withContext(Dispatchers.Default) {
@@ -4355,9 +4731,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                     }
-                    if (queuedForBackground) return@launch
-                    if (savedUri != null) {
-                        capturedMedia = CapturedMedia(savedUri, false, tr("Photo saved to Gallery"))
+                    if (queuedForBackground) {
+                        AppLog.i(
+                            "MotionPhoto",
+                            "Camera2 photo queued for processing motionMp4Bytes=${motionMp4Bytes?.size}"
+                        )
+                        return@launch
+                    }
+                    val finalUri = if (savedUri != null && motionMp4Bytes != null &&
+                        motionPresentationUs >= 0L
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            MotionPhotoComposer.composeSavedPhoto(
+                                context, savedUri, "${prefix}_$fileName",
+                                motionMp4Bytes, motionPresentationUs
+                            )
+                        } ?: savedUri
+                    } else {
+                        savedUri
+                    }
+                    if (finalUri != null) {
+                        capturedMedia = CapturedMedia(finalUri, false, tr("Photo saved to Gallery"))
                     } else {
                         Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
                     }
@@ -4367,15 +4761,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (camera2CaptureGeneration == captureGeneration) {
                         isProcessingCamera2Photo = false
                     }
-                    if (multi > 1 && camera2CaptureGeneration == captureGeneration) {
-                        nightProcessing = false
-                        isProcessingNight = false
-                        nightShot = 0
+                    if (multi > 1) { // release this shot's gate reference even if superseded
+                        isProcessingNight = nightGate.end()
+                        if (!isProcessingNight) {
+                            nightProcessing = false
+                            nightShot = 0
+                        }
                     }
+                    operation.close()
                 }
             }
-            return
+            return true
         }
+        return false
+    }
+
+    fun executePhotoOrPortraitShutterNow() {
+        if (executeCamera2PhotoShutter()) return
 
         val capture = imageCapture ?: return
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION && isProcessingNight) return
@@ -4402,7 +4804,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
             // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
-            isProcessingNight = true
+            isProcessingNight = nightGate.begin()
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.NIGHT)
             nightProcessing = false
             nightShot = 0
             nightTotal = tuningNow().nightFrames.takeIf { it > 0 } ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
@@ -4435,9 +4838,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 } finally {
                     if (torchAssist) setFlashTorch(false)
-                    nightProcessing = false
-                    isProcessingNight = false
-                    nightShot = 0
+                    isProcessingNight = nightGate.end()
+                    if (!isProcessingNight) {
+                        nightProcessing = false
+                        nightShot = 0
+                    }
+                    operation.close()
                 }
             }
             return
@@ -4446,11 +4852,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (captureMode == CaptureMode.PORTRAIT && portraitNative != true) {
             if (isProcessingPortrait) return
             isProcessingPortrait = true
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PORTRAIT)
             capture.takePicture(
                 ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
                         scope.launch {
+                            try {
                             val savedUri = withContext(Dispatchers.Default) {
                                 PortraitBokehProcessor.processAndSave(
                                     context = context,
@@ -4465,17 +4873,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     enhanceStrength = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
                                 )
                             }
-                            isProcessingPortrait = false
                             if (savedUri != null) {
                                 capturedMedia = CapturedMedia(savedUri, false, tr("Bokeh portrait saved to Gallery"))
                             } else {
                                 Toast.makeText(context, tr("Portrait processing error"), Toast.LENGTH_SHORT).show()
+                            }
+                            } finally {
+                                isProcessingPortrait = false
+                                operation.close()
                             }
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
                         isProcessingPortrait = false
+                        operation.close()
                         Toast.makeText(context, tr("Portrait capture error"), Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -4503,7 +4915,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val extra = 0.30f + cxTuning.colorBoostExtra
             val sharpenAmount = cxTuning.sharpen
             val name = "${prefix}_$fileName"
-            isProcessingNight = true
+            isProcessingNight = nightGate.begin()
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_MULTI)
             nightProcessing = false
             nightShot = 0
             nightTotal = wanted
@@ -4535,9 +4948,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 } catch (t: Throwable) {
                     Toast.makeText(context, tr("Capture error"), Toast.LENGTH_SHORT).show()
                 } finally {
-                    nightProcessing = false
-                    isProcessingNight = false
-                    nightShot = 0
+                    isProcessingNight = nightGate.end()
+                    if (!isProcessingNight) {
+                        nightProcessing = false
+                        nightShot = 0
+                    }
+                    operation.close()
                 }
             }
             return
@@ -4562,6 +4978,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
                 else -> tr("Photo saved to Gallery")
             }
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_STILL)
             capture.takePicture(
                 ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
@@ -4577,6 +4994,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             image.close()
                         }
                         scope.launch {
+                          try {
                             val request = PhotoProcessingRequest(
                                 jpegBytes = bytes,
                                 fallbackRotationDeg = rotation,
@@ -4610,10 +5028,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             } else {
                                 Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
                             }
+                          } finally {
+                            operation.close()
+                          }
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
+                        operation.close()
                         Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
                     }
                 }
@@ -4673,6 +5095,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (sensor - deviceDegrees + 360) % 360
             }
         }
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_STILL)
+        val savedCallbacksLeft = java.util.concurrent.atomic.AtomicInteger(
+            if (lastBindUsedRawJpeg) 2 else 1
+        )
         val savedCallback = object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                 val label = when (captureMode) {
@@ -4689,8 +5115,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     try { context.contentResolver.getType(it) } catch (_: Exception) { null }
                 }
                 val isJpegResult = !lastBindUsedRawJpeg || savedMime == "image/jpeg"
+                if (savedCallbacksLeft.decrementAndGet() <= 0) operation.close()
                 if (motionRecorder != null && savedUri != null && isJpegResult) {
+                    val composeOperation =
+                        captureOperations.begin(CaptureOperationRegistry.Kind.MOTION_COMPOSE)
                     scope.launch {
+                      try {
                         // Wait for the +1.5 s tail, then append the MP4 and
                         // rename to MP.jpg. XMP is written here, after EXIF.
                         val waitMs = (shutterPtsUs + 1_500_000L -
@@ -4775,11 +5205,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 try { mp4File.delete() } catch (_: Exception) {}
                             }
                         }
+                      } finally {
+                        composeOperation.close()
+                      }
                     }
                 }
             }
 
             override fun onError(exception: ImageCaptureException) {
+                operation.close()
                 Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
             }
         }
@@ -4861,6 +5295,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         photosphereSession.stitchCancelled = false
         photosphereSession.stitchProgress = 0f
         val frames = ArrayList(photosphereSession.frames)
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PHOTOSPHERE_STITCH)
         scope.launch {
             try {
                 val result = withContext(Dispatchers.Default) {
@@ -4895,6 +5330,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Reset even when stitching throws, or the session would be
                 // stuck showing the stitching state with controls disabled.
                 photosphereSession.stitching = false
+                operation.close()
             }
         }
     }
@@ -4906,23 +5342,34 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (photosphereSession.capturing || photosphereSession.stitching) return
         photosphereSession.capturing = true
         vibrate(18)
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PHOTOSPHERE_CAPTURE)
         scope.launch {
+            var file: java.io.File? = null
             try {
                 val frame = NightProcessor.grabFrame(context, capture)
                 if (frame == null) {
                     Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
-                val file = withContext(Dispatchers.IO) {
+                val writtenFile = withContext(Dispatchers.IO) {
                     val dir = java.io.File(context.cacheDir, "photosphere").apply { mkdirs() }
-                    java.io.File(dir, "frame_${System.currentTimeMillis()}_$targetIndex.jpg").apply {
-                        writeBytes(frame.jpeg)
+                    java.io.File(dir, "frame_${System.currentTimeMillis()}_$targetIndex.jpg").also { target ->
+                        try {
+                            target.writeBytes(frame.jpeg)
+                        } catch (error: Exception) {
+                            // A full disk must not crash the app or leave a
+                            // partial frame behind; the target stays
+                            // repeatable because addFrame never ran.
+                            target.delete()
+                            throw error
+                        }
                     }
                 }
+                file = writtenFile
                 photosphereSession.addFrame(
                     targetIndex,
                     PhotosphereStitcher.FrameInput(
-                        file = file,
+                        file = writtenFile,
                         rotationDeg = frame.rotationDeg,
                         basis = basis,
                         targetYawDeg = target.yawDeg,
@@ -4932,8 +5379,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Apply AE/AWB lock from the next frame on.
                 applyProParametersToActiveCamera()
                 if (photosphereSession.isComplete) finishPhotosphere()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                AppLog.e("Photosphere", "Photosphere frame capture failed", error)
+                file?.delete()
+                Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_LONG).show()
             } finally {
                 photosphereSession.capturing = false
+                operation.close()
             }
         }
     }
@@ -5123,7 +5576,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun changeCaptureMode(newMode: CaptureMode) {
-        if (captureMode == newMode || recordingActive() || isProcessingNight) return
+        if (captureMode == newMode || recordingActive() || captureAcquisitionActive()) return
         cancelCountdown()
         val leavingLive = captureMode == CaptureMode.LIVE && newMode != CaptureMode.LIVE
         if (newMode == CaptureMode.STARS && captureMode != CaptureMode.STARS) {
@@ -5247,7 +5700,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun requestCaptureMode(newMode: CaptureMode) {
-        if (newMode == captureMode || recordingActive() || isProcessingNight) return
+        if (newMode == captureMode || recordingActive() || captureAcquisitionActive()) return
         if (newMode == CaptureMode.LIVE) {
             showLiveConnectionPicker = true
         } else {
@@ -5572,6 +6025,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    // A self-timer countdown must not fire while the app
+                    // is in the background.
+                    cancelCountdown()
                     settings.save()
                     val keepLiveStream = captureMode == CaptureMode.LIVE &&
                         (liveStatus.isRunning || liveStatus.isStarting)
@@ -5626,11 +6082,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // alive never re-runs LaunchedEffect(Unit).
                     SlowMotionInterpolationService.resumePending(context)
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
-                        needsCameraRefreshOnResume = false
                         scope.launch {
                             delay(160)
-                            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !recordingActive()) {
+                            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                !recordingActive() && !captureAcquisitionActive()
+                            ) {
+                                needsCameraRefreshOnResume = false
                                 bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                            } else if (captureAcquisitionActive()) {
+                                // Deferred: rebind when the acquisition ends.
+                                pendingRebindAfterAcquisition = true
+                                needsCameraRefreshOnResume = false
                             }
                         }
                     }
@@ -6250,7 +6712,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
-                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • ${if (caps.nativeSlowMotion(settings.slowMotionRate)) tr("Native") else tr("Interpolated")}"
+                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • $activeFpsLabel • ${if (slowNativeForActiveLens) tr("Native") else tr("Interpolated")}"
                             CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • 1080p • 30 FPS"
                             CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
                                 "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
@@ -6329,7 +6791,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        if (photoProcessing.pendingPhotos > 0 && !showSettings) {
+        if ((photoProcessing.pendingPhotos > 0 || photoProcessing.slowMotionJobs > 0) &&
+            !showSettings) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
                     .clickable { showPhotoProcessingDetails = true },
@@ -6343,6 +6806,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val progress = photoProcessing.progress
+                        ?: if (photoProcessing.slowMotionJobs > 0) {
+                            photoProcessing.slowMotionPercent / 100f
+                        } else {
+                            null
+                        }
                     if (progress != null) {
                         CircularProgressIndicator(
                             progress = { progress },
@@ -6353,8 +6821,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     }
                     Text(
-                        text = tr(if (photoProcessing.active) "Photo processing" else "Photo queued") +
-                            if (photoProcessing.pendingPhotos > 1) " · ${photoProcessing.pendingPhotos}" else "",
+                        text = when {
+                            photoProcessing.pendingPhotos > 0 ->
+                                tr(if (photoProcessing.active) "Photo processing" else "Photo queued") +
+                                    if (photoProcessing.pendingPhotos > 1) {
+                                        " · ${photoProcessing.pendingPhotos}"
+                                    } else {
+                                        ""
+                                    }
+                            else -> tr("Interpolating slow motion") +
+                                " · ${photoProcessing.slowMotionPercent}%"
+                        },
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -6382,6 +6859,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                         val waiting = (photoProcessing.pendingPhotos - if (photoProcessing.active) 1 else 0).coerceAtLeast(0)
                         if (waiting > 0) Text(tr("Photos waiting: {0}", waiting))
+                        if (photoProcessing.slowMotionJobs > 0) {
+                            Text(
+                                tr("Interpolating slow motion") +
+                                    " · ${photoProcessing.slowMotionPercent}%"
+                            )
+                            LinearProgressIndicator(
+                                progress = { photoProcessing.slowMotionPercent / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 },
                 confirmButton = {
@@ -7327,6 +7814,45 @@ AnimatedVisibility(
             )
         }
 
+micChooserOptions?.let { options ->
+            AlertDialog(
+                onDismissRequest = { micChooserOptions = null },
+                title = { Text(tr("External microphone detected")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tr("Choose the microphone for this recording"))
+                        options.forEach { option ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { micChooserSelectedId = option.id }
+                            ) {
+                                RadioButton(
+                                    selected = micChooserSelectedId == option.id,
+                                    onClick = { micChooserSelectedId = option.id }
+                                )
+                                Text(option.name)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        // Disposable choice: this recording only, never saved.
+                        settings.micDeviceId = micChooserSelectedId
+                        micChooserOptions = null
+                        micChoiceBypass = true
+                        startRecording()
+                    }) { Text(tr("Start recording")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { micChooserOptions = null }) {
+                        Text(tr("Cancel"))
+                    }
+                }
+            )
+        }
+
         if (showUsbTutorial) {
             val tutorialSteps = listOf(
                 tr("Turn on USB debugging") to
@@ -7494,13 +8020,7 @@ AnimatedVisibility(
                 onSupportsFps = { supportsFps(it) },
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
-                onPerformanceModeChanged = {
-                    if (!recordingActive()) {
-                        scope.launch {
-                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                        }
-                    }
-                },
+                onPerformanceModeChanged = { rebindIfNotRecording() },
                 onResetCalibratedFactors = {
                     TransitionTuning.ultraFactor = TransitionTuning.DEF_ULTRA_FACTOR
                     TransitionTuning.teleFactor = TransitionTuning.DEF_TELE_FACTOR
@@ -7508,19 +8028,15 @@ AnimatedVisibility(
                     applyDisplayZoom(1f, true)
                 },
                 onOpenConfigs = { showSettings = false; showConfigs = true },
-                onVideoColorProfileChanged = {
-                    if (!recordingActive()) {
-                        scope.launch {
-                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                        }
-                    }
-                },
+                onVideoColorProfileChanged = { rebindIfNotRecording() },
                 tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false
-                    if (!recordingActive() && (captureMode != CaptureMode.VIDEO || boundVideoAspect != settings.videoAspectRatio)) {
-                        scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
-                    }
+                    // Reset inside Settings changes res/fps/profile too:
+                    // realign + sanitize, then rebind any mode that is
+                    // not recording so engines pick the new values up.
+                    realignVideoStateFromSettings()
+                    rebindIfNotRecording()
                 }
             )
             }
@@ -7537,12 +8053,13 @@ AnimatedVisibility(
                     initialImportText = pendingConfigText,
                     onConsumeInitialImport = { pendingConfigText = null },
                     onApplied = {
+                        // Reset/import/undo/device-defaults may have changed
+                        // res/fps/LOG profile in settings: realign UI state
+                        // and sanitize capabilities before rebinding, in
+                        // every mode, unless a recording is running.
+                        realignVideoStateFromSettings()
                         applyProParametersToActiveCamera()
-                        if (!recordingActive() && captureMode == CaptureMode.VIDEO) {
-                            scope.launch {
-                                bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                            }
-                        }
+                        rebindIfNotRecording()
                     },
                     onDismiss = { showConfigs = false }
                 )

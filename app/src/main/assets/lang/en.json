@@ -101,6 +101,7 @@
   "Target bitrate: {0} Mbps": "Target bitrate: {0} Mbps",
   "Low-latency profile": "Low-latency profile",
   "Microphone audio": "Microphone audio",
+  "Microphone active": "Microphone active",
   "Start transmission": "Start transmission",
   "The video is sent directly over the local network. No cloud or relay is used.": "The video is sent directly over the local network. No cloud or relay is used.",
   "Open stream on another device": "Open stream on another device",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Slow motion interpolation stopped: out of memory. The original video is saved.",
   "Overwrite config": "Overwrite config",
   "A config named {0} already exists. Overwrite it?": "A config named {0} already exists. Overwrite it?",
-  "Overwrite": "Overwrite"
+  "Overwrite": "Overwrite",
+  "External microphone detected": "External microphone detected",
+  "Choose the microphone for this recording": "Choose the microphone for this recording",
+  "Phone microphone": "Phone microphone",
+  "Wired headset microphone": "Wired headset microphone",
+  "USB microphone": "USB microphone",
+  "Bluetooth microphone": "Bluetooth microphone",
+  "External microphone": "External microphone",
+  "Start recording": "Start recording"
 }

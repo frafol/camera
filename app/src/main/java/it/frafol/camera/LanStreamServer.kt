@@ -103,7 +103,25 @@ class LanStreamServer(
             client.let { socket ->
                 try {
                 val input = BufferedInputStream(socket.getInputStream())
+                // Header budget + deadline: the pool has only 4 threads,
+                // so unbounded/slow headers (slowloris) must not pin them.
+                // At most MAX_HEADERS lines and MAX_HEADER_BYTES total
+                // (request line included), all within HEADER_TIMEOUT_MS.
+                val headerDeadlineNs = System.nanoTime() +
+                    HEADER_TIMEOUT_MS * 1_000_000L
+                fun armHeaderTimeout(): Boolean {
+                    val remainingMs = (headerDeadlineNs - System.nanoTime()) / 1_000_000L
+                    if (remainingMs <= 0) return false
+                    socket.soTimeout = remainingMs.coerceIn(1L, HEADER_TIMEOUT_MS).toInt()
+                    return true
+                }
+                if (!armHeaderTimeout()) return
                 val requestLine = input.readHeaderLine() ?: return
+                var headerBytes = requestLine.length + 2
+                if (headerBytes > MAX_HEADER_BYTES) {
+                    socket.respond(431, "Request Header Fields Too Large", "text/plain", "Headers too large")
+                    return
+                }
                 val parts = requestLine.split(' ', limit = 3)
                 if (parts.size < 2) {
                     socket.respond(400, "Bad Request", "text/plain", "Invalid request")
@@ -112,13 +130,30 @@ class LanStreamServer(
                 val method = parts[0]
                 val rawTarget = parts[1]
                 val headers = mutableMapOf<String, String>()
+                var headerCount = 0
                 while (true) {
+                    if (!armHeaderTimeout()) return
                     val line = input.readHeaderLine() ?: break
                     if (line.isEmpty()) break
+                    headerCount++
+                    headerBytes += line.length + 2
+                    if (!headersWithinLimits(headerCount, headerBytes)) {
+                        socket.respond(
+                            431, "Request Header Fields Too Large",
+                            "text/plain", "Headers too large"
+                        )
+                        return
+                    }
                     val split = line.indexOf(':')
                     if (split > 0) headers[line.substring(0, split).trim().lowercase()] =
                         line.substring(split + 1).trim()
                 }
+                // Headers done. The body gets one overall deadline, not a
+                // fresh per-read timeout: a trickling SDP body must not
+                // pin one of the 4 pool threads indefinitely.
+                val bodyDeadlineNs = System.nanoTime() +
+                    BODY_TIMEOUT_MS * 1_000_000L
+                socket.soTimeout = BODY_TIMEOUT_MS.toInt()
                 val target = rawTarget.substringBefore('?')
                 val query = rawTarget.substringAfter('?', "")
                     .split('&')
@@ -217,9 +252,9 @@ class LanStreamServer(
                         val contentLength = headers["content-length"]?.toIntOrNull()
                         val body = when {
                             contentLength != null && contentLength in 1..1_000_000 ->
-                                input.readBody(contentLength)
+                                input.readBody(contentLength, socket, bodyDeadlineNs)
                             headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true ->
-                                input.readChunkedBody(1_000_000)
+                                input.readChunkedBody(1_000_000, socket, bodyDeadlineNs)
                             else -> {
                                 socket.respond(400, "Bad Request", "text/plain", "Missing or invalid SDP body")
                                 return
@@ -262,6 +297,20 @@ class LanStreamServer(
     }
 
     companion object {
+        internal const val MAX_HEADERS = 64
+        internal const val MAX_HEADER_BYTES = 32 * 1024
+        internal const val HEADER_TIMEOUT_MS = 10_000L
+        /** Overall budget for reading one request body. */
+        internal const val BODY_TIMEOUT_MS = 20_000L
+
+        /** Milliseconds left until [deadlineNs], or 0 when expired. */
+        internal fun remainingMs(deadlineNs: Long, nowNs: Long): Long =
+            ((deadlineNs - nowNs) / 1_000_000L).coerceAtLeast(0L)
+
+        /** True when a header block stays inside count/size budgets. */
+        internal fun headersWithinLimits(count: Int, totalBytes: Int): Boolean =
+            count <= MAX_HEADERS && totalBytes <= MAX_HEADER_BYTES
+
         /** Camera Link sends no Origin; browsers always do. */
         internal fun companionOriginAllowed(origin: String?): Boolean =
             origin.isNullOrBlank()
@@ -393,7 +442,7 @@ class LanStreamServer(
         video.play().catch(error=>show('Video playback failed: '+(error.message||'autoplay is blocked')))}};
         current.onconnectionstatechange=()=>{if(current!==pc)return;
         if(current.connectionState==='connected'&&video.readyState<2)show('Connected; waiting for video frames…');
-        if(current.connectionState==='failed'||current.connectionState==='disconnected')scheduleRetry('Connection lost; reconnecting…')};
+        if(current.connectionState==='failed'||current.connectionState==='disconnected'||current.connectionState==='closed')scheduleRetry('Connection lost; reconnecting…')};
         await current.setLocalDescription(await current.createOffer());await waitIce(current);
         const response=await fetch('/offer?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/sdp'},body:current.localDescription.sdp});
         if(!response.ok)throw Error('Signaling HTTP '+response.status+': '+(await response.text()));
@@ -404,9 +453,26 @@ class LanStreamServer(
         </script></body></html>
     """.trimIndent()
 
-    private fun BufferedInputStream.readHeaderLine(): String? {
+    /**
+     * Arms [socket]'s read timeout from the overall [deadlineNs] before
+     * every primitive read, so trickling bytes cannot extend the total
+     * budget the way a fixed per-read timeout would.
+     */
+    private fun armBodyDeadline(socket: Socket, deadlineNs: Long) {
+        val remaining = remainingMs(deadlineNs, System.nanoTime())
+        if (remaining <= 0L) {
+            throw java.net.SocketTimeoutException("HTTP body deadline exceeded")
+        }
+        socket.soTimeout = remaining.coerceIn(1L, BODY_TIMEOUT_MS).toInt()
+    }
+
+    private fun BufferedInputStream.readHeaderLine(
+        socket: Socket? = null,
+        deadlineNs: Long = 0L
+    ): String? {
         val output = ByteArrayOutputStream()
         while (output.size() <= 8192) {
+            if (socket != null) armBodyDeadline(socket, deadlineNs)
             val value = read()
             if (value < 0) return if (output.size() == 0) null else output.toString("UTF-8")
             if (value == '\n'.code) break
@@ -416,10 +482,15 @@ class LanStreamServer(
         return output.toString("UTF-8")
     }
 
-    private fun BufferedInputStream.readBody(length: Int): ByteArray {
+    private fun BufferedInputStream.readBody(
+        length: Int,
+        socket: Socket,
+        deadlineNs: Long
+    ): ByteArray {
         val body = ByteArray(length)
         var offset = 0
         while (offset < length) {
+            armBodyDeadline(socket, deadlineNs)
             val count = read(body, offset, length - offset)
             if (count < 0) throw IllegalArgumentException("Incomplete HTTP body")
             offset += count
@@ -427,19 +498,28 @@ class LanStreamServer(
         return body
     }
 
-    private fun BufferedInputStream.readChunkedBody(maxBytes: Int): ByteArray {
+    private fun BufferedInputStream.readChunkedBody(
+        maxBytes: Int,
+        socket: Socket,
+        deadlineNs: Long
+    ): ByteArray {
         val output = ByteArrayOutputStream()
         while (true) {
-            val sizeLine = readHeaderLine() ?: throw IllegalArgumentException("Incomplete chunked SDP body")
+            val sizeLine = readHeaderLine(socket, deadlineNs)
+                ?: throw IllegalArgumentException("Incomplete chunked SDP body")
             val size = sizeLine.substringBefore(';').trim().toIntOrNull(16)
                 ?: throw IllegalArgumentException("Invalid chunk size")
             if (size == 0) {
-                while (readHeaderLine()?.isNotEmpty() == true) Unit
+                while (readHeaderLine(socket, deadlineNs)?.isNotEmpty() == true) Unit
                 return output.toByteArray()
             }
             require(size in 1..(maxBytes - output.size())) { "SDP body is too large" }
-            output.write(readBody(size))
-            require(read() == '\r'.code && read() == '\n'.code) { "Invalid chunk delimiter" }
+            output.write(readBody(size, socket, deadlineNs))
+            armBodyDeadline(socket, deadlineNs)
+            val cr = read()
+            armBodyDeadline(socket, deadlineNs)
+            val lf = read()
+            require(cr == '\r'.code && lf == '\n'.code) { "Invalid chunk delimiter" }
         }
     }
 

@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "目標ビットレート：{0} Mbps",
   "Low-latency profile": "低遅延プロファイル",
   "Microphone audio": "マイク音声",
+  "Microphone active": "マイク使用中",
   "Start transmission": "配信を開始",
   "The video is sent directly over the local network. No cloud or relay is used.": "映像はローカルネットワーク経由で直接送信されます。クラウドや中継サーバーは使用されません。",
   "Open stream on another device": "別のデバイスで配信を開く",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "スローモーション補間を停止しました: メモリ不足です。元の動画は保存されています。",
   "Overwrite config": "設定を上書き",
   "A config named {0} already exists. Overwrite it?": "{0} という名前の設定が既に存在します。上書きしますか？",
-  "Overwrite": "上書き"
+  "Overwrite": "上書き",
+  "External microphone detected": "外部マイクを検出しました",
+  "Choose the microphone for this recording": "この録画に使うマイクを選んでください",
+  "Phone microphone": "スマートフォンのマイク",
+  "Wired headset microphone": "有線ヘッドセットのマイク",
+  "USB microphone": "USBマイク",
+  "Bluetooth microphone": "Bluetoothマイク",
+  "External microphone": "外部マイク",
+  "Start recording": "録画を開始"
 }

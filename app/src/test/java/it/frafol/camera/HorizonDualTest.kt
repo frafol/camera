@@ -1,6 +1,7 @@
 package it.frafol.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -540,5 +541,45 @@ class HorizonDualTest {
                 Triple(it.maxWidth, it.maxHeight, it.frontFirst)
             }
         )
+    }
+
+    @Test fun dualFocusTapTargetsFullscreenCamera() {
+        // Rear main: centre tap focuses rear, coords unchanged.
+        val rear = DualPipLayout.focusTarget(
+            0.5f, 0.5f, mainIsFront = false,
+            DualPipCorner.TOP_RIGHT, DualPipSize.MEDIUM
+        )
+        assertFalse(rear.isFront)
+        assertFalse(rear.inPip)
+        assertEquals(0.5f, rear.nx, 0.001f)
+        // Front main (swapped): centre tap focuses front, un-mirrored.
+        val front = DualPipLayout.focusTarget(
+            0.25f, 0.5f, mainIsFront = true,
+            DualPipCorner.TOP_RIGHT, DualPipSize.MEDIUM
+        )
+        assertTrue(front.isFront)
+        assertFalse(front.inPip)
+        assertEquals(0.75f, front.nx, 0.001f)
+    }
+
+    @Test fun dualFocusTapInsidePipTargetsPipCameraRemapped() {
+        val rect = DualPipLayout.pipRect(1080, 1920, DualPipCorner.TOP_RIGHT, DualPipSize.MEDIUM)
+        val cx = (rect.left + rect.width / 2f) / 1080f
+        val cy = (rect.top + rect.height / 2f) / 1920f
+        // Rear main, front PiP: PiP centre focuses front at its centre.
+        val pipFront = DualPipLayout.focusTarget(
+            cx, cy, mainIsFront = false, DualPipCorner.TOP_RIGHT, DualPipSize.MEDIUM
+        )
+        assertTrue(pipFront.inPip)
+        assertTrue(pipFront.isFront)
+        assertEquals(0.5f, pipFront.nx, 0.01f)
+        assertEquals(0.5f, pipFront.ny, 0.01f)
+        // Swapped: PiP is rear, same tap focuses rear.
+        val pipRear = DualPipLayout.focusTarget(
+            cx, cy, mainIsFront = true, DualPipCorner.TOP_RIGHT, DualPipSize.MEDIUM
+        )
+        assertTrue(pipRear.inPip)
+        assertFalse(pipRear.isFront)
+        assertEquals(0.5f, pipRear.nx, 0.01f)
     }
 }

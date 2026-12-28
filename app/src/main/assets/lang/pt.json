@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Taxa de bits desejada: {0} Mbps",
   "Low-latency profile": "Perfil de baixa latência",
   "Microphone audio": "Áudio do microfone",
+  "Microphone active": "Microfone ativo",
   "Start transmission": "Iniciar a transmissão",
   "The video is sent directly over the local network. No cloud or relay is used.": "O vídeo é enviado diretamente pela rede local. Não é usada nenhuma nuvem nem retransmissor.",
   "Open stream on another device": "Abrir a transmissão noutro dispositivo",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolação em câmara lenta interrompida: memória esgotada. O vídeo original está guardado.",
   "Overwrite config": "Substituir configuração",
   "A config named {0} already exists. Overwrite it?": "Já existe uma configuração chamada {0}. Substituí-la?",
-  "Overwrite": "Substituir"
+  "Overwrite": "Substituir",
+  "External microphone detected": "Microfone externo detetado",
+  "Choose the microphone for this recording": "Escolha o microfone para esta gravação",
+  "Phone microphone": "Microfone do telemóvel",
+  "Wired headset microphone": "Microfone dos auscultadores com fio",
+  "USB microphone": "Microfone USB",
+  "Bluetooth microphone": "Microfone Bluetooth",
+  "External microphone": "Microfone externo",
+  "Start recording": "Iniciar gravação"
 }

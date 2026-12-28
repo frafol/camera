@@ -29,6 +29,10 @@ class UsbAudioCapture(
     private val running = AtomicBoolean(false)
     @Volatile private var record: AudioRecord? = null
     @Volatile private var thread: Thread? = null
+    // Reaper owning a recorder whose capture thread outlived stop()'s
+    // join timeout: it releases only after the thread terminates, and
+    // start() refuses a second recorder until that release happened.
+    @Volatile private var releasingThread: Thread? = null
 
     fun isRunning(): Boolean = running.get()
 
@@ -36,6 +40,16 @@ class UsbAudioCapture(
     @Synchronized
     fun start(): Boolean {
         if (running.get()) return true
+        releasingThread?.let { reaper ->
+            try { reaper.join(300) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            if (reaper.isAlive) {
+                AppLog.w(TAG, "Previous microphone capture still releasing; staying off")
+                return false
+            }
+            releasingThread = null
+        }
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -93,8 +107,11 @@ class UsbAudioCapture(
     @Synchronized
     fun stop() {
         if (!running.getAndSet(false)) {
-            record?.let { try { it.release() } catch (_: Exception) {} }
-            record = null
+            // No capture thread owns the recorder in this state.
+            if (thread?.isAlive != true) {
+                record?.let { try { it.release() } catch (_: Exception) {} }
+                record = null
+            }
             return
         }
         val recorder = record
@@ -107,7 +124,15 @@ class UsbAudioCapture(
                 Thread.currentThread().interrupt()
             }
         }
-        try { recorder?.release() } catch (_: Exception) {}
+        val reaper = releaseAfterThreadEnds(captureThread, "LiveUsbAudioReaper") {
+            try { recorder?.release() } catch (_: Exception) {}
+        }
+        if (reaper != null) {
+            // Never release the AudioRecord under its still-running
+            // capture thread; start() waits for this reaper first.
+            AppLog.w(TAG, "Capture thread still alive; deferring AudioRecord release")
+            releasingThread = reaper
+        }
     }
 
     private fun captureLoop(recorder: AudioRecord) {

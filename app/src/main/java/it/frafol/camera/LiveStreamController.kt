@@ -33,7 +33,9 @@ data class LiveStreamStatus(
     val bitrateBps: Int = 8_000_000,
     val error: String? = null,
     /** Pairing code for Camera Link desktop (USB and Wi-Fi), per session. */
-    val pairingCode: String? = null
+    val pairingCode: String? = null,
+    /** True while the microphone is actually capturing for the stream. */
+    val microphoneActive: Boolean = false
 )
 
 class LiveStreamController(context: Context) {
@@ -52,11 +54,21 @@ class LiveStreamController(context: Context) {
     @Volatile private var audioTrack: org.webrtc.AudioTrack? = null
     @Volatile private var server: LanStreamServer? = null
     @Volatile private var sessions: WebRtcSessionManager? = null
+    // Manager whose teardown was requested from its own close thread:
+    // factory/tracks/EGL must not be released until awaitClosed().
+    @Volatile private var sessionsAwaitingTeardown: WebRtcSessionManager? = null
+    @Volatile private var deferredCaptureRelease: Thread? = null
     @Volatile private var usbStreamer: UsbH264Streamer? = null
     @Volatile private var usbAudioCapture: UsbAudioCapture? = null
     // Desktop SetAudioEnabled state for the USB (ADB) microphone. Off by
     // default: capture starts only when Camera Link explicitly enables it.
     @Volatile private var usbAudioEnabledByDesktop = false
+    // Desktop request tied to the viewer generation that sent it, so
+    // rapid desktop/settings/disconnect sequences cannot resurrect
+    // capture for a viewer that is already gone. Turning the in-app
+    // switch on later resumes a gate-refused request.
+    private val companionAudioState = CompanionAudioState()
+    private val nextCompanionSession = java.util.concurrent.atomic.AtomicLong(0L)
     private val usbAudioLock = Any()
     @Volatile private var endpoint: LanStreamEndpoint? = null
     @Volatile private var pairingCode: PairingCode? = null
@@ -69,6 +81,14 @@ class LiveStreamController(context: Context) {
 
     @Synchronized
     fun prepareCapture(): EglBase.Context {
+        deferredCaptureRelease?.let { reaper ->
+            if (reaper !== Thread.currentThread()) {
+                try { reaper.join() } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+            if (!reaper.isAlive) deferredCaptureRelease = null
+        }
         eglBase?.let { return it.eglBaseContext }
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(appContext).createInitializationOptions()
@@ -97,6 +117,32 @@ class LiveStreamController(context: Context) {
             throw error
         }
     }
+
+    /**
+     * Creates the WebRTC audio source/track on first use, including when
+     * audio is switched on after a Wi-Fi stream started without it.
+     * Returns null when capture was never prepared or creation fails.
+     */
+    @Synchronized
+    private fun ensureAudioTrack(): org.webrtc.AudioTrack? {
+        audioTrack?.let { return it }
+        val peerFactory = factory ?: return null
+        return try {
+            val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
+            val track = peerFactory.createAudioTrack("live-camera-audio", source)
+            audioSource = source
+            audioTrack = track
+            track
+        } catch (error: Exception) {
+            AppLog.w("LiveStream", "Could not create the WebRTC audio track", error)
+            null
+        }
+    }
+
+    private fun microphonePermissionGranted(): Boolean =
+        appContext.checkSelfPermission(
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     fun onCameraFrame(frame: VideoFrame) {
         if (transmissionActive.get()) videoSource?.capturerObserver?.onFrameCaptured(frame)
@@ -145,13 +191,8 @@ class LiveStreamController(context: Context) {
             } else {
                 val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
                 val cameraTrack = videoTrack ?: throw IllegalStateException("Camera video track is unavailable")
-                if (audioEnabled && audioTrack == null) {
-                    val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
-                    audioSource = source
-                    audioTrack = peerFactory.createAudioTrack("live-camera-audio", source).apply {
-                        setEnabled(true)
-                    }
-                }
+                if (audioEnabled) ensureAudioTrack()
+                try { audioTrack?.setEnabled(audioEnabled) } catch (_: Exception) {}
                 manager = WebRtcSessionManager(
                     factory = peerFactory,
                     videoTrack = cameraTrack,
@@ -175,7 +216,7 @@ class LiveStreamController(context: Context) {
                 },
                 onFailure = { message ->
                     transmissionActive.set(false)
-                    try { sessions?.closeAll() } catch (_: Exception) {}
+                    closeSessions()
                     stopUsbStreamer()
                     mutableStatus.value = mutableStatus.value.copy(
                         isRunning = false, isStarting = false, connectedViewers = 0, error = message
@@ -206,7 +247,8 @@ class LiveStreamController(context: Context) {
                 resolution = settings.resolution,
                 fps = settings.fps,
                 bitrateBps = settings.bitrateBps,
-                pairingCode = pairingCode?.code
+                pairingCode = pairingCode?.code,
+                microphoneActive = audioEnabled
             )
             if (settings.connectionMode == LiveConnectionMode.WIFI) {
                 watchNetworkAddress(settings.connectionMode)
@@ -216,7 +258,7 @@ class LiveStreamController(context: Context) {
             AppLog.e("LiveStream", "Could not start local streaming", error)
             transmissionActive.set(false)
             try { server?.stop() } catch (_: Exception) {}
-            try { sessions?.closeAll() } catch (_: Exception) {}
+            closeSessions()
             stopUsbStreamer()
             server = null
             sessions = null
@@ -256,47 +298,94 @@ class LiveStreamController(context: Context) {
         settings: LiveStreamSettings,
         width: Int,
         height: Int
-    ): UsbH264Streamer = UsbH264Streamer(settings, width, height) { count ->
-        mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
-        if (count == 0) {
-            // Companion gone (or encoder restarting): stop the microphone and
-            // forget the enable; a reconnect must send SetAudioEnabled again.
-            setUsbAudioEnabled(false)
+    ): UsbH264Streamer {
+        // Generation key unique across streamer recreations too, so a
+        // command from a previous session's viewer is always stale.
+        val session = nextCompanionSession.incrementAndGet()
+        fun key(viewerGeneration: Long): Long = session * 1_000_000L + viewerGeneration
+        return UsbH264Streamer(settings, width, height) { count, viewerGeneration ->
+            mutableStatus.value = mutableStatus.value.copy(connectedViewers = count)
+            if (count > 0) {
+                companionAudioState.viewerConnected(key(viewerGeneration))
+            } else if (companionAudioState.viewerDisconnected(key(viewerGeneration))) {
+                // Companion gone: stop the microphone and forget the
+                // enable; a reconnect must send SetAudioEnabled again.
+                stopUsbAudioCapture()
+            }
+        }.also { streamer ->
+            streamer.onSetAudioEnabled = { enabled, viewerGeneration ->
+                setUsbAudioEnabled(enabled, key(viewerGeneration))
+            }
         }
-    }.also { streamer ->
-        streamer.onSetAudioEnabled = { enabled -> setUsbAudioEnabled(enabled) }
     }
 
     /**
-     * Applies the desktop SetAudioEnabled control for USB (ADB). Starting the
-     * capture emits AudioConfig before the first AudioFrame; if the microphone
-     * permission is missing or capture fails, video continues without audio.
+     * Applies the desktop SetAudioEnabled control for USB (ADB) and
+     * Wi-Fi companion. [generation] identifies the viewer that sent
+     * the command; stale generations (disconnected/superseded viewer)
+     * are ignored. A null generation is the in-app settings path
+     * resuming an earlier desktop request. Starting capture emits
+     * AudioConfig before the first AudioFrame; if the microphone
+     * permission is missing or capture fails, video continues silent.
      */
-    private fun setUsbAudioEnabled(enabled: Boolean) {
+    private fun setUsbAudioEnabled(enabled: Boolean, generation: Long? = null) {
         synchronized(usbAudioLock) {
-            if (enabled) {
-                if (activeSettings?.connectionMode != LiveConnectionMode.USB_ADB &&
-                    usbStreamer == null
-                ) {
-                    return
-                }
-                val capture = usbAudioCapture ?: UsbAudioCapture(appContext) { packet ->
-                    usbStreamer?.enqueueAudioPacket(packet)
-                }.also { usbAudioCapture = it }
-                usbAudioEnabledByDesktop = capture.start()
-                if (!usbAudioEnabledByDesktop) {
-                    AppLog.w(
-                        "LiveStream",
-                        "Desktop enabled USB audio but capture could not start; video continues"
-                    )
-                }
-            } else {
-                usbAudioEnabledByDesktop = false
-                try { usbAudioCapture?.stop() } catch (_: Exception) {}
-                usbAudioCapture = null
-                usbStreamer?.clearAudio()
+            if (generation != null &&
+                !companionAudioState.desktopRequest(enabled, generation)
+            ) {
+                AppLog.w(
+                    "LiveStream",
+                    "Ignoring stale companion audio command from a gone viewer"
+                )
+                return
+            }
+            if (!enabled) {
+                stopUsbAudioCaptureLocked()
+                return
+            }
+            // Privacy gate, both transports: the desktop command alone
+            // never turns the microphone on. The in-app switch must be
+            // on, RECORD_AUDIO granted and that same viewer connected.
+            val permissionGranted = microphonePermissionGranted()
+            if (!companionAudioState.canStart(
+                    switchOn = activeSettings?.audioEnabled == true,
+                    permissionGranted = permissionGranted
+                ) || usbStreamer?.viewerCount()?.let { it > 0 } != true
+            ) {
+                AppLog.w(
+                    "LiveStream",
+                    "Desktop asked for companion audio but the in-app switch " +
+                        "or microphone permission is off; staying silent"
+                )
+                return
+            }
+            val capture = usbAudioCapture ?: UsbAudioCapture(appContext) { packet ->
+                usbStreamer?.enqueueAudioPacket(packet)
+            }.also { usbAudioCapture = it }
+            usbAudioEnabledByDesktop = capture.start()
+            mutableStatus.value = mutableStatus.value.copy(
+                microphoneActive = usbAudioEnabledByDesktop
+            )
+            if (!usbAudioEnabledByDesktop) {
+                AppLog.w(
+                    "LiveStream",
+                    "Desktop enabled USB audio but capture could not start; video continues"
+                )
             }
         }
+    }
+
+    private fun stopUsbAudioCapture() {
+        synchronized(usbAudioLock) { stopUsbAudioCaptureLocked() }
+    }
+
+    /** Caller must hold [usbAudioLock]. Keeps the desktop request. */
+    private fun stopUsbAudioCaptureLocked() {
+        usbAudioEnabledByDesktop = false
+        mutableStatus.value = mutableStatus.value.copy(microphoneActive = false)
+        try { usbAudioCapture?.stop() } catch (_: Exception) {}
+        usbAudioCapture = null
+        usbStreamer?.clearAudio()
     }
 
     private fun restartUsbEncoder(settings: LiveStreamSettings, width: Int, height: Int) {
@@ -330,10 +419,64 @@ class LiveStreamController(context: Context) {
         }
     }
 
+    @Synchronized
     fun updateSettings(settings: LiveStreamSettings) {
-        if (settings.connectionMode != LiveConnectionMode.USB_ADB) setUsbAudioEnabled(false)
         settingsStore.save(settings)
         if (mutableStatus.value.isRunning) activeSettings = settings
+        if (!settings.audioEnabled) {
+            // Keep the desktop request: switching back on resumes
+            // companion capture without the desktop asking again.
+            stopUsbAudioCapture()
+        } else if (mutableStatus.value.isRunning &&
+            companionAudioState.isDesktopRequested()
+        ) {
+            setUsbAudioEnabled(true)
+        }
+        // WebRTC (Wi-Fi) mic follows the switch live, including turning
+        // it on after the stream started without a microphone: create
+        // the track now, install it in the session manager (viewers
+        // negotiated without audio are closed so they reconnect with
+        // it), and only then report the microphone active. Disabling
+        // the track silences already-connected viewers without
+        // renegotiation. The indicator tracks the real capture state.
+        val permissionGranted = microphonePermissionGranted()
+        val webrtcMicOn = LiveAudioPolicy.webrtcMicActive(
+            running = mutableStatus.value.isRunning,
+            wifi = settings.connectionMode == LiveConnectionMode.WIFI,
+            switchOn = settings.audioEnabled,
+            permissionGranted = permissionGranted
+        )
+        var micActive = false
+        if (webrtcMicOn) {
+            // The foreground service may have started without the
+            // microphone type (audio was off): upgrade it before
+            // capture starts so background capture stays allowed.
+            try { LiveStreamService.start(appContext, true) } catch (_: Exception) {}
+            val track = ensureAudioTrack()
+            if (track != null) {
+                try { track.setEnabled(true) } catch (_: Exception) {}
+                sessions?.setAudioTrack(track)
+                micActive = true
+            }
+        } else {
+            try { audioTrack?.setEnabled(false) } catch (_: Exception) {}
+        }
+        if (settings.connectionMode == LiveConnectionMode.WIFI &&
+            mutableStatus.value.isRunning
+        ) {
+            mutableStatus.value = mutableStatus.value.copy(
+                microphoneActive = micActive,
+                error = if (settings.audioEnabled && !permissionGranted) {
+                    "Microphone permission is required for audio"
+                } else if (mutableStatus.value.error ==
+                    "Microphone permission is required for audio"
+                ) {
+                    null
+                } else {
+                    mutableStatus.value.error
+                }
+            )
+        }
         sessions?.updateSettings(settings)
         val streamer = usbStreamer
         if (streamer != null && mutableStatus.value.isRunning) {
@@ -359,7 +502,8 @@ class LiveStreamController(context: Context) {
     }
 
     private fun stopUsbStreamer() {
-        setUsbAudioEnabled(false)
+        companionAudioState.disconnectCurrent()
+        stopUsbAudioCapture()
         val streamer = usbStreamer ?: return
         streamer.onSetAudioEnabled = null
         usbStreamer = null
@@ -390,10 +534,7 @@ class LiveStreamController(context: Context) {
             AppLog.w("LiveStream", "Could not close the local server", error)
         }
         server = null
-        try { sessions?.closeAll() } catch (error: Exception) {
-            AppLog.w("LiveStream", "Could not close WebRTC viewers", error)
-        }
-        sessions = null
+        closeSessions()
         stopUsbStreamer()
         endpoint = null
         mutableStatus.value = mutableStatus.value.copy(
@@ -404,22 +545,45 @@ class LiveStreamController(context: Context) {
             port = null,
             connectedViewers = 0,
             error = null,
-            pairingCode = null
+            pairingCode = null,
+            microphoneActive = false
         )
         pairingCode = null
+    }
+
+    /**
+     * Closes WebRTC viewers. When teardown was requested from the
+     * WebRTC close thread itself it cannot complete synchronously;
+     * the manager is retained so releaseCapture defers disposing the
+     * factory/tracks/EGL until every PeerConnection is really gone.
+     */
+    private fun closeSessions() {
+        val manager = sessions ?: return
+        sessions = null
+        val completed = try {
+            manager.closeAll()
+        } catch (error: Exception) {
+            AppLog.w("LiveStream", "Could not close WebRTC viewers", error)
+            false
+        }
+        if (!completed) sessionsAwaitingTeardown = manager
     }
 
     @Synchronized
     fun releaseCapture() {
         stop()
-        videoSource?.capturerObserver?.onCapturerStopped()
-        try { audioTrack?.dispose() } catch (_: Exception) {}
-        try { audioSource?.dispose() } catch (_: Exception) {}
-        try { videoTrack?.dispose() } catch (_: Exception) {}
-        try { videoSource?.dispose() } catch (_: Exception) {}
-        try { factory?.dispose() } catch (_: Exception) {}
-        try { audioDeviceModule?.release() } catch (_: Exception) {}
-        try { eglBase?.release() } catch (_: Exception) {}
+        val awaiting = sessionsAwaitingTeardown
+        sessionsAwaitingTeardown = null
+        // Capture the exact objects to release; fields are cleared now
+        // so a later prepareCapture builds fresh ones, but it joins the
+        // deferred release first (see prepareCapture).
+        val audioTrackRef = audioTrack
+        val audioSourceRef = audioSource
+        val videoTrackRef = videoTrack
+        val videoSourceRef = videoSource
+        val factoryRef = factory
+        val audioModuleRef = audioDeviceModule
+        val eglRef = eglBase
         audioTrack = null
         audioSource = null
         videoTrack = null
@@ -427,6 +591,28 @@ class LiveStreamController(context: Context) {
         factory = null
         audioDeviceModule = null
         eglBase = null
+        val dispose = {
+            videoSourceRef?.capturerObserver?.onCapturerStopped()
+            try { audioTrackRef?.dispose() } catch (_: Exception) {}
+            try { audioSourceRef?.dispose() } catch (_: Exception) {}
+            try { videoTrackRef?.dispose() } catch (_: Exception) {}
+            try { videoSourceRef?.dispose() } catch (_: Exception) {}
+            try { factoryRef?.dispose() } catch (_: Exception) {}
+            try { audioModuleRef?.release() } catch (_: Exception) {}
+            try { eglRef?.release() } catch (_: Exception) {}
+        }
+        if (awaiting == null) {
+            dispose()
+        } else {
+            AppLog.w(
+                "LiveStream",
+                "WebRTC teardown deferred; holding factory/tracks/EGL until it completes"
+            )
+            deferredCaptureRelease = Thread({
+                awaiting.awaitClosed()
+                dispose()
+            }, "WebRtcCaptureRelease").apply { isDaemon = true; start() }
+        }
     }
 
     fun destroy() {

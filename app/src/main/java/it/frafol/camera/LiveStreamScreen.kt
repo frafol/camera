@@ -91,6 +91,14 @@ fun LiveStreamScreen(
         // (USB audio then simply stays off when the desktop asks for it).
         onStart(granted)
     }
+    // Turning the microphone on while already streaming: ask for the
+    // permission first and only apply the switch when granted, so the
+    // controller can create/enable the audio track live.
+    val lateAudioPermissionRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) onSettingsChanged(settings.copy(audioEnabled = true))
+    }
     val shape = RoundedCornerShape(28.dp)
 
     Box(modifier.fillMaxSize().background(Color(0xFF08090C)), contentAlignment = Alignment.Center) {
@@ -219,6 +227,23 @@ fun LiveStreamScreen(
                             }
                         }
                     }
+                    if (status.microphoneActive) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.RadioButtonChecked, null,
+                                tint = Color(0xFFFF4E56), modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                tr("Microphone active"),
+                                color = Color(0xFFFF8A80),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     Text(
                         tr("Connected viewers: {0}", status.connectedViewers),
                         color = Color.White,
@@ -235,8 +260,19 @@ fun LiveStreamScreen(
                         settings = settings,
                         supportedResolutions = supportedResolutions,
                         supportedFps = supportedFps,
-                        audioControlsEnabled = false,
-                        onSettingsChanged = onSettingsChanged
+                        audioControlsEnabled = true,
+                        onSettingsChanged = onSettingsChanged,
+                        onAudioEnabledChange = { enabled ->
+                            if (enabled && !hasAudioPermission) {
+                                lateAudioPermissionRequest.launch(
+                                    Manifest.permission.RECORD_AUDIO
+                                )
+                            } else {
+                                onSettingsChanged(
+                                    settings.copy(audioEnabled = enabled)
+                                )
+                            }
+                        }
                     )
                     if (settings.connectionMode == LiveConnectionMode.WIFI) {
                         OutlinedButton(
@@ -284,12 +320,7 @@ fun LiveStreamScreen(
                     )
                     Button(
                         onClick = {
-                            if (!hasAudioPermission &&
-                                (settings.audioEnabled ||
-                                    // Companion audio is enabled later from
-                                    // Camera Link, so ask up front.
-                                    true)
-                            ) {
+                            if (!hasAudioPermission && settings.audioEnabled) {
                                 audioPermissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             } else {
                                 onStart(hasAudioPermission)
@@ -342,7 +373,8 @@ private fun LiveStreamSettingsControls(
     supportedResolutions: List<LiveStreamResolution>,
     supportedFps: List<Int>,
     audioControlsEnabled: Boolean,
-    onSettingsChanged: (LiveStreamSettings) -> Unit
+    onSettingsChanged: (LiveStreamSettings) -> Unit,
+    onAudioEnabledChange: ((Boolean) -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -412,20 +444,17 @@ private fun LiveStreamSettingsControls(
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(
-            checked = settings.audioEnabled &&
-                settings.connectionMode == LiveConnectionMode.WIFI,
-            enabled = audioControlsEnabled &&
-                settings.connectionMode == LiveConnectionMode.WIFI,
-            onCheckedChange = { onSettingsChanged(settings.copy(audioEnabled = it)) }
+            // The in-app switch gates companion audio on both transports:
+            // Camera Link can only switch the mic on while this is on.
+            checked = settings.audioEnabled,
+            enabled = audioControlsEnabled,
+            onCheckedChange = { enabled ->
+                if (onAudioEnabledChange != null) onAudioEnabledChange(enabled)
+                else onSettingsChanged(settings.copy(audioEnabled = enabled))
+            }
         )
         Text(
-            tr(
-                if (settings.connectionMode != LiveConnectionMode.WIFI) {
-                    "Microphone audio (switched on from Camera Link)"
-                } else {
-                    "Microphone audio"
-                }
-            ),
+            tr("Microphone audio"),
             color = Color.White, fontSize = 12.sp
         )
     }

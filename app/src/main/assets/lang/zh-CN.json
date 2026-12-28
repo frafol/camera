@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "目标码率：{0} Mbps",
   "Low-latency profile": "低延迟配置",
   "Microphone audio": "麦克风音频",
+  "Microphone active": "麦克风已启用",
   "Start transmission": "开始传输",
   "The video is sent directly over the local network. No cloud or relay is used.": "视频通过本地网络直接发送。不使用云端或中继服务器。",
   "Open stream on another device": "在其他设备上打开直播流",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "慢动作插帧已停止：内存不足。原始视频已保存。",
   "Overwrite config": "覆盖配置",
   "A config named {0} already exists. Overwrite it?": "已存在名为 {0} 的配置。是否覆盖？",
-  "Overwrite": "覆盖"
+  "Overwrite": "覆盖",
+  "External microphone detected": "检测到外部麦克风",
+  "Choose the microphone for this recording": "选择此录制的麦克风",
+  "Phone microphone": "手机麦克风",
+  "Wired headset microphone": "有线耳机麦克风",
+  "USB microphone": "USB 麦克风",
+  "Bluetooth microphone": "蓝牙麦克风",
+  "External microphone": "外部麦克风",
+  "Start recording": "开始录制"
 }

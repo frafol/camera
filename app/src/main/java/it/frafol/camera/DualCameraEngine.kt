@@ -195,6 +195,13 @@ class DualCameraEngine(private val context: Context) {
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val thread = HandlerThread("DualCameraEngine").apply { start() }
     private val handler = Handler(thread.looper)
+    // Tap-to-focus restore (rear): regions saved before the first tap,
+    // restored with AF cancel 3 s after the last tap.
+    private var focusRestoreRunnable: Runnable? = null
+    private var savedAfRegions: Array<MeteringRectangle>? = null
+    private var savedAeRegions: Array<MeteringRectangle>? = null
+    private var focusBuilder: CaptureRequest.Builder? = null
+    private var focusSession: CameraCaptureSession? = null
 
     @Volatile var onError: ((String) -> Unit)? = null
     /** Storage ran out or the recorder reported an error; UI must stop and warn. */
@@ -804,20 +811,60 @@ class DualCameraEngine(private val context: Context) {
         refreshSlot(rear)
     }
 
-    /** Tap-to-focus on the rear camera. Coordinates are normalized preview coords. */
+    /** Restores pre-tap metering regions with AF cancel on the tapped slot. */
+    private fun restoreFocusNow() {
+        val builder = focusBuilder
+        val session = focusSession
+        focusRestoreRunnable = null
+        focusBuilder = null
+        focusSession = null
+        if (builder != null && session != null) {
+            try {
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                session.capture(builder.build(), null, handler)
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, savedAfRegions)
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, savedAeRegions)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                    CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                session.setRepeatingRequest(builder.build(), null, handler)
+            } catch (_: Exception) {}
+        }
+        savedAfRegions = null
+        savedAeRegions = null
+    }
+
+    /**
+     * Tap-to-focus on the camera shown at that point: fullscreen camera
+     * for main-area taps, PiP camera (coords remapped) for PiP taps,
+     * following the main/PiP swap. Applied only where the tapped camera
+     * supports AF/AE metering regions; fixed-focus front cameras return
+     * false instead of pretending. Coordinates are normalized preview
+     * coords. Regions restore with AF cancel 3 s after the last tap; a
+     * new tap cancels the timer (restoring the other slot first if the
+     * tap moved cameras).
+     */
     fun focusAt(nx: Float, ny: Float): Boolean {
-        val id = rear.id ?: return false
-        val builder = rear.builder ?: return false
-        val session = rear.session ?: return false
+        val target = DualPipLayout.focusTarget(nx, ny, mainIsFront, pipCorner, pipSize)
+        val slot = if (target.isFront) front else rear
+        val id = slot.id ?: return false
+        val builder = slot.builder ?: return false
+        val session = slot.session ?: return false
         return try {
             val chars = manager.getCameraCharacteristics(id)
+            if ((chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) <= 0f) {
+                return false
+            }
+            val maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+            val maxAe = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+            if (maxAf <= 0 && maxAe <= 0) return false
             val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
                 ?: return false
-            val (sx, sy) = when (rear.sensorOrientation) {
-                90 -> ny to (1f - nx)
-                270 -> (1f - ny) to nx
-                180 -> (1f - nx) to (1f - ny)
-                else -> nx to ny
+            val (sx, sy) = when (slot.sensorOrientation) {
+                90 -> target.ny to (1f - target.nx)
+                270 -> (1f - target.ny) to target.nx
+                180 -> (1f - target.nx) to (1f - target.ny)
+                else -> target.nx to target.ny
             }
             val half = (active.width() * 0.06f).toInt().coerceAtLeast(16)
             val rect = MeteringRectangle(
@@ -829,13 +876,34 @@ class DualCameraEngine(private val context: Context) {
             )
             handler.post {
                 try {
-                    builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
-                    builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
-                    builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
-                        CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    val pending = focusRestoreRunnable
+                    if (pending != null) {
+                        handler.removeCallbacks(pending)
+                        if (focusBuilder !== builder) restoreFocusNow()
+                    }
+                    if (focusRestoreRunnable == null && focusBuilder == null) {
+                        savedAfRegions = builder.get(CaptureRequest.CONTROL_AF_REGIONS)
+                        savedAeRegions = builder.get(CaptureRequest.CONTROL_AE_REGIONS)
+                        focusBuilder = builder
+                        focusSession = session
+                    }
+                    if (maxAf > 0) {
+                        builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
+                    }
+                    if (maxAe > 0) {
+                        builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
+                    }
+                    if (maxAf > 0) {
+                        builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
+                            CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    }
                     session.capture(builder.build(), null, handler)
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER,
                         CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                    session.setRepeatingRequest(builder.build(), null, handler)
+                    val restore = Runnable { restoreFocusNow() }
+                    focusRestoreRunnable = restore
+                    handler.postDelayed(restore, 3_000L)
                 } catch (_: Exception) {}
             }
             true
@@ -886,8 +954,12 @@ class DualCameraEngine(private val context: Context) {
             } else {
                 @Suppress("DEPRECATION") MediaRecorder()
             }
-            if (audio) r.setAudioSource(settings?.audioSource?.source
-                ?: MediaRecorder.AudioSource.CAMCORDER)
+            if (audio) {
+                r.setAudioSource(settings?.audioSource?.source
+                    ?: MediaRecorder.AudioSource.CAMCORDER)
+                MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                    ?.let { r.setPreferredDevice(it) }
+            }
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(pfd.fileDescriptor)
@@ -1145,6 +1217,12 @@ class DualCameraEngine(private val context: Context) {
 
     /** Stops cameras and recording; the engine can be started again. */
     fun stop() {
+        focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+        focusRestoreRunnable = null
+        focusBuilder = null
+        focusSession = null
+        savedAfRegions = null
+        savedAeRegions = null
         stopCameras()
         sync {
             destroyWindow(previewEgl)

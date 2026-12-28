@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Hedef bit hızı: {0} Mbps",
   "Low-latency profile": "Düşük gecikme profili",
   "Microphone audio": "Mikrofon sesi",
+  "Microphone active": "Mikrofon etkin",
   "Start transmission": "Yayını başlat",
   "The video is sent directly over the local network. No cloud or relay is used.": "Video doğrudan yerel ağ üzerinden gönderilir. Bulut veya aktarım sunucusu kullanılmaz.",
   "Open stream on another device": "Akışı başka bir cihazda aç",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: bellek doldu. Orijinal video kaydedildi.",
   "Overwrite config": "Yapılandırmanın üzerine yaz",
   "A config named {0} already exists. Overwrite it?": "{0} adlı bir yapılandırma zaten var. Üzerine yazılsın mı?",
-  "Overwrite": "Üzerine yaz"
+  "Overwrite": "Üzerine yaz",
+  "External microphone detected": "Harici mikrofon algılandı",
+  "Choose the microphone for this recording": "Bu kayıt için mikrofonu seçin",
+  "Phone microphone": "Telefon mikrofonu",
+  "Wired headset microphone": "Kablolu kulaklık mikrofonu",
+  "USB microphone": "USB mikrofon",
+  "Bluetooth microphone": "Bluetooth mikrofon",
+  "External microphone": "Harici mikrofon",
+  "Start recording": "Kaydı başlat"
 }

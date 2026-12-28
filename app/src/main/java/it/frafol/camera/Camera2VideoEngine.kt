@@ -138,6 +138,13 @@ class Camera2VideoEngine(private val context: Context) {
     // This lets still capture use the exact sensor ID that the Video engine opens.
     @Volatile private var stillCaptureEnabled: Boolean = false
     private var stillReader: ImageReader? = null
+    @Volatile private var latestAeState: Int? = null
+    @Volatile private var aeResultSeq = 0L
+    // Tap-to-focus restore: regions saved before the first tap, restored
+    // (with AF cancel) 3 s after the last tap.
+    private var focusRestoreRunnable: Runnable? = null
+    private var savedAfRegions: Array<MeteringRectangle>? = null
+    private var savedAeRegions: Array<MeteringRectangle>? = null
     private var stillAspectRatio: Float = 4f / 3f
     @Volatile private var displayRotationDegrees: Int = 0
 
@@ -225,6 +232,19 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var onSlowMotionLowLight: (() -> Unit)? = null
     private var slowMotionLowLightWarned = false
 
+    /**
+     * Always-on Motion Photo encoder surface for Camera2 still sessions.
+     * The GL pipeline renders every preview frame upright into it (the
+     * same recorder output video recording uses, idle in Photo mode),
+     * so no extra HAL stream is needed and the appended MP4 needs no
+     * orientation hint. Pass null to detach. Video recording, timelapse
+     * and slow motion reuse the same GL output and must only start
+     * after this is detached (mode switch closes the photo session).
+     */
+    fun setMotionPhotoSurface(surface: Surface?) {
+        gl.setRecorder(surface, 0)
+    }
+
     fun setTimelapseEncoder(surface: Surface?, gate: ((Long) -> Long?)?) {
         gl.setTimelapseGate(gate)
         gl.setRecorder(surface, 0)
@@ -261,7 +281,9 @@ class Camera2VideoEngine(private val context: Context) {
                 fpsRange = android.util.Range(rate.fps, rate.fps),
                 bitrate = bitrateFor(VideoRes.FHD_1080, rate.fps),
                 zoomMin = zr?.lower ?: 1f,
-                zoomMax = zr?.upper ?: 1f,
+                zoomMax = zr?.upper
+                    ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                        .coerceAtLeast(1f),
                 highSpeed = true
             )
         } catch (e: Exception) {
@@ -308,9 +330,7 @@ class Camera2VideoEngine(private val context: Context) {
             b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, cfg.fpsRange)
             b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio.coerceIn(cfg.zoomMin, cfg.zoomMax))
-            }
+            applyZoomToBuilder(b, zoomRatio.coerceIn(cfg.zoomMin, cfg.zoomMax))
             requestBuilder = b
             submitRepeatingRequest(b.build())
             true
@@ -625,11 +645,22 @@ class Camera2VideoEngine(private val context: Context) {
     private fun bitrateFor(res: VideoRes, fps: Int) =
         VideoTuning.defaultBitrateBps(heightOf(res), fps)
 
-    fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
+    fun negotiateAny(
+        id: String,
+        preferred: VideoRes,
+        targetFps: Int = 60,
+        allowFpsFallback: Boolean = false,
+        preferFpsOverResolution: Boolean = false
+    ): VideoConfig? {
         val strict = negotiate(id, preferred, targetFps, true)
         if (strict != null && (targetFps <= 30 || strict.res == preferred)) return strict
         if (targetFps > 30) {
-            if (!allowFpsFallback) return null
+            // Slow motion cares about frame rate more than resolution:
+            // a working 60 fps session at a lower resolution beats
+            // dropping to 30 fps at the preferred resolution (and beats
+            // failing outright when fps fallback was not allowed).
+            if (strict != null && preferFpsOverResolution) return strict
+            if (!allowFpsFallback) return strict
             return negotiate(id, preferred, 30, true)
                 ?: negotiate(id, preferred, 30, false).also {
                     if (it != null) Log.w(tag, "negotiate($id): falling back to ${it.res} @ 30fps")
@@ -766,7 +797,10 @@ class Camera2VideoEngine(private val context: Context) {
                 return VideoConfig(
                     res = res, recordSize = size, previewSize = preview, fpsRange = fpsRange,
                     bitrate = bitrateFor(res, targetFps),
-                    zoomMin = zr?.lower ?: 1f, zoomMax = zr?.upper ?: 1f,
+                    zoomMin = zr?.lower ?: 1f,
+                    zoomMax = zr?.upper
+                        ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                            .coerceAtLeast(1f),
                     highSpeed = highSpeedRange != null
                 )
             }
@@ -1084,6 +1118,36 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+
+    /**
+     * Applies [ratio] to a request builder on every API level: native
+     * CONTROL_ZOOM_RATIO on API 30+, centered SCALER_CROP_REGION on
+     * API 28/29 where the zoom-ratio key does not exist. Used by the
+     * preview/record repeating request, still capture and native
+     * slow motion so zoom behaves the same in all of them.
+     */
+    private fun applyZoomToBuilder(b: CaptureRequest.Builder, ratio: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
+            return
+        }
+        val id = cameraId ?: return
+        try {
+            val active = manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+            val crop = ZoomCropMath.centeredCrop(active.width(), active.height(), ratio)
+            b.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                android.graphics.Rect(
+                    active.left + crop.left,
+                    active.top + crop.top,
+                    active.left + crop.left + crop.width,
+                    active.top + crop.top + crop.height
+                )
+            )
+        } catch (_: Exception) {}
+    }
+
     private fun buildRequest(dev: CameraDevice): CaptureRequest.Builder {
         val b = dev.createCaptureRequest(
             if (stillCaptureEnabled && !photoPreviewVideoStyle) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
@@ -1098,9 +1162,7 @@ class Camera2VideoEngine(private val context: Context) {
             if (stillCaptureEnabled) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
-        }
+        applyZoomToBuilder(b, zoomRatio)
         if (torchOn && config?.highSpeed != true) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         if (!stillCaptureEnabled) {
             // Real-time ISP noise reduction + mild edge: the HIGH_QUALITY still pipeline can
@@ -1200,6 +1262,8 @@ class Camera2VideoEngine(private val context: Context) {
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                 latestSensorExposureNs = it
             }
+            latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
+            aeResultSeq++
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
             if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
             if (slowMotionActive && sensorTimestamp > 0L) {
@@ -1396,6 +1460,81 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) { false }
     }
 
+
+    /**
+     * AE precapture sequence for flash stills (non-manual only): trigger
+     * precapture on the repeating request and wait for AE convergence
+     * (CONVERGED / FLASH_REQUIRED / LOCKED) with a timeout, so the flash
+     * exposure is metered instead of guessed. On timeout the capture
+     * proceeds anyway; a slow HAL must not block the shutter.
+     */
+    private suspend fun runAePrecapture() {
+        val b = requestBuilder ?: return
+        val s = session ?: return
+        if (highSpeedSession != null) return
+        try {
+            // Results already in flight from before the trigger must not
+            // count as convergence: only AE states from results after
+            // the trigger request was submitted are considered, and at
+            // least two post-trigger results must arrive (the first can
+            // still describe the pre-trigger exposure).
+            val triggerSeq = java.util.concurrent.atomic.AtomicLong(-1L)
+            handler.post {
+                try {
+                    b.set(
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START
+                    )
+                    submitRepeatingRequest(b.build())
+                    triggerSeq.set(aeResultSeq)
+                } catch (_: Exception) {
+                    triggerSeq.set(aeResultSeq)
+                }
+            }
+            val converged = withTimeoutOrNull(2_000L) {
+                var sawPrecapture = false
+                while (true) {
+                    val base = triggerSeq.get()
+                    if (base >= 0L && aeResultSeq > base) {
+                        val state = latestAeState
+                        if (state == CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
+                            sawPrecapture = true
+                        }
+                        val settled = state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                            state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                            state == CaptureResult.CONTROL_AE_STATE_LOCKED
+                        if (settled && (sawPrecapture || aeResultSeq >= base + 2)) break
+                    }
+                    kotlinx.coroutines.delay(20L)
+                }
+                true
+            }
+            if (converged == null) {
+                Log.w(tag, "AE precapture did not converge in 2 s; capturing anyway")
+            }
+        } finally {
+            handler.post {
+                try {
+                    b.set(
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE
+                    )
+                    submitRepeatingRequest(b.build())
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /** Drops JPEGs left in the still reader by an earlier capture. */
+    private fun drainStaleStillImages(reader: ImageReader) {
+        try {
+            while (true) {
+                val stale = reader.acquireNextImage() ?: break
+                try { stale.close() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
     /** Capture one full-resolution JPEG from the currently open physical sensor. */
     suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
         val dev = device ?: return null
@@ -1405,40 +1544,90 @@ class Camera2VideoEngine(private val context: Context) {
 
         val captureStartedAtMs = SystemClock.elapsedRealtime()
         Log.i(tag, "still capture started camera=$cameraId jpegQuality=$jpegQuality flash=$flash")
+        // Flash stills meter first (manual exposure keeps AE OFF, so no
+        // precapture there), then drop any stale JPEG so this capture can
+        // never deliver the previous shot.
+        if (flash && !manualExposureEnabled && hasFlashUnit(cameraId)) {
+            runAePrecapture()
+        }
+        drainStaleStillImages(reader)
+        // Reject images timestamped before this capture was submitted: a
+        // stale frame can still land after the drain. Sensor timestamps
+        // are elapsed-realtime based when the HAL reports REALTIME,
+        // monotonic otherwise.
+        val timestampSource = try {
+            cameraId?.let {
+                manager.getCameraCharacteristics(it)
+                    .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+            }
+        } catch (_: Exception) { null }
+        // UNKNOWN timestamp source: image timestamps live in an unknown
+        // sensor clock domain, so comparing them to nanoTime() would
+        // reject valid frames. There, stale rejection relies on the
+        // drain above plus correlation with onCaptureStarted's sensor
+        // timestamp (same domain) in the listener below.
+        val minImageTimestampNs = if (
+            timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        ) SystemClock.elapsedRealtimeNanos() else 0L
+        val captureStartedSensorTs = java.util.concurrent.atomic.AtomicLong(0L)
         val jpeg = withTimeoutOrNull(8_000L) {
             suspendCancellableCoroutine { continuation ->
                 val delivered = AtomicBoolean(false)
+                // JPEGs that land before onCaptureStarted cannot be told
+                // apart from a stale frame of the previous shot (with an
+                // UNKNOWN timestamp source there is no comparable clock
+                // at all), so they are held here and only delivered once
+                // the capture's sensor timestamp proves they belong to
+                // this shot. Listener and capture callbacks share the
+                // same handler thread, so this list needs no lock.
+                val candidateGate = StillCandidateGate()
+
+                fun deliver(bytes: ByteArray?) {
+                    if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                        try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                        continuation.resume(bytes)
+                    }
+                }
+
+                fun onCaptureSensorTimestamp(timestamp: Long) {
+                    if (timestamp <= 0L) return
+                    captureStartedSensorTs.set(timestamp)
+                    candidateGate.onCaptureSensorTimestamp(timestamp)
+                        ?.let { deliver(it) }
+                }
+
                 reader.setOnImageAvailableListener({ source ->
-                    var image: android.media.Image? = null
-                    try {
-                        image = source.acquireNextImage()
-                        if (image != null) {
+                    // Drain everything queued: dropping a stale frame
+                    // must not strand this shot's JPEG behind it if the
+                    // listener does not fire again for the next image.
+                    while (!delivered.get()) {
+                        var image: android.media.Image? = null
+                        try {
+                            image = source.acquireNextImage() ?: break
+                            val imageTs = image.timestamp
                             val buffer = image.planes[0].buffer
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(bytes)
-                            }
+                            // Held until correlated when the capture
+                            // sensor timestamp is not known yet; stale
+                            // frames are dropped inside the gate.
+                            candidateGate.offer(imageTs, bytes, minImageTimestampNs)
+                                ?.let { deliver(it) }
+                        } catch (e: Exception) {
+                            Log.w(tag, "JPEG image read failed", e)
+                            if (captureStartedSensorTs.get() > 0L) deliver(null)
+                            break
+                        } finally {
+                            try { image?.close() } catch (_: Exception) {}
                         }
-                    } catch (e: Exception) {
-                        Log.w(tag, "JPEG image read failed", e)
-                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                            continuation.resume(null)
-                        }
-                    } finally {
-                        try { image?.close() } catch (_: Exception) {}
                     }
                 }, handler)
 
                 try {
                     val activeId = cameraId
                     if (activeId == null) {
-                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                            continuation.resume(null)
-                        }
+                        candidateGate.clear()
+                        deliver(null)
                         return@suspendCancellableCoroutine
                     }
                     val characteristics = manager.getCameraCharacteristics(activeId)
@@ -1463,9 +1652,7 @@ class Camera2VideoEngine(private val context: Context) {
                         set(CaptureRequest.CONTROL_AF_MODE, afMode)
                         set(CaptureRequest.JPEG_QUALITY, jpegQuality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, ((jpegOrientation % 360) + 360) % 360)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
-                        }
+                        applyZoomToBuilder(this, zoomRatio)
                         applyProOptionsToBuilder(this)
                         // Flash keys LAST: applyProOptionsToBuilder writes CONTROL_AE_MODE
                         // (ON, or OFF for manual exposure) and used to overwrite the
@@ -1484,6 +1671,18 @@ class Camera2VideoEngine(private val context: Context) {
                         applyStillQualityOptions(this, characteristics, activeId)
                     }
                     s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureStarted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            timestamp: Long,
+                            frameNumber: Long
+                        ) {
+                            // Sensor-domain start time: correlates held
+                            // JPEG candidates with this capture even when
+                            // the timestamp source is UNKNOWN.
+                            onCaptureSensorTimestamp(timestamp)
+                        }
+
                         override fun onCaptureCompleted(
                             session: CameraCaptureSession,
                             request: CaptureRequest,
@@ -1495,6 +1694,12 @@ class Camera2VideoEngine(private val context: Context) {
                             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                                 latestSensorExposureNs = it
                             }
+                            // Fallback correlation if onCaptureStarted
+                            // never delivered a usable timestamp.
+                            if (captureStartedSensorTs.get() == 0L) {
+                                result.get(CaptureResult.SENSOR_TIMESTAMP)
+                                    ?.let { onCaptureSensorTimestamp(it) }
+                            }
                         }
 
                         override fun onCaptureFailed(
@@ -1502,28 +1707,23 @@ class Camera2VideoEngine(private val context: Context) {
                             request: CaptureRequest,
                             failure: android.hardware.camera2.CaptureFailure
                         ) {
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(null)
-                            }
+                            candidateGate.clear()
+                            deliver(null)
                         }
 
                         override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(null)
-                            }
+                            candidateGate.clear()
+                            deliver(null)
                         }
                     }, handler)
                 } catch (e: Exception) {
                     Log.w(tag, "Still capture request failed", e)
-                    if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                        try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                        continuation.resume(null)
-                    }
+                    candidateGate.clear()
+                    deliver(null)
                 }
 
                 continuation.invokeOnCancellation {
+                    candidateGate.clear()
                     try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
                 }
             }
@@ -1556,9 +1756,7 @@ class Camera2VideoEngine(private val context: Context) {
             zoomRatio = target
             lastZoomDispatchNs = SystemClock.elapsedRealtimeNanos()
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    b.set(CaptureRequest.CONTROL_ZOOM_RATIO, target)
-                }
+                applyZoomToBuilder(b, target)
                 submitRepeatingRequest(b.build())
             } catch (_: Exception) {}
         }
@@ -1628,12 +1826,36 @@ class Camera2VideoEngine(private val context: Context) {
             )
             handler.post {
                 try {
+                    // A new tap cancels the pending restore and keeps the
+                    // regions saved before the first tap.
+                    focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+                    if (focusRestoreRunnable == null) {
+                        savedAfRegions = b.get(CaptureRequest.CONTROL_AF_REGIONS)
+                        savedAeRegions = b.get(CaptureRequest.CONTROL_AE_REGIONS)
+                    }
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
                     if (highSpeedSession == null) s.capture(b.build(), null, handler)
                     b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                     submitRepeatingRequest(b.build())
+                    val restore = Runnable {
+                        focusRestoreRunnable = null
+                        try {
+                            // Cancel the tap AF lock and restore the
+                            // metering regions from before the tap.
+                            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                            if (highSpeedSession == null) s.capture(b.build(), null, handler)
+                            b.set(CaptureRequest.CONTROL_AF_REGIONS, savedAfRegions)
+                            b.set(CaptureRequest.CONTROL_AE_REGIONS, savedAeRegions)
+                            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                            submitRepeatingRequest(b.build())
+                        } catch (_: Exception) {}
+                        savedAfRegions = null
+                        savedAeRegions = null
+                    }
+                    focusRestoreRunnable = restore
+                    handler.postDelayed(restore, 3_000L)
                 } catch (_: Exception) {}
             }
             true
@@ -1681,7 +1903,12 @@ class Camera2VideoEngine(private val context: Context) {
             val aSampleRate = settings?.audioSampleRate ?: 48_000
 
             val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
-            if (audio) r.setAudioSource(audioSrc)
+            if (audio) {
+                r.setAudioSource(audioSrc)
+                // Route to the microphone chosen in the pre-recording chooser.
+                MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                    ?.let { r.setPreferredDevice(it) }
+            }
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(pfd.fileDescriptor)
@@ -1782,6 +2009,11 @@ class Camera2VideoEngine(private val context: Context) {
             onRecordingWarning?.invoke(
                 "Recording could not be finalized. The file was kept in Gallery for recovery"
             )
+        }
+        recorder.onDeferredSaved = {
+            // Finalization outlived stop() (drain thread timeout): the
+            // file is published now, so say so instead of staying silent.
+            onRecordingWarning?.invoke("Video saved to Gallery")
         }
         val surface = recorder.start(recW, recH, fps, bitrate, audio, settings)
             ?: return false
@@ -1969,6 +2201,10 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     suspend fun closeAll() {
+        focusRestoreRunnable?.let { handler.removeCallbacks(it) }
+        focusRestoreRunnable = null
+        savedAfRegions = null
+        savedAeRegions = null
         hyperlapseActive = false
         hyperlapseGyroStabilization = false
         glHyperlapseStabilization = false

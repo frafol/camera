@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Rată de biți țintă: {0} Mbps",
   "Low-latency profile": "Profil cu latență redusă",
   "Microphone audio": "Audio de la microfon",
+  "Microphone active": "Microfon activ",
   "Start transmission": "Pornește transmisia",
   "The video is sent directly over the local network. No cloud or relay is used.": "Videoclipul este trimis direct prin rețeaua locală. Nu se folosește cloud sau relay.",
   "Open stream on another device": "Deschide fluxul pe alt dispozitiv",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolarea slow motion s-a oprit: memorie insuficientă. Videoclipul original este salvat.",
   "Overwrite config": "Suprascrie configurația",
   "A config named {0} already exists. Overwrite it?": "Există deja o configurație numită {0}. O suprascrii?",
-  "Overwrite": "Suprascrie"
+  "Overwrite": "Suprascrie",
+  "External microphone detected": "Microfon extern detectat",
+  "Choose the microphone for this recording": "Alege microfonul pentru această înregistrare",
+  "Phone microphone": "Microfonul telefonului",
+  "Wired headset microphone": "Microfon căști cu fir",
+  "USB microphone": "Microfon USB",
+  "Bluetooth microphone": "Microfon Bluetooth",
+  "External microphone": "Microfon extern",
+  "Start recording": "Începe înregistrarea"
 }

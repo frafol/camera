@@ -48,7 +48,16 @@ data class PhotoProcessingRequest(
     val neuralDenoise: Boolean = false,
     val fallbackSensorIso: Int = 0,
     val fallbackExposureSeconds: Double = 0.0,
-    val resultLabel: String = "Photo saved to Gallery"
+    val resultLabel: String = "Photo saved to Gallery",
+    /**
+     * Motion Photo MP4 extracted around the shutter, composed onto the
+     * processed JPEG after saving. Processing re-encodes the JPEG, so
+     * composing before queueing would strip the XMP container and
+     * orphan the video; the MP4 therefore travels with the request
+     * (persisted beside the queued JPEG) and composition is last.
+     */
+    val motionMp4Bytes: ByteArray? = null,
+    val motionPresentationUs: Long = -1L
 )
 
 data class PhotoProcessingResult(val uri: Uri, val label: String)
@@ -107,6 +116,8 @@ object PhotoProcessingQueue {
         val metadata = File(dir, "$id.json")
         val jpeg = File(dir, "$id.jpg")
         val temp = File(dir, "$id.jpg.tmp")
+        val motionMp4 = File(dir, "$id.mp4")
+        val motionTemp = File(dir, "$id.mp4.tmp")
         try {
             if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Cannot create photo queue")
             val json = JSONObject()
@@ -125,12 +136,34 @@ object PhotoProcessingQueue {
                 .put("iso", request.fallbackSensorIso)
                 .put("exposureSeconds", request.fallbackExposureSeconds)
                 .put("resultLabel", request.resultLabel)
+                .put("motionPresentationUs", request.motionPresentationUs)
             FileOutputStream(metadata).use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
 
             // Start the foreground service while the shutter interaction still has the app in front.
             ContextCompat.startForegroundService(app, Intent(app, PhotoProcessingService::class.java))
             writerScope.launch {
                 try {
+                    // Motion MP4 first: the service starts on the JPEG
+                    // appearing, and composition needs the MP4 beside it.
+                    val motionBytes = request.motionMp4Bytes
+                    if (motionBytes != null && motionBytes.isNotEmpty()) {
+                        try {
+                            FileOutputStream(motionTemp).use { out ->
+                                out.write(motionBytes)
+                                out.fd.sync()
+                            }
+                            if (!motionTemp.renameTo(motionMp4)) {
+                                throw IllegalStateException("Cannot commit queued Motion MP4")
+                            }
+                            Log.i(TAG, "queued Motion MP4 id=$id bytes=${motionBytes.size} presentationUs=${request.motionPresentationUs}")
+                        } catch (motionError: Throwable) {
+                            // The photo itself must not be lost over its
+                            // motion clip: queue the JPEG without it.
+                            Log.e(TAG, "could not persist Motion MP4 id=$id; queueing plain photo", motionError)
+                            motionTemp.delete()
+                            motionMp4.delete()
+                        }
+                    }
                     FileOutputStream(temp).use { out ->
                         out.write(request.jpegBytes)
                         out.fd.sync()
@@ -143,14 +176,28 @@ object PhotoProcessingQueue {
                     // original to the Gallery instead of silently dropping the shot,
                     // and tell the user if even that is impossible.
                     Log.e(TAG, "could not persist queued photo id=$id; saving original", error)
-                    val uri = try {
+                    val savedRawUri = try {
                         PhotoEnhancer.saveRaw(app, request.jpegBytes, request.displayNamePrefix + ".jpg")
                     } catch (saveError: Throwable) {
                         Log.e(TAG, "could not save original for queued photo id=$id", saveError)
                         null
                     }
+                    // Even on this fallback the Motion clip is preserved:
+                    // compose it onto the saved original.
+                    val uri = if (savedRawUri != null &&
+                        request.motionMp4Bytes != null && request.motionPresentationUs >= 0L
+                    ) {
+                        MotionPhotoComposer.composeSavedPhoto(
+                            app, savedRawUri, request.displayNamePrefix,
+                            request.motionMp4Bytes, request.motionPresentationUs
+                        ) ?: savedRawUri
+                    } else {
+                        savedRawUri
+                    }
                     metadata.delete()
                     temp.delete()
+                    motionTemp.delete()
+                    motionMp4.delete()
                     if (uri != null) {
                         completed(uri, request.resultLabel)
                     } else {
@@ -164,6 +211,8 @@ object PhotoProcessingQueue {
             metadata.delete()
             temp.delete()
             jpeg.delete()
+            motionTemp.delete()
+            motionMp4.delete()
             return null
         }
     }
@@ -326,6 +375,34 @@ class PhotoProcessingService : Service() {
      * untouched original, and a notice to the user) instead of blocking every
      * later photo forever; other queued photos still process in the same drain.
      */
+    /**
+     * Composes the queued Motion Photo MP4 (if any) onto a just-saved
+     * JPEG. Returns the composed URI, or [savedUri] unchanged when
+     * there is no motion clip or composition failed (plain JPEG kept).
+     */
+    private fun composeMotionIfPresent(
+        savedUri: Uri?,
+        displayNamePrefix: String,
+        motionMp4: File,
+        motionPresentationUs: Long
+    ): Uri? {
+        if (savedUri == null || motionPresentationUs < 0L || !motionMp4.isFile) {
+            if (motionPresentationUs >= 0L) {
+                Log.w(TAG, "Motion MP4 missing for $displayNamePrefix; plain photo kept")
+            }
+            return savedUri
+        }
+        val mp4Bytes = try {
+            motionMp4.readBytes()
+        } catch (error: Throwable) {
+            Log.e(TAG, "could not read queued Motion MP4 for $displayNamePrefix", error)
+            return savedUri
+        }
+        return MotionPhotoComposer.composeSavedPhoto(
+            this, savedUri, displayNamePrefix, mp4Bytes, motionPresentationUs
+        ) ?: savedUri
+    }
+
     private suspend fun processPendingJobs(): Boolean {
         var retryOnNextLaunch = false
         val attemptedThisDrain = mutableSetOf<String>()
@@ -337,6 +414,7 @@ class PhotoProcessingService : Service() {
             val json = PhotoProcessingQueue.read(manifest)
             if (json == null) {
                 File(manifest.parentFile, manifest.nameWithoutExtension + ".jpg").delete()
+                File(manifest.parentFile, manifest.nameWithoutExtension + ".mp4").delete()
                 manifest.delete()
                 continue
             }
@@ -344,6 +422,8 @@ class PhotoProcessingService : Service() {
             val jpeg = File(manifest.parentFile, "$id.jpg")
             val displayNamePrefix = json.optString("prefix", "Camera")
             val resultLabel = json.optString("resultLabel", "Photo saved to Gallery")
+            val motionMp4 = File(manifest.parentFile, "$id.mp4")
+            val motionPresentationUs = json.optLong("motionPresentationUs", -1L)
             // The writer may still be persisting the JPEG; if it fails it removes
             // the manifest (after saving the original itself), so stop waiting then.
             val ready = withTimeoutOrNull(INPUT_READY_TIMEOUT_MS) {
@@ -354,6 +434,7 @@ class PhotoProcessingService : Service() {
                 if (manifest.isFile) {
                     Log.e(TAG, "queued JPEG did not become ready id=$id")
                     File(manifest.parentFile, "$id.jpg.tmp").delete()
+                    motionMp4.delete()
                     manifest.delete()
                     PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
                 }
@@ -390,8 +471,12 @@ class PhotoProcessingService : Service() {
                     Log.e(TAG, "saving original for queued photo id=$id failed", error)
                     null
                 }
+                val composedUri = composeMotionIfPresent(
+                    savedUri, displayNamePrefix, motionMp4, motionPresentationUs
+                )
                 if (PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUri != null)) {
                     jpeg.delete()
+                    motionMp4.delete()
                     manifest.delete()
                 } else {
                     // Saving the original failed too (storage full is the
@@ -402,8 +487,8 @@ class PhotoProcessingService : Service() {
                     Log.e(TAG, "keeping queued photo id=$id for next launch; original not saved yet")
                     retryOnNextLaunch = true
                 }
-                if (savedUri != null) {
-                    PhotoProcessingQueue.completed(savedUri, resultLabel)
+                if (composedUri != null) {
+                    PhotoProcessingQueue.completed(composedUri, resultLabel)
                 } else {
                     PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
                 }
@@ -452,8 +537,12 @@ class PhotoProcessingService : Service() {
                     )
                 }
                 if (uri != null) {
-                    PhotoProcessingQueue.completed(uri, request.resultLabel)
+                    val composedUri = composeMotionIfPresent(
+                        uri, displayNamePrefix, motionMp4, motionPresentationUs
+                    )
+                    PhotoProcessingQueue.completed(composedUri ?: uri, request.resultLabel)
                     jpeg.delete()
+                    motionMp4.delete()
                     manifest.delete()
                     Log.i(TAG, "background post-processing finished id=$id uri=$uri")
                     continue
@@ -486,8 +575,12 @@ class PhotoProcessingService : Service() {
             } else {
                 null
             }
+            val composedUri = composeMotionIfPresent(
+                savedUri, displayNamePrefix, motionMp4, motionPresentationUs
+            )
             if (PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUri != null)) {
                 jpeg.delete()
+                motionMp4.delete()
                 manifest.delete()
             } else {
                 // Last-resort save failed: keep the only copy queued.
@@ -497,8 +590,8 @@ class PhotoProcessingService : Service() {
                 Log.e(TAG, "keeping queued photo id=$id for next launch; original not saved yet")
                 retryOnNextLaunch = true
             }
-            if (savedUri != null) {
-                PhotoProcessingQueue.completed(savedUri, resultLabel)
+            if (composedUri != null) {
+                PhotoProcessingQueue.completed(composedUri, resultLabel)
             } else {
                 PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
             }

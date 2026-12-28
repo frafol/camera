@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "Tốc độ bit mục tiêu: {0} Mbps",
   "Low-latency profile": "Hồ sơ độ trễ thấp",
   "Microphone audio": "Âm thanh micrô",
+  "Microphone active": "Micrô đang hoạt động",
   "Start transmission": "Bắt đầu phát",
   "The video is sent directly over the local network. No cloud or relay is used.": "Video được gửi trực tiếp qua mạng cục bộ. Không dùng đám mây hay máy chủ chuyển tiếp.",
   "Open stream on another device": "Mở luồng phát trên thiết bị khác",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Nội suy quay chậm đã dừng: hết bộ nhớ. Video gốc đã được lưu.",
   "Overwrite config": "Ghi đè cấu hình",
   "A config named {0} already exists. Overwrite it?": "Đã có cấu hình tên {0}. Ghi đè?",
-  "Overwrite": "Ghi đè"
+  "Overwrite": "Ghi đè",
+  "External microphone detected": "Đã phát hiện micrô ngoài",
+  "Choose the microphone for this recording": "Chọn micrô cho bản ghi này",
+  "Phone microphone": "Micrô điện thoại",
+  "Wired headset microphone": "Micrô tai nghe có dây",
+  "USB microphone": "Micrô USB",
+  "Bluetooth microphone": "Micrô Bluetooth",
+  "External microphone": "Micrô ngoài",
+  "Start recording": "Bắt đầu ghi"
 }

@@ -459,6 +459,7 @@
   "Target bitrate: {0} Mbps": "लक्ष्य बिटरेट: {0} Mbps",
   "Low-latency profile": "कम-विलंबता प्रोफ़ाइल",
   "Microphone audio": "माइक्रोफ़ोन ऑडियो",
+  "Microphone active": "माइक्रोफ़ोन सक्रिय है",
   "Start transmission": "ट्रांसमिशन शुरू करें",
   "The video is sent directly over the local network. No cloud or relay is used.": "वीडियो सीधे स्थानीय नेटवर्क पर भेजा जाता है। कोई क्लाउड या रिले उपयोग नहीं होता।",
   "Open stream on another device": "दूसरे डिवाइस पर स्ट्रीम खोलें",
@@ -1005,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "स्लो मोशन इंटरपोलेशन रुका: मेमोरी समाप्त हो गई। मूल वीडियो सहेजा गया है।",
   "Overwrite config": "कॉन्फ़िगरेशन अधिलेखित करें",
   "A config named {0} already exists. Overwrite it?": "{0} नाम का कॉन्फ़िगरेशन पहले से मौजूद है। अधिलेखित करें?",
-  "Overwrite": "अधिलेखित करें"
+  "Overwrite": "अधिलेखित करें",
+  "External microphone detected": "बाहरी माइक्रोफ़ोन मिला",
+  "Choose the microphone for this recording": "इस रिकॉर्डिंग के लिए माइक्रोफ़ोन चुनें",
+  "Phone microphone": "फ़ोन माइक्रोफ़ोन",
+  "Wired headset microphone": "वायर्ड हेडसेट माइक्रोफ़ोन",
+  "USB microphone": "USB माइक्रोफ़ोन",
+  "Bluetooth microphone": "Bluetooth माइक्रोफ़ोन",
+  "External microphone": "बाहरी माइक्रोफ़ोन",
+  "Start recording": "रिकॉर्डिंग शुरू करें"
 }

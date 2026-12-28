@@ -10,7 +10,10 @@ data class PhotoProcessingSnapshot(
     val neural: Boolean = false,
     val stage: String = "",
     val completedUnits: Int = 0,
-    val totalUnits: Int = 0
+    val totalUnits: Int = 0,
+    /** Slow-motion interpolation running in its foreground service. */
+    val slowMotionJobs: Int = 0,
+    val slowMotionPercent: Int = 0
 ) {
     val progress: Float?
         get() = if (totalUnits > 0) (completedUnits.toFloat() / totalUnits).coerceIn(0f, 1f) else null
@@ -69,15 +72,51 @@ object PhotoProcessingMonitor {
         _snapshot.value = when {
             current.active -> current.copy(pendingPhotos = remaining)
             remaining > 0 -> current.copy(pendingPhotos = remaining, stage = "Photo queued")
-            else -> PhotoProcessingSnapshot()
+            else -> PhotoProcessingSnapshot(
+                slowMotionJobs = current.slowMotionJobs,
+                slowMotionPercent = current.slowMotionPercent
+            )
         }
+    }
+
+    /**
+     * Slow-motion interpolation shares the in-app processing pill
+     * (dynamic island) with photo processing: it runs in a foreground
+     * service, but inside the app there was no progress surface at all.
+     */
+    fun slowMotionStarted() = synchronized(lock) {
+        _snapshot.value = _snapshot.value.copy(
+            slowMotionJobs = _snapshot.value.slowMotionJobs + 1,
+            slowMotionPercent = 0
+        )
+    }
+
+    fun slowMotionProgress(percent: Int) = synchronized(lock) {
+        if (_snapshot.value.slowMotionJobs > 0) {
+            _snapshot.value = _snapshot.value.copy(
+                slowMotionPercent = percent.coerceIn(0, 100)
+            )
+        }
+    }
+
+    fun slowMotionFinished() = synchronized(lock) {
+        val remaining = (_snapshot.value.slowMotionJobs - 1).coerceAtLeast(0)
+        _snapshot.value = _snapshot.value.copy(
+            slowMotionJobs = remaining,
+            slowMotionPercent = if (remaining > 0) _snapshot.value.slowMotionPercent else 0
+        )
     }
 
     fun finishActive() = synchronized(lock) {
         val current = _snapshot.value
         val remaining = (current.pendingPhotos - 1).coerceAtLeast(0)
         _snapshot.value = if (remaining > 0) {
-            PhotoProcessingSnapshot(pendingPhotos = remaining, stage = "Photo queued")
+            PhotoProcessingSnapshot(
+                pendingPhotos = remaining,
+                stage = "Photo queued",
+                slowMotionJobs = current.slowMotionJobs,
+                slowMotionPercent = current.slowMotionPercent
+            )
         } else {
             PhotoProcessingSnapshot()
         }

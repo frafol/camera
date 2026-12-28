@@ -246,6 +246,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var videoStabilization by mutableStateOf(enumPref("videoStabilization", StabilizationSetting.AUTO))
     var audioEnabled by mutableStateOf(prefs.getBoolean("audioEnabled", true))
     var audioSource by mutableStateOf(enumPref("audioSource", AudioSourceSetting.CAMCORDER))
+    /**
+     * Microphone device id chosen for the current recording only
+     * (-1 = system default). Deliberately not persisted: the chooser asks
+     * again on every recording while an external microphone is connected.
+     */
+    var micDeviceId by mutableIntStateOf(-1)
     var audioBitrate by mutableIntStateOf(prefs.getInt("audioBitrate", profile.defInt("audioBitrate", 192_000)))
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))
@@ -333,6 +339,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         else evCompensation = 0f
         if (!caps.isModeAvailable(CaptureMode.MACRO, profile)) macroFocusPeaking = false
         timerSeconds = PhotoTimer.normalize(timerSeconds)
+        if (lastVideoRes !in caps.supportedResolutions) {
+            lastVideoRes = if (VideoRes.FHD_1080 in caps.supportedResolutions) {
+                VideoRes.FHD_1080
+            } else {
+                caps.supportedResolutions.minByOrNull { it.ordinal } ?: VideoRes.HD_720
+            }
+        }
+        if (lastFps == TargetFps.AUTO) lastFps = TargetFps.FPS_30
     }
 
     fun save() {
@@ -420,8 +434,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         prefs.edit().clear().apply()
         photoAspectRatio = PhotoAspectRatio.entries[profile.defEnumOrdinal("photoAspectRatio", PhotoAspectRatio.entries, PhotoAspectRatio.RATIO_4_3)]
         videoAspectRatio = VideoAspectRatio.RATIO_16_9
-        lastVideoRes = VideoRes.FHD_1080
-        lastFps = TargetFps.FPS_30
+        lastVideoRes = VideoRes.entries[profile.defEnumOrdinal("lastVideoRes", VideoRes.entries, VideoRes.FHD_1080)]
+        lastFps = TargetFps.entries[profile.defEnumOrdinal("lastFps", TargetFps.entries, TargetFps.FPS_30)]
+            .let { if (it == TargetFps.AUTO) TargetFps.FPS_30 else it }
         jpegQuality = profile.defInt("jpegQuality", 100).coerceIn(70, 100)
         photoPriority = PhotoCapturePriority.entries[profile.defEnumOrdinal("photoPriority", PhotoCapturePriority.entries, PhotoCapturePriority.MAX_QUALITY)]
         edgeMode = EdgeEnhanceMode.DEVICE_DEFAULT

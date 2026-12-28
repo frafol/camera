@@ -333,6 +333,13 @@ class LogVideoRecorder(private val context: Context) {
     @Volatile var onStopRequested: ((String) -> Unit)? = null
     /** File could not be finalized but was kept in Gallery for recovery. */
     @Volatile var onUnplayableKept: (() -> Unit)? = null
+    /**
+     * Stop had to defer finalization because a drain/capture thread
+     * outlived its join timeout; invoked with the published Uri once
+     * the deferred muxer close actually saved the file.
+     */
+    @Volatile var onDeferredSaved: ((Uri) -> Unit)? = null
+    private val stopStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var stopRequested = false
     private val samplesWritten = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var outputBaseName: String = "CAMERA_LOG"
@@ -504,6 +511,8 @@ class LogVideoRecorder(private val context: Context) {
                 record.release()
                 return false
             }
+            MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                ?.let { record.setPreferredDevice(it) }
             val format = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 2
             ).apply {
@@ -752,6 +761,7 @@ class LogVideoRecorder(private val context: Context) {
     }
 
     fun stop(): Uri? {
+        if (!stopStarted.compareAndSet(false, true)) return null
         audioRunning = false
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioCaptureThread?.join(700) } catch (_: InterruptedException) {
@@ -769,6 +779,39 @@ class LogVideoRecorder(private val context: Context) {
         try { audioDrainThread?.join(1_500) } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+        val liveThreads = listOfNotNull(
+            videoDrainThread, audioDrainThread, audioCaptureThread
+        ).filter { it.isAlive && it !== Thread.currentThread() }
+        if (liveThreads.isNotEmpty()) {
+            // Never stop/release the muxer, codecs or AudioRecord under
+            // threads still using them. Ownership of finalization moves
+            // to a reaper that joins them first; draining stays on so
+            // EOS samples are still written before the muxer closes.
+            Log.w(
+                TAG,
+                "LOG10 drain/capture threads still alive; deferring finalization"
+            )
+            Thread({
+                liveThreads.forEach { thread ->
+                    var interrupted = false
+                    while (thread.isAlive) {
+                        try {
+                            thread.join()
+                        } catch (_: InterruptedException) {
+                            interrupted = true
+                        }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                }
+                finalizeStop(deferred = true)
+            }, "log-finalize-reaper").apply { isDaemon = true; start() }
+            return null
+        }
+        return finalizeStop(deferred = false)
+    }
+
+    /** Muxer close + release + publish; only with all threads dead. */
+    private fun finalizeStop(deferred: Boolean): Uri? {
         draining = false
         var muxerClosedCleanly = false
         synchronized(muxerLock) {
@@ -791,7 +834,7 @@ class LogVideoRecorder(private val context: Context) {
         val publishable = VideoRecordingPolicy.isMuxerRecordingPublishable(
             samplesWritten.get(), muxerClosedCleanly
         )
-        return when {
+        val saved = when {
             publishable -> {
                 if (error != null) {
                     Log.w(TAG, "LOG10 published despite recorded error: $error")
@@ -817,6 +860,10 @@ class LogVideoRecorder(private val context: Context) {
                 null
             }
         }
+        if (deferred && saved != null) {
+            try { onDeferredSaved?.invoke(saved) } catch (_: Exception) {}
+        }
+        return saved
     }
 
     private fun releaseCodecs() {
@@ -838,13 +885,38 @@ class LogVideoRecorder(private val context: Context) {
         draining = false
         audioRunning = false
         try { audioRecord?.stop() } catch (_: Exception) {}
-        releaseCodecs()
-        try { outputPfd?.close() } catch (_: Exception) {}
-        outputPfd = null
-        outputUri?.let {
-            try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {}
+        val liveThreads = listOfNotNull(
+            videoDrainThread, audioDrainThread, audioCaptureThread
+        ).filter { it.isAlive && it !== Thread.currentThread() }
+        val cleanup = {
+            releaseCodecs()
+            try { outputPfd?.close() } catch (_: Exception) {}
+            outputPfd = null
+            outputUri?.let {
+                try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {}
+            }
+            outputUri = null
         }
-        outputUri = null
+        if (liveThreads.isEmpty()) {
+            cleanup()
+        } else {
+            // Same ownership rule as stop(): release/delete only after
+            // the threads using the codecs/muxer have terminated.
+            Thread({
+                liveThreads.forEach { thread ->
+                    var interrupted = false
+                    while (thread.isAlive) {
+                        try {
+                            thread.join()
+                        } catch (_: InterruptedException) {
+                            interrupted = true
+                        }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                }
+                cleanup()
+            }, "log-abort-reaper").apply { isDaemon = true; start() }
+        }
     }
 
     companion object {
