@@ -986,5 +986,10 @@
   "Revoke trusted Camera Link computers": "Cabut komputer Camera Link tepercaya",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Cabut setiap komputer Camera Link tepercaya? Mereka akan memerlukan kode penyandingan sesi lagi.",
   "Revoke all": "Cabut semua",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Buka Camera Link di komputer dan tekan Hubungkan. Masukkan kode penyandingan 6 digit yang ditampilkan di ponsel pertama kali; koneksi berikutnya dari komputer yang sama dipercaya secara otomatis. Lihat pratinjau di sana atau tambahkan sumber Camera Link di OBS; audio mikrofon diaktifkan dari Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Buka Camera Link di komputer dan tekan Hubungkan. Masukkan kode penyandingan 6 digit yang ditampilkan di ponsel pertama kali; koneksi berikutnya dari komputer yang sama dipercaya secara otomatis. Lihat pratinjau di sana atau tambahkan sumber Camera Link di OBS; audio mikrofon diaktifkan dari Camera Link.",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Interpolasi gerak lambat berhenti: ruang kosong tidak cukup. Video asli tersimpan.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Interpolasi gerak lambat berhenti: baterai terlalu rendah. Video asli tersimpan.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Interpolasi gerak lambat berhenti: ponsel terlalu panas. Video asli tersimpan.",
+  "Slow motion interpolation failed. The original video is saved.": "Interpolasi gerak lambat gagal. Video asli tersimpan.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolasi gerak lambat berhenti: memori habis. Video asli tersimpan."
 }

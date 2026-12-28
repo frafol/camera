@@ -986,5 +986,10 @@
   "Revoke trusted Camera Link computers": "Revoke trusted Camera Link computers",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Revoke every trusted Camera Link computer? They will need the session pairing code again.",
   "Revoke all": "Revoke all",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "Slow motion interpolation stopped: not enough free storage. The original video is saved.",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "Slow motion interpolation stopped: battery too low. The original video is saved.",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "Slow motion interpolation stopped: the phone is too hot. The original video is saved.",
+  "Slow motion interpolation failed. The original video is saved.": "Slow motion interpolation failed. The original video is saved.",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "Slow motion interpolation stopped: out of memory. The original video is saved."
 }

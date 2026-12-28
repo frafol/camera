@@ -986,5 +986,10 @@
   "Revoke trusted Camera Link computers": "撤销受信任的 Camera Link 电脑",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "撤销每台受信任的 Camera Link 电脑吗？它们将再次需要会话配对代码。",
   "Revoke all": "全部撤销",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "在电脑上打开 Camera Link 并按“连接”。首次输入手机上显示的 6 位配对代码；之后来自同一台电脑的连接会自动受信任。在那里观看预览，或在 OBS 中添加 Camera Link 来源；麦克风音频从 Camera Link 开启。"
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "在电脑上打开 Camera Link 并按“连接”。首次输入手机上显示的 6 位配对代码；之后来自同一台电脑的连接会自动受信任。在那里观看预览，或在 OBS 中添加 Camera Link 来源；麦克风音频从 Camera Link 开启。",
+  "Slow motion interpolation stopped: not enough free storage. The original video is saved.": "慢动作插帧已停止：可用空间不足。原始视频已保存。",
+  "Slow motion interpolation stopped: battery too low. The original video is saved.": "慢动作插帧已停止：电量过低。原始视频已保存。",
+  "Slow motion interpolation stopped: the phone is too hot. The original video is saved.": "慢动作插帧已停止：手机过热。原始视频已保存。",
+  "Slow motion interpolation failed. The original video is saved.": "慢动作插帧失败。原始视频已保存。",
+  "Slow motion interpolation stopped: out of memory. The original video is saved.": "慢动作插帧已停止：内存不足。原始视频已保存。"
 }
