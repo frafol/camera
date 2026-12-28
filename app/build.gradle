@@ -16,8 +16,8 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 88
-        versionName "1.10.4"
+        versionCode 89
+        versionName "1.10.5"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -109,4 +109,92 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
+}
+
+// Regression guard for the 1.10.4 startup VerifyError: the Compose content
+// lambda in CameraInterface captured 181 values and D8 emitted a method
+// (368 registers) whose register types Android's verifier rejected. The UI
+// is now split into sections that receive one state holder. This task runs
+// after every release assembly (including PR CI) and fails if any
+// MainActivityKt method again grows past 160 input registers, while printing
+// the largest method it found as evidence in the build log.
+tasks.register('verifyReleaseDex') {
+    group = 'verification'
+    description = 'Fails if a MainActivityKt release dex method exceeds the capture/register budget.'
+    mustRunAfter 'assembleRelease'
+    doLast {
+        def apkDir = layout.buildDirectory.dir('outputs/apk/release').get().asFile
+        def apks = apkDir.listFiles()?.findAll { it.name.endsWith('.apk') } ?: []
+        if (apks.isEmpty()) {
+            throw new GradleException("verifyReleaseDex: no release APK found in ${apkDir}")
+        }
+        def buildToolsDir = new File(android.sdkDirectory, 'build-tools')
+        def dexdump = buildToolsDir.listFiles()
+            ?.collect { new File(it, 'dexdump') }
+            ?.findAll { it.canExecute() }
+            ?.sort { it.parentFile.name }
+            ?.last()
+        if (dexdump == null) {
+            throw new GradleException("verifyReleaseDex: dexdump not found under ${buildToolsDir}")
+        }
+
+        def maxIns = 0
+        def maxRegisters = 0
+        def largest = ''
+        def violations = []
+        apks.each { apk ->
+            def zip = new java.util.zip.ZipFile(apk)
+            try {
+                java.util.Collections.list(zip.entries()).findAll { it.name ==~ /classes\d*\.dex/ }.each { entry ->
+                    def dexFile = File.createTempFile('camera-verify-', '.dex')
+                    try {
+                        dexFile.withOutputStream { out -> out << zip.getInputStream(entry) }
+                        def process = [dexdump.absolutePath, '-f', dexFile.absolutePath].execute()
+                        def currentClass = ''
+                        def currentName = ''
+                        def currentRegisters = 0
+                        process.inputStream.eachLine('UTF-8') { line ->
+                            def classMatcher = line =~ /Class descriptor\s+: '([^']+)'/
+                            if (classMatcher.find()) currentClass = classMatcher.group(1)
+                            def nameMatcher = line =~ /name\s+: '([^']+)'/
+                            if (nameMatcher.find()) currentName = nameMatcher.group(1)
+                            def registersMatcher = line =~ /registers\s+: (\d+)/
+                            if (registersMatcher.find()) currentRegisters = registersMatcher.group(1).toInteger()
+                            def insMatcher = line =~ /ins\s+: (\d+)/
+                            if (insMatcher.find() && currentClass.contains('MainActivityKt')) {
+                                def ins = insMatcher.group(1).toInteger()
+                                if (ins > maxIns || (ins == maxIns && currentRegisters > maxRegisters)) {
+                                    maxIns = ins
+                                    maxRegisters = currentRegisters
+                                    largest = "${currentClass} ${currentName} ins=${ins} registers=${currentRegisters}"
+                                }
+                                if (ins > 160) {
+                                    violations << "${apk.name}:${entry.name} ${currentClass} ${currentName} ins=${ins} registers=${currentRegisters}"
+                                }
+                            }
+                        }
+                        process.waitFor()
+                        if (process.exitValue() != 0) {
+                            throw new GradleException("verifyReleaseDex: dexdump failed for ${apk.name}:${entry.name}")
+                        }
+                    } finally {
+                        dexFile.delete()
+                    }
+                }
+            } finally {
+                zip.close()
+            }
+        }
+        logger.lifecycle("verifyReleaseDex: largest MainActivityKt method ${largest}")
+        if (!violations.isEmpty()) {
+            throw new GradleException(
+                'verifyReleaseDex: MainActivityKt method input-register budget exceeded ' +
+                "(max 160; the 1.10.4 VerifyError lambda had 181):\n" + violations.join('\n')
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == 'assembleRelease' }.configureEach {
+    finalizedBy 'verifyReleaseDex'
 }
