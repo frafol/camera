@@ -4514,8 +4514,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
 
-        // Motion Photo: remember the shutter instant on the encoder PTS base
-        // (elapsed realtime); composition happens after +1.5 s, off the shutter path.
+        // Motion Photo: remember the shutter instant in elapsed realtime;
+        // the recorder aligns it onto the encoder PTS base (which may be
+        // monotonic, excluding deep sleep) via its last sample.
+        // Composition happens after +1.5 s, off the shutter path.
         val shutterPtsUs = SystemClock.elapsedRealtimeNanos() / 1_000L
         val motionRecorder = if (lastBindUsedMotionPhoto) motionRecorderRef[0] else null
         val baseName = "${prefix}_$fileName"
@@ -4589,8 +4591,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         if (waitMs > 0) delay(waitMs)
                         withContext(Dispatchers.IO) {
                             var composedUri: android.net.Uri? = null
+                            val mp4File = java.io.File(context.cacheDir, "motion_$fileName.mp4")
                             try {
-                                val mp4File = java.io.File(context.cacheDir, "motion_$fileName.mp4")
                                 val presentationUs = motionRecorder.writeMp4(
                                     mp4File, shutterPtsUs, motionOrientationHint
                                 )
@@ -4644,7 +4646,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                         }
                                     }
                                 }
-                                mp4File.delete()
+                            } catch (_: OutOfMemoryError) {
+                                // Composition allocates the JPEG + MP4 +
+                                // composed copy at once: on OOM drop the
+                                // pending entry and temp MP4, keep the
+                                // plain JPEG exactly as saved.
+                                composedUri?.let {
+                                    try {
+                                        context.contentResolver.delete(it, null, null)
+                                    } catch (_: Exception) {}
+                                }
                             } catch (_: Exception) {
                                 // The plain JPEG is already saved; motion is
                                 // best-effort and the original stays untouched.
@@ -4653,6 +4664,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                         context.contentResolver.delete(it, null, null)
                                     } catch (_: Exception) {}
                                 }
+                            } finally {
+                                try { mp4File.delete() } catch (_: Exception) {}
                             }
                         }
                     }

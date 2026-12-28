@@ -145,6 +145,55 @@ class MotionPhotoTest {
     }
 
     @Test
+    fun bufferExtractionAlignsDifferentTimeBases() {
+        // Encoder PTS on a monotonic base (stops in deep sleep), shutter
+        // stamped in elapsedRealtime after a long standby: the bases differ
+        // by hours, so the raw shutter stamp finds no window at all.
+        val buffer = MotionSampleBuffer()
+        val monotonicBase = 60_000_000L // 60 s of monotonic time
+        var pts = monotonicBase
+        var index = 0
+        while (pts <= monotonicBase + 6_000_000L) {
+            buffer.add(MotionSample(pts, keyFrame = index % 15 == 0, data = byteArrayOf(1)))
+            pts += 33_333L
+            index++
+        }
+        val standbyUs = 3L * 60 * 60 * 1_000_000L // 3 h slept
+        val shutterMonotonicUs = monotonicBase + 4_000_000L
+        val shutterElapsedUs = shutterMonotonicUs + standbyUs
+        // Last sample received 33 ms before the shutter, stamped in elapsed.
+        val lastSamplePtsUs = buffer.latestPtsUs()!!
+        val lastSampleElapsedUs = shutterElapsedUs - 33_000L
+        // Anchor the anchor: pretend the latest sample is the one just
+        // before the shutter for the alignment math.
+        val aligned = MotionTimeBase.alignShutterUs(
+            shutterElapsedUs,
+            shutterMonotonicUs - 33_000L,
+            lastSampleElapsedUs
+        )
+        assertEquals(shutterMonotonicUs, aligned)
+        val samples = buffer.extract(aligned)
+        assertTrue(samples.first().keyFrame)
+        assertTrue(samples.first().ptsUs <= shutterMonotonicUs - 1_500_000L)
+        assertTrue(samples.last().ptsUs <= shutterMonotonicUs + 1_500_000L)
+        assertTrue(samples.last().ptsUs > shutterMonotonicUs + 1_400_000L)
+        assertTrue(lastSamplePtsUs > shutterMonotonicUs)
+        // Same-base devices: offset zero, alignment is the identity.
+        assertEquals(
+            shutterMonotonicUs,
+            MotionTimeBase.alignShutterUs(
+                shutterMonotonicUs, shutterMonotonicUs - 33_000L, shutterMonotonicUs - 33_000L
+            )
+        )
+        // No anchor yet, or a stale anchor: keep the raw stamp.
+        assertEquals(shutterElapsedUs, MotionTimeBase.alignShutterUs(shutterElapsedUs, null, null))
+        assertEquals(
+            shutterElapsedUs,
+            MotionTimeBase.alignShutterUs(shutterElapsedUs, monotonicBase, shutterElapsedUs - 60_000_000L)
+        )
+    }
+
+    @Test
     fun rawGatingRule() {
         assertTrue(DeviceCapabilities.rawRule(true, 3))
         assertTrue(!DeviceCapabilities.rawRule(false, 3))
