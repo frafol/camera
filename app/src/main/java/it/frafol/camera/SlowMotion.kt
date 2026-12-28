@@ -133,6 +133,138 @@ object SlowMotionMath {
     fun shouldBlendInsteadOfInvent(diff: Double): Boolean = diff > 0.28
 }
 
+
+/**
+ * Pure ARGB -> YUV420 conversion and colour sanity checks for the
+ * interpolation encoder. Kept Android-free so stride handling is unit
+ * tested: a flexible YUV image may be padded or semi-planar, and writing
+ * chroma at the wrong offset leaves U/V at zero, which decodes as a
+ * solid green video even though every source frame was fine.
+ */
+object SlowMotionColor {
+    /** One encoder image plane: absolute byte offset of pixel (0,0). */
+    class Plane(
+        val buffer: ByteBuffer,
+        val rowStride: Int,
+        val pixelStride: Int,
+        val offset: Int = 0
+    )
+
+    data class MeanRgb(val r: Double, val g: Double, val b: Double) {
+        val greenDominance: Double get() = g - max(r, b)
+        fun distanceTo(other: MeanRgb): Double =
+            (abs(r - other.r) + abs(g - other.g) + abs(b - other.b)) / 3.0
+    }
+
+    fun meanRgb(pixels: IntArray): MeanRgb {
+        if (pixels.isEmpty()) return MeanRgb(0.0, 0.0, 0.0)
+        var r = 0L; var g = 0L; var b = 0L; var n = 0
+        var i = 0
+        while (i < pixels.size) {
+            val px = pixels[i]
+            r += (px shr 16) and 0xFF; g += (px shr 8) and 0xFF; b += px and 0xFF; n++
+            i += 7
+        }
+        return MeanRgb(r.toDouble() / n, g.toDouble() / n, b.toDouble() / n)
+    }
+
+    /**
+     * True when [candidate] turned into the flat green produced by zeroed
+     * chroma while [reference] (the source frames) was not green. A real
+     * green scene is not rejected: its reference is green too.
+     */
+    fun looksLikeZeroChromaGreen(candidate: MeanRgb, reference: MeanRgb): Boolean =
+        candidate.greenDominance > 45.0 &&
+            candidate.g > 70.0 &&
+            reference.greenDominance < 25.0 &&
+            candidate.distanceTo(reference) > 45.0
+
+    /** BT.709 limited-range Y, U, V for one ARGB pixel. */
+    fun yuv709(px: Int): IntArray {
+        val r = (px shr 16) and 0xFF
+        val g = (px shr 8) and 0xFF
+        val b = px and 0xFF
+        return intArrayOf(
+            (((47 * r + 157 * g + 16 * b + 128) shr 8) + 16).coerceIn(16, 235),
+            (((-26 * r - 86 * g + 112 * b + 128) shr 8) + 128).coerceIn(16, 240),
+            (((112 * r - 102 * g - 10 * b + 128) shr 8) + 128).coerceIn(16, 240)
+        )
+    }
+
+    /**
+     * Writes every row of Y, U and V honouring row/pixel stride and the
+     * plane offset (crop origin). Returns false instead of writing a
+     * partial frame when a plane cannot hold the image.
+     */
+    fun writePlanes(pixels: IntArray, w: Int, h: Int, planes: List<Plane>): Boolean {
+        if (w <= 0 || h <= 0 || pixels.size < w * h || planes.size < 3) return false
+        fun fits(plane: Plane, pw: Int, ph: Int): Boolean =
+            plane.rowStride > 0 && plane.pixelStride > 0 && plane.offset >= 0 &&
+                plane.offset + (ph - 1) * plane.rowStride + (pw - 1) * plane.pixelStride <
+                plane.buffer.capacity()
+        val yPlane = planes[0]
+        if (!fits(yPlane, w, h) || !fits(planes[1], w / 2, h / 2) ||
+            !fits(planes[2], w / 2, h / 2)
+        ) return false
+        // Absolute put() indexes from the start of the buffer, never from
+        // a previously set position: the row offset must be in the index.
+        for (y in 0 until h) {
+            val rowStart = yPlane.offset + y * yPlane.rowStride
+            for (x in 0 until w) {
+                yPlane.buffer.put(
+                    rowStart + x * yPlane.pixelStride,
+                    yuv709(pixels[y * w + x])[0].toByte()
+                )
+            }
+        }
+        for (planeIndex in 1..2) {
+            val plane = planes[planeIndex]
+            var chromaY = 0
+            var y = 0
+            while (y < h) {
+                val rowStart = plane.offset + chromaY * plane.rowStride
+                var chromaX = 0
+                var x = 0
+                while (x < w) {
+                    plane.buffer.put(
+                        rowStart + chromaX * plane.pixelStride,
+                        yuv709(pixels[y * w + x])[planeIndex].toByte()
+                    )
+                    x += 2; chromaX++
+                }
+                y += 2; chromaY++
+            }
+        }
+        return true
+    }
+
+    /** Planar I420 fallback for encoders without an input Image. */
+    fun writeI420(pixels: IntArray, w: Int, h: Int, out: ByteBuffer): Boolean {
+        val ySize = w * h
+        val uvSize = ySize / 4
+        if (w <= 0 || h <= 0 || pixels.size < ySize ||
+            out.capacity() < ySize + uvSize * 2
+        ) return false
+        val data = ByteArray(ySize + uvSize * 2)
+        for (i in 0 until ySize) data[i] = yuv709(pixels[i])[0].toByte()
+        var uvIndex = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val yuv = yuv709(pixels[y * w + x])
+                data[ySize + uvIndex] = yuv[1].toByte()
+                data[ySize + uvSize + uvIndex] = yuv[2].toByte()
+                uvIndex++; x += 2
+            }
+            y += 2
+        }
+        out.clear()
+        out.put(data)
+        return true
+    }
+}
+
 /** One native high-speed format the HAL really exposes. */
 data class SlowMotionFormat(val cameraId: String, val size: Size, val fps: Int)
 
@@ -233,6 +365,11 @@ class SlowMotionEngine(private val context: Context) {
                     .coerceIn(8_000_000L, 100_000_000L).toInt()
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, SlowMotionMath.PLAYBACK_FPS)
+                // writeYuv420 converts to BT.709 limited range; say so, or
+                // players guess a matrix/range for the interpolated file.
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     setInteger(MediaFormat.KEY_CAPTURE_RATE, captureFps)
                 }
@@ -875,12 +1012,16 @@ class SlowMotionInterpolationService : Service() {
                 // may be semi-planar or strided): write through the Image
                 // planes honouring row/pixel stride, never assume I420.
                 val image = codec.getInputImage(inputIndex)
-                if (image != null) {
+                val written = if (image != null) {
                     writeYuv420(frame, outW, outH, image)
                 } else {
                     val buffer = codec.getInputBuffer(inputIndex)!!
-                    buffer.clear()
                     writeYuv420(frame, outW, outH, buffer)
+                }
+                if (!written) {
+                    throw IllegalStateException(
+                        "encoder YUV input layout cannot hold ${outW}x$outH"
+                    )
                 }
                 codec.queueInputBuffer(inputIndex, 0, outW * outH * 3 / 2, ptsUs, 0)
                 outputIndex++
@@ -888,6 +1029,7 @@ class SlowMotionInterpolationService : Service() {
             }
 
             var previous: Bitmap? = null
+            val sourceMeans = mutableListOf<SlowMotionColor.MeanRgb>()
             for (i in 0 until frameCount) {
                 if (cancelled) break
                 val timeUs = i * 1_000_000L / captureFps
@@ -896,11 +1038,28 @@ class SlowMotionInterpolationService : Service() {
                 ) ?: continue
                 val scaled = if (frame.width == outW && frame.height == outH) frame
                 else Bitmap.createScaledBitmap(frame, outW, outH, true)
+                if (i % 30 == 0 || i == frameCount - 1) {
+                    sourceMeans += bitmapMean(scaled)
+                }
                 val prev = previous
                 if (prev != null) {
                     for (t in SlowMotionMath.intermediateTimes(factor)) {
-                        val mid = rife?.interpolate(prev, scaled, t)
+                        var mid = rife?.interpolate(prev, scaled, t)
                             ?: FrameInterpolator.classicalInterpolate(prev, scaled, t)
+                        // A model/runtime colour failure must not reach the
+                        // encoder: fall back to the classical warp for this
+                        // frame instead of publishing a green video.
+                        val reference = bitmapMean(prev)
+                        if (SlowMotionColor.looksLikeZeroChromaGreen(
+                                bitmapMean(mid), reference
+                            )
+                        ) {
+                            AppLog.e(
+                                "SlowMotion",
+                                "interpolated frame failed colour check; classical fallback"
+                            )
+                            mid = FrameInterpolator.classicalInterpolate(prev, scaled, t)
+                        }
                         emit(mid)
                     }
                 }
@@ -945,6 +1104,12 @@ class SlowMotionInterpolationService : Service() {
             }
             if (ok && !muxerClosed) ok = false
             if (ok && outUri != null && !isPlayable(outUri)) ok = false
+            if (ok && outUri != null && !outputColourIsSane(outUri, sourceMeans)) {
+                // Never publish the flat-green failure: delete the output
+                // and tell the user the original is saved.
+                AppLog.e("SlowMotion", "interpolated video failed colour validation")
+                ok = false
+            }
             if (outUri != null) {
                 if (ok && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val v = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
@@ -1008,90 +1173,81 @@ class SlowMotionInterpolationService : Service() {
         }
     }
 
-    /** ARGB bitmap -> YUV420 through Image planes, honouring strides. */
-    private fun writeYuv420(frame: Bitmap, w: Int, h: Int, image: android.media.Image) {
-        val pixels = IntArray(w * h)
-        val scaled = if (frame.width == w && frame.height == h) frame
-        else Bitmap.createScaledBitmap(frame, w, h, true)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        val planes = image.planes
-        if (planes.size < 3) return
-        val yPlane = planes[0]
-        for (y in 0 until h) {
-            val row = yPlane.buffer.duplicate()
-            row.position(y * yPlane.rowStride)
-            for (x in 0 until w) {
-                val px = pixels[y * w + x]
-                val r = (px shr 16) and 0xFF
-                val g = (px shr 8) and 0xFF
-                val b = px and 0xFF
-                row.put(x * yPlane.pixelStride, (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte())
-            }
-        }
-        for (planeIndex in 1..2) {
-            val plane = planes[planeIndex]
-            var y = 0
-            var chromaY = 0
-            while (y < h) {
-                val row = plane.buffer.duplicate()
-                row.position(chromaY * plane.rowStride)
-                var x = 0
-                var chromaX = 0
-                while (x < w) {
-                    val px = pixels[y * w + x]
-                    val r = (px shr 16) and 0xFF
-                    val g = (px shr 8) and 0xFF
-                    val b = px and 0xFF
-                    val value = if (planeIndex == 1) {
-                        ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                    } else {
-                        ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                    }
-                    row.put(chromaX * plane.pixelStride, value.toByte())
-                    x += 2
-                    chromaX++
+    private fun bitmapMean(frame: Bitmap): SlowMotionColor.MeanRgb {
+        val small = Bitmap.createScaledBitmap(frame, 32, 32, true)
+        val pixels = IntArray(32 * 32)
+        small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
+        return SlowMotionColor.meanRgb(pixels)
+    }
+
+    /**
+     * Decodes frames from the finished file and compares their colour to
+     * the source frames that were encoded. Catches encoder-input layout
+     * failures (zeroed chroma = flat green) before anything is published.
+     */
+    private fun outputColourIsSane(
+        uri: Uri,
+        sourceMeans: List<SlowMotionColor.MeanRgb>
+    ): Boolean {
+        if (sourceMeans.isEmpty()) return true
+        val reference = SlowMotionColor.MeanRgb(
+            sourceMeans.map { it.r }.average(),
+            sourceMeans.map { it.g }.average(),
+            sourceMeans.map { it.b }.average()
+        )
+        val check = MediaMetadataRetriever()
+        return try {
+            check.setDataSource(this, uri)
+            val durationMs = check.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: return false
+            var checked = 0
+            for (fraction in listOf(0.1, 0.5, 0.9)) {
+                val frame = check.getFrameAtTime(
+                    (durationMs * 1000 * fraction).toLong(),
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: continue
+                checked++
+                if (SlowMotionColor.looksLikeZeroChromaGreen(bitmapMean(frame), reference)) {
+                    return false
                 }
-                y += 2
-                chromaY++
             }
+            checked > 0
+        } catch (error: Exception) {
+            AppLog.e("SlowMotion", "interpolated colour validation failed", error)
+            false
+        } finally {
+            try { check.release() } catch (_: Exception) {}
         }
     }
 
-    /** Fallback when getInputImage is unavailable: planar I420 buffer. */
-    private fun writeYuv420(frame: Bitmap, w: Int, h: Int, out: ByteBuffer) {
+    /** ARGB bitmap -> YUV420 through Image planes, honouring strides/crop. */
+    private fun writeYuv420(
+        frame: Bitmap, w: Int, h: Int, image: android.media.Image
+    ): Boolean {
         val pixels = IntArray(w * h)
         val scaled = if (frame.width == w && frame.height == h) frame
         else Bitmap.createScaledBitmap(frame, w, h, true)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        val ySize = w * h
-        val uvSize = ySize / 4
-        val data = ByteArray(ySize + uvSize * 2)
-        for (i in pixels.indices) {
-            val px = pixels[i]
-            val r = (px shr 16) and 0xFF
-            val g = (px shr 8) and 0xFF
-            val b = px and 0xFF
-            data[i] = ((66 * r + 129 * g + 25 * b + 128) shr 8).plus(16).toByte()
+        val crop = image.cropRect
+        val planes = image.planes.mapIndexed { index, plane ->
+            val left = if (index == 0) crop.left else crop.left / 2
+            val top = if (index == 0) crop.top else crop.top / 2
+            SlowMotionColor.Plane(
+                plane.buffer, plane.rowStride, plane.pixelStride,
+                top * plane.rowStride + left * plane.pixelStride
+            )
         }
-        var uvIndex = 0
-        var y = 0
-        while (y < h) {
-            var x = 0
-            while (x < w) {
-                val px = pixels[y * w + x]
-                val r = (px shr 16) and 0xFF
-                val g = (px shr 8) and 0xFF
-                val b = px and 0xFF
-                data[ySize + uvIndex] =
-                    ((-38 * r - 74 * g + 112 * b + 128) shr 8).plus(128).toByte()
-                data[ySize + uvSize + uvIndex] =
-                    ((112 * r - 94 * g - 18 * b + 128) shr 8).plus(128).toByte()
-                uvIndex++
-                x += 2
-            }
-            y += 2
-        }
-        out.put(data)
+        return SlowMotionColor.writePlanes(pixels, w, h, planes)
+    }
+
+    /** Fallback when getInputImage is unavailable: planar I420 buffer. */
+    private fun writeYuv420(frame: Bitmap, w: Int, h: Int, out: ByteBuffer): Boolean {
+        val pixels = IntArray(w * h)
+        val scaled = if (frame.width == w && frame.height == h) frame
+        else Bitmap.createScaledBitmap(frame, w, h, true)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        return SlowMotionColor.writeI420(pixels, w, h, out)
     }
 
     companion object {
