@@ -1029,5 +1029,10 @@
   "New link": "Nieuwe link",
   "Open NFC settings": "NFC-instellingen openen",
   "Link expires in {0}": "Link verloopt over {0}",
-  "Waiting for the other phone…": "Wachten op de andere telefoon…"
+  "Waiting for the other phone…": "Wachten op de andere telefoon…",
+  "Downloading person model...": "Persoonsmodel downloaden...",
+  "Cinematic effect unavailable": "Cinematic-effect niet beschikbaar",
+  "Cinematic effect paused: mask too slow": "Cinematic-effect gepauzeerd: masker te traag",
+  "No subject": "Geen onderwerp",
+  "Subject found": "Onderwerp gevonden"
 }

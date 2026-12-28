@@ -1029,5 +1029,10 @@
   "New link": "Neuer Link",
   "Open NFC settings": "NFC-Einstellungen öffnen",
   "Link expires in {0}": "Link läuft in {0} ab",
-  "Waiting for the other phone…": "Warten auf das andere Telefon…"
+  "Waiting for the other phone…": "Warten auf das andere Telefon…",
+  "Downloading person model...": "Personenmodell wird heruntergeladen...",
+  "Cinematic effect unavailable": "Cinematic-Effekt nicht verfügbar",
+  "Cinematic effect paused: mask too slow": "Cinematic-Effekt pausiert: Maske zu langsam",
+  "No subject": "Kein Motiv",
+  "Subject found": "Motiv gefunden"
 }

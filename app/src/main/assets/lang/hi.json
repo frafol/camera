@@ -1029,5 +1029,10 @@
   "New link": "नया लिंक",
   "Open NFC settings": "NFC सेटिंग खोलें",
   "Link expires in {0}": "लिंक {0} में समाप्त होगा",
-  "Waiting for the other phone…": "दूसरे फोन की प्रतीक्षा…"
+  "Waiting for the other phone…": "दूसरे फोन की प्रतीक्षा…",
+  "Downloading person model...": "व्यक्ति मॉडल डाउनलोड हो रहा है...",
+  "Cinematic effect unavailable": "सिनेमैटिक प्रभाव उपलब्ध नहीं है",
+  "Cinematic effect paused: mask too slow": "सिनेमैटिक प्रभाव रुका है: मास्क बहुत धीमा है",
+  "No subject": "कोई विषय नहीं",
+  "Subject found": "विषय मिला"
 }

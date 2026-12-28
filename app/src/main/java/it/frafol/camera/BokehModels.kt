@@ -21,8 +21,9 @@ import kotlin.math.min
 /**
  * Neural models used by the portrait mode (ONNX Runtime, runs on the phone, no cloud).
  *
- *  - u2netp  (4.5 MB, bundled in the APK): fast salient-object segmentation, used for the live preview and as
- *    fallback for the final photo.
+ *  - u2netp  (4.5 MB, bundled in the APK): fast salient-object segmentation, used for Portrait live preview and as
+ *    fallback for the final photo. Cinematic uses PersonSegmenter instead:
+ *    a salient-object mask invents a subject in an empty room.
  *  - silueta (44 MB, downloaded once): more accurate segmentation, used for the final photo.
  *  - MiDaS small (67 MB, downloaded once): monocular depth, gives the progressive blur (far = blurrier).
  *

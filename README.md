@@ -138,21 +138,35 @@ the second camera.
 ## Cinematic
 
 - **Cinematic** mode (in the **More** menu, shown in the mode bar only
-  while selected): 1080p30 video with a blurred background and the subject
+  while selected): 1080p30 video with a blurred background and the person
   kept sharp, audio recorded as in Video mode. Blur intensity is adjustable
-  in the HUD and in Settings > Video, and persists in the config registry.
-- The subject mask comes from the bundled u2netp salient-object model (the
-  same one Portrait uses) at low resolution on a dedicated thread; MiDaS is
-  not run per frame. Rendering never waits for inference: the GL shader
-  composites with the most recent mask, temporally smoothed with a
-  motion-adaptive weight and edge-refined by luminance-guided (joint
-  bilateral) upsampling, while the background blur is sampled from a
-  reduced-resolution scene texture with a 12-tap disc.
-- The HUD shows the measured mask rate and inference time. If the mask
-  falls below 12-15 updates/s, inference gets slow, or the thermal status
-  turns severe, quality steps down (smaller analysis/blur textures, smaller
-  radius) instead of dropping recorded frames, and the app warns on severe
-  thermals. Tap-to-focus subject selection is a later phase.
+  in the HUD (moderate 45% by default for new installs) and in
+  Settings > Video, and persists in the config registry.
+- The mask comes from Google's MediaPipe Selfie Segmenter person model
+  (256x256, Apache License 2.0, 249,537 bytes), downloaded once from
+  Google's pinned model URL and verified by size and SHA-256 before use.
+  The official MediaPipe Tasks runtime is required because the model uses
+  MediaPipe's `Convolution2DTransposeBias` custom op; the GPU delegate is
+  tried first with a CPU retry. Raw person probabilities are used as-is,
+  never min-max normalised, so an empty room produces no subject and the
+  effect fades out instead of blurring around invented noise. Until the
+  model is ready (for example first use offline) Cinematic stays sharp.
+  Portrait mode still uses its separate u2netp/silueta/MiDaS pipeline.
+- The scene is rendered once into a canonical output frame
+  (1080x1920 portrait, 1920x1080 landscape) with recording rotation and
+  zoom. Mask, premultiplied subject-excluded background, dual-Kawase blur
+  at quarter resolution (eighth at the lowest quality), guided mask
+  upsampling and composition all share that output space, and preview and
+  encoder draw the same composed texture. Inference is asynchronous,
+  latest-frame-wins and timestamped; per-pixel temporal smoothing uses
+  elapsed time, and a mask older than 250 ms fades the effect to zero.
+- Quality degradation reduces real work: analysis cadence, blur passes,
+  blur resolution and guided-upsample taps. If the mask rate stays below
+  10 updates/s, the effect pauses and the video stays sharp rather than
+  showing a misregistered cut-out; it probes again after five seconds.
+  The release HUD shows only subject/effect state. Debug builds also show
+  mask rate/age and readback/preprocess/inference/upload timings, plus
+  mask-only and mask-overlay views.
 
 ## LOG 10-bit and Flat video profiles
 

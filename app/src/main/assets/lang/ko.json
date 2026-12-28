@@ -1029,5 +1029,10 @@
   "New link": "새 링크",
   "Open NFC settings": "NFC 설정 열기",
   "Link expires in {0}": "링크가 {0} 후 만료됩니다",
-  "Waiting for the other phone…": "다른 휴대전화를 기다리는 중…"
+  "Waiting for the other phone…": "다른 휴대전화를 기다리는 중…",
+  "Downloading person model...": "인물 모델 다운로드 중...",
+  "Cinematic effect unavailable": "시네마틱 효과를 사용할 수 없습니다",
+  "Cinematic effect paused: mask too slow": "시네마틱 효과 일시 중지: 마스크가 너무 느립니다",
+  "No subject": "피사체 없음",
+  "Subject found": "피사체 찾음"
 }

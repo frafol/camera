@@ -1029,5 +1029,10 @@
   "New link": "Liên kết mới",
   "Open NFC settings": "Mở cài đặt NFC",
   "Link expires in {0}": "Liên kết hết hạn sau {0}",
-  "Waiting for the other phone…": "Đang chờ điện thoại kia…"
+  "Waiting for the other phone…": "Đang chờ điện thoại kia…",
+  "Downloading person model...": "Đang tải mô hình người...",
+  "Cinematic effect unavailable": "Hiệu ứng điện ảnh không khả dụng",
+  "Cinematic effect paused: mask too slow": "Hiệu ứng điện ảnh tạm dừng: mặt nạ quá chậm",
+  "No subject": "Không có chủ thể",
+  "Subject found": "Đã tìm thấy chủ thể"
 }

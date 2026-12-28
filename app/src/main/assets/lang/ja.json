@@ -1029,5 +1029,10 @@
   "New link": "新しいリンク",
   "Open NFC settings": "NFC設定を開く",
   "Link expires in {0}": "リンクは{0}で期限切れになります",
-  "Waiting for the other phone…": "もう一方のスマートフォンを待っています…"
+  "Waiting for the other phone…": "もう一方のスマートフォンを待っています…",
+  "Downloading person model...": "人物モデルをダウンロード中...",
+  "Cinematic effect unavailable": "シネマティック効果は利用できません",
+  "Cinematic effect paused: mask too slow": "シネマティック効果を一時停止: マスクが遅すぎます",
+  "No subject": "被写体なし",
+  "Subject found": "被写体を検出"
 }
