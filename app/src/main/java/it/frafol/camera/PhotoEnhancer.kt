@@ -200,11 +200,17 @@ object PhotoEnhancer {
             }
 
             PhotoProcessingMonitor.stage("Saving photo")
-            val uri = createPendingUri(context, name) ?: run { work.recycle(); return null }
+            val uri = createPendingUri(context, name) ?: run {
+                work.recycle()
+                return saveRaw(context, jpegBytes, name)
+            }
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Photo output stream unavailable")
+                val wrote = stream.use { out ->
                     work.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(75, 100), out)
                 }
+                if (!wrote) throw IllegalStateException("JPEG compress failed")
             } catch (t: Throwable) {
                 Log.w(TAG, "compress failed", t)
                 work.recycle()
