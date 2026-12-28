@@ -1014,5 +1014,20 @@
   "USB microphone": "USB-мікрофон",
   "Bluetooth microphone": "Bluetooth-мікрофон",
   "External microphone": "Зовнішній мікрофон",
-  "Start recording": "Почати запис"
+  "Start recording": "Почати запис",
+  "{0}% · about {1} left": "{0}% · залишилося приблизно {1}",
+  "{0}% · Cancelling…": "{0}% · Скасування…",
+  "{0} waiting": "{0} в очікуванні",
+  "Slow motion interpolation complete. Video saved to Gallery": "Інтерполяцію уповільненої зйомки завершено. Відео збережено в галереї",
+  "Slow motion interpolation cancelled. The original video is saved.": "Інтерполяцію уповільненої зйомки скасовано. Оригінальне відео збережено.",
+  "Share via NFC": "Поділитися через NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Торкніться іншим телефоном цього телефона, щоб відкрити пряму трансляцію. На іншому телефоні застосунок не потрібен.",
+  "Link sent via NFC. The other phone should open the live stream.": "Посилання надіслано через NFC. На іншому телефоні має відкритися пряма трансляція.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC вимкнено. Увімкніть його або скористайтеся QR-кодом чи скопіюйте посилання.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Емуляція NFC-мітки недоступна на цьому телефоні. Скористайтеся QR-кодом або скопіюйте посилання.",
+  "This NFC link has expired. Create a new link to try again.": "Термін дії цього NFC-посилання минув. Створіть нове посилання, щоб спробувати ще раз.",
+  "New link": "Нове посилання",
+  "Open NFC settings": "Відкрити налаштування NFC",
+  "Link expires in {0}": "Посилання втратить чинність за {0}",
+  "Waiting for the other phone…": "Очікування іншого телефона…"
 }

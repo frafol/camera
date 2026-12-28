@@ -1014,5 +1014,20 @@
   "USB microphone": "USB माइक्रोफ़ोन",
   "Bluetooth microphone": "Bluetooth माइक्रोफ़ोन",
   "External microphone": "बाहरी माइक्रोफ़ोन",
-  "Start recording": "रिकॉर्डिंग शुरू करें"
+  "Start recording": "रिकॉर्डिंग शुरू करें",
+  "{0}% · about {1} left": "{0}% · लगभग {1} बचे हैं",
+  "{0}% · Cancelling…": "{0}% · रद्द किया जा रहा है…",
+  "{0} waiting": "{0} प्रतीक्षा में",
+  "Slow motion interpolation complete. Video saved to Gallery": "स्लो मोशन इंटरपोलेशन पूरा हुआ। वीडियो गैलरी में सहेजा गया",
+  "Slow motion interpolation cancelled. The original video is saved.": "स्लो मोशन इंटरपोलेशन रद्द किया गया। मूल वीडियो सहेजा गया है।",
+  "Share via NFC": "NFC से साझा करें",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "लाइव स्ट्रीम खोलने के लिए दूसरे फोन को इस फोन से छुआएँ। दूसरे फोन पर किसी ऐप की ज़रूरत नहीं है।",
+  "Link sent via NFC. The other phone should open the live stream.": "NFC से लिंक भेजा गया। दूसरे फोन पर लाइव स्ट्रीम खुलनी चाहिए।",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC बंद है। इसे चालू करें, या QR कोड इस्तेमाल करें या लिंक कॉपी करें।",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "इस फोन पर NFC टैग एमुलेशन उपलब्ध नहीं है। QR कोड इस्तेमाल करें या लिंक कॉपी करें।",
+  "This NFC link has expired. Create a new link to try again.": "यह NFC लिंक समाप्त हो गया है। फिर कोशिश करने के लिए नया लिंक बनाएँ।",
+  "New link": "नया लिंक",
+  "Open NFC settings": "NFC सेटिंग खोलें",
+  "Link expires in {0}": "लिंक {0} में समाप्त होगा",
+  "Waiting for the other phone…": "दूसरे फोन की प्रतीक्षा…"
 }

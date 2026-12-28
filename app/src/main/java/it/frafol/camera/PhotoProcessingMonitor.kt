@@ -118,7 +118,10 @@ object PhotoProcessingMonitor {
                 slowMotionPercent = current.slowMotionPercent
             )
         } else {
-            PhotoProcessingSnapshot()
+            PhotoProcessingSnapshot(
+                slowMotionJobs = current.slowMotionJobs,
+                slowMotionPercent = current.slowMotionPercent
+            )
         }
     }
 }

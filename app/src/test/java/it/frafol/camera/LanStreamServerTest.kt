@@ -41,4 +41,28 @@ class LanStreamServerTest {
         assertEquals(0L, LanStreamServer.remainingMs(deadline, deadline))
         assertEquals(0L, LanStreamServer.remainingMs(deadline, deadline + 5_000_000L))
     }
+
+    @Test
+    fun shareTokenExpiresAndWrongTokenIsRefused() {
+        val expiresAt = 300_000L
+        assertTrue(
+            LanStreamServer.shareTokenValid("share-token", "share-token", expiresAt, 0L)
+        )
+        assertTrue(
+            LanStreamServer.shareTokenValid(
+                "share-token", "share-token", expiresAt, expiresAt - 1L
+            )
+        )
+        assertFalse(
+            LanStreamServer.shareTokenValid(
+                "share-token", "share-token", expiresAt, expiresAt
+            )
+        )
+        assertFalse(
+            LanStreamServer.shareTokenValid("wrong", "share-token", expiresAt, 0L)
+        )
+        assertFalse(LanStreamServer.shareTokenValid(null, "share-token", expiresAt, 0L))
+        assertFalse(LanStreamServer.shareTokenValid("share-token", null, expiresAt, 0L))
+        assertEquals(5L * 60L * 1_000L, LanStreamServer.SHARE_TOKEN_TTL_MS)
+    }
 }

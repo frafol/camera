@@ -1014,5 +1014,20 @@
   "USB microphone": "USB 마이크",
   "Bluetooth microphone": "Bluetooth 마이크",
   "External microphone": "외부 마이크",
-  "Start recording": "녹화 시작"
+  "Start recording": "녹화 시작",
+  "{0}% · about {1} left": "{0}% · 약 {1} 남음",
+  "{0}% · Cancelling…": "{0}% · 취소 중…",
+  "{0} waiting": "{0}개 대기 중",
+  "Slow motion interpolation complete. Video saved to Gallery": "슬로 모션 보간 완료. 동영상이 갤러리에 저장되었습니다",
+  "Slow motion interpolation cancelled. The original video is saved.": "슬로 모션 보간이 취소되었습니다. 원본 동영상이 저장되었습니다.",
+  "Share via NFC": "NFC로 공유",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "라이브 스트림을 열려면 다른 휴대전화를 이 휴대전화에 대세요. 다른 휴대전화에는 앱이 필요 없습니다.",
+  "Link sent via NFC. The other phone should open the live stream.": "NFC로 링크를 보냈습니다. 다른 휴대전화에서 라이브 스트림이 열려야 합니다.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC가 꺼져 있습니다. 켜거나 QR 코드를 사용하거나 링크를 복사하세요.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "이 휴대전화에서는 NFC 태그 에뮬레이션을 사용할 수 없습니다. QR 코드를 사용하거나 링크를 복사하세요.",
+  "This NFC link has expired. Create a new link to try again.": "이 NFC 링크가 만료되었습니다. 새 링크를 만들어 다시 시도하세요.",
+  "New link": "새 링크",
+  "Open NFC settings": "NFC 설정 열기",
+  "Link expires in {0}": "링크가 {0} 후 만료됩니다",
+  "Waiting for the other phone…": "다른 휴대전화를 기다리는 중…"
 }

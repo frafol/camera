@@ -1014,5 +1014,20 @@
   "USB microphone": "USB mikrofon",
   "Bluetooth microphone": "Bluetooth mikrofon",
   "External microphone": "Harici mikrofon",
-  "Start recording": "Kaydı başlat"
+  "Start recording": "Kaydı başlat",
+  "{0}% · about {1} left": "{0}% · yaklaşık {1} kaldı",
+  "{0}% · Cancelling…": "{0}% · İptal ediliyor…",
+  "{0} waiting": "{0} bekliyor",
+  "Slow motion interpolation complete. Video saved to Gallery": "Ağır çekim ara kare oluşturma tamamlandı. Video Galeriye kaydedildi",
+  "Slow motion interpolation cancelled. The original video is saved.": "Ağır çekim ara kare oluşturma iptal edildi. Orijinal video kaydedildi.",
+  "Share via NFC": "NFC ile paylaş",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Canlı yayını açmak için diğer telefonu bu telefona dokundurun. Diğer telefonda uygulamaya gerek yok.",
+  "Link sent via NFC. The other phone should open the live stream.": "Bağlantı NFC ile gönderildi. Diğer telefon canlı yayını açmalıdır.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC kapalı. Açın ya da QR kodunu kullanın veya bağlantıyı kopyalayın.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "NFC etiket emülasyonu bu telefonda kullanılamıyor. QR kodunu kullanın veya bağlantıyı kopyalayın.",
+  "This NFC link has expired. Create a new link to try again.": "Bu NFC bağlantısının süresi doldu. Tekrar denemek için yeni bir bağlantı oluşturun.",
+  "New link": "Yeni bağlantı",
+  "Open NFC settings": "NFC ayarlarını aç",
+  "Link expires in {0}": "Bağlantının süresi {0} içinde dolacak",
+  "Waiting for the other phone…": "Diğer telefon bekleniyor…"
 }

@@ -1014,5 +1014,20 @@
   "USB microphone": "Microphone USB",
   "Bluetooth microphone": "Microphone Bluetooth",
   "External microphone": "Microphone externe",
-  "Start recording": "Démarrer l'enregistrement"
+  "Start recording": "Démarrer l'enregistrement",
+  "{0}% · about {1} left": "{0}% · environ {1} restantes",
+  "{0}% · Cancelling…": "{0}% · Annulation…",
+  "{0} waiting": "{0} en attente",
+  "Slow motion interpolation complete. Video saved to Gallery": "Interpolation au ralenti terminée. Vidéo enregistrée dans la galerie",
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolation au ralenti annulée. La vidéo d’origine est enregistrée.",
+  "Share via NFC": "Partager par NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Touchez l’autre téléphone avec celui-ci pour ouvrir le direct. Aucune application n’est nécessaire sur l’autre téléphone.",
+  "Link sent via NFC. The other phone should open the live stream.": "Lien envoyé par NFC. L’autre téléphone devrait ouvrir le direct.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC est désactivé. Activez-le, ou utilisez le QR code ou copiez le lien.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "L’émulation d’étiquette NFC n’est pas disponible sur ce téléphone. Utilisez le QR code ou copiez le lien.",
+  "This NFC link has expired. Create a new link to try again.": "Ce lien NFC a expiré. Créez un nouveau lien pour réessayer.",
+  "New link": "Nouveau lien",
+  "Open NFC settings": "Ouvrir les réglages NFC",
+  "Link expires in {0}": "Le lien expire dans {0}",
+  "Waiting for the other phone…": "En attente de l’autre téléphone…"
 }

@@ -6318,10 +6318,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 },
                 onStop = {
+                    NfcLiveShare.disarm()
                     camera2Engine.setLiveFrameSink(null)
                     liveController.stop()
                     LiveStreamService.stop(context)
                 },
+                onCreateShareLink = { liveController.createShareLink() },
                 modifier = Modifier.align(Alignment.Center).fillMaxSize().padding(top = 72.dp, bottom = 280.dp)
             )
         } else {

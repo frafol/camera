@@ -1014,5 +1014,20 @@
   "USB microphone": "Mikrofon USB",
   "Bluetooth microphone": "Mikrofon Bluetooth",
   "External microphone": "Mikrofon eksternal",
-  "Start recording": "Mulai merekam"
+  "Start recording": "Mulai merekam",
+  "{0}% · about {1} left": "{0}% · sekitar {1} lagi",
+  "{0}% · Cancelling…": "{0}% · Membatalkan…",
+  "{0} waiting": "{0} menunggu",
+  "Slow motion interpolation complete. Video saved to Gallery": "Interpolasi gerak lambat selesai. Video tersimpan di Galeri",
+  "Slow motion interpolation cancelled. The original video is saved.": "Interpolasi gerak lambat dibatalkan. Video asli tersimpan.",
+  "Share via NFC": "Bagikan via NFC",
+  "Tap the other phone against this phone to open the live stream. No app is needed on the other phone.": "Sentuhkan ponsel lain ke ponsel ini untuk membuka siaran langsung. Tidak perlu aplikasi di ponsel lain.",
+  "Link sent via NFC. The other phone should open the live stream.": "Tautan terkirim via NFC. Ponsel lain seharusnya membuka siaran langsung.",
+  "NFC is turned off. Turn it on, or use the QR code or copy the link.": "NFC mati. Nyalakan, atau gunakan kode QR atau salin tautan.",
+  "NFC tag emulation is not available on this phone. Use the QR code or copy the link.": "Emulasi tag NFC tidak tersedia di ponsel ini. Gunakan kode QR atau salin tautan.",
+  "This NFC link has expired. Create a new link to try again.": "Tautan NFC ini telah kedaluwarsa. Buat tautan baru untuk mencoba lagi.",
+  "New link": "Tautan baru",
+  "Open NFC settings": "Buka pengaturan NFC",
+  "Link expires in {0}": "Tautan kedaluwarsa dalam {0}",
+  "Waiting for the other phone…": "Menunggu ponsel lain…"
 }
