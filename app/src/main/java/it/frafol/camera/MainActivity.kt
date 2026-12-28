@@ -854,8 +854,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     val photoProcessing by PhotoProcessingMonitor.snapshot.collectAsState()
     var showPhotoProcessingDetails by remember { mutableStateOf(false) }
-    LaunchedEffect(photoProcessing.pendingPhotos) {
-        if (photoProcessing.pendingPhotos == 0) showPhotoProcessingDetails = false
+    LaunchedEffect(photoProcessing.pendingPhotos, photoProcessing.slowMotionJobs) {
+        if (photoProcessing.pendingPhotos == 0 && photoProcessing.slowMotionJobs == 0) {
+            showPhotoProcessingDetails = false
+        }
     }
     var camera2CaptureGeneration by remember { mutableIntStateOf(0) }
     var shutterTick by remember { mutableIntStateOf(0) }
@@ -1058,6 +1060,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun isLogicalCameraMode(liveTargetFps: Int? = null): Boolean =
         isFrontCamera || (supportsNativeLensSwitching() &&
+            captureMode != CaptureMode.TIMELAPSE &&
+            captureMode != CaptureMode.SLOW_MOTION &&
+            captureMode != CaptureMode.CINEMATIC &&
             !usesPhysicalSensorsVideo(liveTargetFps) && !usesPhysicalSensorsPhoto())
     fun initialLensFor(zoom: Float): LensType = when {
         isFrontCamera || cameraPlan.logicalId == null -> selectedLens
@@ -1182,6 +1187,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var slowMotionNative by remember { mutableStateOf(false) }
     var slowMotionCaptureFps by remember { mutableIntStateOf(60) }
     var slowMotionFactor by remember { mutableIntStateOf(2) }
+    // Native slow-motion availability is per sensor, not per phone:
+    // the label must follow the lens actually bound.
+    var slowNativeForActiveLens by remember { mutableStateOf(false) }
     var slowMotionAutoStopJob by remember { mutableStateOf<Job?>(null) }
     val timelapseRecordingState = rememberUpdatedState(timelapseRecording)
     val slowMotionRecordingState = rememberUpdatedState(slowMotionRecording)
@@ -1641,7 +1649,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
         // silently fall back to CameraX, which cannot level or composite.
         if (captureMode == CaptureMode.HORIZON_LOCK || captureMode == CaptureMode.DUAL_RECORDING ||
-            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.CINEMATIC ||
+            captureMode == CaptureMode.TIMELAPSE || captureMode == CaptureMode.SLOW_MOTION ||
+            captureMode == CaptureMode.CINEMATIC ||
             videoColorProfileNow() != VideoColorProfile.OFF) {
             Toast.makeText(
                 context,
@@ -1680,17 +1689,30 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
-			val reqFps = if (captureMode == CaptureMode.LIVE) liveSettings.fps
-				else camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+			val reqFps = when (captureMode) {
+                CaptureMode.LIVE -> liveSettings.fps
+                // Retry 60 on the new lens even if the previous lens
+                // fell back to 30: availability is per-sensor.
+                CaptureMode.SLOW_MOTION -> 60
+                CaptureMode.TIMELAPSE, CaptureMode.CINEMATIC -> 30
+                else -> camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+            }
 			val cfg = if (photoSession) {
 				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
 			} else {
 				camera2Engine.negotiateAny(
 					id = id,
-					preferred = current?.res ?: selectedRes,
+					preferred = if (captureMode == CaptureMode.SLOW_MOTION) {
+                        VideoRes.FHD_1080
+                    } else {
+                        current?.res ?: selectedRes
+                    },
 					targetFps = reqFps,
 					allowFpsFallback = videoColorProfileNow() == VideoColorProfile.OFF &&
-                        (captureMode == CaptureMode.LIVE || !supportsNativeLensSwitching())
+                        (captureMode == CaptureMode.LIVE ||
+                            captureMode == CaptureMode.SLOW_MOTION ||
+                            !supportsNativeLensSwitching()),
+                    preferFpsOverResolution = captureMode == CaptureMode.SLOW_MOTION
 				)
 			}
 			if (cfg == null) {
@@ -1750,9 +1772,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxZoomRatio = cfg.zoomMax
                         activeCameraId = id
                         activeVideoRes = cfg.res
+                        activeFpsLabel = "${cfg.fpsRange.upper} FPS"
+                        if (captureMode == CaptureMode.SLOW_MOTION) {
+                            slowNativeForActiveLens =
+                                camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
+                        }
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.setCameraFormat(cfg.res, cfg.fpsRange.upper)
-                        } else if (reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
+                        } else if (captureMode != CaptureMode.SLOW_MOTION &&
+                            reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
                             selectedFps = TargetFps.FPS_30
                             settings.lastFps = TargetFps.FPS_30
                             settings.save()
@@ -2775,6 +2803,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             CaptureMode.LIVE -> liveSettings.resolution.toVideoRes()
             // Cinematic is defined at 1080p30: mask + blur cost scales with pixels.
             CaptureMode.CINEMATIC -> VideoRes.FHD_1080
+            // Slow motion captures at most 1080p (native formats and the
+            // interpolation pipeline are 1080-class); asking the HAL for
+            // the selected 4K at 60 fps made the main sensor fail with
+            // ERROR_CAMERA_DEVICE while the UI still showed 30 FPS.
+            CaptureMode.SLOW_MOTION -> VideoRes.FHD_1080
             else -> selectedRes
         }
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
@@ -2799,7 +2832,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 preferred = requestedResolution,
                 targetFps = reqFps,
                 allowFpsFallback = profile == VideoColorProfile.OFF &&
-                    captureMode != CaptureMode.LIVE && !starsMode && !supportsNativeLensSwitching()
+                    captureMode != CaptureMode.LIVE && !starsMode &&
+                    (captureMode == CaptureMode.SLOW_MOTION || !supportsNativeLensSwitching()),
+                preferFpsOverResolution = captureMode == CaptureMode.SLOW_MOTION
             )
         }) ?: run {
             // Negotiation failed: never leave the previous session running
@@ -2919,11 +2954,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         }
+        if (!ok && captureMode == CaptureMode.SLOW_MOTION) {
+            // The HAL can advertise a 60 fps format and still refuse the
+            // session (ERROR_CAMERA_DEVICE on the main sensor). Retry
+            // once at 30 fps / 720p: interpolated slow motion from a
+            // real 30 fps capture beats "unavailable" on that lens.
+            AppLog.w(
+                "CameraRoute",
+                "Slow motion session failed on camera $id at ${cfg.res}/${cfg.fpsRange.upper}fps; retrying 720p30"
+            )
+            val fallback = camera2Engine.negotiateAny(
+                id = id,
+                preferred = VideoRes.HD_720,
+                targetFps = 30,
+                allowFpsFallback = true
+            )
+            if (fallback != null) {
+                ok = camera2Engine.open(
+                    id, fallback, surface, ratio, torch = torchForSession,
+                    enableStillCapture = false
+                )
+                if (ok) cfg = fallback
+            }
+        }
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
             camera2MotionActive = false
             return false
+        }
+        if (captureMode == CaptureMode.SLOW_MOTION) {
+            slowNativeForActiveLens =
+                camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
+            AppLog.i(
+                "CameraRoute",
+                "Slow motion bound camera=$id res=${cfg.res} fps=${cfg.fpsRange.upper} " +
+                    "nativeForLens=$slowNativeForActiveLens"
+            )
         }
         // Motion Photo on the Camera2 still route: the GL pipeline
         // renders every preview frame upright into the always-on
@@ -3090,20 +3157,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             } catch (_: Exception) { false }
                         }
                     } else {
-                        when {
-                            usesHiddenLogical() -> cameraPlan.hiddenLogicalId
-                            supportsNativeLensSwitching() ->
-                                cameraPlan.logicalId ?: cameraPlan.lensIds[lens]
-                            else -> cameraIdOverride ?: cameraPlan.lensIds[lens]
-                                ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
-                        }
+                        // Physical sensor first: these modes switch lenses
+                        // by reopening the sensor (zoom before recording),
+                        // and per-lens fps/native availability differs.
+                        // The logical camera hid that: zooming toward the
+                        // ultra-wide never switched sensor and the main
+                        // sensor's 60 fps session failed behind a logical
+                        // zoom range that promised it.
+                        cameraIdOverride ?: cameraPlan.lensIds[lens]
+                            ?: cameraPlan.logicalId ?: cameraPlan.hiddenLogicalId
                     }
                     if (timelapseId == null) {
                         cameraError = tr(
-                            if (captureMode == CaptureMode.CINEMATIC) {
-                                "Cinematic is not available on this phone"
-                            } else {
-                                "Timelapse is not available on this phone"
+                            when (captureMode) {
+                                CaptureMode.CINEMATIC -> "Cinematic is not available on this phone"
+                                CaptureMode.SLOW_MOTION -> "Slow motion is not available on this phone"
+                                else -> "Timelapse is not available on this phone"
                             }
                         )
                         return true
@@ -3114,10 +3183,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     } else {
                         camera2Active = false
                         cameraError = tr(
-                            if (captureMode == CaptureMode.CINEMATIC) {
-                                "Cinematic could not start the Camera2 pipeline on this phone"
-                            } else {
-                                "Timelapse could not start the Camera2 pipeline on this phone"
+                            when (captureMode) {
+                                CaptureMode.CINEMATIC ->
+                                    "Cinematic could not start the Camera2 pipeline on this phone"
+                                CaptureMode.SLOW_MOTION ->
+                                    "Slow motion could not start the Camera2 pipeline on this phone"
+                                else ->
+                                    "Timelapse could not start the Camera2 pipeline on this phone"
                             }
                         )
                     }
@@ -6640,7 +6712,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             CaptureMode.DOCUMENT -> "${tr("DOCUMENT")} • ${if (settings.documentColor) tr("Color scan") else tr("Black & white scan")}"
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
-                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • ${if (caps.nativeSlowMotion(settings.slowMotionRate)) tr("Native") else tr("Interpolated")}"
+                            CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • $activeFpsLabel • ${if (slowNativeForActiveLens) tr("Native") else tr("Interpolated")}"
                             CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • 1080p • 30 FPS"
                             CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
                                 "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
@@ -6719,7 +6791,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
 
-        if (photoProcessing.pendingPhotos > 0 && !showSettings) {
+        if ((photoProcessing.pendingPhotos > 0 || photoProcessing.slowMotionJobs > 0) &&
+            !showSettings) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
                     .clickable { showPhotoProcessingDetails = true },
@@ -6733,6 +6806,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val progress = photoProcessing.progress
+                        ?: if (photoProcessing.slowMotionJobs > 0) {
+                            photoProcessing.slowMotionPercent / 100f
+                        } else {
+                            null
+                        }
                     if (progress != null) {
                         CircularProgressIndicator(
                             progress = { progress },
@@ -6743,8 +6821,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     }
                     Text(
-                        text = tr(if (photoProcessing.active) "Photo processing" else "Photo queued") +
-                            if (photoProcessing.pendingPhotos > 1) " · ${photoProcessing.pendingPhotos}" else "",
+                        text = when {
+                            photoProcessing.pendingPhotos > 0 ->
+                                tr(if (photoProcessing.active) "Photo processing" else "Photo queued") +
+                                    if (photoProcessing.pendingPhotos > 1) {
+                                        " · ${photoProcessing.pendingPhotos}"
+                                    } else {
+                                        ""
+                                    }
+                            else -> tr("Interpolating slow motion") +
+                                " · ${photoProcessing.slowMotionPercent}%"
+                        },
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -6772,6 +6859,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                         val waiting = (photoProcessing.pendingPhotos - if (photoProcessing.active) 1 else 0).coerceAtLeast(0)
                         if (waiting > 0) Text(tr("Photos waiting: {0}", waiting))
+                        if (photoProcessing.slowMotionJobs > 0) {
+                            Text(
+                                tr("Interpolating slow motion") +
+                                    " · ${photoProcessing.slowMotionPercent}%"
+                            )
+                            LinearProgressIndicator(
+                                progress = { photoProcessing.slowMotionPercent / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 },
                 confirmButton = {

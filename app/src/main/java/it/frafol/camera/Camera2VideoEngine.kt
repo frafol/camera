@@ -645,11 +645,22 @@ class Camera2VideoEngine(private val context: Context) {
     private fun bitrateFor(res: VideoRes, fps: Int) =
         VideoTuning.defaultBitrateBps(heightOf(res), fps)
 
-    fun negotiateAny(id: String, preferred: VideoRes, targetFps: Int = 60, allowFpsFallback: Boolean = false): VideoConfig? {
+    fun negotiateAny(
+        id: String,
+        preferred: VideoRes,
+        targetFps: Int = 60,
+        allowFpsFallback: Boolean = false,
+        preferFpsOverResolution: Boolean = false
+    ): VideoConfig? {
         val strict = negotiate(id, preferred, targetFps, true)
         if (strict != null && (targetFps <= 30 || strict.res == preferred)) return strict
         if (targetFps > 30) {
-            if (!allowFpsFallback) return null
+            // Slow motion cares about frame rate more than resolution:
+            // a working 60 fps session at a lower resolution beats
+            // dropping to 30 fps at the preferred resolution (and beats
+            // failing outright when fps fallback was not allowed).
+            if (strict != null && preferFpsOverResolution) return strict
+            if (!allowFpsFallback) return strict
             return negotiate(id, preferred, 30, true)
                 ?: negotiate(id, preferred, 30, false).also {
                     if (it != null) Log.w(tag, "negotiate($id): falling back to ${it.res} @ 30fps")

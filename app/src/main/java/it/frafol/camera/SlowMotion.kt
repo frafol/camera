@@ -645,6 +645,7 @@ class SlowMotionInterpolationService : Service() {
             return START_NOT_STICKY
         }
         synchronized(queue) { queue.addLast(Job(source, captureFps, factor)) }
+        PhotoProcessingMonitor.slowMotionStarted()
         if (worker?.isAlive == true) return START_NOT_STICKY
         startForegroundWith(0)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -657,7 +658,11 @@ class SlowMotionInterpolationService : Service() {
                         if (queue.isEmpty()) null else queue.removeFirst()
                     } ?: break
                     cancelled = false
-                    process(job.source, job.captureFps, job.factor)
+                    try {
+                        process(job.source, job.captureFps, job.factor)
+                    } finally {
+                        PhotoProcessingMonitor.slowMotionFinished()
+                    }
                 }
             } finally {
                 try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
@@ -669,6 +674,7 @@ class SlowMotionInterpolationService : Service() {
     }
 
     private fun startForegroundWith(percent: Int) {
+        PhotoProcessingMonitor.slowMotionProgress(percent)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
