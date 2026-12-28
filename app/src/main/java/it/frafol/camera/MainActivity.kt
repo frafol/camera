@@ -3982,7 +3982,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             when (videoColorProfileNow()) {
                                 VideoColorProfile.LOG10 -> "LOG 10-bit could not start on this phone"
                                 VideoColorProfile.FLAT8 -> "Flat could not start on this phone"
-                                VideoColorProfile.OFF -> "Unable to start 60 FPS video"
+                                VideoColorProfile.OFF ->
+                                    if (selectedFps == TargetFps.FPS_60) "Unable to start 60 FPS video"
+                                    else "Unable to start the video"
                             }
                         ),
                         Toast.LENGTH_LONG
@@ -4907,22 +4909,32 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         photosphereSession.capturing = true
         vibrate(18)
         scope.launch {
+            var file: java.io.File? = null
             try {
                 val frame = NightProcessor.grabFrame(context, capture)
                 if (frame == null) {
                     Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
-                val file = withContext(Dispatchers.IO) {
+                val writtenFile = withContext(Dispatchers.IO) {
                     val dir = java.io.File(context.cacheDir, "photosphere").apply { mkdirs() }
-                    java.io.File(dir, "frame_${System.currentTimeMillis()}_$targetIndex.jpg").apply {
-                        writeBytes(frame.jpeg)
+                    java.io.File(dir, "frame_${System.currentTimeMillis()}_$targetIndex.jpg").also { target ->
+                        try {
+                            target.writeBytes(frame.jpeg)
+                        } catch (error: Exception) {
+                            // A full disk must not crash the app or leave a
+                            // partial frame behind; the target stays
+                            // repeatable because addFrame never ran.
+                            target.delete()
+                            throw error
+                        }
                     }
                 }
+                file = writtenFile
                 photosphereSession.addFrame(
                     targetIndex,
                     PhotosphereStitcher.FrameInput(
-                        file = file,
+                        file = writtenFile,
                         rotationDeg = frame.rotationDeg,
                         basis = basis,
                         targetYawDeg = target.yawDeg,
@@ -4932,6 +4944,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Apply AE/AWB lock from the next frame on.
                 applyProParametersToActiveCamera()
                 if (photosphereSession.isComplete) finishPhotosphere()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                AppLog.e("Photosphere", "Photosphere frame capture failed", error)
+                file?.delete()
+                Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_LONG).show()
             } finally {
                 photosphereSession.capturing = false
             }
@@ -5572,6 +5589,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    // A self-timer countdown must not fire while the app
+                    // is in the background.
+                    cancelCountdown()
                     settings.save()
                     val keepLiveStream = captureMode == CaptureMode.LIVE &&
                         (liveStatus.isRunning || liveStatus.isStarting)
