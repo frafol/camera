@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -1071,7 +1073,7 @@ fun FullProSettingsScreen(
                             )
                         }
 
-                        SettingsGroupCard(tr("HORIZON LOCK & DUAL RECORDING")) {
+                        SettingsGroupCard(tr("HORIZON LOCK")) {
                             SettingsGroupLabel(tr("Horizon Lock maximum angle"))
                             SegmentedOptionsRow(
                                 options = HorizonMaxRoll.entries.map { it.label },
@@ -1089,9 +1091,13 @@ fun FullProSettingsScreen(
                                 lineHeight = 15.sp
                             )
 
+                        }
+
+                        SettingsGroupCard(tr("DUAL RECORDING")) {
                             SettingsGroupLabel(tr("Dual recording PiP corner"))
                             SegmentedOptionsRow(
                                 options = DualPipCorner.entries.map { it.label },
+                                columns = 2,
                                 selectedIndex = settings.dualPipCorner.ordinal,
                                 enabled = true,
                                 onSelect = {
@@ -1814,20 +1820,30 @@ private fun SegmentedOptionsRow(
     options: List<String>,
     selectedIndex: Int,
     enabled: Boolean,
+    columns: Int = options.size.coerceAtLeast(1),
     onSelect: (Int) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        options.forEachIndexed { idx, label ->
-            ProChoiceChip(
-                label = label,
-                selected = idx == selectedIndex,
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                onClick = { onSelect(idx) }
-            )
+    val safeColumns = columns.coerceAtLeast(1)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.chunked(safeColumns).forEachIndexed { rowIndex, rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowOptions.forEachIndexed { columnIndex, label ->
+                    val idx = rowIndex * safeColumns + columnIndex
+                    ProChoiceChip(
+                        label = label,
+                        selected = idx == selectedIndex,
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelect(idx) }
+                    )
+                }
+                repeat(safeColumns - rowOptions.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
         }
     }
 }
@@ -1865,7 +1881,9 @@ private fun ProChoiceChip(
                 },
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
