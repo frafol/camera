@@ -174,8 +174,12 @@ object TuningMath {
         val maxC = maxOf(r, g, b); val minC = minOf(r, g, b)
         val satAmount = 1f + v.saturation + v.vibrance * (1f - (maxC - minC).coerceIn(0f, 1f))
         r = luma + (r - luma) * satAmount; g = luma + (g - luma) * satAmount; b = luma + (b - luma) * satAmount
+        // Round to nearest (as toneLut does): truncating turned neutral
+        // 128 into 127 through float error, so neutral was not identity.
         return intArrayOf(
-            (r.coerceIn(0f, 1f) * 255f).toInt(), (g.coerceIn(0f, 1f) * 255f).toInt(), (b.coerceIn(0f, 1f) * 255f).toInt()
+            (r.coerceIn(0f, 1f) * 255f + 0.5f).toInt(),
+            (g.coerceIn(0f, 1f) * 255f + 0.5f).toInt(),
+            (b.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
         )
     }
 

@@ -274,10 +274,22 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-enum class VideoRes(private val labelKey: String, val quality: Quality) {
-    UHD_4K("4K UHD", Quality.UHD),
-    FHD_1080("1080p FHD", Quality.FHD),
-    HD_720("720p HD", Quality.HD);
+enum class VideoRes(private val labelKey: String) {
+    UHD_4K("4K UHD"),
+    FHD_1080("1080p FHD"),
+    HD_720("720p HD");
+
+    // Computed, not stored in the enum constructor: CameraX Quality's static
+    // initializer builds android.util.Size values, so holding Quality here
+    // made merely loading VideoRes (config registry, live settings, LOG size
+    // math) fail in JVM unit tests against the Android stub jar. The mapping
+    // is resolved only when a recording actually asks for it, on device.
+    val quality: Quality
+        get() = when (this) {
+            UHD_4K -> Quality.UHD
+            FHD_1080 -> Quality.FHD
+            HD_720 -> Quality.HD
+        }
     val label: String get() = tr(labelKey)
 }
 
