@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -223,8 +224,16 @@ fun LiveStreamScreen(
                             textAlign = TextAlign.Center
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Copy/QR share one row with equal weights; NFC gets its
+                    // own full-width row below. Three intrinsic-width
+                    // buttons in one row squeezed NFC into a vertical
+                    // sliver on the Edge (longest translations are worse).
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
+                            modifier = Modifier.weight(1f),
                             enabled = status.url != null,
                             onClick = {
                                 val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -232,10 +241,16 @@ fun LiveStreamScreen(
                             }
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
-                            Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
+                            Text(
+                                tr("Copy URL"),
+                                modifier = Modifier.padding(start = 6.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (settings.connectionMode == LiveConnectionMode.WIFI) {
                             OutlinedButton(
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     qrUrl = onCreateShareLink()?.url ?: status.url
                                     showQr = true
@@ -243,18 +258,31 @@ fun LiveStreamScreen(
                                 enabled = status.url != null
                             ) {
                                 Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(17.dp))
-                                Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                                Text(
+                                    tr("QR code"),
+                                    modifier = Modifier.padding(start = 6.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    nfcShareLink = onCreateShareLink()
-                                    showNfcShare = true
-                                },
-                                enabled = status.url != null
-                            ) {
-                                Icon(Icons.Rounded.Nfc, null, modifier = Modifier.size(17.dp))
-                                Text(tr("Share via NFC"), modifier = Modifier.padding(start = 6.dp))
-                            }
+                        }
+                    }
+                    if (settings.connectionMode == LiveConnectionMode.WIFI) {
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                nfcShareLink = onCreateShareLink()
+                                showNfcShare = true
+                            },
+                            enabled = status.url != null
+                        ) {
+                            Icon(Icons.Rounded.Nfc, null, modifier = Modifier.size(17.dp))
+                            Text(
+                                tr("Share via NFC"),
+                                modifier = Modifier.padding(start = 6.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     if (status.microphoneActive) {
@@ -523,15 +551,20 @@ private fun NfcLiveShareDialog(
                     )
                     Text(tr("Waiting for the other phone…"), fontSize = 12.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
+                        modifier = Modifier.weight(1f),
                         enabled = link != null && !expired,
                         onClick = { link?.let { onShowQr(it.url) } }
                     ) {
                         Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(16.dp))
-                        Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp))
+                        Text(tr("QR code"), modifier = Modifier.padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
+                        modifier = Modifier.weight(1f),
                         enabled = link != null && !expired,
                         onClick = {
                             val clipboard =
@@ -544,11 +577,12 @@ private fun NfcLiveShareDialog(
                         }
                     ) {
                         Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
-                        Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp))
+                        Text(tr("Copy URL"), modifier = Modifier.padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (availability == NfcLiveShareAvailability.DISABLED) {
                     OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             try {
                                 context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
@@ -566,7 +600,7 @@ private fun NfcLiveShareDialog(
                     }
                 }
                 if (expired) {
-                    Button(onClick = onRenew) {
+                    Button(onClick = onRenew, modifier = Modifier.fillMaxWidth()) {
                         Text(tr("New link"))
                     }
                 }
@@ -588,7 +622,7 @@ private fun LiveStreamSettingsControls(
     onAudioEnabledChange: ((Boolean) -> Unit)? = null
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -612,7 +646,7 @@ private fun LiveStreamSettingsControls(
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -633,7 +667,7 @@ private fun LiveStreamSettingsControls(
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
