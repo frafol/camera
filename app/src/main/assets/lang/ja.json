@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "信頼済み Camera Link コンピューターを取り消す",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "信頼済み Camera Link コンピューターをすべて取り消しますか？セッションペアリングコードが再び必要になります。",
   "Revoke all": "すべて取り消す",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "コンピューターで Camera Link を開き、「接続」を押してください。初回はスマートフォンに表示される 6 桁のペアリングコードを入力してください。同じコンピューターからの次回以降の接続は自動的に信頼されます。そこでプレビューを見るか、OBS に Camera Link ソースを追加してください。マイク音声は Camera Link からオンにします。"
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "コンピューターで Camera Link を開き、「接続」を押してください。初回はスマートフォンに表示される 6 桁のペアリングコードを入力してください。同じコンピューターからの次回以降の接続は自動的に信頼されます。そこでプレビューを見るか、OBS に Camera Link ソースを追加してください。マイク音声は Camera Link からオンにします。",
+  "Overwrite config": "設定を上書き",
+  "A config named {0} already exists. Overwrite it?": "{0} という名前の設定が既に存在します。上書きしますか？",
+  "Overwrite": "上書き"
 }

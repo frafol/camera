@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "Відкликати довірені комп'ютери Camera Link",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Відкликати кожен довірений комп'ютер Camera Link? Їм знову знадобиться код спарювання сесії.",
   "Revoke all": "Відкликати всі",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Відкрийте Camera Link на комп'ютері та натисніть «Підключитися». Вперше введіть 6-значний код спарювання, показаний на телефоні; подальші підключення з того самого комп'ютера будуть довіреними автоматично. Дивіться попередній перегляд там або додайте джерело Camera Link в OBS; звук мікрофона вмикається з Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Відкрийте Camera Link на комп'ютері та натисніть «Підключитися». Вперше введіть 6-значний код спарювання, показаний на телефоні; подальші підключення з того самого комп'ютера будуть довіреними автоматично. Дивіться попередній перегляд там або додайте джерело Camera Link в OBS; звук мікрофона вмикається з Camera Link.",
+  "Overwrite config": "Перезаписати конфігурацію",
+  "A config named {0} already exists. Overwrite it?": "Конфігурація з назвою {0} вже існує. Перезаписати її?",
+  "Overwrite": "Перезаписати"
 }

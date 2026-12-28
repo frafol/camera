@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "Thu hồi máy tính Camera Link đáng tin cậy",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Thu hồi mọi máy tính Camera Link đáng tin cậy? Chúng sẽ cần lại mã ghép nối phiên.",
   "Revoke all": "Thu hồi tất cả",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Mở Camera Link trên máy tính và nhấn Kết nối. Nhập mã ghép nối 6 chữ số hiển thị trên điện thoại lần đầu; các kết nối sau từ cùng máy tính sẽ được tin cậy tự động. Xem bản xem trước ở đó hoặc thêm nguồn Camera Link trong OBS; âm thanh micrô được bật từ Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Mở Camera Link trên máy tính và nhấn Kết nối. Nhập mã ghép nối 6 chữ số hiển thị trên điện thoại lần đầu; các kết nối sau từ cùng máy tính sẽ được tin cậy tự động. Xem bản xem trước ở đó hoặc thêm nguồn Camera Link trong OBS; âm thanh micrô được bật từ Camera Link.",
+  "Overwrite config": "Ghi đè cấu hình",
+  "A config named {0} already exists. Overwrite it?": "Đã có cấu hình tên {0}. Ghi đè?",
+  "Overwrite": "Ghi đè"
 }

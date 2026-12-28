@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "Vertrouwde Camera Link-computers intrekken",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Elke vertrouwde Camera Link-computer intrekken? Ze hebben de sessie-koppelcode opnieuw nodig.",
   "Revoke all": "Alles intrekken",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link op de computer en druk op Verbinden. Voer de eerste keer de 6-cijferige koppelcode in die op de telefoon wordt getoond; latere verbindingen vanaf dezelfde computer worden automatisch vertrouwd. Bekijk daar de voorvertoning of voeg de Camera Link-bron toe in OBS; microfoonaudio wordt ingeschakeld vanuit Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Open Camera Link op de computer en druk op Verbinden. Voer de eerste keer de 6-cijferige koppelcode in die op de telefoon wordt getoond; latere verbindingen vanaf dezelfde computer worden automatisch vertrouwd. Bekijk daar de voorvertoning of voeg de Camera Link-bron toe in OBS; microfoonaudio wordt ingeschakeld vanuit Camera Link.",
+  "Overwrite config": "Configuratie overschrijven",
+  "A config named {0} already exists. Overwrite it?": "Er bestaat al een configuratie met de naam {0}. Overschrijven?",
+  "Overwrite": "Overschrijven"
 }

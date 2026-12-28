@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "Odwołaj zaufane komputery Camera Link",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Odwołać każdy zaufany komputer Camera Link? Będą ponownie potrzebować kodu parowania sesji.",
   "Revoke all": "Odwołaj wszystkie",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Otwórz Camera Link na komputerze i naciśnij Połącz. Za pierwszym razem wprowadź 6-cyfrowy kod parowania pokazany na telefonie; późniejsze połączenia z tego samego komputera są automatycznie zaufane. Obejrzyj tam podgląd lub dodaj źródło Camera Link w OBS; dźwięk z mikrofonu włącza się z poziomu Camera Link."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Otwórz Camera Link na komputerze i naciśnij Połącz. Za pierwszym razem wprowadź 6-cyfrowy kod parowania pokazany na telefonie; późniejsze połączenia z tego samego komputera są automatycznie zaufane. Obejrzyj tam podgląd lub dodaj źródło Camera Link w OBS; dźwięk z mikrofonu włącza się z poziomu Camera Link.",
+  "Overwrite config": "Nadpisz konfigurację",
+  "A config named {0} already exists. Overwrite it?": "Konfiguracja o nazwie {0} już istnieje. Nadpisać ją?",
+  "Overwrite": "Nadpisz"
 }

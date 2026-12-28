@@ -986,5 +986,8 @@
   "Revoke trusted Camera Link computers": "Güvenilen Camera Link bilgisayarlarını iptal et",
   "Revoke every trusted Camera Link computer? They will need the session pairing code again.": "Güvenilen her Camera Link bilgisayarı iptal edilsin mi? Oturum eşleştirme koduna yeniden ihtiyaç duyacaklar.",
   "Revoke all": "Tümünü iptal et",
-  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Bilgisayarda Camera Link'i açın ve Bağlan'a basın. İlk seferde telefonda gösterilen 6 haneli eşleştirme kodunu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Önizlemeyi orada izleyin veya OBS'ye Camera Link kaynağını ekleyin; mikrofon sesi Camera Link'ten açılır."
+  "Open Camera Link on the computer and press Connect. Enter the 6-digit pairing code shown on the phone the first time; later connections from the same computer are trusted automatically. Watch the preview there or add the Camera Link source in OBS; microphone audio is switched on from Camera Link.": "Bilgisayarda Camera Link'i açın ve Bağlan'a basın. İlk seferde telefonda gösterilen 6 haneli eşleştirme kodunu girin; aynı bilgisayardan sonraki bağlantılara otomatik olarak güvenilir. Önizlemeyi orada izleyin veya OBS'ye Camera Link kaynağını ekleyin; mikrofon sesi Camera Link'ten açılır.",
+  "Overwrite config": "Yapılandırmanın üzerine yaz",
+  "A config named {0} already exists. Overwrite it?": "{0} adlı bir yapılandırma zaten var. Üzerine yazılsın mı?",
+  "Overwrite": "Üzerine yaz"
 }
