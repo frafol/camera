@@ -204,6 +204,10 @@ class DualCameraEngine(private val context: Context) {
     @Volatile private var recorderLimitReached: Boolean = false
     // Seamless segment fallback (setNextOutputFile, API 26+; minSdk 28)
     // for devices/filesystems that cap one file below the dynamic limit.
+    // Serializes segment switches (recorder info listener thread)
+    // against stopRecording()'s final segment capture, so a switch
+    // landing during stop cannot orphan the new segment pending.
+    private val segmentLock = Any()
     @Volatile private var nextOutputUri: Uri? = null
     @Volatile private var nextOutputPfd: ParcelFileDescriptor? = null
     @Volatile private var outputBaseName: String = "CAMERA"
@@ -301,8 +305,8 @@ class DualCameraEngine(private val context: Context) {
     private var streamSize = Size(1920, 1080)
 
     private var recorder: MediaRecorder? = null
-    private var outputUri: Uri? = null
-    private var outputPfd: ParcelFileDescriptor? = null
+    @Volatile private var outputUri: Uri? = null
+    @Volatile private var outputPfd: ParcelFileDescriptor? = null
 
     private val posBuf: FloatBuffer = floatBuf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
     private val texBufs = arrayOf(
@@ -953,8 +957,8 @@ class DualCameraEngine(private val context: Context) {
      * free space itself, no segment is prepared: recording stops at
      * the limit and keeps the margin for finalizing.
      */
-    private fun prepareNextSegment() {
-        val r = recorder ?: return
+    private fun prepareNextSegment() = synchronized(segmentLock) {
+        val r = recorder ?: return@synchronized
         if (nextOutputUri != null) return
         val written = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
         val remainingToLimit = (recorderMaxFileSizeBytes - written).coerceAtLeast(0L)
@@ -977,7 +981,11 @@ class DualCameraEngine(private val context: Context) {
     }
 
     /** Recorder switched files seamlessly: publish the finished segment. */
-    private fun onNextSegmentStarted() {
+    private fun onNextSegmentStarted() = synchronized(segmentLock) {
+        // No prepared segment: stopRecording() already finalized the
+        // switch itself (callback delivered after stop), or this is a
+        // duplicate. Nothing left to swap or publish.
+        if (nextOutputUri == null) return@synchronized
         val previousUri = outputUri
         val previousPfd = outputPfd
         outputUri = nextOutputUri
@@ -1026,7 +1034,6 @@ class DualCameraEngine(private val context: Context) {
     fun stopRecording(): Uri? {
         if (!recording && recorder == null) return null
         val r = recorder
-        val uri = outputUri
         var stopFailed = false
         recording = false
         stopStorageCheck()
@@ -1035,31 +1042,59 @@ class DualCameraEngine(private val context: Context) {
             Log.w(tag, "MediaRecorder.stop", e)
             stopFailed = true
         }
-        val size = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
         try { r?.reset() } catch (_: Exception) {}
         try { r?.release() } catch (_: Exception) {}
         recorder = null
-        deleteNextSegment()
-        try { outputPfd?.close() } catch (_: Exception) {}
-        outputPfd = null
-        outputUri = null
-        if (uri == null) return null
+        // Read the output URI only now, after the recorder has stopped:
+        // a segment switch during stop() publishes the previous file in
+        // onNextSegmentStarted and moves outputUri to the new segment,
+        // so a URI captured before stop() would republish the old file
+        // and leave the new segment pending. The lock keeps a switch
+        // callback from interleaving with this capture; if the recorder
+        // already switched but its callback has not run yet, the next
+        // file holds data and is adopted as the final segment here.
+        var uri: Uri? = null
+        var size = 0L
+        synchronized(segmentLock) {
+            uri = outputUri
+            var currentPfd = outputPfd
+            val nextUri = nextOutputUri
+            val nextSize = try { nextOutputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            if (nextUri != null && nextSize > 0L) {
+                try { currentPfd?.close() } catch (_: Exception) {}
+                uri?.let { previous ->
+                    try { RecordingStorage.publish(context, previous) } catch (_: Exception) {}
+                }
+                uri = nextUri
+                currentPfd = nextOutputPfd
+                nextOutputUri = null
+                nextOutputPfd = null
+                segmentIndex++
+                recorderLimitReached = false
+            }
+            size = try { currentPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
+            deleteNextSegment()
+            try { currentPfd?.close() } catch (_: Exception) {}
+            outputPfd = null
+            outputUri = null
+        }
+        val finalUri = uri ?: return null
         val ok = !stopFailed && !recorderLimitReached ||
-            RecordingStorage.isPlayable(context, uri)
+            RecordingStorage.isPlayable(context, finalUri)
         return when {
             ok -> {
-                try { RecordingStorage.publish(context, uri) } catch (_: Exception) {}
-                uri
+                try { RecordingStorage.publish(context, finalUri) } catch (_: Exception) {}
+                finalUri
             }
             size > 0L -> {
-                RecordingStorage.quarantine(context, uri, outputBaseName)
+                RecordingStorage.quarantine(context, finalUri, outputBaseName)
                 onRecordingWarning?.invoke(
                     "Recording could not be finalized. The file was kept in Gallery for recovery"
                 )
                 null
             }
             else -> {
-                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                try { context.contentResolver.delete(finalUri, null, null) } catch (_: Exception) {}
                 null
             }
         }

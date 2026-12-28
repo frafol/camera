@@ -378,7 +378,12 @@ class TimelapseEngine(private val context: Context) {
     fun stop(): Uri? {
         val localCodec = codec
         val localMuxer = muxer
-        val uri = outputUri
+        // outputUri is read only after the drain thread has been joined
+        // below: on API 28/29 the drain thread can switch to a new
+        // segment file (publishing the previous one itself) while stop()
+        // waits, and a URI captured here would publish the old segment
+        // again and leave the new one pending forever.
+        var uri: Uri? = null
         if (localCodec == null || localMuxer == null) {
             clearState()
             return null
@@ -404,6 +409,10 @@ class TimelapseEngine(private val context: Context) {
             // last chance to close the muxer before deciding the file's
             // fate and before closing the descriptor it writes through.
             try { localDrainThread?.join(2_000L) } catch (_: Exception) {}
+            // Drain thread joined (or wedged past every bound): no segment
+            // switch can still change outputUri, and clearState() is about
+            // to null it. Capture the final segment's URI now.
+            uri = outputUri
             try { inputSurface?.release() } catch (_: Exception) {}
             try { outputPfd?.close() } catch (_: Exception) {}
             clearState()
