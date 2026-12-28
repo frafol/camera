@@ -3671,9 +3671,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     bindRef[0] = { l, f, z, id -> bindCameraForLens(l, f, z, id) }
 
-    /** Rebinds the current mode (any engine) unless a recording is running. */
+    /**
+     * Rebinds the current mode (any engine) unless a recording or a Live
+     * transmission (Wi-Fi or USB) is running/starting: rebinding would
+     * tear down the live session and its companion connection.
+     */
     fun rebindIfNotRecording() {
         if (recordingActive()) return
+        if (liveStatus.isRunning || liveStatus.isStarting) return
         scope.launch {
             bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
         }

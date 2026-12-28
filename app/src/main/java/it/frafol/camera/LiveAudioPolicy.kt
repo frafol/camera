@@ -13,4 +13,8 @@ object LiveAudioPolicy {
         permissionGranted: Boolean,
         desktopEnabled: Boolean
     ): Boolean = inAppSwitchOn && permissionGranted && desktopEnabled
+
+    /** WebRTC mic is live only while running on Wi-Fi with switch on. */
+    fun webrtcMicActive(running: Boolean, wifi: Boolean, switchOn: Boolean): Boolean =
+        running && wifi && switchOn
 }

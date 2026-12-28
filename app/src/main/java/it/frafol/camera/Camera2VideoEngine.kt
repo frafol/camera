@@ -139,6 +139,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var stillCaptureEnabled: Boolean = false
     private var stillReader: ImageReader? = null
     @Volatile private var latestAeState: Int? = null
+    @Volatile private var aeResultSeq = 0L
     // Tap-to-focus restore: regions saved before the first tap, restored
     // (with AF cancel) 3 s after the last tap.
     private var focusRestoreRunnable: Runnable? = null
@@ -1238,6 +1239,7 @@ class Camera2VideoEngine(private val context: Context) {
                 latestSensorExposureNs = it
             }
             latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
+            aeResultSeq++
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
             if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
             if (slowMotionActive && sensorTimestamp > 0L) {
@@ -1447,7 +1449,12 @@ class Camera2VideoEngine(private val context: Context) {
         val s = session ?: return
         if (highSpeedSession != null) return
         try {
-            latestAeState = null
+            // Results already in flight from before the trigger must not
+            // count as convergence: only AE states from results after
+            // the trigger request was submitted are considered, and at
+            // least two post-trigger results must arrive (the first can
+            // still describe the pre-trigger exposure).
+            val triggerSeq = java.util.concurrent.atomic.AtomicLong(-1L)
             handler.post {
                 try {
                     b.set(
@@ -1455,15 +1462,25 @@ class Camera2VideoEngine(private val context: Context) {
                         CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START
                     )
                     submitRepeatingRequest(b.build())
-                } catch (_: Exception) {}
+                    triggerSeq.set(aeResultSeq)
+                } catch (_: Exception) {
+                    triggerSeq.set(aeResultSeq)
+                }
             }
             val converged = withTimeoutOrNull(2_000L) {
+                var sawPrecapture = false
                 while (true) {
-                    val state = latestAeState
-                    if (state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
-                        state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
-                        state == CaptureResult.CONTROL_AE_STATE_LOCKED
-                    ) break
+                    val base = triggerSeq.get()
+                    if (base >= 0L && aeResultSeq > base) {
+                        val state = latestAeState
+                        if (state == CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
+                            sawPrecapture = true
+                        }
+                        val settled = state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                            state == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                            state == CaptureResult.CONTROL_AE_STATE_LOCKED
+                        if (settled && (sawPrecapture || aeResultSeq >= base + 2)) break
+                    }
                     kotlinx.coroutines.delay(20L)
                 }
                 true
@@ -1520,9 +1537,15 @@ class Camera2VideoEngine(private val context: Context) {
                     .get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
             }
         } catch (_: Exception) { null }
+        // UNKNOWN timestamp source: image timestamps live in an unknown
+        // sensor clock domain, so comparing them to nanoTime() would
+        // reject valid frames. There, stale rejection relies on the
+        // drain above plus correlation with onCaptureStarted's sensor
+        // timestamp (same domain) in the listener below.
         val minImageTimestampNs = if (
             timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
-        ) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
+        ) SystemClock.elapsedRealtimeNanos() else 0L
+        val captureStartedSensorTs = java.util.concurrent.atomic.AtomicLong(0L)
         val jpeg = withTimeoutOrNull(8_000L) {
             suspendCancellableCoroutine { continuation ->
                 val delivered = AtomicBoolean(false)
@@ -1530,7 +1553,13 @@ class Camera2VideoEngine(private val context: Context) {
                     var image: android.media.Image? = null
                     try {
                         image = source.acquireNextImage()
-                        if (image != null && image.timestamp in 1 until minImageTimestampNs) {
+                        val startedTs = captureStartedSensorTs.get()
+                        if (image != null && (
+                                (minImageTimestampNs > 0L &&
+                                    image.timestamp in 1 until minImageTimestampNs) ||
+                                    (startedTs > 0L && image.timestamp in 1 until startedTs)
+                                )
+                        ) {
                             // Stale frame from an earlier capture: drop it
                             // and keep waiting for this shot's JPEG.
                             Log.w(tag, "Dropping stale still image ts=${image.timestamp}")
@@ -1606,6 +1635,18 @@ class Camera2VideoEngine(private val context: Context) {
                         applyStillQualityOptions(this, characteristics, activeId)
                     }
                     s.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureStarted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            timestamp: Long,
+                            frameNumber: Long
+                        ) {
+                            // Sensor-domain start time: correlates the
+                            // JPEG below with this capture even when the
+                            // timestamp source is UNKNOWN.
+                            if (timestamp > 0L) captureStartedSensorTs.set(timestamp)
+                        }
+
                         override fun onCaptureCompleted(
                             session: CameraCaptureSession,
                             request: CaptureRequest,

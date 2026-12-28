@@ -353,6 +353,20 @@ class LiveStreamController(context: Context) {
 
     fun updateSettings(settings: LiveStreamSettings) {
         if (!settings.audioEnabled) setUsbAudioEnabled(false)
+        // WebRTC (Wi-Fi) mic follows the switch live: disabling the track
+        // silences already-connected viewers without renegotiation, and
+        // the indicator tracks the real capture state.
+        val webrtcMicOn = LiveAudioPolicy.webrtcMicActive(
+            running = mutableStatus.value.isRunning,
+            wifi = settings.connectionMode == LiveConnectionMode.WIFI,
+            switchOn = settings.audioEnabled
+        )
+        try { audioTrack?.setEnabled(webrtcMicOn) } catch (_: Exception) {}
+        if (settings.connectionMode == LiveConnectionMode.WIFI) {
+            mutableStatus.value = mutableStatus.value.copy(
+                microphoneActive = webrtcMicOn && audioTrack != null
+            )
+        }
         settingsStore.save(settings)
         if (mutableStatus.value.isRunning) activeSettings = settings
         sessions?.updateSettings(settings)

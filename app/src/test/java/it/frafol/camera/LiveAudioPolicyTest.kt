@@ -36,4 +36,12 @@ class LiveAudioPolicyTest {
             )
         )
     }
+
+    @Test
+    fun webrtcMicFollowsSwitchAndMode() {
+        assertTrue(LiveAudioPolicy.webrtcMicActive(true, wifi = true, switchOn = true))
+        assertFalse(LiveAudioPolicy.webrtcMicActive(true, wifi = true, switchOn = false))
+        assertFalse(LiveAudioPolicy.webrtcMicActive(true, wifi = false, switchOn = true))
+        assertFalse(LiveAudioPolicy.webrtcMicActive(false, wifi = true, switchOn = true))
+    }
 }
