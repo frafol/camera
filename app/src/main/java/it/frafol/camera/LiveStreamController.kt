@@ -59,6 +59,10 @@ class LiveStreamController(context: Context) {
     // Desktop SetAudioEnabled state for the USB (ADB) microphone. Off by
     // default: capture starts only when Camera Link explicitly enables it.
     @Volatile private var usbAudioEnabledByDesktop = false
+    // Desktop asked for companion audio but the in-app switch/permission
+    // gate refused it: turning the switch on later must start capture
+    // without waiting for the desktop to ask again.
+    @Volatile private var usbAudioRequestedByDesktop = false
     private val usbAudioLock = Any()
     @Volatile private var endpoint: LanStreamEndpoint? = null
     @Volatile private var pairingCode: PairingCode? = null
@@ -99,6 +103,32 @@ class LiveStreamController(context: Context) {
             throw error
         }
     }
+
+    /**
+     * Creates the WebRTC audio source/track on first use, including when
+     * audio is switched on after a Wi-Fi stream started without it.
+     * Returns null when capture was never prepared or creation fails.
+     */
+    @Synchronized
+    private fun ensureAudioTrack(): org.webrtc.AudioTrack? {
+        audioTrack?.let { return it }
+        val peerFactory = factory ?: return null
+        return try {
+            val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
+            val track = peerFactory.createAudioTrack("live-camera-audio", source)
+            audioSource = source
+            audioTrack = track
+            track
+        } catch (error: Exception) {
+            AppLog.w("LiveStream", "Could not create the WebRTC audio track", error)
+            null
+        }
+    }
+
+    private fun microphonePermissionGranted(): Boolean =
+        appContext.checkSelfPermission(
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     fun onCameraFrame(frame: VideoFrame) {
         if (transmissionActive.get()) videoSource?.capturerObserver?.onFrameCaptured(frame)
@@ -147,13 +177,8 @@ class LiveStreamController(context: Context) {
             } else {
                 val peerFactory = factory ?: throw IllegalStateException("Camera stream is not prepared")
                 val cameraTrack = videoTrack ?: throw IllegalStateException("Camera video track is unavailable")
-                if (audioEnabled && audioTrack == null) {
-                    val source = peerFactory.createAudioSource(org.webrtc.MediaConstraints())
-                    audioSource = source
-                    audioTrack = peerFactory.createAudioTrack("live-camera-audio", source).apply {
-                        setEnabled(true)
-                    }
-                }
+                if (audioEnabled) ensureAudioTrack()
+                try { audioTrack?.setEnabled(audioEnabled) } catch (_: Exception) {}
                 manager = WebRtcSessionManager(
                     factory = peerFactory,
                     videoTrack = cameraTrack,
@@ -275,9 +300,13 @@ class LiveStreamController(context: Context) {
      * capture emits AudioConfig before the first AudioFrame; if the microphone
      * permission is missing or capture fails, video continues without audio.
      */
-    private fun setUsbAudioEnabled(enabled: Boolean) {
+    private fun setUsbAudioEnabled(
+        enabled: Boolean,
+        forgetDesktopRequest: Boolean = true
+    ) {
         synchronized(usbAudioLock) {
             if (enabled) {
+                usbAudioRequestedByDesktop = true
                 // Privacy gate, both transports: the desktop command alone
                 // never turns the microphone on. The in-app switch must be
                 // on and RECORD_AUDIO granted (capture re-checks too).
@@ -311,6 +340,7 @@ class LiveStreamController(context: Context) {
                     )
                 }
             } else {
+                if (forgetDesktopRequest) usbAudioRequestedByDesktop = false
                 usbAudioEnabledByDesktop = false
                 mutableStatus.value = mutableStatus.value.copy(microphoneActive = false)
                 try { usbAudioCapture?.stop() } catch (_: Exception) {}
@@ -351,24 +381,64 @@ class LiveStreamController(context: Context) {
         }
     }
 
+    @Synchronized
     fun updateSettings(settings: LiveStreamSettings) {
-        if (!settings.audioEnabled) setUsbAudioEnabled(false)
-        // WebRTC (Wi-Fi) mic follows the switch live: disabling the track
-        // silences already-connected viewers without renegotiation, and
-        // the indicator tracks the real capture state.
+        settingsStore.save(settings)
+        if (mutableStatus.value.isRunning) activeSettings = settings
+        if (!settings.audioEnabled) {
+            // Keep the desktop request: switching back on resumes
+            // companion capture without the desktop asking again.
+            setUsbAudioEnabled(false, forgetDesktopRequest = false)
+        } else if (mutableStatus.value.isRunning && usbAudioRequestedByDesktop &&
+            usbStreamer?.viewerCount()?.let { it > 0 } == true
+        ) {
+            setUsbAudioEnabled(true)
+        }
+        // WebRTC (Wi-Fi) mic follows the switch live, including turning
+        // it on after the stream started without a microphone: create
+        // the track now, install it in the session manager (viewers
+        // negotiated without audio are closed so they reconnect with
+        // it), and only then report the microphone active. Disabling
+        // the track silences already-connected viewers without
+        // renegotiation. The indicator tracks the real capture state.
+        val permissionGranted = microphonePermissionGranted()
         val webrtcMicOn = LiveAudioPolicy.webrtcMicActive(
             running = mutableStatus.value.isRunning,
             wifi = settings.connectionMode == LiveConnectionMode.WIFI,
-            switchOn = settings.audioEnabled
+            switchOn = settings.audioEnabled,
+            permissionGranted = permissionGranted
         )
-        try { audioTrack?.setEnabled(webrtcMicOn) } catch (_: Exception) {}
-        if (settings.connectionMode == LiveConnectionMode.WIFI) {
+        var micActive = false
+        if (webrtcMicOn) {
+            // The foreground service may have started without the
+            // microphone type (audio was off): upgrade it before
+            // capture starts so background capture stays allowed.
+            try { LiveStreamService.start(appContext, true) } catch (_: Exception) {}
+            val track = ensureAudioTrack()
+            if (track != null) {
+                try { track.setEnabled(true) } catch (_: Exception) {}
+                sessions?.setAudioTrack(track)
+                micActive = true
+            }
+        } else {
+            try { audioTrack?.setEnabled(false) } catch (_: Exception) {}
+        }
+        if (settings.connectionMode == LiveConnectionMode.WIFI &&
+            mutableStatus.value.isRunning
+        ) {
             mutableStatus.value = mutableStatus.value.copy(
-                microphoneActive = webrtcMicOn && audioTrack != null
+                microphoneActive = micActive,
+                error = if (settings.audioEnabled && !permissionGranted) {
+                    "Microphone permission is required for audio"
+                } else if (mutableStatus.value.error ==
+                    "Microphone permission is required for audio"
+                ) {
+                    null
+                } else {
+                    mutableStatus.value.error
+                }
             )
         }
-        settingsStore.save(settings)
-        if (mutableStatus.value.isRunning) activeSettings = settings
         sessions?.updateSettings(settings)
         val streamer = usbStreamer
         if (streamer != null && mutableStatus.value.isRunning) {

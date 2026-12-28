@@ -1549,49 +1549,84 @@ class Camera2VideoEngine(private val context: Context) {
         val jpeg = withTimeoutOrNull(8_000L) {
             suspendCancellableCoroutine { continuation ->
                 val delivered = AtomicBoolean(false)
+                // JPEGs that land before onCaptureStarted cannot be told
+                // apart from a stale frame of the previous shot (with an
+                // UNKNOWN timestamp source there is no comparable clock
+                // at all), so they are held here and only delivered once
+                // the capture's sensor timestamp proves they belong to
+                // this shot. Listener and capture callbacks share the
+                // same handler thread, so this list needs no lock.
+                val pendingCandidates = ArrayList<Pair<Long, ByteArray>>()
+
+                fun deliver(bytes: ByteArray?) {
+                    if (delivered.compareAndSet(false, true) && continuation.isActive) {
+                        try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                        continuation.resume(bytes)
+                    }
+                }
+
+                fun onCaptureSensorTimestamp(timestamp: Long) {
+                    if (timestamp <= 0L) return
+                    captureStartedSensorTs.set(timestamp)
+                    val iterator = pendingCandidates.iterator()
+                    while (iterator.hasNext()) {
+                        val (imageTs, bytes) = iterator.next()
+                        iterator.remove()
+                        if (imageTs in 1 until timestamp) {
+                            Log.w(tag, "Dropping stale still image ts=$imageTs")
+                            continue
+                        }
+                        deliver(bytes)
+                        return
+                    }
+                }
+
                 reader.setOnImageAvailableListener({ source ->
-                    var image: android.media.Image? = null
-                    try {
-                        image = source.acquireNextImage()
-                        val startedTs = captureStartedSensorTs.get()
-                        if (image != null && (
-                                (minImageTimestampNs > 0L &&
-                                    image.timestamp in 1 until minImageTimestampNs) ||
-                                    (startedTs > 0L && image.timestamp in 1 until startedTs)
-                                )
-                        ) {
-                            // Stale frame from an earlier capture: drop it
-                            // and keep waiting for this shot's JPEG.
-                            Log.w(tag, "Dropping stale still image ts=${image.timestamp}")
-                            image.close()
-                            image = null
-                        } else if (image != null) {
+                    // Drain everything queued: dropping a stale frame
+                    // must not strand this shot's JPEG behind it if the
+                    // listener does not fire again for the next image.
+                    while (!delivered.get()) {
+                        var image: android.media.Image? = null
+                        try {
+                            image = source.acquireNextImage() ?: break
+                            val imageTs = image.timestamp
+                            if (minImageTimestampNs > 0L &&
+                                imageTs in 1 until minImageTimestampNs
+                            ) {
+                                Log.w(tag, "Dropping stale still image ts=$imageTs")
+                                continue
+                            }
+                            val startedTs = captureStartedSensorTs.get()
+                            if (startedTs > 0L && imageTs in 1 until startedTs) {
+                                Log.w(tag, "Dropping stale still image ts=$imageTs")
+                                continue
+                            }
                             val buffer = image.planes[0].buffer
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(bytes)
+                            if (startedTs > 0L) {
+                                deliver(bytes)
+                            } else {
+                                // Not yet correlated with this capture:
+                                // hold until onCaptureStarted (or the
+                                // completed result's sensor timestamp).
+                                pendingCandidates.add(imageTs to bytes)
                             }
+                        } catch (e: Exception) {
+                            Log.w(tag, "JPEG image read failed", e)
+                            if (captureStartedSensorTs.get() > 0L) deliver(null)
+                            break
+                        } finally {
+                            try { image?.close() } catch (_: Exception) {}
                         }
-                    } catch (e: Exception) {
-                        Log.w(tag, "JPEG image read failed", e)
-                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                            continuation.resume(null)
-                        }
-                    } finally {
-                        try { image?.close() } catch (_: Exception) {}
                     }
                 }, handler)
 
                 try {
                     val activeId = cameraId
                     if (activeId == null) {
-                        if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                            try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                            continuation.resume(null)
-                        }
+                        pendingCandidates.clear()
+                        deliver(null)
                         return@suspendCancellableCoroutine
                     }
                     val characteristics = manager.getCameraCharacteristics(activeId)
@@ -1641,10 +1676,10 @@ class Camera2VideoEngine(private val context: Context) {
                             timestamp: Long,
                             frameNumber: Long
                         ) {
-                            // Sensor-domain start time: correlates the
-                            // JPEG below with this capture even when the
-                            // timestamp source is UNKNOWN.
-                            if (timestamp > 0L) captureStartedSensorTs.set(timestamp)
+                            // Sensor-domain start time: correlates held
+                            // JPEG candidates with this capture even when
+                            // the timestamp source is UNKNOWN.
+                            onCaptureSensorTimestamp(timestamp)
                         }
 
                         override fun onCaptureCompleted(
@@ -1658,6 +1693,12 @@ class Camera2VideoEngine(private val context: Context) {
                             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                                 latestSensorExposureNs = it
                             }
+                            // Fallback correlation if onCaptureStarted
+                            // never delivered a usable timestamp.
+                            if (captureStartedSensorTs.get() == 0L) {
+                                result.get(CaptureResult.SENSOR_TIMESTAMP)
+                                    ?.let { onCaptureSensorTimestamp(it) }
+                            }
                         }
 
                         override fun onCaptureFailed(
@@ -1665,28 +1706,23 @@ class Camera2VideoEngine(private val context: Context) {
                             request: CaptureRequest,
                             failure: android.hardware.camera2.CaptureFailure
                         ) {
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(null)
-                            }
+                            pendingCandidates.clear()
+                            deliver(null)
                         }
 
                         override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
-                            if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                                continuation.resume(null)
-                            }
+                            pendingCandidates.clear()
+                            deliver(null)
                         }
                     }, handler)
                 } catch (e: Exception) {
                     Log.w(tag, "Still capture request failed", e)
-                    if (delivered.compareAndSet(false, true) && continuation.isActive) {
-                        try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-                        continuation.resume(null)
-                    }
+                    pendingCandidates.clear()
+                    deliver(null)
                 }
 
                 continuation.invokeOnCancellation {
+                    pendingCandidates.clear()
                     try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
                 }
             }
@@ -1972,6 +2008,11 @@ class Camera2VideoEngine(private val context: Context) {
             onRecordingWarning?.invoke(
                 "Recording could not be finalized. The file was kept in Gallery for recovery"
             )
+        }
+        recorder.onDeferredSaved = {
+            // Finalization outlived stop() (drain thread timeout): the
+            // file is published now, so say so instead of staying silent.
+            onRecordingWarning?.invoke("Video saved to Gallery")
         }
         val surface = recorder.start(recW, recH, fps, bitrate, audio, settings)
             ?: return false

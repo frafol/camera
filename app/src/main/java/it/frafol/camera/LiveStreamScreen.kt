@@ -91,6 +91,14 @@ fun LiveStreamScreen(
         // (USB audio then simply stays off when the desktop asks for it).
         onStart(granted)
     }
+    // Turning the microphone on while already streaming: ask for the
+    // permission first and only apply the switch when granted, so the
+    // controller can create/enable the audio track live.
+    val lateAudioPermissionRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) onSettingsChanged(settings.copy(audioEnabled = true))
+    }
     val shape = RoundedCornerShape(28.dp)
 
     Box(modifier.fillMaxSize().background(Color(0xFF08090C)), contentAlignment = Alignment.Center) {
@@ -252,8 +260,19 @@ fun LiveStreamScreen(
                         settings = settings,
                         supportedResolutions = supportedResolutions,
                         supportedFps = supportedFps,
-                        audioControlsEnabled = false,
-                        onSettingsChanged = onSettingsChanged
+                        audioControlsEnabled = true,
+                        onSettingsChanged = onSettingsChanged,
+                        onAudioEnabledChange = { enabled ->
+                            if (enabled && !hasAudioPermission) {
+                                lateAudioPermissionRequest.launch(
+                                    Manifest.permission.RECORD_AUDIO
+                                )
+                            } else {
+                                onSettingsChanged(
+                                    settings.copy(audioEnabled = enabled)
+                                )
+                            }
+                        }
                     )
                     if (settings.connectionMode == LiveConnectionMode.WIFI) {
                         OutlinedButton(
@@ -354,7 +373,8 @@ private fun LiveStreamSettingsControls(
     supportedResolutions: List<LiveStreamResolution>,
     supportedFps: List<Int>,
     audioControlsEnabled: Boolean,
-    onSettingsChanged: (LiveStreamSettings) -> Unit
+    onSettingsChanged: (LiveStreamSettings) -> Unit,
+    onAudioEnabledChange: ((Boolean) -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -428,7 +448,10 @@ private fun LiveStreamSettingsControls(
             // Camera Link can only switch the mic on while this is on.
             checked = settings.audioEnabled,
             enabled = audioControlsEnabled,
-            onCheckedChange = { onSettingsChanged(settings.copy(audioEnabled = it)) }
+            onCheckedChange = { enabled ->
+                if (onAudioEnabledChange != null) onAudioEnabledChange(enabled)
+                else onSettingsChanged(settings.copy(audioEnabled = enabled))
+            }
         )
         Text(
             tr("Microphone audio"),

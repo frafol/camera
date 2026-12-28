@@ -1,5 +1,6 @@
 package it.frafol.camera
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,5 +32,13 @@ class LanStreamServerTest {
         assertFalse(
             LanStreamServer.headersWithinLimits(1, LanStreamServer.MAX_HEADER_BYTES + 1)
         )
+    }
+
+    @Test
+    fun bodyDeadlineRemainingNeverNegative() {
+        val deadline = 1_000_000_000L
+        assertEquals(500L, LanStreamServer.remainingMs(deadline, 500_000_000L))
+        assertEquals(0L, LanStreamServer.remainingMs(deadline, deadline))
+        assertEquals(0L, LanStreamServer.remainingMs(deadline, deadline + 5_000_000L))
     }
 }

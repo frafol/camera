@@ -84,7 +84,9 @@ class UsbH264Streamer(
             startEncoder()
         } catch (error: Exception) {
             running.set(false)
-            releaseEncoder()
+            releaseEncoderOwned(drainThread)
+            drainThread = null
+            drainStop = null
             throw error
         }
     }
@@ -117,7 +119,9 @@ class UsbH264Streamer(
                 Thread.currentThread().interrupt()
             }
         }
-        releaseEncoder()
+        // Still alive after the join timeout: ownership of the old codec
+        // moves to a reaper that releases it once the thread terminates.
+        releaseEncoderOwned(thread)
         width = newWidth.coerceAtLeast(2) / 2 * 2
         height = newHeight.coerceAtLeast(2) / 2 * 2
         configBytes = null
@@ -173,9 +177,9 @@ class UsbH264Streamer(
                 }
                 createConfiguredEncoder(minimal)
             }
+            encoder = codec
             inputSurface = codec.createInputSurface()
             codec.start()
-            encoder = codec
             val stopSignal = AtomicBoolean(false)
             drainStop = stopSignal
             drainThread = Thread({ drainEncoder(codec, stopSignal) }, "LiveUsbEncoder").apply {
@@ -183,7 +187,9 @@ class UsbH264Streamer(
                 start()
             }
         } catch (error: Exception) {
-            releaseEncoder()
+            releaseEncoderOwned(drainThread)
+            drainThread = null
+            drainStop = null
             throw error
         }
     }
@@ -213,7 +219,7 @@ class UsbH264Streamer(
                 Thread.currentThread().interrupt()
             }
         }
-        releaseEncoder()
+        releaseEncoderOwned(thread)
     }
 
     /**
@@ -309,12 +315,44 @@ class UsbH264Streamer(
         requestKeyFrame()
     }
 
-    private fun releaseEncoder() {
-        try { encoder?.stop() } catch (_: Exception) {}
-        try { encoder?.release() } catch (_: Exception) {}
-        encoder = null
-        try { inputSurface?.release() } catch (_: Exception) {}
-        inputSurface = null
+    /**
+     * Releases the current encoder/surface, but never while [thread]
+     * (its drain thread) is still using the codec: if the thread has
+     * not terminated, ownership transfers to a reaper thread that joins
+     * it first and only then stops/releases. Fields are cleared up
+     * front so a replacement encoder can start meanwhile.
+     */
+    private fun releaseEncoderOwned(thread: Thread?) {
+        val codec = encoder
+        val surface = inputSurface
+        if (encoder === codec) encoder = null
+        if (inputSurface === surface) inputSurface = null
+        if (codec == null && surface == null) return
+        val release = {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            try { surface?.release() } catch (_: Exception) {}
+        }
+        if (thread == null || !thread.isAlive || thread === Thread.currentThread()) {
+            release()
+        } else {
+            AppLog.w(
+                "UsbH264Streamer",
+                "Encoder drain thread still alive; deferring codec release"
+            )
+            Thread({
+                var interrupted = false
+                while (thread.isAlive) {
+                    try {
+                        thread.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+                release()
+            }, "LiveUsbEncoderReaper").apply { isDaemon = true; start() }
+        }
     }
 
     private fun drainEncoder(codec: MediaCodec, stopSignal: AtomicBoolean) {

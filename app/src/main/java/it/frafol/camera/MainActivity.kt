@@ -1182,6 +1182,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         dualRecording || timelapseRecording || slowMotionRecording
 
     /**
+     * A still acquisition is in flight (HDR/Burst/Long Exposure/Night
+     * multi-frame stacking, Camera2 still, portrait processing or a
+     * Photosphere capture/stitch). Rebinding the camera now would tear
+     * the session out from under it, so rebinds are deferred until the
+     * last acquisition finishes (see bindCameraForLens).
+     */
+    fun captureAcquisitionActive(): Boolean = isProcessingNight ||
+        isProcessingCamera2Photo || isProcessingPortrait ||
+        photosphereSession.capturing || photosphereSession.stitching
+
+    var pendingRebindAfterAcquisition by remember { mutableStateOf(false) }
+
+    /**
      * Realigns UI res/fps state from settings after reset/import/undo/
      * device-defaults changed them behind the remembered state, sanitizing
      * against this phone's capabilities (LOG/Flat profile included)
@@ -1631,7 +1644,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
-        if (isSwitchingLens) return
+        if (isSwitchingLens || captureAcquisitionActive()) return
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
             val profile = videoColorProfileNow()
@@ -3242,8 +3255,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         lens: LensType,
         front: Boolean = isFrontCamera,
         startZoom: Float = zoomTargetRef[0],
-        cameraIdOverride: String? = null
+        cameraIdOverride: String? = null,
+        force: Boolean = false
     ) {
+        // Never tear the session down under an active still acquisition
+        // (HDR/Burst/Long Exposure/Night/Camera2 still/portrait/
+        // Photosphere): defer and rebind the then-current state when
+        // the last acquisition finishes. Fatal-error restart forces it.
+        if (!force && captureAcquisitionActive()) {
+            pendingRebindAfterAcquisition = true
+            return
+        }
         val provider = cameraProvider ?: return
         bindMutex.withLock {
             cameraBindGeneration += 1L
@@ -3684,9 +3706,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun rebindIfNotRecording() {
         if (recordingActive()) return
         if (liveStatus.isRunning || liveStatus.isStarting) return
+        if (captureAcquisitionActive()) {
+            pendingRebindAfterAcquisition = true
+            return
+        }
         scope.launch {
             bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
         }
+    }
+
+    // Deferred rebind: run it once the last still acquisition finishes,
+    // unless a recording or Live session has taken over meanwhile.
+    LaunchedEffect(
+        pendingRebindAfterAcquisition,
+        isProcessingNight,
+        isProcessingCamera2Photo,
+        isProcessingPortrait,
+        photosphereSession.capturing,
+        photosphereSession.stitching
+    ) {
+        if (!pendingRebindAfterAcquisition || captureAcquisitionActive()) {
+            return@LaunchedEffect
+        }
+        pendingRebindAfterAcquisition = false
+        if (recordingActive() || liveStatus.isRunning || liveStatus.isStarting) {
+            return@LaunchedEffect
+        }
+        bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
     }
 
     LaunchedEffect(Unit) {
@@ -3723,7 +3769,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     camera2Recording = false
                     isRecording = false
                     Toast.makeText(context, tr("Camera2: {0}. Restarting the camera.", msg), Toast.LENGTH_LONG).show()
-                    bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0])
+                    bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], force = true)
                 }
             }
         }
@@ -5297,7 +5343,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun changeCaptureMode(newMode: CaptureMode) {
-        if (captureMode == newMode || recordingActive() || isProcessingNight) return
+        if (captureMode == newMode || recordingActive() || captureAcquisitionActive()) return
         cancelCountdown()
         val leavingLive = captureMode == CaptureMode.LIVE && newMode != CaptureMode.LIVE
         if (newMode == CaptureMode.STARS && captureMode != CaptureMode.STARS) {
@@ -5421,7 +5467,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun requestCaptureMode(newMode: CaptureMode) {
-        if (newMode == captureMode || recordingActive() || isProcessingNight) return
+        if (newMode == captureMode || recordingActive() || captureAcquisitionActive()) return
         if (newMode == CaptureMode.LIVE) {
             showLiveConnectionPicker = true
         } else {
@@ -5803,11 +5849,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // alive never re-runs LaunchedEffect(Unit).
                     SlowMotionInterpolationService.resumePending(context)
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
-                        needsCameraRefreshOnResume = false
                         scope.launch {
                             delay(160)
-                            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !recordingActive()) {
+                            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                !recordingActive() && !captureAcquisitionActive()
+                            ) {
+                                needsCameraRefreshOnResume = false
                                 bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+                            } else if (captureAcquisitionActive()) {
+                                // Deferred: rebind when the acquisition ends.
+                                pendingRebindAfterAcquisition = true
+                                needsCameraRefreshOnResume = false
                             }
                         }
                     }
@@ -7710,13 +7762,7 @@ micChooserOptions?.let { options ->
                 onSupportsFps = { supportsFps(it) },
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
-                onPerformanceModeChanged = {
-                    if (!recordingActive()) {
-                        scope.launch {
-                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                        }
-                    }
-                },
+                onPerformanceModeChanged = { rebindIfNotRecording() },
                 onResetCalibratedFactors = {
                     TransitionTuning.ultraFactor = TransitionTuning.DEF_ULTRA_FACTOR
                     TransitionTuning.teleFactor = TransitionTuning.DEF_TELE_FACTOR
@@ -7724,13 +7770,7 @@ micChooserOptions?.let { options ->
                     applyDisplayZoom(1f, true)
                 },
                 onOpenConfigs = { showSettings = false; showConfigs = true },
-                onVideoColorProfileChanged = {
-                    if (!recordingActive()) {
-                        scope.launch {
-                            bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-                        }
-                    }
-                },
+                onVideoColorProfileChanged = { rebindIfNotRecording() },
                 tuningStore = tuningStore,
                 onDismiss = {
                     showSettings = false

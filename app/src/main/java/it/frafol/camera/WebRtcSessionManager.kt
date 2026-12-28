@@ -15,10 +15,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WebRtcSessionManager(
     private val factory: PeerConnectionFactory,
     private val videoTrack: VideoTrack,
-    private val audioTrack: MediaStreamTrack?,
+    audioTrack: MediaStreamTrack?,
     settings: LiveStreamSettings,
     private val onConnectedViewersChanged: (Int) -> Unit
 ) {
+    /**
+     * Audio track offered to new viewers. Mutable so audio can be turned
+     * on after the stream started without it: existing PeerConnections
+     * cannot gain a track without renegotiation (there is no signaling
+     * channel back to the browser), so [setAudioTrack] closes them and
+     * the viewer page reconnects with a fresh offer that includes audio.
+     */
+    @Volatile private var audioTrack: MediaStreamTrack? = audioTrack
     private data class Client(
         val connection: PeerConnection,
         val connected: AtomicBoolean = AtomicBoolean(false),
@@ -30,14 +38,20 @@ class WebRtcSessionManager(
     // (signaling) thread: closing from inside its own callback can
     // deadlock the native signaling thread. All closes go through this
     // single-thread executor instead.
+    @Volatile private var closeThread: Thread? = null
     private val closeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "WebRtcClose").apply { isDaemon = true }
+        Thread(runnable, "WebRtcClose").apply {
+            isDaemon = true
+            closeThread = this
+        }
     }
+    private val managerClosed = AtomicBoolean(false)
     private val nextId = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = settings
 
     @Synchronized
     fun createAnswer(offerSdp: String): String {
+        check(!managerClosed.get()) { "WebRTC session manager is closed" }
         require(offerSdp.length in 1..1_000_000) { "Invalid WebRTC offer" }
         check(clients.size < MAX_VIEWERS) { "The maximum number of viewers is already connected" }
 
@@ -131,8 +145,81 @@ class WebRtcSessionManager(
 
     fun connectedCount(): Int = clients.values.count { it.connected.get() && !it.closed.get() }
 
+    fun hasAudioTrack(): Boolean = audioTrack != null
+
+    /**
+     * Installs (or removes) the audio track for future viewers. When the
+     * track identity changes while viewers are connected, those
+     * PeerConnections are closed synchronously: they were negotiated
+     * without this track and cannot gain it without renegotiation, so
+     * the viewer reconnects and its new offer is answered with audio.
+     * Returns true when existing viewers were closed for reconnect.
+     */
+    @Synchronized
+    fun setAudioTrack(track: MediaStreamTrack?): Boolean {
+        if (audioTrack === track) return false
+        audioTrack = track
+        if (clients.isEmpty()) return false
+        closeClientsAndAwait()
+        return true
+    }
+
+    /**
+     * Synchronous teardown: returns only after every PeerConnection has
+     * been closed AND disposed on the close executor, and the executor
+     * itself has terminated. Callers may then release the factory,
+     * tracks, audio module and EGL context without racing a dispose
+     * still in flight. The manager cannot be reused afterwards.
+     */
+    @Synchronized
     fun closeAll() {
+        if (!managerClosed.compareAndSet(false, true)) {
+            awaitCloseExecutorTermination()
+            return
+        }
+        closeClientsAndAwait()
+        closeExecutor.shutdown()
+        awaitCloseExecutorTermination()
+    }
+
+    /** Closes every current client and waits for close/dispose to finish. */
+    private fun closeClientsAndAwait() {
         clients.keys.toList().forEach(::closeClient)
+        if (Thread.currentThread() === closeThread) return
+        // Barrier task: the single-thread executor runs it only after
+        // every close queued before it (including closes queued by ICE
+        // callbacks that removed their client first) has completed.
+        val barrier = try {
+            closeExecutor.submit<Unit> { }
+        } catch (_: Exception) {
+            return
+        }
+        var interrupted = false
+        while (true) {
+            try {
+                barrier.get()
+                break
+            } catch (_: InterruptedException) {
+                // Teardown must stay synchronous even if interrupted.
+                interrupted = true
+            } catch (_: Exception) {
+                break
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+
+    private fun awaitCloseExecutorTermination() {
+        if (Thread.currentThread() === closeThread) return
+        var interrupted = false
+        while (!closeExecutor.isTerminated) {
+            try {
+                if (closeExecutor.awaitTermination(1, TimeUnit.SECONDS)) break
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     private fun configureSender(sender: org.webrtc.RtpSender) {
@@ -162,10 +249,14 @@ class WebRtcSessionManager(
                 onConnectedViewersChanged(connectedCount())
             }
         } catch (_: Exception) {
-            // Executor already shut down: still release the connection.
-            try { client.connection.close() } catch (_: Exception) {}
-            try { client.connection.dispose() } catch (_: Exception) {}
-            onConnectedViewersChanged(connectedCount())
+            // Executor already shut down (manager teardown raced this
+            // callback): still release the connection, but never inline
+            // on a WebRTC callback thread.
+            Thread({
+                try { client.connection.close() } catch (_: Exception) {}
+                try { client.connection.dispose() } catch (_: Exception) {}
+                onConnectedViewersChanged(connectedCount())
+            }, "WebRtcCloseFallback").apply { isDaemon = true; start() }
         }
     }
 

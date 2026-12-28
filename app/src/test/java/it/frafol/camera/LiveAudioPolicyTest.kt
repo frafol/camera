@@ -39,9 +39,32 @@ class LiveAudioPolicyTest {
 
     @Test
     fun webrtcMicFollowsSwitchAndMode() {
-        assertTrue(LiveAudioPolicy.webrtcMicActive(true, wifi = true, switchOn = true))
-        assertFalse(LiveAudioPolicy.webrtcMicActive(true, wifi = true, switchOn = false))
-        assertFalse(LiveAudioPolicy.webrtcMicActive(true, wifi = false, switchOn = true))
-        assertFalse(LiveAudioPolicy.webrtcMicActive(false, wifi = true, switchOn = true))
+        assertTrue(
+            LiveAudioPolicy.webrtcMicActive(
+                true, wifi = true, switchOn = true, permissionGranted = true
+            )
+        )
+        assertFalse(
+            LiveAudioPolicy.webrtcMicActive(
+                true, wifi = true, switchOn = false, permissionGranted = true
+            )
+        )
+        assertFalse(
+            LiveAudioPolicy.webrtcMicActive(
+                true, wifi = false, switchOn = true, permissionGranted = true
+            )
+        )
+        assertFalse(
+            LiveAudioPolicy.webrtcMicActive(
+                false, wifi = true, switchOn = true, permissionGranted = true
+            )
+        )
+        // Late activation after starting without the mic still needs
+        // the permission; the switch alone must not turn capture on.
+        assertFalse(
+            LiveAudioPolicy.webrtcMicActive(
+                true, wifi = true, switchOn = true, permissionGranted = false
+            )
+        )
     }
 }
