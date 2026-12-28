@@ -188,6 +188,30 @@ internal object DualShaders {
                 gl_FragColor = vec4(c, 1.0);
             }
         """.trimIndent()
+
+        // Passthrough fallback: Dual stays usable (without the rounded
+        // PiP mask/border) if the full program is rejected by a driver.
+        val fallbackVertex = """
+            attribute vec4 aPos; attribute vec2 aTex;
+            uniform mat4 uStm; uniform vec2 uCover; uniform float uMirror;
+            varying vec2 vTex; varying vec2 vUv;
+            void main() {
+                gl_Position = aPos;
+                vUv = aPos.xy * 0.5 + 0.5;
+                vec2 t = (aTex - vec2(0.5)) * uCover + vec2(0.5);
+                if (uMirror > 0.5) t.x = 1.0 - t.x;
+                vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
+            }
+        """.trimIndent()
+        val fallbackFragment = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTex;
+            varying vec2 vTex; varying vec2 vUv;
+            void main() {
+                gl_FragColor = vec4(texture2D(uTex, vTex).rgb, 1.0);
+            }
+        """.trimIndent()
 }
 
 class DualCameraEngine(private val context: Context) {
@@ -376,7 +400,17 @@ class DualCameraEngine(private val context: Context) {
 
         val vs = DualShaders.vertex
         val fs = DualShaders.fragment
-        progId = buildProgram(vs, fs)
+        progId = try {
+            buildProgram(vs, fs)
+        } catch (primary: Throwable) {
+            Log.w(tag, "dual shader program failed; using passthrough fallback", primary)
+            try {
+                buildProgram(DualShaders.fallbackVertex, DualShaders.fallbackFragment)
+            } catch (fallback: Throwable) {
+                fallback.addSuppressed(primary)
+                throw fallback
+            }
+        }
         aPos = GLES20.glGetAttribLocation(progId, "aPos")
         aTex = GLES20.glGetAttribLocation(progId, "aTex")
         uStm = GLES20.glGetUniformLocation(progId, "uStm")
@@ -412,20 +446,43 @@ class DualCameraEngine(private val context: Context) {
     private fun buildProgram(vs: String, fs: String): Int {
         fun compile(type: Int, src: String): Int {
             val sh = GLES20.glCreateShader(type)
+            if (sh == 0) throw IllegalStateException("Shader: glCreateShader returned 0")
             GLES20.glShaderSource(sh, src)
             GLES20.glCompileShader(sh)
             val ok = IntArray(1)
             GLES20.glGetShaderiv(sh, GLES20.GL_COMPILE_STATUS, ok, 0)
-            if (ok[0] == 0) throw IllegalStateException("Shader: " + GLES20.glGetShaderInfoLog(sh))
+            if (ok[0] == 0) {
+                val log = GLES20.glGetShaderInfoLog(sh)
+                GLES20.glDeleteShader(sh)
+                throw IllegalStateException("Shader: $log")
+            }
             return sh
         }
+        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vs)
+        val fragmentShader = try {
+            compile(GLES20.GL_FRAGMENT_SHADER, fs)
+        } catch (e: Throwable) {
+            GLES20.glDeleteShader(vertexShader)
+            throw e
+        }
         val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vs))
-        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fs))
+        if (p == 0) {
+            GLES20.glDeleteShader(vertexShader)
+            GLES20.glDeleteShader(fragmentShader)
+            throw IllegalStateException("Link: glCreateProgram returned 0")
+        }
+        GLES20.glAttachShader(p, vertexShader)
+        GLES20.glAttachShader(p, fragmentShader)
         GLES20.glLinkProgram(p)
+        GLES20.glDeleteShader(vertexShader)
+        GLES20.glDeleteShader(fragmentShader)
         val ok = IntArray(1)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) throw IllegalStateException("Link: " + GLES20.glGetProgramInfoLog(p))
+        if (ok[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(p)
+            GLES20.glDeleteProgram(p)
+            throw IllegalStateException("Link: $log")
+        }
         return p
     }
 

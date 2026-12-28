@@ -161,6 +161,7 @@ internal object GlVideoShaders {
                 graded += noise * uGrain * 0.14;
                 return clamp(graded, 0.0, 1.0);
             }
+            void main() {
                 if (uBlur >= 0.002) {
                     vec2 d = vTex - vCenter;
                     vec3 acc = vec3(0.0);
@@ -206,6 +207,49 @@ internal object GlVideoShaders {
             return precision + "uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
                 "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
         }
+
+        // Last-resort passthrough programs. If a future edit or a strict
+        // driver rejects the full program, preview/recording must degrade
+        // to an unprocessed picture instead of making every Camera2 mode
+        // report "camera unavailable". The vertex shader keeps only the
+        // transform/zoom contract; fragment effects are intentionally off.
+        val fallbackVertex = """
+            attribute vec4 aPos; attribute vec2 aTex;
+            uniform mat4 uStm; uniform float uScale;
+            varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
+            void main() {
+                gl_Position = aPos;
+                vec2 t = (aTex - vec2(0.5)) / max(uScale, 0.01) + vec2(0.5);
+                vUv = t;
+                vTex = (uStm * vec4(t, 0.0, 1.0)).xy;
+                vCenter = (uStm * vec4(0.5, 0.5, 0.0, 1.0)).xy;
+            }
+        """.trimIndent()
+
+        val fallbackFragmentOes = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTex;
+            uniform float uAlpha;
+            uniform vec3 uGain;
+            varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
+            void main() {
+                vec3 c = texture2D(uTex, vTex).rgb;
+                gl_FragColor = vec4(c * uGain, uAlpha);
+            }
+        """.trimIndent()
+
+        val fallbackFragment2d = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            uniform float uAlpha;
+            uniform vec3 uGain;
+            varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
+            void main() {
+                vec3 c = texture2D(uTex, vTex).rgb;
+                gl_FragColor = vec4(c * uGain, uAlpha);
+            }
+        """.trimIndent()
 
             val cinematicVertex = """
                 attribute vec4 aPos; attribute vec2 aTex;
@@ -1141,8 +1185,18 @@ class GlVideoPipeline(
         val vs = GlVideoShaders.vertex
         val fsOes = GlVideoShaders.fragmentOes(tenBit)
         val fs2d = GlVideoShaders.fragment2d(tenBit)
-        oesProg = Prog(buildProgram(vs, fsOes))
-        texProg = Prog(buildProgram(vs, fs2d))
+        oesProg = Prog(
+            buildProgramWithFallback(
+                "oes", vs, fsOes,
+                GlVideoShaders.fallbackVertex, GlVideoShaders.fallbackFragmentOes
+            )
+        )
+        texProg = Prog(
+            buildProgramWithFallback(
+                "2d", vs, fs2d,
+                GlVideoShaders.fallbackVertex, GlVideoShaders.fallbackFragment2d
+            )
+        )
         // Assign sampler units once, at program creation. Leaving mask/blur
         // on unit 0 while cinematic is off puts sampler2D and
         // samplerExternalOES on the same unit, which is GL_INVALID_OPERATION
@@ -1171,23 +1225,68 @@ class GlVideoPipeline(
         camSurface = Surface(s)
     }
 
+    private fun buildProgramWithFallback(
+        name: String,
+        vs: String,
+        fs: String,
+        fallbackVs: String,
+        fallbackFs: String
+    ): Int {
+        return try {
+            buildProgram(vs, fs)
+        } catch (primary: Throwable) {
+            Log.w(tag, "$name shader program failed; using passthrough fallback", primary)
+            try {
+                buildProgram(fallbackVs, fallbackFs)
+            } catch (fallback: Throwable) {
+                fallback.addSuppressed(primary)
+                throw fallback
+            }
+        }
+    }
+
     private fun buildProgram(vs: String, fs: String): Int {
         fun compile(type: Int, src: String): Int {
             val sh = GLES20.glCreateShader(type)
+            if (sh == 0) throw IllegalStateException("Shader: glCreateShader returned 0")
             GLES20.glShaderSource(sh, src)
             GLES20.glCompileShader(sh)
             val ok = IntArray(1)
             GLES20.glGetShaderiv(sh, GLES20.GL_COMPILE_STATUS, ok, 0)
-            if (ok[0] == 0) throw IllegalStateException("Shader: " + GLES20.glGetShaderInfoLog(sh))
+            if (ok[0] == 0) {
+                val log = GLES20.glGetShaderInfoLog(sh)
+                GLES20.glDeleteShader(sh)
+                throw IllegalStateException("Shader: $log")
+            }
             return sh
         }
+        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vs)
+        val fragmentShader = try {
+            compile(GLES20.GL_FRAGMENT_SHADER, fs)
+        } catch (e: Throwable) {
+            GLES20.glDeleteShader(vertexShader)
+            throw e
+        }
         val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vs))
-        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fs))
+        if (p == 0) {
+            GLES20.glDeleteShader(vertexShader)
+            GLES20.glDeleteShader(fragmentShader)
+            throw IllegalStateException("Link: glCreateProgram returned 0")
+        }
+        GLES20.glAttachShader(p, vertexShader)
+        GLES20.glAttachShader(p, fragmentShader)
         GLES20.glLinkProgram(p)
+        // The program keeps the compiled code after a successful link;
+        // deleting the shader objects here also prevents leaks on failure.
+        GLES20.glDeleteShader(vertexShader)
+        GLES20.glDeleteShader(fragmentShader)
         val ok = IntArray(1)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) throw IllegalStateException("Link: " + GLES20.glGetProgramInfoLog(p))
+        if (ok[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(p)
+            GLES20.glDeleteProgram(p)
+            throw IllegalStateException("Link: $log")
+        }
         return p
     }
 
