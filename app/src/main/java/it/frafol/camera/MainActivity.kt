@@ -1539,7 +1539,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             camera2Engine.setCinematicSinks(
                 frameSink = { frame -> cinematicEngine.offer(frame) },
                 statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) },
-                uploadSink = { ms -> cinematicEngine.noteUploadMs(ms) }
+                uploadSink = { ms -> cinematicEngine.noteUploadMs(ms) },
+                analysisReadySink = { cinematicEngine.canAcceptFrame() }
             )
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
             cinematicEngine.start()

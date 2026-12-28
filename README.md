@@ -147,7 +147,9 @@ the second camera.
   It is downloaded only on first opening Cinematic, from a pinned
   revision and verified by size and SHA-256 before use, then cached for
   offline use. It runs on the ONNX Runtime already shipped for Portrait
-  and Slow Motion (NNAPI, then XNNPACK, then CPU), so no MediaPipe Tasks
+  and Slow Motion. NNAPI, XNNPACK and CPU are timed over their first
+  runs and the fastest measured provider is kept, because the first
+  provider that merely creates is not always the fastest. No MediaPipe Tasks
   native libraries are bundled in the APK. Raw person probabilities are
   used as-is, never min-max normalised, so an empty room produces no
   subject and the effect fades out instead of blurring around invented
@@ -160,12 +162,20 @@ the second camera.
   at quarter resolution (eighth at the lowest quality), guided mask
   upsampling and composition all share that output space, and preview and
   encoder draw the same composed texture. Inference is asynchronous,
-  latest-frame-wins and timestamped; per-pixel temporal smoothing uses
-  elapsed time, and a mask older than 250 ms fades the effect to zero.
-- Quality degradation reduces real work: analysis cadence, blur passes,
-  blur resolution and guided-upsample taps. If the mask rate stays below
-  10 updates/s, the effect pauses and the video stays sharp rather than
-  showing a misregistered cut-out; it probes again after five seconds.
+  latest-frame-wins and timestamped, and the GL readback is skipped
+  while inference is busy. Presence uses a temporal state machine
+  (brief weak masks from a partial subject do not snap the room sharp),
+  per-pixel smoothing is asymmetric (fast acquisition, slower release),
+  the previous mask is shifted by the estimated global camera motion
+  before smoothing, and the stale-mask deadline adapts to the measured
+  mask period so a slower rate weakens the effect gradually instead of
+  flickering. The blur source excludes a dilated subject mask, so
+  subject-edge colours cannot leak back as a halo.
+- Quality degradation reduces real work: blur passes, blur resolution
+  and guided-upsample taps first, analysis cadence only at the lowest
+  level. If the mask rate stays below 5 updates/s, the effect pauses
+  and the video stays sharp rather than showing a misregistered
+  cut-out; it probes again after five seconds.
   The release HUD shows only subject/effect state. Debug builds also show
   mask rate/age and readback/preprocess/inference/upload timings, plus
   mask-only and mask-overlay views.

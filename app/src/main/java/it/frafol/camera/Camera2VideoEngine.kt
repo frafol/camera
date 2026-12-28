@@ -104,6 +104,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var glCinematicFrameSink: ((CinematicFrame) -> Unit)? = null
     @Volatile private var glCinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile private var glCinematicUploadSink: ((Float) -> Unit)? = null
+    @Volatile private var glCinematicReadySink: (() -> Boolean)? = null
     @Volatile private var glCinematicDebugView = 0
     @Volatile private var glStreamLookMatrix: FloatArray? = null
     @Volatile private var glStreamLookVignette = 0f
@@ -125,6 +126,7 @@ class Camera2VideoEngine(private val context: Context) {
         gl.cinematicFrameSink = glCinematicFrameSink
         gl.cinematicStatsSink = glCinematicStatsSink
         gl.cinematicUploadSink = glCinematicUploadSink
+        gl.cinematicAnalysisReadySink = glCinematicReadySink
         gl.setCinematicDebugView(glCinematicDebugView)
         gl.setStreamLook(glStreamLookMatrix, glStreamLookVignette, glStreamLookGrain)
         gl.setHyperlapseStabilization(glHyperlapseStabilization)
@@ -595,14 +597,17 @@ class Camera2VideoEngine(private val context: Context) {
     fun setCinematicSinks(
         frameSink: ((CinematicFrame) -> Unit)?,
         statsSink: ((Long) -> Unit)?,
-        uploadSink: ((Float) -> Unit)? = null
+        uploadSink: ((Float) -> Unit)? = null,
+        analysisReadySink: (() -> Boolean)? = null
     ) {
         glCinematicFrameSink = frameSink
         glCinematicStatsSink = statsSink
         glCinematicUploadSink = uploadSink
+        glCinematicReadySink = analysisReadySink
         gl.cinematicFrameSink = frameSink
         gl.cinematicStatsSink = statsSink
         gl.cinematicUploadSink = uploadSink
+        gl.cinematicAnalysisReadySink = analysisReadySink
     }
     fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) {
         glStreamLookMatrix = matrix?.copyOf()

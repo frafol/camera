@@ -50,6 +50,17 @@ class PersonSegmenter(context: Context) {
 
     private var session: OrtSession? = null
     private var sessionOptions: OrtSession.SessionOptions? = null
+    // Provider benchmarking: NNAPI is not automatically fastest (on
+    // some MediaTek drivers it falls back to a slow CPU path), and the
+    // old code stuck with the first provider that merely created.
+    // Each provider is timed over its first runs; a slow one is
+    // replaced by the next, and the fastest measured provider wins.
+    private var providerIndex = 0
+    private var trialRuns = 0
+    private var trialMs = 0f
+    private var bestProviderIndex = -1
+    private var bestProviderMs = Float.MAX_VALUE
+    private var benchmarking = true
     private var downloadThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var nextRetryMs = 0L
@@ -154,17 +165,27 @@ class PersonSegmenter(context: Context) {
     private fun ensureSession(): OrtSession? {
         session?.let { return it }
         if (SystemClock.elapsedRealtime() < nextRetryMs) return null
+        if (providerIndex !in PROVIDERS.indices) {
+            providerIndex = 0
+            benchmarking = true
+            bestProviderIndex = -1
+            bestProviderMs = Float.MAX_VALUE
+        }
         ensureModelAsync()
         if (state != State.READY) return null
-        for (provider in PROVIDERS) {
+        while (providerIndex in PROVIDERS.indices) {
+            val provider = PROVIDERS[providerIndex]
             try {
                 val created = createSession(provider)
                 session = created
                 delegateName = provider
+                trialRuns = 0
+                trialMs = 0f
                 Log.i(TAG, "person segmenter provider=$provider")
                 return created
             } catch (e: Throwable) {
                 Log.w(TAG, "person segmenter $provider init failed", e)
+                providerIndex++
             }
         }
         state = State.FAILED
@@ -195,9 +216,9 @@ class PersonSegmenter(context: Context) {
         val plane = INPUT_SIZE * INPUT_SIZE
         for (i in 0 until plane) {
             val c = pixels[i]
-            inputData[i] = ((c shr 16) and 0xFF) / 255f
-            inputData[plane + i] = ((c shr 8) and 0xFF) / 255f
-            inputData[2 * plane + i] = (c and 0xFF) / 255f
+            inputData[i] = BYTE_TO_FLOAT[(c shr 16) and 0xFF]
+            inputData[plane + i] = BYTE_TO_FLOAT[(c shr 8) and 0xFF]
+            inputData[2 * plane + i] = BYTE_TO_FLOAT[c and 0xFF]
         }
         val preprocessMs =
             (SystemClock.elapsedRealtimeNanos() - preprocessStart) / 1_000_000f
@@ -221,8 +242,9 @@ class PersonSegmenter(context: Context) {
                     )
                     return null
                 }
+                buffer.get(mask, 0, mask.size)
                 for (i in mask.indices) {
-                    mask[i] = buffer.get(i).coerceIn(0f, 1f)
+                    mask[i] = mask[i].coerceIn(0f, 1f)
                 }
             }
         } finally {
@@ -243,7 +265,9 @@ class PersonSegmenter(context: Context) {
         var sess = ensureSession() ?: return null
         while (true) {
             try {
-                return runOnce(sess, src)
+                val result = runOnce(sess, src)
+                if (result != null) noteProviderTiming(result.inferenceMs)
+                return result
             } catch (e: Throwable) {
                 val failedProvider = delegateName
                 Log.w(TAG, "person inference failed provider=$failedProvider", e)
@@ -257,6 +281,8 @@ class PersonSegmenter(context: Context) {
                 }
                 // One immediate retry on the next provider: an NNAPI
                 // driver that rejects this graph must not kill the mode.
+                providerIndex = nextIndex
+                benchmarking = false
                 sess = try {
                     createSession(PROVIDERS[nextIndex]).also {
                         session = it
@@ -277,6 +303,60 @@ class PersonSegmenter(context: Context) {
         }
     }
 
+    /**
+     * Times the current provider over [TRIAL_RUNS] inferences. A
+     * provider averaging over [FAST_ENOUGH_MS] is challenged by the
+     * next one; after the last trial the fastest measured provider is
+     * restored. Runs on the inference thread between masks, so the
+     * one-off session recreation costs at most one mask period.
+     */
+    private fun noteProviderTiming(inferenceMs: Float) {
+        if (!benchmarking) return
+        trialRuns++
+        trialMs += inferenceMs
+        if (trialRuns < TRIAL_RUNS) return
+        val avg = trialMs / trialRuns
+        Log.i(
+            TAG,
+            "person provider ${PROVIDERS[providerIndex]} avgInferenceMs=%.1f"
+                .format(java.util.Locale.US, avg)
+        )
+        if (avg < bestProviderMs) {
+            bestProviderMs = avg
+            bestProviderIndex = providerIndex
+        }
+        val next = providerIndex + 1
+        when {
+            avg <= FAST_ENOUGH_MS -> benchmarking = false
+            next in PROVIDERS.indices -> switchProvider(next)
+            else -> {
+                benchmarking = false
+                if (bestProviderIndex in PROVIDERS.indices &&
+                    bestProviderIndex != providerIndex
+                ) {
+                    switchProvider(bestProviderIndex)
+                }
+            }
+        }
+    }
+
+    private fun switchProvider(index: Int) {
+        resetSession()
+        providerIndex = index
+        trialRuns = 0
+        trialMs = 0f
+        try {
+            session = createSession(PROVIDERS[index])
+            delegateName = PROVIDERS[index]
+            Log.i(TAG, "person segmenter provider=${PROVIDERS[index]}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "person ${PROVIDERS[index]} init failed", e)
+            benchmarking = false
+            state = State.FAILED
+            nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+        }
+    }
+
     fun close() {
         closed = true
         resetSession()
@@ -288,6 +368,9 @@ class PersonSegmenter(context: Context) {
     companion object {
         private const val TAG = "PersonSegmenter"
         private const val RETRY_BACKOFF_MS = 30_000L
+        private const val TRIAL_RUNS = 6
+        private const val FAST_ENOUGH_MS = 28f
+        private val BYTE_TO_FLOAT = FloatArray(256) { it / 255f }
         private const val PROVIDER_NNAPI = "NNAPI"
         private const val PROVIDER_XNNPACK = "XNNPACK"
         private const val PROVIDER_CPU = "CPU"
