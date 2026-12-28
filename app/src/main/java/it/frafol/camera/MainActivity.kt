@@ -4505,11 +4505,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
             return
         }
-        if (captureMode == CaptureMode.HORIZON_LOCK && !camera2Active) {
-            // No CameraX fallback: Horizon Lock only exists on Camera2/GL.
+        if (!camera2Active && captureMode in setOf(
+                CaptureMode.HORIZON_LOCK, CaptureMode.TIMELAPSE,
+                CaptureMode.SLOW_MOTION, CaptureMode.CINEMATIC
+            )
+        ) {
+            // No CameraX fallback: these modes only exist on Camera2/GL.
+            // Recording through a stale CameraX capture would silently
+            // produce a normal video without the selected mode.
             Toast.makeText(
                 context,
-                tr("Horizon Lock could not start the Camera2 pipeline on this phone"),
+                tr(
+                    when (captureMode) {
+                        CaptureMode.TIMELAPSE ->
+                            "Timelapse could not start the Camera2 pipeline on this phone"
+                        CaptureMode.SLOW_MOTION ->
+                            "Slow motion could not start the Camera2 pipeline on this phone"
+                        CaptureMode.CINEMATIC ->
+                            "Cinematic could not start the Camera2 pipeline on this phone"
+                        else ->
+                            "Horizon Lock could not start the Camera2 pipeline on this phone"
+                    }
+                ),
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -7291,7 +7308,7 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                             CaptureMode.STARS -> tr("STARS")
                             CaptureMode.PHOTOSPHERE -> tr("PHOTOSPHERE 360")
                             CaptureMode.SLOW_MOTION -> "${tr("SLOW MOTION")} • ${settings.slowMotionRate.label} • $activeFpsLabel • ${if (slowNativeForActiveLens) tr("Native") else tr("Interpolated")}"
-                            CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • 1080p • 30 FPS"
+                            CaptureMode.CINEMATIC -> "${tr("CINEMATIC")} • ${activeVideoRes.label} • $activeFpsLabel"
                             CaptureMode.TIMELAPSE -> if (settings.timelapseStyle == TimelapseStyle.HYPERLAPSE) {
                                 "${tr("HYPERLAPSE")} • ${settings.hyperlapseSpeed.label} • ${activeVideoRes.label} • 30 FPS"
                             } else {

@@ -161,6 +161,7 @@ data class CinematicFrame(
     val bitmap: Bitmap,
     val timestampMs: Long,
     val readbackMs: Float,
+    val generation: Int = 0,
     val release: () -> Unit = { bitmap.recycle() }
 )
 
@@ -171,6 +172,7 @@ data class CinematicMaskUpdate(
     val frameTimestampMs: Long,
     val subjectPresent: Boolean,
     val effectEnabled: Boolean,
+    val generation: Int = 0,
     val stats: CinematicStats
 )
 
@@ -208,6 +210,7 @@ class CinematicMaskEngine(private val context: Context) {
     private var thread: Thread? = null
     private var segmenter: PersonSegmenter? = null
     private var smoothed: FloatArray? = null
+    private var lastGeneration: Int? = null
     private var lastMaskFrameTimestampMs = 0L
     private var subjectPresent = false
     private var slowSinceMs = 0L
@@ -249,6 +252,7 @@ class CinematicMaskEngine(private val context: Context) {
             generation++
             val gen = generation
             smoothed = null
+            lastGeneration = null
             subjectPresent = false
             slowSinceMs = 0L
             effectDisabledUntilMs = 0L
@@ -346,6 +350,14 @@ class CinematicMaskEngine(private val context: Context) {
                     }
                     lastDoneMs = now
 
+                    if (lastGeneration != frame.generation) {
+                        // Lens/front/rotation/zoom changed: never smooth a
+                        // mask from the previous scene into the new one.
+                        lastGeneration = frame.generation
+                        smoothed = null
+                        subjectPresent = false
+                        lastMaskFrameTimestampMs = 0L
+                    }
                     val subject = CinematicMath.subjectStats(result.mask)
                     subjectPresent = CinematicMath.subjectPresent(subjectPresent, subject)
                     val dt = if (lastMaskFrameTimestampMs > 0L) {
@@ -426,6 +438,7 @@ class CinematicMaskEngine(private val context: Context) {
                             frameTimestampMs = frame.timestampMs,
                             subjectPresent = subjectPresent,
                             effectEnabled = effectEnabled,
+                            generation = frame.generation,
                             stats = snapshot
                         )
                     )

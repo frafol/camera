@@ -26,6 +26,7 @@ import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -522,6 +523,7 @@ class GlVideoPipeline(
     @Volatile private var cinematicIntensity = 0.45f
     @Volatile private var cinematicQuality = CinematicMath.Quality.FULL
     @Volatile private var cinematicDebugView = 0
+    private val cinematicGeneration = AtomicInteger(0)
     @Volatile var cinematicFrameSink: ((CinematicFrame) -> Unit)? = null
     @Volatile var cinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile var cinematicUploadSink: ((Float) -> Unit)? = null
@@ -768,23 +770,54 @@ class GlVideoPipeline(
 
     val horizonRollDeg: Float get() = horizonSmoothedRollDeg
 
-    fun setSoftwareZoom(z: Float) { swZoom = z.coerceIn(1f, 4f) }
+    fun setSoftwareZoom(z: Float) {
+        val next = z.coerceIn(1f, 4f)
+        if (kotlin.math.abs(next - swZoom) > swZoom * 0.03f) {
+            invalidateCinematicMask()
+        }
+        swZoom = next
+    }
     val softwareZoom: Float get() = swZoom
 
     fun setCameraMag(m: Float) {
-        camMag = m.coerceAtLeast(0.05f)
+        val next = m.coerceAtLeast(0.05f)
+        if (kotlin.math.abs(next - camMag) > camMag * 0.03f) {
+            invalidateCinematicMask()
+        }
+        camMag = next
         if (!TransitionTuning.zoomInterpolationEnabled) {
             smoothRenderMag = camMag
         }
     }
 
-    fun setSensorOrientation(degrees: Int) { sync { sensorOrientation = degrees; dnHavePrev = false; Unit } }
-    fun setDisplayRotation(degrees: Int) {
+    fun setSensorOrientation(degrees: Int) {
         sync {
-            displayRotationDegrees = ((degrees % 360) + 360) % 360
+            if (sensorOrientation != degrees) invalidateCinematicMask()
+            sensorOrientation = degrees
             dnHavePrev = false
             Unit
         }
+    }
+    fun setDisplayRotation(degrees: Int) {
+        sync {
+            val next = ((degrees % 360) + 360) % 360
+            if (displayRotationDegrees != next) invalidateCinematicMask()
+            displayRotationDegrees = next
+            dnHavePrev = false
+            Unit
+        }
+    }
+
+    /**
+     * Drops the current mask and rejects in-flight results from the old
+     * scene. Called on lens/front/rotation/zoom changes so a cut-out from
+     * the previous framing is never applied to the new one.
+     */
+    private fun invalidateCinematicMask() {
+        cinematicGeneration.incrementAndGet()
+        maskReady = false
+        composedReady = false
+        cinematicEffectAlpha = 0f
     }
 
     /** Turns the video denoise on/off (live). [strength] 1.0 = default (0.6 light .. 1.4 strong). */
@@ -874,7 +907,9 @@ class GlVideoPipeline(
         val height = update.height
         if (width <= 0 || height <= 0 || update.mask.size < width * height) return
         handler.post {
-            if (!started || !cinematicEnabled) return@post
+            if (!started || !cinematicEnabled ||
+                update.generation != cinematicGeneration.get()
+            ) return@post
             val uploadStart = SystemClock.elapsedRealtimeNanos()
             try {
                 EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
@@ -1027,6 +1062,7 @@ class GlVideoPipeline(
                 else 1f
             } else curResidual
             curResidual = holdResidual
+            invalidateCinematicMask()
             if (mode == Mode.NORMAL) captureHold()
             holdOrientation = if (mode == Mode.NORMAL) sensorOrientation else holdOrientation
             val old = magOld.coerceAtLeast(0.05f)
@@ -1590,6 +1626,7 @@ class GlVideoPipeline(
                     bitmap = bitmap,
                     timestampMs = frameTimestampMs,
                     readbackMs = readbackMs,
+                    generation = cinematicGeneration.get(),
                     release = {
                         synchronized(analysisBitmapPool) {
                             if (analysisBitmapPool.size < 3 && !bitmap.isRecycled) {
@@ -2300,8 +2337,13 @@ class GlVideoPipeline(
         // Store the raw camera values; the LOG transform runs once when the
         // hold frame is drawn to preview/recorder, never twice.
         internalColorPass = true
-        drawLive(liveRotation(), 1f, 1f)
-        internalColorPass = false
+        cinematicInternalPass = true
+        try {
+            drawLive(liveRotation(), 1f, 1f)
+        } finally {
+            cinematicInternalPass = false
+            internalColorPass = false
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
