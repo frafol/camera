@@ -33,6 +33,7 @@ import android.util.Size
 import android.view.Surface
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.app.NotificationManagerCompat
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -811,6 +812,7 @@ class SlowMotionInterpolationService : Service() {
     @Volatile private var lastNotificationPercent = -1
     @Volatile private var lastNotificationAtMs = 0L
     @Volatile private var promotionCapabilityLogged = false
+    @Volatile private var promotionAvailable = false
 
     private data class Job(val source: Uri, val captureFps: Int, val factor: Int)
 
@@ -938,8 +940,9 @@ class SlowMotionInterpolationService : Service() {
         if (!promotionCapabilityLogged) {
             promotionCapabilityLogged = true
             try {
-                val canPromote =
+                val canPromote = Build.VERSION.SDK_INT >= 36 &&
                     NotificationManagerCompat.from(this).canPostPromotedNotifications()
+                promotionAvailable = canPromote
                 AppLog.i(
                     "SlowMotion",
                     "live update promotion available=$canPromote sdk=${Build.VERSION.SDK_INT}"
@@ -949,34 +952,43 @@ class SlowMotionInterpolationService : Service() {
             }
         }
 
-        val notification = buildLiveNotification(boundedPercent, nowMs)
         try {
+            val notification = buildLiveNotification(boundedPercent, nowMs)
             if (!foregroundStarted) {
-                // FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING exists from API 35,
-                // not 34: on Android 14 it crashes. Mirror
-                // PhotoProcessingService: mediaProcessing on 35+, dataSync
-                // below (both declared in the manifest).
-                when {
-                    Build.VERSION.SDK_INT >= 35 -> startForeground(
-                        NOTIFICATION_ID,
-                        notification,
+                // Mirror PhotoProcessingService: some vendor builds reject
+                // mediaProcessing even when declared; fall back to dataSync
+                // instead of crashing the app on resumePending at startup.
+                val type = when {
+                    Build.VERSION.SDK_INT >= 35 ->
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-                    )
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> startForeground(
-                        NOTIFICATION_ID,
-                        notification,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    else -> 0
+                }
+                try {
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+                } catch (error: android.app.InvalidForegroundServiceTypeException) {
+                    if (type != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING) throw error
+                    AppLog.w("SlowMotion", "mediaProcessing foreground type rejected; retrying with dataSync", error)
+                    ServiceCompat.startForeground(
+                        this, NOTIFICATION_ID, notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                     )
-                    else -> startForeground(NOTIFICATION_ID, notification)
                 }
                 foregroundStarted = true
             } else {
                 NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
             }
-        } catch (error: SecurityException) {
-            // POST_NOTIFICATIONS can be denied; interpolation itself must
-            // continue and the in-app pill remains available.
-            AppLog.w("SlowMotion", "live update notification permission unavailable", error)
+        } catch (error: Throwable) {
+            // Notification/promotion failures must never crash startup or
+            // interpolation; the in-app pill remains available. If the
+            // foreground start itself was refused, stop cleanly rather
+            // than letting the system kill the process for a missed FGS.
+            AppLog.w("SlowMotion", "live update notification unavailable", error)
+            if (!foregroundStarted) {
+                cancelled = true
+                stopSelf()
+            }
         }
     }
 
@@ -1035,9 +1047,8 @@ class SlowMotionInterpolationService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setRequestPromotedOngoing(true)
+            .setRequestPromotedOngoing(promotionAvailable)
             .setShortCriticalText("$percent%")
-            .setProgress(100, percent, percent == 0)
             .setStyle(progressStyle)
             .setForegroundServiceBehavior(
                 NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE

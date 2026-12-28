@@ -782,6 +782,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         TransitionTuning.load(context)
     }
     val motionRecorderRef = remember { arrayOfNulls<MotionPhotoRecorder>(1) }
+    val camera2EngineRef = remember { arrayOfNulls<Camera2VideoEngine>(1) }
     val shutterSoundPlayer = remember { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     DisposableEffect(Unit) { onDispose { shutterSoundPlayer.release() } }
     // Motion Photo buffer/encoder never survives backgrounding.
@@ -789,6 +790,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val owner = context as? androidx.lifecycle.LifecycleOwner
         val observer = LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                // Detach the GL recorder output before releasing the
+                // encoder surface: renderFrameAll may still be swapping
+                // buffers into it on the GL thread.
+                try { camera2EngineRef[0]?.setMotionPhotoSurface(null) } catch (_: Throwable) {}
                 motionRecorderRef[0]?.stop()
                 motionRecorderRef[0] = null
             }
@@ -1119,6 +1124,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Camera2 + OpenGL 120Hz Engine
     val camera2Engine = remember { Camera2VideoEngine(context) }
+    camera2EngineRef[0] = camera2Engine
     // Dual recording (front+rear concurrent cameras, GL PiP composite)
     val dualEngine = remember { DualCameraEngine(context) }
     val horizonRollTracker = remember { HorizonRollTracker(context) }
@@ -2999,7 +3005,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // Camera2 mode, where that GL output belongs to recording.
         if (photoSession && motionPhotoActive() && !camera2MotionBroken) {
             try {
+                camera2Engine.setMotionPhotoSurface(null)
                 motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
                 val recorder = MotionPhotoRecorder(1080, 1920)
                 recorder.start()
                 motionRecorderRef[0] = recorder
@@ -3010,7 +3018,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     "Camera2 recorder started camera=$id size=1080x1920 " +
                         "stream=${cfg.previewSize.width}x${cfg.previewSize.height}"
                 )
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 AppLog.w("MotionPhoto", "Camera2 recorder failed to start camera=$id", error)
                 camera2Engine.setMotionPhotoSurface(null)
                 motionRecorderRef[0]?.stop()
