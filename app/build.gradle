@@ -121,7 +121,7 @@ dependencies {
 tasks.register('verifyReleaseDex') {
     group = 'verification'
     description = 'Fails if a MainActivityKt release dex method exceeds the capture/register budget.'
-    dependsOn 'assembleRelease'
+    mustRunAfter 'assembleRelease'
     doLast {
         def apkDir = layout.buildDirectory.dir('outputs/apk/release').get().asFile
         def apks = apkDir.listFiles()?.findAll { it.name.endsWith('.apk') } ?: []
@@ -195,6 +195,6 @@ tasks.register('verifyReleaseDex') {
     }
 }
 
-tasks.named('assembleRelease') {
+tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
