@@ -18,7 +18,7 @@ import kotlin.math.exp
  */
 object CinematicMath {
     const val TARGET_MASK_UPDATES_PER_SEC = 15f
-    const val MIN_MASK_UPDATES_PER_SEC = 10f
+    const val MIN_MASK_UPDATES_PER_SEC = 5f
     const val MAX_MASK_AGE_MS = 250L
     const val MASK_SIZE = 256
 
@@ -33,9 +33,13 @@ object CinematicMath {
         val blurDivisor: Int,
         val guidedTaps: Int
     ) {
-        FULL(1, 4, 4, 9),
-        REDUCED(2, 2, 4, 5),
-        MINIMAL(3, 1, 8, 1)
+        // Analysis cadence is deliberately the last cost reduced:
+        // skipping offered frames does not make a slow inference faster,
+        // it only makes the displayed mask older. Backpressure in the
+        // engine already prevents readback while inference is busy.
+        FULL(1, 5, 4, 9),
+        REDUCED(1, 3, 4, 5),
+        MINIMAL(2, 2, 8, 5)
     }
 
     fun qualityFor(
@@ -83,29 +87,105 @@ object CinematicMath {
     /** Hysteresis so a person at the edge of detection does not flicker. */
     fun subjectPresent(previous: Boolean, stats: SubjectStats): Boolean =
         if (previous) {
-            stats.areaFraction >= 0.004f && stats.meanProbability >= 0.035f
+            stats.areaFraction >= 0.0025f && stats.meanProbability >= 0.022f
         } else {
             stats.areaFraction >= 0.010f && stats.meanProbability >= 0.070f
         }
 
+    fun subjectStrong(stats: SubjectStats): Boolean =
+        stats.areaFraction >= 0.012f && stats.meanProbability >= 0.075f
+
+    fun subjectWeak(stats: SubjectStats): Boolean =
+        stats.areaFraction < 0.0025f || stats.meanProbability < 0.022f
+
     /**
-     * Per-pixel, elapsed-time temporal smoothing. Stable pixels use a
-     * 140 ms time constant; pixels whose probability changed a lot use
-     * 28 ms, so a moving person is not dragged behind a global EMA.
+     * Temporal presence state machine. A partial subject (legs filling
+     * the frame, a person turning away) can dip below the raw threshold
+     * for a few masks; dropping the effect on the first weak mask is
+     * what made the room snap sharp in field video. Entry needs two
+     * strong masks (or one unmistakable one), exit needs weakness
+     * sustained for [exitHoldMs]. Intermediate evidence keeps the
+     * current state and clears the exit timer.
+     */
+    class PresenceTracker(
+        private val exitHoldMs: Long = 700L,
+        private val enterMasks: Int = 2
+    ) {
+        var present: Boolean = false
+            private set
+        private var strongStreak = 0
+        private var weakSinceMs = 0L
+
+        fun reset() {
+            present = false
+            strongStreak = 0
+            weakSinceMs = 0L
+        }
+
+        fun update(stats: SubjectStats, nowMs: Long): Boolean {
+            if (!present) {
+                val unmistakable = stats.areaFraction >= 0.05f &&
+                    stats.meanProbability >= 0.12f
+                strongStreak = if (subjectStrong(stats)) strongStreak + 1 else 0
+                if (unmistakable || strongStreak >= enterMasks) {
+                    present = true
+                    weakSinceMs = 0L
+                }
+            } else if (subjectWeak(stats)) {
+                if (weakSinceMs == 0L) weakSinceMs = nowMs
+                if (nowMs - weakSinceMs >= exitHoldMs) {
+                    present = false
+                    strongStreak = 0
+                    weakSinceMs = 0L
+                }
+            } else {
+                weakSinceMs = 0L
+            }
+            return present
+        }
+    }
+
+    /**
+     * Probability calibration for the selfie model. Its raw output is
+     * soft around clothing/skin boundaries; a gentle S-curve makes the
+     * subject interior solid (no semi-transparent legs) while keeping
+     * a feathered edge for the guided upsample. This is a fixed curve,
+     * not per-frame min-max normalisation, so an empty room stays empty.
+     */
+    fun calibrateMask(mask: FloatArray): FloatArray {
+        for (i in mask.indices) {
+            val p = ((mask[i].coerceIn(0f, 1f) - 0.10f) / 0.80f).coerceIn(0f, 1f)
+            mask[i] = p * p * (3f - 2f * p)
+        }
+        return mask
+    }
+
+    /**
+     * Per-pixel, elapsed-time temporal smoothing, asymmetric on purpose:
+     * acquiring subject pixels is fast, releasing them is slower, and
+     * small probability jitter is heavily damped. Symmetric fast
+     * smoothing made edges crawl and holes open in the subject whenever
+     * one mask dipped; a slower release trades a faint, brief edge
+     * feather for a stable cut-out. Large changes still move quickly
+     * in both directions so a genuinely moving person is not dragged.
      */
     fun smoothMask(previous: FloatArray?, next: FloatArray, dtMs: Long): FloatArray {
         if (previous == null || previous.size != next.size) return next.copyOf()
         val dt = dtMs.coerceIn(1L, 250L).toFloat()
         for (i in next.indices) {
             val target = next[i].coerceIn(0f, 1f)
-            val diff = abs(target - previous[i])
-            val tau = when {
-                diff >= 0.35f -> 28f
-                diff >= 0.15f -> 55f
-                else -> 140f
+            val diff = target - previous[i]
+            val adiff = abs(diff)
+            var tau = when {
+                adiff >= 0.45f -> 34f
+                adiff >= 0.25f -> 58f
+                adiff >= 0.12f -> 95f
+                adiff >= 0.04f -> 150f
+                else -> 230f
             }
+            if (diff < 0f && adiff < 0.45f) tau *= 1.9f
             val alpha = 1f - exp(-dt / tau)
-            previous[i] += (target - previous[i]) * alpha
+            previous[i] += diff * alpha
         }
         return previous
     }
@@ -115,18 +195,124 @@ object CinematicMath {
         smoothMask(previous, next, 66L)
 
     /**
-     * Effect strength for a mask captured at [maskTimestampMs]. Full
-     * strength through 180 ms, then a linear fade to zero at 250 ms.
-     * A future timestamp (clock-domain mistake) is treated as stale.
+     * Shifts a square mask by whole pixels (global camera-motion
+     * compensation). Vacated borders replicate the nearest edge row or
+     * column instead of injecting a hard zero seam.
      */
-    fun staleFade(maskTimestampMs: Long, nowMs: Long): Float {
+    fun shiftMask(mask: FloatArray, size: Int, dx: Int, dy: Int): FloatArray {
+        if ((dx == 0 && dy == 0) || mask.size < size * size) return mask
+        val out = FloatArray(size * size)
+        for (y in 0 until size) {
+            val sy = (y - dy).coerceIn(0, size - 1)
+            for (x in 0 until size) {
+                val sx = (x - dx).coerceIn(0, size - 1)
+                out[y * size + x] = mask[sy * size + sx]
+            }
+        }
+        return out
+    }
+
+    /**
+     * Estimates integer global translation between two square luma
+     * thumbnails by exhaustive SAD search. Returns (dx, dy) in
+     * thumbnail pixels plus a confidence in 0..1: how much better the
+     * best shift is than no shift. Low-confidence estimates (a subject
+     * filling the frame, a featureless wall) must not move the mask.
+     */
+    fun estimateTranslation(
+        previous: FloatArray,
+        current: FloatArray,
+        size: Int,
+        maxShift: Int = 6
+    ): Triple<Int, Int, Float> {
+        if (previous.size < size * size || current.size < size * size) {
+            return Triple(0, 0, 0f)
+        }
+        fun sad(dx: Int, dy: Int): Float {
+            var sum = 0f
+            var count = 0
+            // (dx, dy) is the shift to apply to the previous frame to
+            // align it with the current one: current[y][x] is compared
+            // with previous[y - dy][x - dx].
+            val x0 = maxOf(0, dx)
+            val x1 = minOf(size, size + dx)
+            val y0 = maxOf(0, dy)
+            val y1 = minOf(size, size + dy)
+            // Stride 2: a quarter of the samples is plenty for a
+            // global-motion estimate and keeps this off the critical
+            // path of the mask period.
+            for (y in y0 until y1 step 2) {
+                for (x in x0 until x1 step 2) {
+                    sum += abs(
+                        current[y * size + x] -
+                            previous[(y - dy) * size + (x - dx)]
+                    )
+                    count++
+                }
+            }
+            return if (count == 0) Float.MAX_VALUE else sum / count
+        }
+        val zero = sad(0, 0)
+        var bestDx = 0
+        var bestDy = 0
+        var best = zero
+        for (dy in -maxShift..maxShift) {
+            for (dx in -maxShift..maxShift) {
+                if (dx == 0 && dy == 0) continue
+                val v = sad(dx, dy)
+                if (v < best) {
+                    best = v
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+        val confidence = if (zero <= 1e-6f) 0f else
+            ((zero - best) / zero).coerceIn(0f, 1f)
+        return Triple(bestDx, bestDy, confidence)
+    }
+
+    /**
+     * Effect strength for a mask captured at [maskTimestampMs].
+     *
+     * The deadline adapts to the measured mask period. A fixed
+     * 180-250 ms fade saw-tooths whenever inference runs slower than
+     * about 5.5 masks/s: every mask starts fading before its successor
+     * arrives, which reads as flicker even when segmentation is stable.
+     * Full strength now lasts 1.6 periods (clamped 180-420 ms) and the
+     * fade completes at 2.4 periods (clamped 300-650 ms). A future
+     * timestamp (clock-domain mistake) is treated as stale.
+     */
+    fun staleFade(
+        maskTimestampMs: Long,
+        nowMs: Long,
+        maskPeriodMs: Float = 0f
+    ): Float {
         if (maskTimestampMs <= 0L || nowMs < maskTimestampMs) return 0f
         val age = nowMs - maskTimestampMs
+        val fullUntil = (maskPeriodMs * 1.6f).toLong().coerceIn(180L, 420L)
+        val goneAt = maxOf(
+            (maskPeriodMs * 2.4f).toLong().coerceIn(300L, 650L),
+            fullUntil + 70L
+        )
         return when {
-            age <= 180L -> 1f
-            age >= MAX_MASK_AGE_MS -> 0f
-            else -> 1f - (age - 180L).toFloat() / (MAX_MASK_AGE_MS - 180L).toFloat()
+            age <= fullUntil -> 1f
+            age >= goneAt -> 0f
+            else -> 1f - (age - fullUntil).toFloat() / (goneAt - fullUntil).toFloat()
         }
+    }
+
+    /**
+     * Steady effect strength for a measured mask rate. A slow mask is
+     * applied more weakly instead of being switched off outright, so
+     * the transition is a gentle reduction in blur rather than the
+     * whole room snapping sharp.
+     */
+    fun rateStrength(maskUpdatesPerSec: Float): Float = when {
+        maskUpdatesPerSec <= 0f -> 0f
+        maskUpdatesPerSec >= 12f -> 1f
+        maskUpdatesPerSec <= 5f -> 0.45f
+        else -> 0.45f + (maskUpdatesPerSec - 5f) / 7f * 0.55f
     }
 
     /** Canonical composed-frame dimensions for a display rotation. */
@@ -151,7 +337,7 @@ object CinematicMath {
         maskUpdatesPerSec: Float,
         slowSinceMs: Long,
         nowMs: Long,
-        requiredMs: Long = 2_000L
+        requiredMs: Long = 2_500L
     ): Boolean =
         maskUpdatesPerSec in 0.1f..<MIN_MASK_UPDATES_PER_SEC &&
             slowSinceMs > 0L && nowMs - slowSinceMs >= requiredMs
@@ -188,6 +374,9 @@ data class CinematicStats(
     val quality: CinematicMath.Quality = CinematicMath.Quality.FULL,
     val thermalStatus: Int = PowerManager.THERMAL_STATUS_NONE,
     val subjectPresent: Boolean = false,
+    val subjectArea: Float = 0f,
+    val subjectMean: Float = 0f,
+    val maskPeriodMs: Float = 0f,
     val effectEnabled: Boolean = true,
     val modelState: PersonSegmenter.State = PersonSegmenter.State.NOT_STARTED,
     val delegate: String = ""
@@ -212,7 +401,11 @@ class CinematicMaskEngine(private val context: Context) {
     private var smoothed: FloatArray? = null
     private var lastGeneration: Int? = null
     private var lastMaskFrameTimestampMs = 0L
+    private val presence = CinematicMath.PresenceTracker()
     private var subjectPresent = false
+    private var previousLuma: FloatArray? = null
+    private var previousLumaTimestampMs = 0L
+    @Volatile private var processing = false
     private var slowSinceMs = 0L
     private var effectDisabledUntilMs = 0L
     private var lastStatsLogMs = 0L
@@ -253,7 +446,10 @@ class CinematicMaskEngine(private val context: Context) {
             val gen = generation
             smoothed = null
             lastGeneration = null
+            presence.reset()
             subjectPresent = false
+            previousLuma = null
+            previousLumaTimestampMs = 0L
             slowSinceMs = 0L
             effectDisabledUntilMs = 0L
             lastStatsLogMs = 0L
@@ -283,6 +479,17 @@ class CinematicMaskEngine(private val context: Context) {
         synchronized(lifecycleLock) {
             if (thread === toJoin) thread = null
         }
+    }
+
+    /**
+     * True when a new analysis frame would be used immediately. The GL
+     * thread checks this before paying the 256x256 readback: offering
+     * frames faster than inference consumes them only stalls rendering
+     * and ages the mask that is actually displayed.
+     */
+    fun canAcceptFrame(): Boolean {
+        if (!running || processing) return false
+        synchronized(lock) { return pending == null }
     }
 
     /** Non-blocking: replaces any frame inference has not picked up yet. */
@@ -320,6 +527,7 @@ class CinematicMaskEngine(private val context: Context) {
                     while (running && gen == generation && pending == null) lock.wait(250L)
                     frame = pending ?: continue
                     pending = null
+                    processing = true
                 }
                 try {
                     val result = seg.segment(frame.bitmap)
@@ -355,17 +563,46 @@ class CinematicMaskEngine(private val context: Context) {
                         // mask from the previous scene into the new one.
                         lastGeneration = frame.generation
                         smoothed = null
+                        presence.reset()
                         subjectPresent = false
+                        previousLuma = null
+                        previousLumaTimestampMs = 0L
                         lastMaskFrameTimestampMs = 0L
                     }
                     val subject = CinematicMath.subjectStats(result.mask)
-                    subjectPresent = CinematicMath.subjectPresent(subjectPresent, subject)
+                    subjectPresent = presence.update(subject, frame.timestampMs)
                     val dt = if (lastMaskFrameTimestampMs > 0L) {
                         frame.timestampMs - lastMaskFrameTimestampMs
                     } else {
                         66L
                     }
-                    val mask = CinematicMath.smoothMask(smoothed, result.mask, dt)
+                    // Global camera-motion compensation: shift the
+                    // previous mask by the dominant scene translation
+                    // before smoothing, so a pan does not leave a sharp
+                    // ghost where the subject was one mask ago. Only
+                    // confident estimates move anything.
+                    val luma = lumaThumbnail(frame.bitmap)
+                    val prevLuma = previousLuma
+                    var prior = smoothed
+                    if (prior != null && prevLuma != null &&
+                        frame.timestampMs - previousLumaTimestampMs in 1L..300L
+                    ) {
+                        val (tdx, tdy, confidence) =
+                            CinematicMath.estimateTranslation(
+                                prevLuma, luma, LUMA_SIZE
+                            )
+                        if (confidence >= 0.18f && (tdx != 0 || tdy != 0)) {
+                            val scale = CinematicMath.MASK_SIZE / LUMA_SIZE
+                            prior = CinematicMath.shiftMask(
+                                prior, CinematicMath.MASK_SIZE,
+                                tdx * scale, tdy * scale
+                            )
+                        }
+                    }
+                    previousLuma = luma
+                    previousLumaTimestampMs = frame.timestampMs
+                    val calibrated = CinematicMath.calibrateMask(result.mask)
+                    val mask = CinematicMath.smoothMask(prior, calibrated, dt)
                     smoothed = mask
                     lastMaskFrameTimestampMs = frame.timestampMs
 
@@ -401,6 +638,13 @@ class CinematicMaskEngine(private val context: Context) {
                         quality = quality,
                         thermalStatus = thermal,
                         subjectPresent = subjectPresent,
+                        subjectArea = subject.areaFraction,
+                        subjectMean = subject.meanProbability,
+                        maskPeriodMs = if (updatesPerSec > 0f) {
+                            1000f / updatesPerSec
+                        } else {
+                            0f
+                        },
                         effectEnabled = effectEnabled,
                         modelState = seg.state,
                         delegate = seg.delegateName
@@ -412,7 +656,7 @@ class CinematicMaskEngine(private val context: Context) {
                             "Cinematic",
                             "mask/s=%.1f ageMs=%d readbackMs=%.2f preprocessMs=%.2f " +
                                 "inferenceMs=%.2f uploadMs=%.2f delegate=%s quality=%s " +
-                                "subject=%s effect=%s model=%s dropped=%d rendered=%d".format(
+                                "subject=%s area=%.3f mean=%.3f effect=%s model=%s dropped=%d rendered=%d".format(
                                     java.util.Locale.US,
                                     snapshot.maskUpdatesPerSec,
                                     snapshot.maskAgeMs,
@@ -423,6 +667,8 @@ class CinematicMaskEngine(private val context: Context) {
                                     snapshot.delegate,
                                     snapshot.quality,
                                     snapshot.subjectPresent,
+                                    snapshot.subjectArea,
+                                    snapshot.subjectMean,
                                     snapshot.effectEnabled,
                                     snapshot.modelState,
                                     snapshot.droppedFrames,
@@ -446,6 +692,7 @@ class CinematicMaskEngine(private val context: Context) {
                 } catch (_: Throwable) {
                     // A failed inference fades via mask age; never crash recording.
                 } finally {
+                    processing = false
                     frame.release()
                 }
             }
@@ -453,5 +700,37 @@ class CinematicMaskEngine(private val context: Context) {
             seg.close()
             if (segmenter === seg) segmenter = null
         }
+    }
+
+    /** 64x64 luma thumbnail sampled from the 256x256 analysis bitmap. */
+    private fun lumaThumbnail(bitmap: Bitmap): FloatArray {
+        val size = LUMA_SIZE
+        val step = CinematicMath.MASK_SIZE / size
+        val out = FloatArray(size * size)
+        if (bitmap.width < CinematicMath.MASK_SIZE ||
+            bitmap.height < CinematicMath.MASK_SIZE
+        ) {
+            return out
+        }
+        val row = IntArray(CinematicMath.MASK_SIZE)
+        for (y in 0 until size) {
+            bitmap.getPixels(
+                row, 0, CinematicMath.MASK_SIZE,
+                0, y * step, CinematicMath.MASK_SIZE, 1
+            )
+            for (x in 0 until size) {
+                val c = row[x * step]
+                out[y * size + x] = (
+                    0.299f * ((c shr 16) and 0xFF) +
+                        0.587f * ((c shr 8) and 0xFF) +
+                        0.114f * (c and 0xFF)
+                    ) / 255f
+            }
+        }
+        return out
+    }
+
+    private companion object {
+        const val LUMA_SIZE = 64
     }
 }

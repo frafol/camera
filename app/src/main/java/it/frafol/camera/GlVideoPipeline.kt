@@ -266,11 +266,25 @@ internal object GlVideoShaders {
                 precision mediump float;
                 uniform sampler2D uSceneTex;
                 uniform sampler2D uMaskTex;
+                uniform vec2 uMaskTexel;
                 varying vec2 vUv;
                 void main() {
                     vec3 scene = texture2D(uSceneTex, vUv).rgb;
+                    // Dilated exclusion: the blur source must not contain
+                    // subject-edge colours at all. Sampling the raw mask
+                    // here let a one-texel rim of sharp subject leak into
+                    // the premultiplied background and reappear as a
+                    // ghost halo around legs/hair after the Kawase passes.
                     float subject = texture2D(uMaskTex, vUv).r;
-                    float background = 1.0 - subject;
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x, 0.0)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(uMaskTexel.x, 0.0)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(0.0, uMaskTexel.y)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - vec2(0.0, uMaskTexel.y)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + uMaskTexel).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv - uMaskTexel).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x, -uMaskTexel.y)).r);
+                    subject = max(subject, texture2D(uMaskTex, vUv + vec2(-uMaskTexel.x, uMaskTexel.y)).r);
+                    float background = 1.0 - smoothstep(0.06, 0.42, subject);
                     gl_FragColor = vec4(scene * background, background);
                 }
             """.trimIndent()
@@ -280,11 +294,12 @@ internal object GlVideoShaders {
                 uniform vec2 uOffset;
                 varying vec2 vUv;
                 void main() {
-                    vec4 c = texture2D(uTex, vUv + vec2(-uOffset.x, -uOffset.y));
+                    vec4 c = texture2D(uTex, vUv) * 2.0;
+                    c += texture2D(uTex, vUv + vec2(-uOffset.x, -uOffset.y));
                     c += texture2D(uTex, vUv + vec2(uOffset.x, -uOffset.y));
                     c += texture2D(uTex, vUv + vec2(-uOffset.x, uOffset.y));
                     c += texture2D(uTex, vUv + vec2(uOffset.x, uOffset.y));
-                    gl_FragColor = c * 0.25;
+                    gl_FragColor = c / 6.0;
                 }
             """.trimIndent()
             val cinematicComposeFragment = """
@@ -293,7 +308,6 @@ internal object GlVideoShaders {
                 uniform sampler2D uBlurTex;
                 uniform sampler2D uMaskTex;
                 uniform vec2 uMaskTexel;
-                uniform vec2 uSceneTexel;
                 uniform float uEffectAlpha;
                 uniform float uGuidedTaps;
                 uniform float uDebugView;
@@ -302,6 +316,7 @@ internal object GlVideoShaders {
                 void main() {
                     vec3 sharp = texture2D(uSceneTex, vUv).rgb;
                     float lc = lum(sharp);
+                    vec3 centerColor = sharp;
                     float mAcc = 0.0;
                     float wAcc = 0.0;
                     for (int j = -1; j <= 1; j++) {
@@ -313,17 +328,25 @@ internal object GlVideoShaders {
                             if (!useTap) continue;
                             vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel;
                             float m = texture2D(uMaskTex, vUv + maskOff).r;
-                            vec2 sceneOff = vec2(float(i), float(j)) * uSceneTexel * 4.0;
-                            float l = lum(texture2D(uSceneTex, vUv + sceneOff).rgb);
-                            float w = exp(-abs(l - lc) * 10.0) /
-                                (1.0 + float(i * i + j * j));
+                            // Guided samples sit at neighbouring mask
+                            // centres in the same UV space; the old
+                            // 4-scene-texel offset sampled a different
+                            // (anisotropic) neighbourhood than the mask.
+                            vec3 sc = texture2D(uSceneTex, vUv + maskOff).rgb;
+                            vec3 dc = sc - centerColor;
+                            float colorDist = dot(dc, dc);
+                            float lumaDist = abs(lum(sc) - lc);
+                            float w = exp(-colorDist * 28.0 - lumaDist * 4.0) /
+                                (1.0 + 0.65 * float(i * i + j * j));
                             mAcc += m * w;
                             wAcc += w;
                         }
                     }
-                    float subject = smoothstep(0.35, 0.65, mAcc / max(wAcc, 1e-5));
+                    float subject = smoothstep(0.26, 0.74, mAcc / max(wAcc, 1e-5));
                     vec4 premult = texture2D(uBlurTex, vUv);
-                    vec3 blurred = premult.a > 0.03 ? premult.rgb / premult.a : sharp;
+                    vec3 unpremult = premult.rgb / max(premult.a, 0.001);
+                    vec3 blurred = mix(sharp, unpremult,
+                        smoothstep(0.02, 0.20, premult.a));
                     vec3 composed = mix(blurred, sharp, subject);
                     vec3 outColor = mix(sharp, composed, clamp(uEffectAlpha, 0.0, 1.0));
                     if (uDebugView > 0.5 && uDebugView < 1.5) {
@@ -578,6 +601,9 @@ class GlVideoPipeline(
     @Volatile private var maskFrameTimestampMs = 0L
     @Volatile private var maskSubjectPresent = false
     @Volatile private var maskEffectEnabled = false
+    @Volatile private var maskPeriodMs = 0f
+    @Volatile private var maskRate = 0f
+    @Volatile var cinematicAnalysisReadySink: (() -> Boolean)? = null
     private var cinematicEffectAlpha = 0f
     private var lastCinematicComposeMs = 0L
     private var sceneTex = 0
@@ -1002,6 +1028,8 @@ class GlVideoPipeline(
                 maskFrameTimestampMs = update.frameTimestampMs
                 maskSubjectPresent = update.subjectPresent
                 maskEffectEnabled = update.effectEnabled
+                maskPeriodMs = update.stats.maskPeriodMs
+                maskRate = update.stats.maskUpdatesPerSec
                 maskReady = true
             } catch (e: Exception) {
                 Log.w(tag, "cinematic mask upload failed", e)
@@ -1344,6 +1372,7 @@ class GlVideoPipeline(
         cinematicFrameSink = null
         cinematicStatsSink = null
         cinematicUploadSink = null
+        cinematicAnalysisReadySink = null
         composedReady = false
         sensorTimestamps.clear()
         display = EGL14.EGL_NO_DISPLAY
@@ -1553,7 +1582,7 @@ class GlVideoPipeline(
 
             val nowMs = SystemClock.elapsedRealtime()
             val staleFade = if (maskReady) {
-                CinematicMath.staleFade(maskFrameTimestampMs, nowMs)
+                CinematicMath.staleFade(maskFrameTimestampMs, nowMs, maskPeriodMs)
             } else {
                 0f
             }
@@ -1561,7 +1590,7 @@ class GlVideoPipeline(
                 maskReady && maskSubjectPresent && maskEffectEnabled &&
                 cinematicIntensity > 0.001f
             ) {
-                staleFade
+                staleFade * CinematicMath.rateStrength(maskRate)
             } else {
                 0f
             }
@@ -1571,22 +1600,15 @@ class GlVideoPipeline(
                 33f
             }
             lastCinematicComposeMs = nowMs
-            // Rise smoothly, but track a falling stale-fade immediately:
-            // smoothing the fall would keep applying a mask past 250 ms.
-            // No-subject/effect-paused falls use a shorter 80 ms constant.
-            cinematicEffectAlpha = when {
-                targetAlpha >= cinematicEffectAlpha -> {
-                    val alphaStep = 1f - exp(-dtMs / 120f)
-                    cinematicEffectAlpha +
-                        (targetAlpha - cinematicEffectAlpha) * alphaStep
-                }
-                maskReady && maskSubjectPresent && maskEffectEnabled -> targetAlpha
-                else -> {
-                    val alphaStep = 1f - exp(-dtMs / 80f)
-                    cinematicEffectAlpha +
-                        (targetAlpha - cinematicEffectAlpha) * alphaStep
-                }
-            }
+            // Rise smoothly. Falls are also smoothed (220 ms): tracking
+            // a falling stale-fade instantly was the visible flicker
+            // when the mask period approached the old 250 ms deadline.
+            // The adaptive deadline in staleFade is what bounds how
+            // long an old mask can linger, not an instantaneous alpha.
+            val tau = if (targetAlpha >= cinematicEffectAlpha) 140f else 220f
+            val alphaStep = 1f - exp(-dtMs / tau)
+            cinematicEffectAlpha +=
+                (targetAlpha - cinematicEffectAlpha) * alphaStep
             if (targetAlpha == 0f && cinematicEffectAlpha < 0.01f) {
                 cinematicEffectAlpha = 0f
             }
@@ -1598,14 +1620,21 @@ class GlVideoPipeline(
                 GLES20.glUseProgram(down.id)
                 bindCineTexture(0, sceneTex, down, "uSceneTex")
                 bindCineTexture(1, maskTex, down, "uMaskTex")
+                down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform2f(
+                        it,
+                        1f / maskW.coerceAtLeast(1),
+                        1f / maskH.coerceAtLeast(1)
+                    )
+                }
                 drawCineQuad(down)
 
                 val kawase = cineKawaseProg!!
                 var readIndex = 0
-                val baseRadius = 0.25f + cinematicIntensity * 2.5f
+                val baseRadius = 0.20f + cinematicIntensity * 1.9f
                 for (pass in 0 until quality.blurPasses) {
                     val writeIndex = 1 - readIndex
-                    val radius = baseRadius * (1f + pass * 0.85f)
+                    val radius = baseRadius * (1f + pass * 0.62f)
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
                     GLES20.glViewport(0, 0, bw, bh)
                     GLES20.glUseProgram(kawase.id)
@@ -1638,9 +1667,6 @@ class GlVideoPipeline(
                         1f / maskH.coerceAtLeast(1)
                     )
                 }
-                compose.uniform("uSceneTexel").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform2f(it, 1f / outW, 1f / outH)
-                }
                 compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
                     GLES20.glUniform1f(it, cinematicEffectAlpha)
                 }
@@ -1664,6 +1690,10 @@ class GlVideoPipeline(
 
             val sink = cinematicFrameSink ?: return
             if (cineFrameCount % quality.analysisEveryNFrames != 0L) return
+            // Backpressure: do not pay the GL readback for a frame the
+            // inference thread would only replace. This keeps the
+            // rendered frame rate and the displayed mask fresher.
+            if (cinematicAnalysisReadySink?.invoke() == false) return
             val size = CinematicMath.MASK_SIZE
             if (analysisTex == 0) {
                 ensureCineTarget(analysisTex, analysisFbo, size, size).let {
