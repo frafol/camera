@@ -816,6 +816,7 @@
   "Horizon Lock": "Horizon Lock",
   "Dual": "Dual",
   "HORIZON LOCK": "HORIZON LOCK",
+  "DUAL RECORDING": "DUAL RECORDING",
   "DUAL": "DUAL",
   "Video with the horizon kept level while you move": "Video with the horizon kept level while you move",
   "Front and rear cameras together, picture-in-picture": "Front and rear cameras together, picture-in-picture",
@@ -993,5 +994,7 @@
   "storage ran out": "storage ran out",
   "duration limit reached": "duration limit reached",
   "camera source became inactive": "camera source became inactive",
-  "recording stopped early": "recording stopped early"
+  "recording stopped early": "recording stopped early",
+  "Recording continued in a new file": "Recording continued in a new file",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Recording could not be finalized. The file was kept in Gallery for recovery"
 }

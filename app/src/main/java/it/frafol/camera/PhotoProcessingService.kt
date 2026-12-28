@@ -58,9 +58,21 @@ internal object PhotoQueuePolicy {
     /** Total processing attempts before a queued photo is given up on (poison-photo guard). */
     const val MAX_ATTEMPTS = 3
 
-    fun attemptsAfterFailure(currentAttempts: Int): Int = currentAttempts.coerceAtLeast(0) + 1
+    /** Attempt number about to be made (1-based), counted before processing. */
+    fun attemptsBeforeProcessing(currentAttempts: Int): Int =
+        currentAttempts.coerceAtLeast(0) + 1
 
-    fun shouldGiveUp(attemptsAfterFailure: Int): Boolean = attemptsAfterFailure >= MAX_ATTEMPTS
+    fun attemptsAfterFailure(currentAttempts: Int): Int = attemptsBeforeProcessing(currentAttempts)
+
+    fun shouldGiveUp(attempts: Int): Boolean = attempts >= MAX_ATTEMPTS
+
+    /**
+     * A manifest already at the cap means every processing attempt died
+     * with the process (or failed): save the original unprocessed
+     * instead of starting another attempt that may crash again.
+     */
+    fun shouldSaveOriginalWithoutProcessing(currentAttempts: Int): Boolean =
+        currentAttempts.coerceAtLeast(0) >= MAX_ATTEMPTS
 
     /** Oldest first (by enqueue date, not by random UUID file name); name breaks ties deterministically. */
     fun <T> sortedByDate(items: List<T>, createdAtMs: (T) -> Long, name: (T) -> String): List<T> =
@@ -177,28 +189,41 @@ object PhotoProcessingQueue {
         ?.count { it.isFile && it.extension == "json" } ?: 0
 
     /**
-     * Persists one more failed attempt in the manifest and returns the new attempt
-     * count, so a poison photo is eventually dropped instead of blocking the queue
-     * (and being retried) on every launch forever.
+     * Increments the attempt counter and fsyncs it to disk BEFORE the
+     * photo is processed, returning the new count, or null if the count
+     * could not be persisted. Counting only after a caught failure left
+     * a crash loop: a photo that killed the process mid-processing was
+     * retried forever because its attempt was never recorded.
      */
-    internal fun recordFailedAttempt(manifest: File, json: JSONObject): Int {
-        val attempts = PhotoQueuePolicy.attemptsAfterFailure(json.optInt("attempts", 0))
-        try {
+    internal fun beginAttempt(manifest: File, json: JSONObject): Int? {
+        val attempts = PhotoQueuePolicy.attemptsBeforeProcessing(json.optInt("attempts", 0))
+        return try {
             if (json.optLong("createdAt", 0L) <= 0L) json.put("createdAt", manifest.lastModified())
             json.put("attempts", attempts)
+            val bytes = json.toString().toByteArray(Charsets.UTF_8)
             val temp = File(manifest.parentFile, manifest.name + ".tmp")
             FileOutputStream(temp).use { out ->
-                out.write(json.toString().toByteArray(Charsets.UTF_8))
+                out.write(bytes)
                 out.fd.sync()
             }
             if (!temp.renameTo(manifest)) {
                 temp.delete()
-                FileOutputStream(manifest).use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                FileOutputStream(manifest).use { out ->
+                    out.write(bytes)
+                    out.fd.sync()
+                }
             }
+            // Best effort: make the rename itself durable.
+            try {
+                java.io.RandomAccessFile(manifest.parentFile, "r").use {
+                    it.channel.force(true)
+                }
+            } catch (_: Exception) {}
+            attempts
         } catch (error: Throwable) {
-            Log.e(TAG, "could not record failed attempt for ${manifest.name}", error)
+            Log.e(TAG, "could not persist attempt for ${manifest.name}", error)
+            null
         }
-        return attempts
     }
 
     internal fun read(file: File): JSONObject? = try {
@@ -327,6 +352,46 @@ class PhotoProcessingService : Service() {
                 continue
             }
 
+            // Count this attempt on disk before touching the photo, so a
+            // process death during processing still consumes it. At the
+            // cap (or if the count cannot be persisted) save the
+            // original unprocessed instead of risking another crash.
+            val currentAttempts = json.optInt("attempts", 0)
+            val attempts = if (
+                PhotoQueuePolicy.shouldSaveOriginalWithoutProcessing(currentAttempts)
+            ) {
+                currentAttempts
+            } else {
+                PhotoProcessingQueue.beginAttempt(manifest, json)
+            }
+            if (attempts == null ||
+                PhotoQueuePolicy.shouldSaveOriginalWithoutProcessing(currentAttempts)
+            ) {
+                Log.e(
+                    TAG,
+                    "queued photo id=$id attempts=$currentAttempts; saving original unprocessed"
+                )
+                val savedUri = try {
+                    withContext(Dispatchers.IO) {
+                        PhotoEnhancer.saveRaw(
+                            this@PhotoProcessingService, jpeg.readBytes(),
+                            "$displayNamePrefix.jpg"
+                        )
+                    }
+                } catch (error: Throwable) {
+                    Log.e(TAG, "saving original for queued photo id=$id failed", error)
+                    null
+                }
+                jpeg.delete()
+                manifest.delete()
+                if (savedUri != null) {
+                    PhotoProcessingQueue.completed(savedUri, resultLabel)
+                } else {
+                    PhotoProcessingQueue.failed(tr("Photo error: {0}", tr("try again")))
+                }
+                continue
+            }
+
             var bytes: ByteArray? = null
             try {
                 val jpegBytes = withContext(Dispatchers.IO) { jpeg.readBytes() }
@@ -383,7 +448,7 @@ class PhotoProcessingService : Service() {
             }
 
             // Failure path (save returned null, or processing threw).
-            val attempts = PhotoProcessingQueue.recordFailedAttempt(manifest, json)
+            // The attempt was already counted before processing.
             if (!PhotoQueuePolicy.shouldGiveUp(attempts)) {
                 Log.e(TAG, "queued photo id=$id failed attempt $attempts/${PhotoQueuePolicy.MAX_ATTEMPTS}; leaving it for retry")
                 retryOnNextLaunch = true

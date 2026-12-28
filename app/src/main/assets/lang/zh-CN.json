@@ -816,6 +816,7 @@
   "Horizon Lock": "地平线锁定",
   "Dual": "双摄",
   "HORIZON LOCK": "地平线锁定",
+  "DUAL RECORDING": "双摄录制",
   "DUAL": "双摄",
   "Video with the horizon kept level while you move": "移动时保持地平线水平的视频",
   "Front and rear cameras together, picture-in-picture": "前后摄像头同时工作，画中画",
@@ -993,5 +994,7 @@
   "storage ran out": "存储空间已满",
   "duration limit reached": "已达到时长限制",
   "camera source became inactive": "相机源已停用",
-  "recording stopped early": "录制提前停止"
+  "recording stopped early": "录制提前停止",
+  "Recording continued in a new file": "已在新文件中继续录制",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "录制无法完成。文件已保留在图库中以便恢复"
 }

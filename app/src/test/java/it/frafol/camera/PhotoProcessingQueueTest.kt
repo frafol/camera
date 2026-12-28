@@ -46,6 +46,20 @@ class PhotoProcessingQueueTest {
     }
 
     @Test
+    fun attemptIsCountedBeforeProcessingSoCrashesConsumeIt() {
+        // Each launch counts the attempt up front; after MAX_ATTEMPTS
+        // process deaths the manifest is at the cap and the original is
+        // saved unprocessed instead of crashing in a loop.
+        var attempts = 0
+        repeat(PhotoQueuePolicy.MAX_ATTEMPTS) {
+            assertFalse(PhotoQueuePolicy.shouldSaveOriginalWithoutProcessing(attempts))
+            attempts = PhotoQueuePolicy.attemptsBeforeProcessing(attempts)
+        }
+        assertEquals(PhotoQueuePolicy.MAX_ATTEMPTS, attempts)
+        assertTrue(PhotoQueuePolicy.shouldSaveOriginalWithoutProcessing(attempts))
+    }
+
+    @Test
     fun corruptAttemptCountIsClamped() {
         assertEquals(1, PhotoQueuePolicy.attemptsAfterFailure(-5))
         assertFalse(PhotoQueuePolicy.shouldGiveUp(PhotoQueuePolicy.attemptsAfterFailure(-5)))

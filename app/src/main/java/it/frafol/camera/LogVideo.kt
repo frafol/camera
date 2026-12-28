@@ -329,6 +329,14 @@ class LogVideoRecorder(private val context: Context) {
     var error: String? = null
         private set
 
+    /** Storage entered the safety margin or a drain failed; owner must stop and warn. */
+    @Volatile var onStopRequested: ((String) -> Unit)? = null
+    /** File could not be finalized but was kept in Gallery for recovery. */
+    @Volatile var onUnplayableKept: (() -> Unit)? = null
+    @Volatile private var stopRequested = false
+    private val samplesWritten = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var outputBaseName: String = "CAMERA_LOG"
+
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
@@ -363,6 +371,8 @@ class LogVideoRecorder(private val context: Context) {
         settings: CameraSettingsState?
     ): Surface? {
         error = null
+        stopRequested = false
+        samplesWritten.set(0L)
         return try {
             // Probe the exact portrait dimensions configured below, never
             // the landscape transpose.
@@ -380,12 +390,13 @@ class LogVideoRecorder(private val context: Context) {
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
             }
+            outputBaseName = "${prefix}_LOG_$stamp"
             val uri = context.contentResolver.insert(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
             ) ?: throw IllegalStateException("MediaStore insert failed")
+            outputUri = uri
             val pfd = context.contentResolver.openFileDescriptor(uri, "w")
                 ?: throw IllegalStateException("MediaStore open failed")
-            outputUri = uri
             outputPfd = pfd
 
             val codec = MediaCodec.createByCodecName(encoderName)
@@ -572,12 +583,34 @@ class LogVideoRecorder(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    /** Asks the owner to stop through the normal path, once, with a reason key. */
+    private fun requestStop(reasonKey: String) {
+        if (stopRequested) return
+        stopRequested = true
+        try { onStopRequested?.invoke(reasonKey) } catch (_: Exception) {}
+    }
+
     private fun drainVideo() {
         val codec = videoCodec ?: return
         val info = MediaCodec.BufferInfo()
         var lastPtsUs = -1L
+        var nextStorageCheckNs = System.nanoTime() + 2_000_000_000L
         try {
             while (draining) {
+                // MediaMuxer has no max-file-size: past 4 GB it writes
+                // 64-bit MP4 offsets, so the only ceiling is storage.
+                // Stop gracefully inside the safety margin instead of
+                // failing a muxer write on a full disk.
+                if (System.nanoTime() >= nextStorageCheckNs) {
+                    nextStorageCheckNs = System.nanoTime() + 2_000_000_000L
+                    if (VideoRecordingPolicy.shouldStopForStorage(
+                            RecordingStorage.freeBytes()
+                        )
+                    ) {
+                        error = "storage ran out"
+                        requestStop("storage ran out")
+                    }
+                }
                 val index = codec.dequeueOutputBuffer(info, 10_000)
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -626,6 +659,7 @@ class LogVideoRecorder(private val context: Context) {
             if (draining) {
                 error = e.message
                 Log.e(TAG, "LOG10 video drain failed", e)
+                requestStop("recorder error")
             }
         }
     }
@@ -670,7 +704,11 @@ class LogVideoRecorder(private val context: Context) {
                 }
             }
         } catch (e: Exception) {
-            if (draining) Log.w(TAG, "LOG audio drain failed", e)
+            if (draining) {
+                if (error == null) error = e.message
+                Log.w(TAG, "LOG audio drain failed", e)
+                requestStop("recorder error")
+            }
         }
     }
 
@@ -683,11 +721,13 @@ class LogVideoRecorder(private val context: Context) {
         while (pendingVideo.isNotEmpty()) {
             val (bytes, info) = pendingVideo.removeFirst()
             m.writeSampleData(videoTrack, ByteBuffer.wrap(bytes), info)
+            samplesWritten.incrementAndGet()
         }
         if (audioTrack >= 0) {
             while (pendingAudio.isNotEmpty()) {
                 val (bytes, info) = pendingAudio.removeFirst()
                 m.writeSampleData(audioTrack, ByteBuffer.wrap(bytes), info)
+                samplesWritten.incrementAndGet()
             }
         }
     }
@@ -701,19 +741,23 @@ class LogVideoRecorder(private val context: Context) {
                 return
             }
             val track = if (video) videoTrack else audioTrack
-            if (track >= 0) m.writeSampleData(track, ByteBuffer.wrap(bytes), info)
+            if (track >= 0) {
+                m.writeSampleData(track, ByteBuffer.wrap(bytes), info)
+                samplesWritten.incrementAndGet()
+            }
         }
     }
 
     fun stop(): Uri? {
-        var ok = error == null
         audioRunning = false
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioCaptureThread?.join(700) } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
         try { videoCodec?.signalEndOfInputStream() } catch (e: Exception) {
-            ok = false
+            // EOS failure alone must not delete a long recording: if the
+            // muxer still closes cleanly below, the file is published.
+            if (error == null) error = e.message
             Log.w(TAG, "LOG10 EOS failed", e)
         }
         try { videoDrainThread?.join(3_000) } catch (_: InterruptedException) {
@@ -723,36 +767,53 @@ class LogVideoRecorder(private val context: Context) {
             Thread.currentThread().interrupt()
         }
         draining = false
-        if (error != null) ok = false
+        var muxerClosedCleanly = false
         synchronized(muxerLock) {
-            if (!muxerStarted) ok = false
-            try {
-                if (muxerStarted) muxer?.stop()
-            } catch (e: Exception) {
-                ok = false
-                Log.w(TAG, "LOG10 muxer stop failed", e)
+            if (muxerStarted) {
+                try {
+                    muxer?.stop()
+                    muxerClosedCleanly = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "LOG10 muxer stop failed", e)
+                }
             }
         }
         releaseCodecs()
         val uri = outputUri
+        val size = try { outputPfd?.statSize ?: 0L } catch (_: Exception) { 0L }
         try { outputPfd?.close() } catch (_: Exception) {}
         outputPfd = null
         outputUri = null
-        if (uri != null) {
-            try {
-                if (ok) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.Video.Media.IS_PENDING, 0)
-                        }
-                        context.contentResolver.update(uri, values, null, null)
-                    }
-                } else {
-                    context.contentResolver.delete(uri, null, null)
+        if (uri == null) return null
+        val publishable = VideoRecordingPolicy.isMuxerRecordingPublishable(
+            samplesWritten.get(), muxerClosedCleanly
+        )
+        return when {
+            publishable -> {
+                if (error != null) {
+                    Log.w(TAG, "LOG10 published despite recorded error: $error")
                 }
-            } catch (_: Exception) {}
+                try { RecordingStorage.publish(context, uri) } catch (_: Exception) {}
+                uri
+            }
+            // Muxer did not close cleanly: keep the file only if a
+            // retriever can actually play it, otherwise quarantine it
+            // for recovery instead of deleting a long recording or
+            // claiming it was saved.
+            RecordingStorage.isPlayable(context, uri) -> {
+                try { RecordingStorage.publish(context, uri) } catch (_: Exception) {}
+                uri
+            }
+            size > 0L -> {
+                RecordingStorage.quarantine(context, uri, outputBaseName)
+                try { onUnplayableKept?.invoke() } catch (_: Exception) {}
+                null
+            }
+            else -> {
+                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                null
+            }
         }
-        return if (ok) uri else null
     }
 
     private fun releaseCodecs() {

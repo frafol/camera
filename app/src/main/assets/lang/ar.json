@@ -816,6 +816,7 @@
   "Horizon Lock": "قفل الأفق",
   "Dual": "مزدوج",
   "HORIZON LOCK": "قفل الأفق",
+  "DUAL RECORDING": "التسجيل المزدوج",
   "DUAL": "مزدوج",
   "Video with the horizon kept level while you move": "فيديو مع بقاء الأفق مستويًا أثناء الحركة",
   "Front and rear cameras together, picture-in-picture": "الكاميرا الأمامية والخلفية معًا، صورة داخل صورة",
@@ -993,5 +994,7 @@
   "storage ran out": "نفدت المساحة",
   "duration limit reached": "تم بلوغ حد المدة",
   "camera source became inactive": "أصبح مصدر الكاميرا غير نشط",
-  "recording stopped early": "توقف التسجيل مبكرًا"
+  "recording stopped early": "توقف التسجيل مبكرًا",
+  "Recording continued in a new file": "استمر التسجيل في ملف جديد",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "تعذّر إنهاء التسجيل. تم الاحتفاظ بالملف في المعرض للاسترداد"
 }

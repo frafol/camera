@@ -816,6 +816,7 @@
   "Horizon Lock": "Blocare orizont",
   "Dual": "Dual",
   "HORIZON LOCK": "BLOCARE ORIZONT",
+  "DUAL RECORDING": "ÎNREGISTRARE DUALĂ",
   "DUAL": "DUAL",
   "Video with the horizon kept level while you move": "Video cu orizontul menținut nivelat în timp ce te miști",
   "Front and rear cameras together, picture-in-picture": "Camerele frontală și din spate împreună, imagine în imagine",
@@ -993,5 +994,7 @@
   "storage ran out": "spațiu epuizat",
   "duration limit reached": "limita de durată atinsă",
   "camera source became inactive": "sursa camerei inactivă",
-  "recording stopped early": "înregistrare oprită mai devreme"
+  "recording stopped early": "înregistrare oprită mai devreme",
+  "Recording continued in a new file": "Înregistrarea a continuat într-un fișier nou",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Înregistrarea nu a putut fi finalizată. Fișierul a fost păstrat în Galerie pentru recuperare"
 }

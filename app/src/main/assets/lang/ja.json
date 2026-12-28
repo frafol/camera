@@ -816,6 +816,7 @@
   "Horizon Lock": "ホライズンロック",
   "Dual": "デュアル",
   "HORIZON LOCK": "ホライズンロック",
+  "DUAL RECORDING": "デュアル録画",
   "DUAL": "デュアル",
   "Video with the horizon kept level while you move": "動きながら水平線を水平に保つ動画",
   "Front and rear cameras together, picture-in-picture": "フロントとリアのカメラを同時に、ピクチャーインピクチャー",
@@ -993,5 +994,7 @@
   "storage ran out": "ストレージ不足",
   "duration limit reached": "録画時間上限に達しました",
   "camera source became inactive": "カメラソースが無効になりました",
-  "recording stopped early": "録画が早期に停止しました"
+  "recording stopped early": "録画が早期に停止しました",
+  "Recording continued in a new file": "新しいファイルで録画を続けました",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "録画を完了できませんでした。ファイルは復旧用にギャラリーに保持されています"
 }

@@ -816,6 +816,7 @@
   "Horizon Lock": "होराइज़न लॉक",
   "Dual": "डुअल",
   "HORIZON LOCK": "होराइज़न लॉक",
+  "DUAL RECORDING": "डुअल रिकॉर्डिंग",
   "DUAL": "डुअल",
   "Video with the horizon kept level while you move": "चलते समय क्षितिज समतल रखने वाला वीडियो",
   "Front and rear cameras together, picture-in-picture": "फ़्रंट और रियर कैमरा एक साथ, पिक्चर-इन-पिक्चर",
@@ -993,5 +994,7 @@
   "storage ran out": "स्टोरेज खत्म",
   "duration limit reached": "अवधि सीमा पूरी हुई",
   "camera source became inactive": "कैमरा स्रोत निष्क्रिय हुआ",
-  "recording stopped early": "रिकॉर्डिंग जल्दी रुकी"
+  "recording stopped early": "रिकॉर्डिंग जल्दी रुकी",
+  "Recording continued in a new file": "रिकॉर्डिंग नई फ़ाइल में जारी रही",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "रिकॉर्डिंग पूरी नहीं हो सकी। फ़ाइल पुनर्प्राप्ति के लिए गैलरी में रखी गई है"
 }

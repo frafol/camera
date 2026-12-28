@@ -816,6 +816,7 @@
   "Horizon Lock": "Ufuk Kilidi",
   "Dual": "Çift",
   "HORIZON LOCK": "UFUK KİLİDİ",
+  "DUAL RECORDING": "ÇİFT KAYIT",
   "DUAL": "ÇİFT",
   "Video with the horizon kept level while you move": "Hareket ederken ufku düz tutan video",
   "Front and rear cameras together, picture-in-picture": "Ön ve arka kamera birlikte, resim içinde resim",
@@ -993,5 +994,7 @@
   "storage ran out": "depolama doldu",
   "duration limit reached": "süre sınırına ulaşıldı",
   "camera source became inactive": "kamera kaynağı etkin değil",
-  "recording stopped early": "kayıt erken durdu"
+  "recording stopped early": "kayıt erken durdu",
+  "Recording continued in a new file": "Kayıt yeni bir dosyada devam etti",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Kayıt tamamlanamadı. Dosya kurtarma için Galeride saklandı"
 }

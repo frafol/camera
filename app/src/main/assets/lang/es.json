@@ -816,6 +816,7 @@
   "Horizon Lock": "Bloqueo de horizonte",
   "Dual": "Dual",
   "HORIZON LOCK": "BLOQUEO DE HORIZONTE",
+  "DUAL RECORDING": "GRABACIÓN DUAL",
   "DUAL": "DUAL",
   "Video with the horizon kept level while you move": "Vídeo con el horizonte nivelado mientras te mueves",
   "Front and rear cameras together, picture-in-picture": "Cámaras frontal y trasera juntas, imagen en imagen",
@@ -993,5 +994,7 @@
   "storage ran out": "sin espacio",
   "duration limit reached": "límite de duración alcanzado",
   "camera source became inactive": "fuente de cámara inactiva",
-  "recording stopped early": "grabación detenida antes de tiempo"
+  "recording stopped early": "grabación detenida antes de tiempo",
+  "Recording continued in a new file": "La grabación continuó en un archivo nuevo",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "No se pudo finalizar la grabación. El archivo se conservó en la Galería para recuperarlo"
 }

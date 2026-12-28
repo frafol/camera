@@ -816,6 +816,7 @@
   "Horizon Lock": "Khóa đường chân trời",
   "Dual": "Kép",
   "HORIZON LOCK": "KHÓA ĐƯỜNG CHÂN TRỜI",
+  "DUAL RECORDING": "GHI KÉP",
   "DUAL": "KÉP",
   "Video with the horizon kept level while you move": "Video giữ đường chân trời phẳng khi bạn di chuyển",
   "Front and rear cameras together, picture-in-picture": "Camera trước và sau cùng lúc, hình trong hình",
@@ -993,5 +994,7 @@
   "storage ran out": "hết dung lượng",
   "duration limit reached": "đã đạt giới hạn thời lượng",
   "camera source became inactive": "nguồn máy ảnh không hoạt động",
-  "recording stopped early": "ghi dừng sớm"
+  "recording stopped early": "ghi dừng sớm",
+  "Recording continued in a new file": "Đã tiếp tục ghi vào tệp mới",
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Không thể hoàn tất bản ghi. Tệp đã được giữ trong Thư viện để khôi phục"
 }

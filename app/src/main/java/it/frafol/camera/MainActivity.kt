@@ -1117,6 +1117,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var camera2StopJob by remember { mutableStateOf<Job?>(null) }
     var dualActive by remember { mutableStateOf(false) }
     var dualRecording by remember { mutableStateOf(false) }
+    var recordingKeptWarning by remember { mutableStateOf(false) }
     // Timelapse (phase 1): MediaCodec/Muxer engine fed by the GL gate.
     val timelapseEngine = remember { TimelapseEngine(context) }
     var timelapseRecording by remember { mutableStateOf(false) }
@@ -3658,6 +3659,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         camera2Engine.onRecordingStoppedByLimit = onLimit
         dualEngine.onRecordingStoppedByLimit = onLimit
+        val onWarning: (String) -> Unit = { messageKey ->
+            if (messageKey.startsWith("Recording could not be finalized")) {
+                recordingKeptWarning = true
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(context, tr(messageKey), Toast.LENGTH_LONG).show()
+            }
+        }
+        camera2Engine.onRecordingWarning = onWarning
+        dualEngine.onRecordingWarning = onWarning
     }
 
     LaunchedEffect(cameraProvider, previewView) {
@@ -4932,6 +4943,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun stopRecording(): Job {
         rippleTick++
+        recordingKeptWarning = false
         val previousStop = camera2StopJob
         val job = scope.launch {
             previousStop?.join()
@@ -5011,7 +5023,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (uri != null) {
                     capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
                 } else {
-                    Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
+                    if (!recordingKeptWarning) {
+                        Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
+                    }
                 }
                 dualRecording = false
                 isRecording = false
@@ -5027,7 +5041,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (uri != null) {
                         capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
                     } else {
+                        if (!recordingKeptWarning) {
                         Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
+                    }
                     }
                 }
                 camera2Recording = false
