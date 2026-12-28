@@ -705,7 +705,8 @@ class SlowMotionInterpolationService : Service() {
 
     /** Failure must never be silent: log it and notify, original is safe. */
     private fun notifyFailure(reason: String, error: Throwable? = null) {
-        AppLog.e("SlowMotion", "interpolation stopped: $reason", error)
+        if (error != null) AppLog.e("SlowMotion", "interpolation stopped: $reason", error)
+        else AppLog.e("SlowMotion", "interpolation stopped: $reason")
         try {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
