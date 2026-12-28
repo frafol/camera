@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Interpolasi gerak lambat berhenti: memori habis. Video asli tersimpan.",
   "Overwrite config": "Timpa konfigurasi",
   "A config named {0} already exists. Overwrite it?": "Konfigurasi bernama {0} sudah ada. Timpa?",
-  "Overwrite": "Timpa"
+  "Overwrite": "Timpa",
+  "External microphone detected": "Mikrofon eksternal terdeteksi",
+  "Choose the microphone for this recording": "Pilih mikrofon untuk rekaman ini",
+  "Phone microphone": "Mikrofon ponsel",
+  "Wired headset microphone": "Mikrofon headset berkabel",
+  "USB microphone": "Mikrofon USB",
+  "Bluetooth microphone": "Mikrofon Bluetooth",
+  "External microphone": "Mikrofon eksternal",
+  "Start recording": "Mulai merekam"
 }

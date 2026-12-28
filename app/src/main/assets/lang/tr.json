@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Ağır çekim ara kare oluşturma durduruldu: bellek doldu. Orijinal video kaydedildi.",
   "Overwrite config": "Yapılandırmanın üzerine yaz",
   "A config named {0} already exists. Overwrite it?": "{0} adlı bir yapılandırma zaten var. Üzerine yazılsın mı?",
-  "Overwrite": "Üzerine yaz"
+  "Overwrite": "Üzerine yaz",
+  "External microphone detected": "Harici mikrofon algılandı",
+  "Choose the microphone for this recording": "Bu kayıt için mikrofonu seçin",
+  "Phone microphone": "Telefon mikrofonu",
+  "Wired headset microphone": "Kablolu kulaklık mikrofonu",
+  "USB microphone": "USB mikrofon",
+  "Bluetooth microphone": "Bluetooth mikrofon",
+  "External microphone": "Harici mikrofon",
+  "Start recording": "Kaydı başlat"
 }

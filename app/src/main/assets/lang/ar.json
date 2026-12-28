@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "توقفت معالجة الحركة البطيئة: نفدت الذاكرة. تم حفظ الفيديو الأصلي.",
   "Overwrite config": "الكتابة فوق الإعداد",
   "A config named {0} already exists. Overwrite it?": "يوجد إعداد باسم {0} بالفعل. هل تريد الكتابة فوقه؟",
-  "Overwrite": "الكتابة فوق"
+  "Overwrite": "الكتابة فوق",
+  "External microphone detected": "تم اكتشاف ميكروفون خارجي",
+  "Choose the microphone for this recording": "اختر الميكروفون لهذا التسجيل",
+  "Phone microphone": "ميكروفون الهاتف",
+  "Wired headset microphone": "ميكروفون سماعة سلكية",
+  "USB microphone": "ميكروفون USB",
+  "Bluetooth microphone": "ميكروفون Bluetooth",
+  "External microphone": "ميكروفون خارجي",
+  "Start recording": "بدء التسجيل"
 }

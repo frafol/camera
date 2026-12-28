@@ -504,6 +504,8 @@ class LogVideoRecorder(private val context: Context) {
                 record.release()
                 return false
             }
+            MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                ?.let { record.setPreferredDevice(it) }
             val format = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 2
             ).apply {

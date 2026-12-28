@@ -1866,7 +1866,12 @@ class Camera2VideoEngine(private val context: Context) {
             val aSampleRate = settings?.audioSampleRate ?: 48_000
 
             val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
-            if (audio) r.setAudioSource(audioSrc)
+            if (audio) {
+                r.setAudioSource(audioSrc)
+                // Route to the microphone chosen in the pre-recording chooser.
+                MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                    ?.let { r.setPreferredDevice(it) }
+            }
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(pfd.fileDescriptor)

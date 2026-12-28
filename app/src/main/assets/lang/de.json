@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Slow-Motion-Interpolation gestoppt: kein Arbeitsspeicher mehr. Das Originalvideo ist gespeichert.",
   "Overwrite config": "Konfiguration überschreiben",
   "A config named {0} already exists. Overwrite it?": "Eine Konfiguration namens {0} existiert bereits. Überschreiben?",
-  "Overwrite": "Überschreiben"
+  "Overwrite": "Überschreiben",
+  "External microphone detected": "Externes Mikrofon erkannt",
+  "Choose the microphone for this recording": "Mikrofon für diese Aufnahme wählen",
+  "Phone microphone": "Telefonmikrofon",
+  "Wired headset microphone": "Mikrofon des kabelgebundenen Headsets",
+  "USB microphone": "USB-Mikrofon",
+  "Bluetooth microphone": "Bluetooth-Mikrofon",
+  "External microphone": "Externes Mikrofon",
+  "Start recording": "Aufnahme starten"
 }

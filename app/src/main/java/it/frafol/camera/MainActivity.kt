@@ -158,6 +158,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -1103,6 +1104,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val liveStatus by liveController.status.collectAsState()
     var rejectedLive60Configurations by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showLiveConnectionPicker by remember { mutableStateOf(false) }
+    // External-microphone chooser shown before a recording starts.
+    var micChooserOptions by remember { mutableStateOf<List<MicOption>?>(null) }
+    var micChooserSelectedId by remember { mutableIntStateOf(-1) }
+    var micChoiceBypass by remember { mutableStateOf(false) }
     var showUsbTutorial by remember { mutableStateOf(false) }
     var usbTutorialStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(liveStatus.isRunning, liveStatus.isStarting, liveStatus.address, liveStatus.connectedViewers) {
@@ -3766,6 +3771,35 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun startRecording() {
         if (!captureMode.isVideoLike) return
+        // External microphone connected: let the user pick the input before
+        // anything starts, in every mode that records audio (Video incl.
+        // LOG/Flat and Cinematic, Horizon Lock, Dual). Cancelling the
+        // chooser cancels the recording. Timelapse/slow motion have no
+        // audio track and never ask.
+        if (micChoiceBypass) {
+            micChoiceBypass = false
+        } else {
+            val micOptions = MicDevices.options(context)
+            val micPermission = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (MicChoicePolicy.shouldAsk(
+                    modeHasAudio = MicChoicePolicy.modeHasAudio(captureMode),
+                    audioEnabled = settings.audioEnabled,
+                    hasPermission = micPermission,
+                    options = micOptions
+                )
+            ) {
+                micChooserOptions = micOptions
+                micChooserSelectedId =
+                    micOptions.firstOrNull { it.external }?.id ?: micOptions.first().id
+                return
+            }
+            // No external microphone (or no audio): no prompt, and any
+            // choice from a previous recording is discarded so the system
+            // default microphone is used.
+            settings.micDeviceId = -1
+        }
         rippleTick++
         if (captureMode == CaptureMode.VIDEO &&
             videoColorProfileNow() != VideoColorProfile.OFF && !camera2Active
@@ -7466,6 +7500,45 @@ AnimatedVisibility(
                 },
                 confirmButton = {
                     TextButton(onClick = { showLiveConnectionPicker = false }) { Text(tr("Cancel")) }
+                }
+            )
+        }
+
+micChooserOptions?.let { options ->
+            AlertDialog(
+                onDismissRequest = { micChooserOptions = null },
+                title = { Text(tr("External microphone detected")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tr("Choose the microphone for this recording"))
+                        options.forEach { option ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { micChooserSelectedId = option.id }
+                            ) {
+                                RadioButton(
+                                    selected = micChooserSelectedId == option.id,
+                                    onClick = { micChooserSelectedId = option.id }
+                                )
+                                Text(option.name)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        // Disposable choice: this recording only, never saved.
+                        settings.micDeviceId = micChooserSelectedId
+                        micChooserOptions = null
+                        micChoiceBypass = true
+                        startRecording()
+                    }) { Text(tr("Start recording")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { micChooserOptions = null }) {
+                        Text(tr("Cancel"))
+                    }
                 }
             )
         }

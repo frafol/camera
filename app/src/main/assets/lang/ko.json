@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "슬로 모션 보간이 중단되었습니다: 메모리가 부족합니다. 원본 동영상이 저장되었습니다.",
   "Overwrite config": "구성 덮어쓰기",
   "A config named {0} already exists. Overwrite it?": "{0} 이름의 구성이 이미 있습니다. 덮어쓸까요?",
-  "Overwrite": "덮어쓰기"
+  "Overwrite": "덮어쓰기",
+  "External microphone detected": "외부 마이크가 감지되었습니다",
+  "Choose the microphone for this recording": "이 녹화에 사용할 마이크를 선택하세요",
+  "Phone microphone": "휴대폰 마이크",
+  "Wired headset microphone": "유선 헤드셋 마이크",
+  "USB microphone": "USB 마이크",
+  "Bluetooth microphone": "Bluetooth 마이크",
+  "External microphone": "외부 마이크",
+  "Start recording": "녹화 시작"
 }

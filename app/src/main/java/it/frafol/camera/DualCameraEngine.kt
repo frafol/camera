@@ -954,8 +954,12 @@ class DualCameraEngine(private val context: Context) {
             } else {
                 @Suppress("DEPRECATION") MediaRecorder()
             }
-            if (audio) r.setAudioSource(settings?.audioSource?.source
-                ?: MediaRecorder.AudioSource.CAMCORDER)
+            if (audio) {
+                r.setAudioSource(settings?.audioSource?.source
+                    ?: MediaRecorder.AudioSource.CAMCORDER)
+                MicDevices.deviceFor(context, settings?.micDeviceId ?: -1)
+                    ?.let { r.setPreferredDevice(it) }
+            }
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(pfd.fileDescriptor)

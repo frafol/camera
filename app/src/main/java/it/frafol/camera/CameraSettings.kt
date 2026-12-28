@@ -246,6 +246,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var videoStabilization by mutableStateOf(enumPref("videoStabilization", StabilizationSetting.AUTO))
     var audioEnabled by mutableStateOf(prefs.getBoolean("audioEnabled", true))
     var audioSource by mutableStateOf(enumPref("audioSource", AudioSourceSetting.CAMCORDER))
+    /**
+     * Microphone device id chosen for the current recording only
+     * (-1 = system default). Deliberately not persisted: the chooser asks
+     * again on every recording while an external microphone is connected.
+     */
+    var micDeviceId by mutableIntStateOf(-1)
     var audioBitrate by mutableIntStateOf(prefs.getInt("audioBitrate", profile.defInt("audioBitrate", 192_000)))
     var audioSampleRate by mutableIntStateOf(prefs.getInt("audioSampleRate", profile.defInt("audioSampleRate", 48_000)))
     var lockAeDuringRec by mutableStateOf(prefs.getBoolean("lockAeDuringRec", false))

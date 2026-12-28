@@ -1006,5 +1006,13 @@
   "Slow motion interpolation stopped: out of memory. The original video is saved.": "Інтерполяцію сповільненої зйомки зупинено: недостатньо пам'яті. Оригінальне відео збережено.",
   "Overwrite config": "Перезаписати конфігурацію",
   "A config named {0} already exists. Overwrite it?": "Конфігурація з назвою {0} вже існує. Перезаписати її?",
-  "Overwrite": "Перезаписати"
+  "Overwrite": "Перезаписати",
+  "External microphone detected": "Виявлено зовнішній мікрофон",
+  "Choose the microphone for this recording": "Виберіть мікрофон для цього запису",
+  "Phone microphone": "Мікрофон телефону",
+  "Wired headset microphone": "Мікрофон дротової гарнітури",
+  "USB microphone": "USB-мікрофон",
+  "Bluetooth microphone": "Bluetooth-мікрофон",
+  "External microphone": "Зовнішній мікрофон",
+  "Start recording": "Почати запис"
 }
