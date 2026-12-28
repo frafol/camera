@@ -1556,7 +1556,7 @@ class Camera2VideoEngine(private val context: Context) {
                 // the capture's sensor timestamp proves they belong to
                 // this shot. Listener and capture callbacks share the
                 // same handler thread, so this list needs no lock.
-                val pendingCandidates = ArrayList<Pair<Long, ByteArray>>()
+                val candidateGate = StillCandidateGate()
 
                 fun deliver(bytes: ByteArray?) {
                     if (delivered.compareAndSet(false, true) && continuation.isActive) {
@@ -1568,17 +1568,8 @@ class Camera2VideoEngine(private val context: Context) {
                 fun onCaptureSensorTimestamp(timestamp: Long) {
                     if (timestamp <= 0L) return
                     captureStartedSensorTs.set(timestamp)
-                    val iterator = pendingCandidates.iterator()
-                    while (iterator.hasNext()) {
-                        val (imageTs, bytes) = iterator.next()
-                        iterator.remove()
-                        if (imageTs in 1 until timestamp) {
-                            Log.w(tag, "Dropping stale still image ts=$imageTs")
-                            continue
-                        }
-                        deliver(bytes)
-                        return
-                    }
+                    candidateGate.onCaptureSensorTimestamp(timestamp)
+                        ?.let { deliver(it) }
                 }
 
                 reader.setOnImageAvailableListener({ source ->
@@ -1590,28 +1581,14 @@ class Camera2VideoEngine(private val context: Context) {
                         try {
                             image = source.acquireNextImage() ?: break
                             val imageTs = image.timestamp
-                            if (minImageTimestampNs > 0L &&
-                                imageTs in 1 until minImageTimestampNs
-                            ) {
-                                Log.w(tag, "Dropping stale still image ts=$imageTs")
-                                continue
-                            }
-                            val startedTs = captureStartedSensorTs.get()
-                            if (startedTs > 0L && imageTs in 1 until startedTs) {
-                                Log.w(tag, "Dropping stale still image ts=$imageTs")
-                                continue
-                            }
                             val buffer = image.planes[0].buffer
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
-                            if (startedTs > 0L) {
-                                deliver(bytes)
-                            } else {
-                                // Not yet correlated with this capture:
-                                // hold until onCaptureStarted (or the
-                                // completed result's sensor timestamp).
-                                pendingCandidates.add(imageTs to bytes)
-                            }
+                            // Held until correlated when the capture
+                            // sensor timestamp is not known yet; stale
+                            // frames are dropped inside the gate.
+                            candidateGate.offer(imageTs, bytes, minImageTimestampNs)
+                                ?.let { deliver(it) }
                         } catch (e: Exception) {
                             Log.w(tag, "JPEG image read failed", e)
                             if (captureStartedSensorTs.get() > 0L) deliver(null)
@@ -1625,7 +1602,7 @@ class Camera2VideoEngine(private val context: Context) {
                 try {
                     val activeId = cameraId
                     if (activeId == null) {
-                        pendingCandidates.clear()
+                        candidateGate.clear()
                         deliver(null)
                         return@suspendCancellableCoroutine
                     }
@@ -1706,23 +1683,23 @@ class Camera2VideoEngine(private val context: Context) {
                             request: CaptureRequest,
                             failure: android.hardware.camera2.CaptureFailure
                         ) {
-                            pendingCandidates.clear()
+                            candidateGate.clear()
                             deliver(null)
                         }
 
                         override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
-                            pendingCandidates.clear()
+                            candidateGate.clear()
                             deliver(null)
                         }
                     }, handler)
                 } catch (e: Exception) {
                     Log.w(tag, "Still capture request failed", e)
-                    pendingCandidates.clear()
+                    candidateGate.clear()
                     deliver(null)
                 }
 
                 continuation.invokeOnCancellation {
-                    pendingCandidates.clear()
+                    candidateGate.clear()
                     try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
                 }
             }

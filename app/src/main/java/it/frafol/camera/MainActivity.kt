@@ -836,6 +836,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var nightShot by remember { mutableIntStateOf(0) }
     var nightTotal by remember { mutableIntStateOf(0) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
+    // Registry of still operations actually in flight (grabbing,
+    // background stacking, portrait/motion processing, Photosphere),
+    // including overlapping ones finishing out of order. Rebinds defer
+    // until it empties; the count drives recomposition/effects.
+    var captureOperationCount by remember { mutableIntStateOf(0) }
+    val captureOperations = remember {
+        CaptureOperationRegistry().also { registry ->
+            registry.onCountChanged = { count -> captureOperationCount = count }
+        }
+    }
     val photoProcessing by PhotoProcessingMonitor.snapshot.collectAsState()
     var showPhotoProcessingDetails by remember { mutableStateOf(false) }
     LaunchedEffect(photoProcessing.pendingPhotos) {
@@ -1188,7 +1198,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      * the session out from under it, so rebinds are deferred until the
      * last acquisition finishes (see bindCameraForLens).
      */
-    fun captureAcquisitionActive(): Boolean = isProcessingNight ||
+    fun captureAcquisitionActive(): Boolean = captureOperations.isActive ||
+        captureOperationCount > 0 || isProcessingNight ||
         isProcessingCamera2Photo || isProcessingPortrait ||
         photosphereSession.capturing || photosphereSession.stitching
 
@@ -3719,6 +3730,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // unless a recording or Live session has taken over meanwhile.
     LaunchedEffect(
         pendingRebindAfterAcquisition,
+        captureOperationCount,
         isProcessingNight,
         isProcessingCamera2Photo,
         isProcessingPortrait,
@@ -4281,6 +4293,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val trails = settings.longExposureStyle == LongExposureStyle.TRAILS
         val evRange = (minOf(2f, minOf(caps.evMax, -caps.evMin)) * tuningNow().hdrStrength).coerceAtLeast(0f)
         isProcessingNight = nightGate.begin()
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.EXTRA_MODE)
         nightProcessing = false
         nightShot = 0
         nightTotal = when (mode) {
@@ -4409,6 +4422,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     nightProcessing = false
                     nightShot = 0
                 }
+                operation.close()
             }
         }
     }
@@ -4449,6 +4463,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val multi = maxOf(if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1, if (!isFlashOn) tuningNow().mergedFrames else 1)
             val sharpenAmount = lensTuning?.sharpen ?: 0f
             val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERA2_STILL)
             if (multi > 1) {
                 isProcessingNight = nightGate.begin()
                 nightProcessing = false
@@ -4568,6 +4583,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             nightShot = 0
                         }
                     }
+                    operation.close()
                 }
             }
             return true
@@ -4604,6 +4620,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
             // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
             isProcessingNight = nightGate.begin()
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.NIGHT)
             nightProcessing = false
             nightShot = 0
             nightTotal = tuningNow().nightFrames.takeIf { it > 0 } ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
@@ -4641,6 +4658,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         nightProcessing = false
                         nightShot = 0
                     }
+                    operation.close()
                 }
             }
             return
@@ -4649,11 +4667,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (captureMode == CaptureMode.PORTRAIT && portraitNative != true) {
             if (isProcessingPortrait) return
             isProcessingPortrait = true
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PORTRAIT)
             capture.takePicture(
                 ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
                         scope.launch {
+                            try {
                             val savedUri = withContext(Dispatchers.Default) {
                                 PortraitBokehProcessor.processAndSave(
                                     context = context,
@@ -4668,17 +4688,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     enhanceStrength = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
                                 )
                             }
-                            isProcessingPortrait = false
                             if (savedUri != null) {
                                 capturedMedia = CapturedMedia(savedUri, false, tr("Bokeh portrait saved to Gallery"))
                             } else {
                                 Toast.makeText(context, tr("Portrait processing error"), Toast.LENGTH_SHORT).show()
+                            }
+                            } finally {
+                                isProcessingPortrait = false
+                                operation.close()
                             }
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
                         isProcessingPortrait = false
+                        operation.close()
                         Toast.makeText(context, tr("Portrait capture error"), Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -4707,6 +4731,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val sharpenAmount = cxTuning.sharpen
             val name = "${prefix}_$fileName"
             isProcessingNight = nightGate.begin()
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_MULTI)
             nightProcessing = false
             nightShot = 0
             nightTotal = wanted
@@ -4743,6 +4768,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         nightProcessing = false
                         nightShot = 0
                     }
+                    operation.close()
                 }
             }
             return
@@ -4767,6 +4793,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 CaptureMode.NIGHT -> tr("Night photo saved to Gallery")
                 else -> tr("Photo saved to Gallery")
             }
+            val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_STILL)
             capture.takePicture(
                 ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
@@ -4782,6 +4809,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             image.close()
                         }
                         scope.launch {
+                          try {
                             val request = PhotoProcessingRequest(
                                 jpegBytes = bytes,
                                 fallbackRotationDeg = rotation,
@@ -4815,10 +4843,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             } else {
                                 Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
                             }
+                          } finally {
+                            operation.close()
+                          }
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
+                        operation.close()
                         Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
                     }
                 }
@@ -4878,6 +4910,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (sensor - deviceDegrees + 360) % 360
             }
         }
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERAX_STILL)
+        val savedCallbacksLeft = java.util.concurrent.atomic.AtomicInteger(
+            if (lastBindUsedRawJpeg) 2 else 1
+        )
         val savedCallback = object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                 val label = when (captureMode) {
@@ -4894,8 +4930,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     try { context.contentResolver.getType(it) } catch (_: Exception) { null }
                 }
                 val isJpegResult = !lastBindUsedRawJpeg || savedMime == "image/jpeg"
+                if (savedCallbacksLeft.decrementAndGet() <= 0) operation.close()
                 if (motionRecorder != null && savedUri != null && isJpegResult) {
+                    val composeOperation =
+                        captureOperations.begin(CaptureOperationRegistry.Kind.MOTION_COMPOSE)
                     scope.launch {
+                      try {
                         // Wait for the +1.5 s tail, then append the MP4 and
                         // rename to MP.jpg. XMP is written here, after EXIF.
                         val waitMs = (shutterPtsUs + 1_500_000L -
@@ -4980,11 +5020,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 try { mp4File.delete() } catch (_: Exception) {}
                             }
                         }
+                      } finally {
+                        composeOperation.close()
+                      }
                     }
                 }
             }
 
             override fun onError(exception: ImageCaptureException) {
+                operation.close()
                 Toast.makeText(context, tr("Photo error: {0}", exception.localizedMessage ?: tr("try again")), Toast.LENGTH_LONG).show()
             }
         }
@@ -5066,6 +5110,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         photosphereSession.stitchCancelled = false
         photosphereSession.stitchProgress = 0f
         val frames = ArrayList(photosphereSession.frames)
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PHOTOSPHERE_STITCH)
         scope.launch {
             try {
                 val result = withContext(Dispatchers.Default) {
@@ -5100,6 +5145,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Reset even when stitching throws, or the session would be
                 // stuck showing the stitching state with controls disabled.
                 photosphereSession.stitching = false
+                operation.close()
             }
         }
     }
@@ -5111,6 +5157,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (photosphereSession.capturing || photosphereSession.stitching) return
         photosphereSession.capturing = true
         vibrate(18)
+        val operation = captureOperations.begin(CaptureOperationRegistry.Kind.PHOTOSPHERE_CAPTURE)
         scope.launch {
             var file: java.io.File? = null
             try {
@@ -5154,6 +5201,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 Toast.makeText(context, tr("Photosphere capture error"), Toast.LENGTH_LONG).show()
             } finally {
                 photosphereSession.capturing = false
+                operation.close()
             }
         }
     }

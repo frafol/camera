@@ -9,7 +9,6 @@ import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class WebRtcSessionManager(
@@ -38,20 +37,13 @@ class WebRtcSessionManager(
     // (signaling) thread: closing from inside its own callback can
     // deadlock the native signaling thread. All closes go through this
     // single-thread executor instead.
-    @Volatile private var closeThread: Thread? = null
-    private val closeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "WebRtcClose").apply {
-            isDaemon = true
-            closeThread = this
-        }
-    }
-    private val managerClosed = AtomicBoolean(false)
+    private val closeCoordinator = OrderedCloseCoordinator("WebRtcClose")
     private val nextId = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var settings = settings
 
     @Synchronized
     fun createAnswer(offerSdp: String): String {
-        check(!managerClosed.get()) { "WebRTC session manager is closed" }
+        check(!closeCoordinator.isClosed) { "WebRTC session manager is closed" }
         require(offerSdp.length in 1..1_000_000) { "Invalid WebRTC offer" }
         check(clients.size < MAX_VIEWERS) { "The maximum number of viewers is already connected" }
 
@@ -160,67 +152,40 @@ class WebRtcSessionManager(
         if (audioTrack === track) return false
         audioTrack = track
         if (clients.isEmpty()) return false
-        closeClientsAndAwait()
+        closeCoordinator.runAndAwait(closeTasksForClients())
         return true
     }
 
     /**
-     * Synchronous teardown: returns only after every PeerConnection has
-     * been closed AND disposed on the close executor, and the executor
-     * itself has terminated. Callers may then release the factory,
-     * tracks, audio module and EGL context without racing a dispose
-     * still in flight. The manager cannot be reused afterwards.
+     * Synchronous teardown: returns true only after every
+     * PeerConnection has been closed AND disposed on the close thread
+     * and that executor has terminated; only then may callers release
+     * the factory, tracks, audio module and EGL context. Called from
+     * the close thread itself it cannot wait without deadlocking, so
+     * it queues the closes, shuts down and returns false: the caller
+     * must defer releasing shared resources until [awaitClosed]
+     * succeeds on another thread. The manager cannot be reused.
      */
     @Synchronized
-    fun closeAll() {
-        if (!managerClosed.compareAndSet(false, true)) {
-            awaitCloseExecutorTermination()
-            return
-        }
-        closeClientsAndAwait()
-        closeExecutor.shutdown()
-        awaitCloseExecutorTermination()
+    fun closeAll(): Boolean =
+        closeCoordinator.shutdownAndAwait(closeTasksForClients())
+
+    /** Blocks until teardown really finished; false on the close thread. */
+    fun awaitClosed(): Boolean = closeCoordinator.awaitClosed()
+
+    private fun closeTask(client: Client): () -> Unit = {
+        try { client.connection.close() } catch (_: Exception) {}
+        try { client.connection.dispose() } catch (_: Exception) {}
+        onConnectedViewersChanged(connectedCount())
     }
 
-    /** Closes every current client and waits for close/dispose to finish. */
-    private fun closeClientsAndAwait() {
-        clients.keys.toList().forEach(::closeClient)
-        if (Thread.currentThread() === closeThread) return
-        // Barrier task: the single-thread executor runs it only after
-        // every close queued before it (including closes queued by ICE
-        // callbacks that removed their client first) has completed.
-        val barrier = try {
-            closeExecutor.submit<Unit> { }
-        } catch (_: Exception) {
-            return
+    /** Removes every current client and returns its close task. */
+    private fun closeTasksForClients(): List<() -> Unit> =
+        clients.keys.toList().mapNotNull { id ->
+            val client = clients.remove(id) ?: return@mapNotNull null
+            if (!client.closed.compareAndSet(false, true)) null
+            else closeTask(client)
         }
-        var interrupted = false
-        while (true) {
-            try {
-                barrier.get()
-                break
-            } catch (_: InterruptedException) {
-                // Teardown must stay synchronous even if interrupted.
-                interrupted = true
-            } catch (_: Exception) {
-                break
-            }
-        }
-        if (interrupted) Thread.currentThread().interrupt()
-    }
-
-    private fun awaitCloseExecutorTermination() {
-        if (Thread.currentThread() === closeThread) return
-        var interrupted = false
-        while (!closeExecutor.isTerminated) {
-            try {
-                if (closeExecutor.awaitTermination(1, TimeUnit.SECONDS)) break
-            } catch (_: InterruptedException) {
-                interrupted = true
-            }
-        }
-        if (interrupted) Thread.currentThread().interrupt()
-    }
 
     private fun configureSender(sender: org.webrtc.RtpSender) {
         val parameters = sender.parameters
@@ -240,23 +205,14 @@ class WebRtcSessionManager(
     private fun closeClient(id: String) {
         val client = clients.remove(id) ?: return
         if (!client.closed.compareAndSet(false, true)) return
-        // Off the callback thread (see closeExecutor): ICE FAILED/CLOSED
-        // arrives on the signaling thread, where close/dispose can hang.
-        try {
-            closeExecutor.execute {
-                try { client.connection.close() } catch (_: Exception) {}
-                try { client.connection.dispose() } catch (_: Exception) {}
-                onConnectedViewersChanged(connectedCount())
-            }
-        } catch (_: Exception) {
+        // Off the callback thread: ICE FAILED/CLOSED arrives on the
+        // signaling thread, where close/dispose can hang.
+        if (!closeCoordinator.enqueue(closeTask(client))) {
             // Executor already shut down (manager teardown raced this
             // callback): still release the connection, but never inline
             // on a WebRTC callback thread.
-            Thread({
-                try { client.connection.close() } catch (_: Exception) {}
-                try { client.connection.dispose() } catch (_: Exception) {}
-                onConnectedViewersChanged(connectedCount())
-            }, "WebRtcCloseFallback").apply { isDaemon = true; start() }
+            Thread(closeTask(client), "WebRtcCloseFallback")
+                .apply { isDaemon = true; start() }
         }
     }
 

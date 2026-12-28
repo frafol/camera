@@ -39,7 +39,7 @@ class UsbH264Streamer(
     initialSettings: LiveStreamSettings,
     width: Int,
     height: Int,
-    private val onViewerCountChanged: (Int) -> Unit
+    private val onViewerCountChanged: (Int, Long) -> Unit
 ) {
     /**
      * Active encoder settings. Mutable: a format change restarts the
@@ -66,13 +66,14 @@ class UsbH264Streamer(
     @Volatile private var drainStop: AtomicBoolean? = null
     @Volatile private var configBytes: ByteArray? = null
     @Volatile private var viewer: Viewer? = null
+    private val nextViewerGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
      * Desktop SetAudioEnabled control ([21][0|1]) received on the companion
      * WebSocket. The controller starts/stops microphone capture accordingly;
      * audio is off until the desktop explicitly enables it.
      */
-    @Volatile var onSetAudioEnabled: ((Boolean) -> Unit)? = null
+    @Volatile var onSetAudioEnabled: ((Boolean, Long) -> Unit)? = null
 
     // Last AudioConfig emitted by the capture, replayed to a viewer that
     // (re)connects while audio is already running. Cleared when audio stops.
@@ -207,9 +208,10 @@ class UsbH264Streamer(
 
     fun stop() {
         if (!running.getAndSet(false)) return
+        val closingGeneration = viewer?.generation ?: 0L
         viewer?.close()
         viewer = null
-        onViewerCountChanged(0)
+        onViewerCountChanged(0, closingGeneration)
         val thread = drainThread
         drainThread = null
         drainStop?.set(true)
@@ -274,10 +276,11 @@ class UsbH264Streamer(
         initialPacket: ByteArray? = null
     ): Boolean {
         if (!running.get() || viewer?.isOpen() == true) return false
-        val newViewer = Viewer(socket, input) {
+        val generation = nextViewerGeneration.incrementAndGet()
+        val newViewer = Viewer(socket, input, generation) {
             if (viewer === it) {
                 viewer = null
-                onViewerCountChanged(0)
+                onViewerCountChanged(0, it.generation)
             }
         }
         initialPacket?.let { newViewer.enqueueFirst(it) }
@@ -287,7 +290,7 @@ class UsbH264Streamer(
         // Audio already running (reconnect): config precedes any audio frame.
         audioConfigPacket?.let { newViewer.enqueueAudioConfig(it) }
         requestKeyFrame()
-        onViewerCountChanged(1)
+        onViewerCountChanged(1, generation)
         return true
     }
 
@@ -328,30 +331,16 @@ class UsbH264Streamer(
         if (encoder === codec) encoder = null
         if (inputSurface === surface) inputSurface = null
         if (codec == null && surface == null) return
-        val release = {
+        val deferred = releaseAfterThreadEnds(thread, "LiveUsbEncoderReaper") != null {
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
             try { surface?.release() } catch (_: Exception) {}
         }
-        if (thread == null || !thread.isAlive || thread === Thread.currentThread()) {
-            release()
-        } else {
+        if (deferred) {
             AppLog.w(
                 "UsbH264Streamer",
                 "Encoder drain thread still alive; deferring codec release"
             )
-            Thread({
-                var interrupted = false
-                while (thread.isAlive) {
-                    try {
-                        thread.join()
-                    } catch (_: InterruptedException) {
-                        interrupted = true
-                    }
-                }
-                if (interrupted) Thread.currentThread().interrupt()
-                release()
-            }, "LiveUsbEncoderReaper").apply { isDaemon = true; start() }
         }
     }
 
@@ -426,6 +415,7 @@ class UsbH264Streamer(
     private inner class Viewer(
         private val socket: Socket,
         private val input: BufferedInputStream,
+        val generation: Long,
         private val onClosed: (Viewer) -> Unit
     ) {
         private val open = AtomicBoolean(true)
@@ -587,7 +577,7 @@ class UsbH264Streamer(
                             parseSetBitrate(payload) != null ->
                                 updateBitrate(parseSetBitrate(payload)!!)
                             else -> parseSetAudioEnabled(payload)?.let { enabled ->
-                                try { onSetAudioEnabled?.invoke(enabled) } catch (_: Exception) {}
+                                try { onSetAudioEnabled?.invoke(enabled, generation) } catch (_: Exception) {}
                             }
                         }
                     }

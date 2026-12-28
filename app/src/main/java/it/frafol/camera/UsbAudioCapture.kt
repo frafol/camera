@@ -124,26 +124,14 @@ class UsbAudioCapture(
                 Thread.currentThread().interrupt()
             }
         }
-        if (captureThread == null || !captureThread.isAlive ||
-            captureThread === Thread.currentThread()
-        ) {
+        val reaper = releaseAfterThreadEnds(captureThread, "LiveUsbAudioReaper") {
             try { recorder?.release() } catch (_: Exception) {}
-        } else {
+        }
+        if (reaper != null) {
             // Never release the AudioRecord under its still-running
-            // capture thread: a reaper joins it first, then releases.
+            // capture thread; start() waits for this reaper first.
             AppLog.w(TAG, "Capture thread still alive; deferring AudioRecord release")
-            releasingThread = Thread({
-                var interrupted = false
-                while (captureThread.isAlive) {
-                    try {
-                        captureThread.join()
-                    } catch (_: InterruptedException) {
-                        interrupted = true
-                    }
-                }
-                if (interrupted) Thread.currentThread().interrupt()
-                try { recorder?.release() } catch (_: Exception) {}
-            }, "LiveUsbAudioReaper").apply { isDaemon = true; start() }
+            releasingThread = reaper
         }
     }
 
