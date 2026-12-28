@@ -996,5 +996,6 @@
   "camera source became inactive": "sumber kamera tidak aktif",
   "recording stopped early": "perekaman berhenti lebih awal",
   "Recording continued in a new file": "Perekaman dilanjutkan dalam berkas baru",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Perekaman tidak dapat diselesaikan. Berkas disimpan di Galeri untuk pemulihan"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Perekaman tidak dapat diselesaikan. Berkas disimpan di Galeri untuk pemulihan",
+  "Recording stopped: {0}": "Perekaman berhenti: {0}"
 }

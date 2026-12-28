@@ -74,6 +74,14 @@ internal object PhotoQueuePolicy {
     fun shouldSaveOriginalWithoutProcessing(currentAttempts: Int): Boolean =
         currentAttempts.coerceAtLeast(0) >= MAX_ATTEMPTS
 
+    /**
+     * Queue files may be deleted only after the original is safely in
+     * the Gallery. If saving failed (e.g. storage full), the JPEG and
+     * manifest stay queued for the next launch: that path only retries
+     * saving the original, never processing, so it cannot crash-loop.
+     */
+    fun shouldDeleteQueuedFiles(savedUriPresent: Boolean): Boolean = savedUriPresent
+
     /** Oldest first (by enqueue date, not by random UUID file name); name breaks ties deterministically. */
     fun <T> sortedByDate(items: List<T>, createdAtMs: (T) -> Long, name: (T) -> String): List<T> =
         items.sortedWith(compareBy<T> { createdAtMs(it) }.thenBy { name(it) })
@@ -382,8 +390,18 @@ class PhotoProcessingService : Service() {
                     Log.e(TAG, "saving original for queued photo id=$id failed", error)
                     null
                 }
-                jpeg.delete()
-                manifest.delete()
+                if (PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUri != null)) {
+                    jpeg.delete()
+                    manifest.delete()
+                } else {
+                    // Saving the original failed too (storage full is the
+                    // usual cause, and it also makes beginAttempt fail):
+                    // keep both files for the next launch instead of
+                    // deleting the only copy. The retry only re-attempts
+                    // this save, so there is no processing crash loop.
+                    Log.e(TAG, "keeping queued photo id=$id for next launch; original not saved yet")
+                    retryOnNextLaunch = true
+                }
                 if (savedUri != null) {
                     PhotoProcessingQueue.completed(savedUri, resultLabel)
                 } else {
@@ -468,8 +486,17 @@ class PhotoProcessingService : Service() {
             } else {
                 null
             }
-            jpeg.delete()
-            manifest.delete()
+            if (PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUri != null)) {
+                jpeg.delete()
+                manifest.delete()
+            } else {
+                // Last-resort save failed: keep the only copy queued.
+                // Attempts are already at the cap, so the next launch
+                // goes straight to saving the original unprocessed and
+                // cannot crash-loop in processing.
+                Log.e(TAG, "keeping queued photo id=$id for next launch; original not saved yet")
+                retryOnNextLaunch = true
+            }
             if (savedUri != null) {
                 PhotoProcessingQueue.completed(savedUri, resultLabel)
             } else {

@@ -60,6 +60,14 @@ class PhotoProcessingQueueTest {
     }
 
     @Test
+    fun queueFilesDeletedOnlyAfterOriginalSaved() {
+        // Storage full: saveRaw returns null and the only copy stays
+        // queued for the next launch instead of being deleted.
+        assertFalse(PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUriPresent = false))
+        assertTrue(PhotoQueuePolicy.shouldDeleteQueuedFiles(savedUriPresent = true))
+    }
+
+    @Test
     fun corruptAttemptCountIsClamped() {
         assertEquals(1, PhotoQueuePolicy.attemptsAfterFailure(-5))
         assertFalse(PhotoQueuePolicy.shouldGiveUp(PhotoQueuePolicy.attemptsAfterFailure(-5)))

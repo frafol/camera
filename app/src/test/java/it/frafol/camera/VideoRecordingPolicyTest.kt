@@ -34,6 +34,45 @@ class VideoRecordingPolicyTest {
             )
         )
         assertFalse(VideoRecordingPolicy.shouldPrepareNextSegment(margin))
+        // Storage-derived limit: free space minus what the current file
+        // may still write is just the margin, so no next segment.
+        assertFalse(
+            VideoRecordingPolicy.shouldPrepareNextSegment(
+                freeBytes = margin + 900_000_000L,
+                remainingToLimitBytes = 900_000_000L
+            )
+        )
+        // Per-file cap with space behind it: prepare the next segment.
+        assertTrue(
+            VideoRecordingPolicy.shouldPrepareNextSegment(
+                freeBytes = 20_000_000_000L,
+                remainingToLimitBytes = 380_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun legacyApiCapsFilesBelow32BitCeilingAndSegmentsAtKeyframes() {
+        val gb = 1_000_000_000L
+        // API 28/29: per-file limit below 4 GB even with 20 GB free.
+        assertEquals(
+            VideoRecordingPolicy.LEGACY_SEGMENT_LIMIT_BYTES,
+            VideoRecordingPolicy.maxFileSizeBytes(20L * gb, sdkInt = 28)
+        )
+        assertTrue(VideoRecordingPolicy.LEGACY_SEGMENT_LIMIT_BYTES < 4L * 1024 * 1024 * 1024)
+        // API 30+: no fixed cap.
+        assertTrue(VideoRecordingPolicy.maxFileSizeBytes(20L * gb, sdkInt = 30) > 4L * gb)
+        val limit = VideoRecordingPolicy.LEGACY_SEGMENT_LIMIT_BYTES
+        assertTrue(VideoRecordingPolicy.shouldSwitchMuxerSegment(limit, 29, true))
+        assertFalse(VideoRecordingPolicy.shouldSwitchMuxerSegment(limit, 29, false))
+        assertFalse(VideoRecordingPolicy.shouldSwitchMuxerSegment(limit - 1, 29, true))
+        assertFalse(VideoRecordingPolicy.shouldSwitchMuxerSegment(limit * 2, 30, true))
+        assertTrue(
+            VideoRecordingPolicy.shouldRequestSyncFrame(
+                limit - VideoRecordingPolicy.LEGACY_SYNC_REQUEST_LEAD_BYTES, 28
+            )
+        )
+        assertFalse(VideoRecordingPolicy.shouldRequestSyncFrame(limit, 33))
     }
 
     @Test

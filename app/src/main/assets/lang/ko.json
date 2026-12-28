@@ -996,5 +996,6 @@
   "camera source became inactive": "카메라 소스가 비활성화되었습니다",
   "recording stopped early": "녹화가 일찍 중지되었습니다",
   "Recording continued in a new file": "새 파일에서 녹화를 계속했습니다",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "녹화를 마무리할 수 없었습니다. 파일은 복구를 위해 갤러리에 보관되었습니다"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "녹화를 마무리할 수 없었습니다. 파일은 복구를 위해 갤러리에 보관되었습니다",
+  "Recording stopped: {0}": "녹화가 중지되었습니다: {0}"
 }

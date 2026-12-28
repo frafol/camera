@@ -996,5 +996,6 @@
   "camera source became inactive": "sursa camerei inactivă",
   "recording stopped early": "înregistrare oprită mai devreme",
   "Recording continued in a new file": "Înregistrarea a continuat într-un fișier nou",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Înregistrarea nu a putut fi finalizată. Fișierul a fost păstrat în Galerie pentru recuperare"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Înregistrarea nu a putut fi finalizată. Fișierul a fost păstrat în Galerie pentru recuperare",
+  "Recording stopped: {0}": "Înregistrare oprită: {0}"
 }

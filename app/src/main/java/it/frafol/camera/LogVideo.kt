@@ -597,10 +597,13 @@ class LogVideoRecorder(private val context: Context) {
         var nextStorageCheckNs = System.nanoTime() + 2_000_000_000L
         try {
             while (draining) {
-                // MediaMuxer has no max-file-size: past 4 GB it writes
-                // 64-bit MP4 offsets, so the only ceiling is storage.
-                // Stop gracefully inside the safety margin instead of
-                // failing a muxer write on a full disk.
+                // MediaMuxer has no max-file-size. Past 4 GB is safe
+                // here specifically: LOG10 is gated to API 33+, and AOSP
+                // MPEG4Writer has used 64-bit offsets since Android 11
+                // (API 30), so storage is the only ceiling. (Timelapse,
+                // which runs on API 28/29 too, segments instead.) Stop
+                // gracefully inside the safety margin instead of failing
+                // a muxer write on a full disk.
                 if (System.nanoTime() >= nextStorageCheckNs) {
                     nextStorageCheckNs = System.nanoTime() + 2_000_000_000L
                     if (VideoRecordingPolicy.shouldStopForStorage(

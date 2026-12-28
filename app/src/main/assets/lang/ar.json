@@ -996,5 +996,6 @@
   "camera source became inactive": "أصبح مصدر الكاميرا غير نشط",
   "recording stopped early": "توقف التسجيل مبكرًا",
   "Recording continued in a new file": "استمر التسجيل في ملف جديد",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "تعذّر إنهاء التسجيل. تم الاحتفاظ بالملف في المعرض للاسترداد"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "تعذّر إنهاء التسجيل. تم الاحتفاظ بالملف في المعرض للاسترداد",
+  "Recording stopped: {0}": "توقف التسجيل: {0}"
 }

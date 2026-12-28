@@ -996,5 +996,6 @@
   "camera source became inactive": "kamera kaynağı etkin değil",
   "recording stopped early": "kayıt erken durdu",
   "Recording continued in a new file": "Kayıt yeni bir dosyada devam etti",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Kayıt tamamlanamadı. Dosya kurtarma için Galeride saklandı"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Kayıt tamamlanamadı. Dosya kurtarma için Galeride saklandı",
+  "Recording stopped: {0}": "Kayıt durdu: {0}"
 }

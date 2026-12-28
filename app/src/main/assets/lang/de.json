@@ -996,5 +996,6 @@
   "camera source became inactive": "Kameraquelle inaktiv",
   "recording stopped early": "Aufnahme früh gestoppt",
   "Recording continued in a new file": "Aufnahme in einer neuen Datei fortgesetzt",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Aufnahme konnte nicht finalisiert werden. Die Datei wurde zur Wiederherstellung in der Galerie behalten"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Aufnahme konnte nicht finalisiert werden. Die Datei wurde zur Wiederherstellung in der Galerie behalten",
+  "Recording stopped: {0}": "Aufnahme gestoppt: {0}"
 }

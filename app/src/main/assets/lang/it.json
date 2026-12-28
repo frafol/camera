@@ -996,5 +996,6 @@
   "camera source became inactive": "sorgente fotocamera non più attiva",
   "recording stopped early": "registrazione fermata in anticipo",
   "Recording continued in a new file": "Registrazione continuata in un nuovo file",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Registrazione non finalizzata. Il file è stato conservato in Galleria per il recupero"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Registrazione non finalizzata. Il file è stato conservato in Galleria per il recupero",
+  "Recording stopped: {0}": "Registrazione fermata: {0}"
 }

@@ -996,5 +996,6 @@
   "camera source became inactive": "कैमरा स्रोत निष्क्रिय हुआ",
   "recording stopped early": "रिकॉर्डिंग जल्दी रुकी",
   "Recording continued in a new file": "रिकॉर्डिंग नई फ़ाइल में जारी रही",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "रिकॉर्डिंग पूरी नहीं हो सकी। फ़ाइल पुनर्प्राप्ति के लिए गैलरी में रखी गई है"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "रिकॉर्डिंग पूरी नहीं हो सकी। फ़ाइल पुनर्प्राप्ति के लिए गैलरी में रखी गई है",
+  "Recording stopped: {0}": "रिकॉर्डिंग रुकी: {0}"
 }

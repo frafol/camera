@@ -996,5 +996,6 @@
   "camera source became inactive": "джерело камери неактивне",
   "recording stopped early": "запис зупинено раніше",
   "Recording continued in a new file": "Запис продовжено в новому файлі",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Не вдалося завершити запис. Файл збережено в Галереї для відновлення"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Не вдалося завершити запис. Файл збережено в Галереї для відновлення",
+  "Recording stopped: {0}": "Запис зупинено: {0}"
 }

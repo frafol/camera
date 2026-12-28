@@ -3656,13 +3656,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // MediaRecorder file-size limit / recorder error: stop through the
     // normal path so the file is finalized and published, and tell the user
     // why, instead of leaving the UI in REC over a silently stopped file.
+    // Only the stop reason is announced here: whether the video was
+    // actually saved is reported by stopRecording() after the file is
+    // finalized and verified, never before.
     LaunchedEffect(Unit) {
         val onLimit: (String) -> Unit = { reasonKey ->
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 if (recordingActive()) {
                     Toast.makeText(
                         context,
-                        tr("Recording stopped: {0}. Video saved to Gallery", tr(reasonKey)),
+                        tr("Recording stopped: {0}", tr(reasonKey)),
                         Toast.LENGTH_LONG
                     ).show()
                     stopRecordingRef[0]?.invoke()
@@ -3735,6 +3738,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Engine re-checks free space on its drain thread and asks
                 // for a graceful stop before the disk fills; the HUD effect
                 // below performs the same stop as a backstop.
+                onSegmentNotice = { messageKey ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        Toast.makeText(context, tr(messageKey), Toast.LENGTH_LONG).show()
+                    }
+                },
                 onLowStorage = {
                     timelapseStopRequested = true
                     android.os.Handler(android.os.Looper.getMainLooper()).post {

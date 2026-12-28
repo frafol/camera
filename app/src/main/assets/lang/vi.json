@@ -996,5 +996,6 @@
   "camera source became inactive": "nguồn máy ảnh không hoạt động",
   "recording stopped early": "ghi dừng sớm",
   "Recording continued in a new file": "Đã tiếp tục ghi vào tệp mới",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Không thể hoàn tất bản ghi. Tệp đã được giữ trong Thư viện để khôi phục"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Không thể hoàn tất bản ghi. Tệp đã được giữ trong Thư viện để khôi phục",
+  "Recording stopped: {0}": "Đã dừng ghi: {0}"
 }

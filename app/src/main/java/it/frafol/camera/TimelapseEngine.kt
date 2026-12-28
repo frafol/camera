@@ -2,6 +2,7 @@ package it.frafol.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.os.Bundle
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.MediaCodec
@@ -234,6 +235,14 @@ class TimelapseEngine(private val context: Context) {
     @Volatile private var muxerClosedCleanly = false
     private val lowStorageNotified = AtomicBoolean(false)
     @Volatile private var onLowStorage: (() -> Unit)? = null
+    @Volatile private var onSegmentNotice: ((String) -> Unit)? = null
+    // Legacy (API 28/29) muxer segmentation: AOSP MPEG4Writer only
+    // guarantees 64-bit MP4 offsets from Android 11 (API 30), and
+    // minSdk is 28, so below API 30 the recording switches to a new
+    // file at a keyframe before the 32-bit ceiling instead of
+    // stopping or corrupting the MP4. On API 30+ one file passes 4 GB.
+    @Volatile private var outputBaseName: String = "CAMERA_TIMELAPSE"
+    private val segmentFramesEncoded = AtomicLong(0L)
 
     val surface: Surface? get() = inputSurface
     val isRunning: Boolean get() = drainRunning.get()
@@ -279,7 +288,8 @@ class TimelapseEngine(private val context: Context) {
         height: Int,
         codecSetting: TimelapseCodec,
         filePrefix: String,
-        onLowStorage: (() -> Unit)? = null
+        onLowStorage: (() -> Unit)? = null,
+        onSegmentNotice: ((String) -> Unit)? = null
     ): Surface? {
         if (isRunning) return inputSurface
         require(width > 0 && height > 0) { "Timelapse dimensions must be positive" }
@@ -287,9 +297,11 @@ class TimelapseEngine(private val context: Context) {
         val evenHeight = height - (height % 2)
         fatalError = null
         framesEncoded.set(0L)
+        segmentFramesEncoded.set(0L)
         muxerClosedCleanly = false
         lowStorageNotified.set(false)
         this.onLowStorage = onLowStorage
+        this.onSegmentNotice = onSegmentNotice
 
         var localCodec: MediaCodec? = null
         var localMuxer: MediaMuxer? = null
@@ -306,6 +318,7 @@ class TimelapseEngine(private val context: Context) {
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
             }
+            outputBaseName = "${filePrefix}_TIMELAPSE_$stamp"
             localUri = context.contentResolver.insert(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
             ) ?: throw IllegalStateException("Could not create timelapse file")
@@ -397,13 +410,13 @@ class TimelapseEngine(private val context: Context) {
         }
 
         val publishable = uri != null && TimelapseRecordingPolicy.isPublishable(
-            framesEncoded = framesEncoded.get(),
+            framesEncoded = segmentFramesEncoded.get(),
             muxerClosedCleanly = muxerClosedCleanly
         )
         if (!publishable) {
             AppLog.w(
                 "TimelapseEngine",
-                "Discarding timelapse: frames=${framesEncoded.get()} " +
+                "Discarding timelapse: frames=${segmentFramesEncoded.get()} " +
                     "muxerClosedCleanly=$muxerClosedCleanly error=$fatalError"
             )
             uri?.let { try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {} }
@@ -436,10 +449,16 @@ class TimelapseEngine(private val context: Context) {
         }
     }
 
-    private fun drainLoop(localCodec: MediaCodec, localMuxer: MediaMuxer) {
+    private fun drainLoop(localCodec: MediaCodec, firstMuxer: MediaMuxer) {
         val info = MediaCodec.BufferInfo()
+        var currentMuxer = firstMuxer
         var trackIndex = -1
         var muxerStarted = false
+        var trackFormat: MediaFormat? = null
+        var segmentIndex = 1
+        var segmentBytes = 0L
+        var segmentPtsOffsetUs = 0L
+        var syncFrameRequested = false
         // First check one interval in: start() has just been gated on free
         // space by the caller, and the owner needs a moment to publish its
         // recording state before a stop request can be acted on.
@@ -473,20 +492,129 @@ class TimelapseEngine(private val context: Context) {
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         if (muxerStarted) throw IllegalStateException("Timelapse format changed twice")
-                        trackIndex = localMuxer.addTrack(localCodec.outputFormat)
-                        localMuxer.start()
+                        trackFormat = localCodec.outputFormat
+                        trackIndex = currentMuxer.addTrack(trackFormat)
+                        currentMuxer.start()
                         muxerStarted = true
                     }
                     outputIndex >= 0 -> {
                         val buffer: ByteBuffer? = localCodec.getOutputBuffer(outputIndex)
+                        val isKeyframe = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                        val isCodecConfig =
+                            info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (buffer != null && info.size > 0 && muxerStarted && !isCodecConfig &&
+                            VideoRecordingPolicy.shouldSwitchMuxerSegment(
+                                segmentBytes, Build.VERSION.SDK_INT, isKeyframe
+                            )
+                        ) {
+                            // API 28/29 only: close this file below the
+                            // 32-bit MP4 ceiling and continue seamlessly
+                            // in the next segment, starting at this
+                            // keyframe with rebased timestamps. The
+                            // encoder and GL gate never stop.
+                            val format = trackFormat
+                                ?: throw IllegalStateException("Timelapse track format missing")
+                            val previousUri = outputUri
+                            val previousPfd = outputPfd
+                            var previousClosedCleanly = false
+                            try {
+                                currentMuxer.stop()
+                                previousClosedCleanly = true
+                            } catch (error: Exception) {
+                                AppLog.e("TimelapseEngine", "segment muxer stop failed", error)
+                            }
+                            try { currentMuxer.release() } catch (_: Exception) {}
+                            muxerStarted = false
+                            try { previousPfd?.close() } catch (_: Exception) {}
+                            if (previousUri != null) {
+                                if (previousClosedCleanly) {
+                                    try {
+                                        RecordingStorage.publish(context, previousUri)
+                                    } catch (_: Exception) {}
+                                } else {
+                                    RecordingStorage.quarantine(
+                                        context, previousUri, outputBaseName
+                                    )
+                                    try {
+                                        onSegmentNotice?.invoke(
+                                            "Recording could not be finalized. " +
+                                                "The file was kept in Gallery for recovery"
+                                        )
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            // Previous segment is published/quarantined:
+                            // detach it so a failure creating the next
+                            // segment cannot make stop() delete it.
+                            outputUri = null
+                            outputPfd = null
+                            segmentFramesEncoded.set(0L)
+                            segmentIndex++
+                            val next = RecordingStorage.createPendingVideo(
+                                context, "${outputBaseName}_part$segmentIndex.mp4"
+                            ) ?: throw IllegalStateException(
+                                "Could not create next timelapse segment"
+                            )
+                            val nextMuxer = MediaMuxer(
+                                next.second.fileDescriptor,
+                                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                            )
+                            nextMuxer.setOrientationHint(0)
+                            trackIndex = nextMuxer.addTrack(format)
+                            nextMuxer.start()
+                            currentMuxer = nextMuxer
+                            muxer = nextMuxer
+                            outputUri = next.first
+                            outputPfd = next.second
+                            muxerStarted = true
+                            muxerClosedCleanly = false
+                            segmentFramesEncoded.set(0L)
+                            segmentBytes = 0L
+                            segmentPtsOffsetUs = info.presentationTimeUs
+                            syncFrameRequested = false
+                            AppLog.i(
+                                "TimelapseEngine",
+                                "continued in segment $segmentIndex at keyframe"
+                            )
+                            try {
+                                onSegmentNotice?.invoke("Recording continued in a new file")
+                            } catch (_: Exception) {}
+                        }
                         if (buffer != null && info.size > 0 && muxerStarted) {
                             buffer.position(info.offset)
                             buffer.limit(info.offset + info.size)
                             // BufferInfo PTS is in microseconds, derived by the
                             // codec from eglPresentationTimeANDROID nanoseconds.
-                            localMuxer.writeSampleData(trackIndex, buffer, info)
-                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            // Rebase onto the current segment so each file
+                            // starts near zero.
+                            val adjusted = MediaCodec.BufferInfo().apply {
+                                set(
+                                    info.offset, info.size,
+                                    (info.presentationTimeUs - segmentPtsOffsetUs)
+                                        .coerceAtLeast(0L),
+                                    info.flags
+                                )
+                            }
+                            currentMuxer.writeSampleData(trackIndex, buffer, adjusted)
+                            // Sample bytes plus per-sample MP4 overhead;
+                            // close enough against a ceiling with hundreds
+                            // of MB of headroom.
+                            segmentBytes += info.size + 64L
+                            if (!isCodecConfig) {
                                 framesEncoded.incrementAndGet()
+                                segmentFramesEncoded.incrementAndGet()
+                            }
+                            if (!syncFrameRequested &&
+                                VideoRecordingPolicy.shouldRequestSyncFrame(
+                                    segmentBytes, Build.VERSION.SDK_INT
+                                )
+                            ) {
+                                syncFrameRequested = true
+                                try {
+                                    localCodec.setParameters(Bundle().apply {
+                                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                                    })
+                                } catch (_: Exception) {}
                             }
                         }
                         val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -504,7 +632,7 @@ class TimelapseEngine(private val context: Context) {
             drainRunning.set(false)
             if (muxerStarted) {
                 try {
-                    localMuxer.stop()
+                    currentMuxer.stop()
                     // Index written: the MP4 is playable even if an encoder
                     // error brought us here. stop() preserves it.
                     muxerClosedCleanly = true
@@ -517,7 +645,7 @@ class TimelapseEngine(private val context: Context) {
             } else if (fatalError == null) {
                 fatalError = "Timelapse encoder produced no format"
             }
-            try { localMuxer.release() } catch (_: Exception) {}
+            try { currentMuxer.release() } catch (_: Exception) {}
         }
     }
 
@@ -529,6 +657,7 @@ class TimelapseEngine(private val context: Context) {
         outputPfd = null
         drainThread = null
         onLowStorage = null
+        onSegmentNotice = null
         drainRunning.set(false)
     }
 

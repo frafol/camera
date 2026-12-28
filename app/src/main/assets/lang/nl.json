@@ -996,5 +996,6 @@
   "camera source became inactive": "camerabron inactief",
   "recording stopped early": "opname vroeg gestopt",
   "Recording continued in a new file": "Opname voortgezet in een nieuw bestand",
-  "Recording could not be finalized. The file was kept in Gallery for recovery": "Opname kon niet worden afgerond. Het bestand is in de Galerij bewaard voor herstel"
+  "Recording could not be finalized. The file was kept in Gallery for recovery": "Opname kon niet worden afgerond. Het bestand is in de Galerij bewaard voor herstel",
+  "Recording stopped: {0}": "Opname gestopt: {0}"
 }
