@@ -179,4 +179,59 @@ class ConcurrencyGuardsTest {
         assertTrue(state.desktopRequest(enabled = false, generation = 2L))
         assertFalse(state.canStart(switchOn = true, permissionGranted = true))
     }
+
+    @Test
+    fun fallbackCloseAfterShutdownIsAwaitedByTeardown() {
+        val coordinator = OrderedCloseCoordinator("test-close-fallback")
+        val executorBusy = CountDownLatch(1)
+        val releaseExecutor = CountDownLatch(1)
+        coordinator.enqueue {
+            executorBusy.countDown()
+            releaseExecutor.await(5, TimeUnit.SECONDS)
+        }
+        assertTrue(executorBusy.await(5, TimeUnit.SECONDS))
+        val teardownDone = AtomicBoolean(false)
+        val teardown = Thread {
+            assertTrue(coordinator.shutdownAndAwait(emptyList()))
+            teardownDone.set(true)
+        }.apply { isDaemon = true; start() }
+        Thread.sleep(150)
+        // Shutdown has started (executor busy): a late close, e.g. an
+        // ICE callback that removed its client just before teardown
+        // collected the rest, must run on a registered fallback and
+        // teardown must wait for it before reporting completion.
+        val fallbackStarted = CountDownLatch(1)
+        val releaseFallback = CountDownLatch(1)
+        val fallbackDone = AtomicBoolean(false)
+        val queuedOnExecutor = coordinator.enqueueOrFallback({
+            fallbackStarted.countDown()
+            releaseFallback.await(5, TimeUnit.SECONDS)
+            fallbackDone.set(true)
+        }, "test-close-fallback-thread")
+        assertFalse(queuedOnExecutor)
+        assertTrue(fallbackStarted.await(5, TimeUnit.SECONDS))
+        releaseExecutor.countDown()
+        Thread.sleep(250)
+        // Executor drained, but the fallback close is still running:
+        // teardown must not complete (factory release waits).
+        assertFalse(teardownDone.get())
+        assertFalse(fallbackDone.get())
+        releaseFallback.countDown()
+        teardown.join(5_000)
+        assertFalse(teardown.isAlive)
+        assertTrue(teardownDone.get())
+        assertTrue(fallbackDone.get())
+    }
+
+    @Test
+    fun enqueueAfterBeginShutdownNeverQueuesOnExecutor() {
+        val coordinator = OrderedCloseCoordinator("test-close-begin")
+        assertTrue(coordinator.beginShutdown(emptyList()))
+        assertFalse(coordinator.beginShutdown(emptyList()))
+        assertFalse(coordinator.enqueue { })
+        val ran = CountDownLatch(1)
+        assertFalse(coordinator.enqueueOrFallback({ ran.countDown() }, "test-late"))
+        assertTrue(coordinator.awaitClosed())
+        assertEquals(0L, ran.count)
+    }
 }

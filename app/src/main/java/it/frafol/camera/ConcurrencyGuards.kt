@@ -23,30 +23,74 @@ internal class OrderedCloseCoordinator(threadName: String) {
     }
     private val closed = AtomicBoolean(false)
 
+    /**
+     * Serializes enqueueing against shutdown initiation. A task is
+     * therefore either queued on the executor before shutdown starts
+     * (so the teardown barrier includes it) or, when it arrives after
+     * shutdown, registered as a fallback thread that [awaitClosed]
+     * also waits for. It can never slip between the barrier and the
+     * release of shared resources.
+     */
+    private val gate = Any()
+    private var shutdownStarted = false
+    private val fallbackThreads = mutableSetOf<Thread>()
+
     val isClosed: Boolean get() = closed.get()
     val isTerminated: Boolean get() = executor.isTerminated
     fun isCloseThread(): Boolean = Thread.currentThread() === closeThread
 
-    /** Queues [task]; false when the executor is already shut down. */
-    fun enqueue(task: () -> Unit): Boolean = try {
-        executor.execute { task() }
-        true
-    } catch (_: Exception) {
-        false
+    /** Queues [task]; false when shutdown has already started. */
+    fun enqueue(task: () -> Unit): Boolean = synchronized(gate) {
+        if (shutdownStarted) return false
+        try {
+            executor.execute { task() }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
+
+    /**
+     * Queues [task] on the close executor, or — when shutdown already
+     * started — runs it on a fallback thread registered with this
+     * coordinator, so [awaitClosed] cannot report completion before
+     * the task finished. Returns true when queued on the executor.
+     * Callers that must not run the task inline (WebRTC callbacks)
+     * use this instead of spawning an unregistered thread.
+     */
+    fun enqueueOrFallback(task: () -> Unit, fallbackThreadName: String): Boolean =
+        synchronized(gate) {
+            if (!shutdownStarted) {
+                try {
+                    executor.execute { task() }
+                    return true
+                } catch (_: Exception) {
+                    // Fall through to the registered fallback below.
+                }
+            }
+            val fallback = Thread({ task() }, fallbackThreadName)
+                .apply { isDaemon = true }
+            fallbackThreads.add(fallback)
+            fallback.start()
+            false
+        }
 
     /**
      * Queues [tasks] and waits for them plus everything queued before.
      * Returns false without waiting when called on the close thread.
      */
     fun runAndAwait(tasks: List<() -> Unit>): Boolean {
-        tasks.forEach { enqueue(it) }
+        tasks.forEach { enqueueOrFallback(it, "OrderedCloseFallback") }
         if (isCloseThread()) return false
-        val barrier = try {
-            executor.submit<Unit> { }
-        } catch (_: Exception) {
-            return executor.isTerminated
+        val barrier = synchronized(gate) {
+            if (shutdownStarted) null
+            else try {
+                executor.submit<Unit> { }
+            } catch (_: Exception) {
+                null
+            }
         }
+        if (barrier == null) return awaitClosed()
         var interrupted = false
         while (true) {
             try {
@@ -63,27 +107,76 @@ internal class OrderedCloseCoordinator(threadName: String) {
     }
 
     /**
+     * Starts final teardown without waiting: queues [tasks] and shuts
+     * the executor down, atomically against [enqueue] /
+     * [enqueueOrFallback]. Safe to call under a caller's lock that
+     * also guards removal of the resources [tasks] close, which makes
+     * "remove + enqueue" atomic against "collect + shutdown".
+     * Returns false when teardown was already started.
+     */
+    fun beginShutdown(tasks: List<() -> Unit>): Boolean = synchronized(gate) {
+        if (shutdownStarted) return false
+        shutdownStarted = true
+        closed.set(true)
+        tasks.forEach { task ->
+            try {
+                executor.execute { task() }
+            } catch (_: Exception) {
+                val fallback = Thread({ task() }, "OrderedCloseFallback")
+                    .apply { isDaemon = true }
+                fallbackThreads.add(fallback)
+                fallback.start()
+            }
+        }
+        executor.shutdown()
+        true
+    }
+
+    /**
      * Final teardown: queues [tasks], shuts the executor down and waits
      * for termination. False means deferred (called on close thread);
      * shared resources must not be released until [awaitClosed].
      */
     fun shutdownAndAwait(tasks: List<() -> Unit>): Boolean {
-        if (!closed.compareAndSet(false, true)) return awaitClosed()
-        val completed = runAndAwait(tasks)
-        executor.shutdown()
-        if (!completed) return false
+        beginShutdown(tasks)
+        if (isCloseThread()) return false
         return awaitClosed()
     }
 
-    /** Blocks until the executor terminated; false on the close thread. */
+    /**
+     * Blocks until the executor terminated and every registered
+     * fallback thread finished; false on the close thread. Once this
+     * returns true, no close task registered before that moment can
+     * still be running.
+     */
     fun awaitClosed(): Boolean {
         if (isCloseThread()) return false
         var interrupted = false
-        while (!executor.isTerminated) {
-            try {
-                if (executor.awaitTermination(1, TimeUnit.SECONDS)) break
-            } catch (_: InterruptedException) {
-                interrupted = true
+        while (true) {
+            while (!executor.isTerminated) {
+                try {
+                    if (executor.awaitTermination(1, TimeUnit.SECONDS)) break
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            val aliveFallbacks = synchronized(gate) {
+                fallbackThreads.removeIf { !it.isAlive }
+                if (fallbackThreads.isEmpty()) {
+                    emptyList()
+                } else {
+                    fallbackThreads.toList()
+                }
+            }
+            if (aliveFallbacks.isEmpty()) break
+            for (fallback in aliveFallbacks) {
+                while (fallback.isAlive) {
+                    try {
+                        fallback.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
             }
         }
         if (interrupted) Thread.currentThread().interrupt()

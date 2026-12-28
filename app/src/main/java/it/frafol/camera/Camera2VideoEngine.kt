@@ -232,6 +232,19 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var onSlowMotionLowLight: (() -> Unit)? = null
     private var slowMotionLowLightWarned = false
 
+    /**
+     * Always-on Motion Photo encoder surface for Camera2 still sessions.
+     * The GL pipeline renders every preview frame upright into it (the
+     * same recorder output video recording uses, idle in Photo mode),
+     * so no extra HAL stream is needed and the appended MP4 needs no
+     * orientation hint. Pass null to detach. Video recording, timelapse
+     * and slow motion reuse the same GL output and must only start
+     * after this is detached (mode switch closes the photo session).
+     */
+    fun setMotionPhotoSurface(surface: Surface?) {
+        gl.setRecorder(surface, 0)
+    }
+
     fun setTimelapseEncoder(surface: Surface?, gate: ((Long) -> Long?)?) {
         gl.setTimelapseGate(gate)
         gl.setRecorder(surface, 0)

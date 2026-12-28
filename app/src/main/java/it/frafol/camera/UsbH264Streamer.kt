@@ -285,12 +285,17 @@ class UsbH264Streamer(
         }
         initialPacket?.let { newViewer.enqueueFirst(it) }
         viewer = newViewer
-        newViewer.start()
+        // Register the viewer generation BEFORE starting the reader
+        // thread: the desktop may send SetAudioEnabled immediately on
+        // connect, and if the reader delivered it before the
+        // generation was registered, the command was rejected as
+        // belonging to a not-yet-connected viewer and lost.
+        onViewerCountChanged(1, generation)
         configBytes?.let { newViewer.enqueueConfig(it) }
         // Audio already running (reconnect): config precedes any audio frame.
         audioConfigPacket?.let { newViewer.enqueueAudioConfig(it) }
+        newViewer.start()
         requestKeyFrame()
-        onViewerCountChanged(1, generation)
         return true
     }
 

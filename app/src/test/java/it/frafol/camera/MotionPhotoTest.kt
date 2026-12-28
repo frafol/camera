@@ -199,4 +199,24 @@ class MotionPhotoTest {
         assertTrue(!DeviceCapabilities.rawRule(false, 3))
         assertTrue(!DeviceCapabilities.rawRule(true, 0))
     }
+
+    @Test
+    fun composeAfterProcessingReplacesStaleContainer() {
+        // Background processing re-encodes the JPEG: any previous XMP
+        // container is gone (or stale), so composition must write a
+        // fresh directory whose lengths match the final file exactly,
+        // with a single MotionPhoto item even if composed twice.
+        val processed = fakeJpeg()
+        val mp4 = ByteArray(400) { 0x44 }
+        val once = MotionPhotoContainer.compose(processed, mp4, 1_500_000L)
+        val twice = MotionPhotoContainer.compose(once, mp4, 1_500_000L)
+        val (_, xmp) = MotionPhotoContainer.stripXmp(twice)
+        assertValidXml(xmp!!)
+        val items = MotionPhotoContainer.parseExistingItems(xmp)
+        assertEquals(listOf("Primary", "MotionPhoto"), items.map { it.semantic })
+        assertEquals(mp4.size.toLong(), items[1].length)
+        assertEquals(twice.size.toLong(), items.sumOf { it.length })
+        assertTrue(twice.copyOfRange(twice.size - mp4.size, twice.size).contentEquals(mp4))
+        assertEquals(1, xmp.split("Camera:MotionPhoto=\"1\"").size - 1)
+    }
 }

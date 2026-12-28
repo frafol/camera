@@ -1,11 +1,16 @@
 package it.frafol.camera
 
+import android.content.ContentValues
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
@@ -159,6 +164,81 @@ object MotionPhotoContainer {
         stripped.copyInto(out, pos, 2, stripped.size); pos += stripped.size - 2
         mp4.copyInto(out, pos)
         return out
+    }
+}
+
+
+/**
+ * Appends an extracted Motion Photo MP4 to an already-saved JPEG,
+ * whichever path produced it (CameraX direct save, Camera2 still,
+ * background processing queue, enhancer, stacking). Composition is
+ * always last, after EXIF/processing, because any re-encode would
+ * strip the XMP container and orphan the appended video. Atomic: the
+ * composed file is written as a new pending MediaStore entry named
+ * "<baseName>MP.jpg" and the original is deleted only after it
+ * succeeds; on any failure (including OOM) the plain JPEG stays
+ * exactly as saved and null is returned.
+ */
+object MotionPhotoComposer {
+    fun composeSavedPhoto(
+        context: Context,
+        savedUri: Uri,
+        baseName: String,
+        mp4Bytes: ByteArray,
+        presentationTimestampUs: Long
+    ): Uri? {
+        if (mp4Bytes.isEmpty()) {
+            AppLog.w("MotionPhoto", "compose skipped for $baseName: empty MP4")
+            return null
+        }
+        var composedUri: Uri? = null
+        return try {
+            val jpeg = context.contentResolver.openInputStream(savedUri)
+                ?.use { it.readBytes() }
+                ?: throw IllegalStateException("saved JPEG unreadable")
+            val composed = MotionPhotoContainer.compose(jpeg, mp4Bytes, presentationTimestampUs)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "${baseName}MP.jpg")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Camera")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            composedUri = context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+            )
+            val target = composedUri
+                ?: throw IllegalStateException("composed insert failed")
+            context.contentResolver.openOutputStream(target, "w")
+                ?.use { it.write(composed) }
+                ?: throw IllegalStateException("composed open failed")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val publish = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                context.contentResolver.update(target, publish, null, null)
+            }
+            context.contentResolver.delete(savedUri, null, null)
+            AppLog.i(
+                "MotionPhoto",
+                "composed ${baseName}MP.jpg jpegBytes=${jpeg.size} mp4Bytes=${mp4Bytes.size} " +
+                    "presentationUs=$presentationTimestampUs uri=$target"
+            )
+            target
+        } catch (error: OutOfMemoryError) {
+            AppLog.w("MotionPhoto", "compose OOM for $baseName; plain JPEG kept", error)
+            composedUri?.let {
+                try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {}
+            }
+            null
+        } catch (error: Exception) {
+            AppLog.w("MotionPhoto", "compose failed for $baseName; plain JPEG kept", error)
+            composedUri?.let {
+                try { context.contentResolver.delete(it, null, null) } catch (_: Exception) {}
+            }
+            null
+        }
     }
 }
 
@@ -348,6 +428,12 @@ class MotionPhotoRecorder(val width: Int, val height: Int) {
                 "baseOffsetUs=${shutterElapsedUs - shutterPtsUs}"
         )
         val samples = buffer.extract(shutterPtsUs)
+        AppLog.i(
+            "MotionPhoto",
+            "extract samples=${samples.size} bufferSamples=${buffer.size()} " +
+                "firstKeyFrame=${samples.firstOrNull()?.keyFrame} " +
+                "windowUs=${samples.firstOrNull()?.ptsUs}..${samples.lastOrNull()?.ptsUs}"
+        )
         if (samples.isEmpty() || !samples.first().keyFrame) return null
         val firstPts = samples.first().ptsUs
         val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)

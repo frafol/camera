@@ -34,6 +34,19 @@ class WebRtcSessionManager(
     )
 
     private val clients = ConcurrentHashMap<String, Client>()
+
+    /**
+     * Makes "remove client + enqueue its close" atomic against
+     * "collect clients + start teardown shutdown" in [closeAll]: an
+     * ICE callback either enqueues its close before shutdown begins
+     * (the teardown barrier then includes it) or finds the client
+     * already collected by teardown. Without this, a callback that
+     * removed its client just before closeAll collected the rest
+     * could enqueue after the barrier, run on an unregistered
+     * fallback thread, and dispose its PeerConnection after the
+     * factory/tracks/EGL were already released.
+     */
+    private val clientsLock = Any()
     // PeerConnection.close()/dispose() must not run on the ICE callback
     // (signaling) thread: closing from inside its own callback can
     // deadlock the native signaling thread. All closes go through this
@@ -152,8 +165,9 @@ class WebRtcSessionManager(
     fun setAudioTrack(track: MediaStreamTrack?): Boolean {
         if (audioTrack === track) return false
         audioTrack = track
-        if (clients.isEmpty()) return false
-        closeCoordinator.runAndAwait(closeTasksForClients())
+        val tasks = synchronized(clientsLock) { closeTasksForClients() }
+        if (tasks.isEmpty()) return false
+        closeCoordinator.runAndAwait(tasks)
         return true
     }
 
@@ -168,8 +182,18 @@ class WebRtcSessionManager(
      * succeeds on another thread. The manager cannot be reused.
      */
     @Synchronized
-    fun closeAll(): Boolean =
-        closeCoordinator.shutdownAndAwait(closeTasksForClients())
+    fun closeAll(): Boolean {
+        // Collect + shutdown initiation under clientsLock, atomic
+        // against closeClient's remove + enqueue (see clientsLock).
+        // Waiting happens outside the lock so ICE callbacks are not
+        // blocked behind the barrier; they find their client already
+        // collected and return.
+        synchronized(clientsLock) {
+            closeCoordinator.beginShutdown(closeTasksForClients())
+        }
+        if (closeCoordinator.isCloseThread()) return false
+        return closeCoordinator.awaitClosed()
+    }
 
     /** Blocks until teardown really finished; false on the close thread. */
     fun awaitClosed(): Boolean = closeCoordinator.awaitClosed()
@@ -204,16 +228,17 @@ class WebRtcSessionManager(
     }
 
     private fun closeClient(id: String) {
-        val client = clients.remove(id) ?: return
-        if (!client.closed.compareAndSet(false, true)) return
-        // Off the callback thread: ICE FAILED/CLOSED arrives on the
-        // signaling thread, where close/dispose can hang.
-        if (!closeCoordinator.enqueue(closeTask(client))) {
-            // Executor already shut down (manager teardown raced this
-            // callback): still release the connection, but never inline
-            // on a WebRTC callback thread.
-            Thread(closeTask(client), "WebRtcCloseFallback")
-                .apply { isDaemon = true; start() }
+        // Remove + enqueue atomically against closeAll's collect +
+        // shutdown (see clientsLock). Off the callback thread: ICE
+        // FAILED/CLOSED arrives on the signaling thread, where
+        // close/dispose can hang. If shutdown somehow already started
+        // without collecting this client, the close runs on a
+        // fallback thread registered with the coordinator, so
+        // teardown still waits for it before shared resources go.
+        synchronized(clientsLock) {
+            val client = clients.remove(id) ?: return
+            if (!client.closed.compareAndSet(false, true)) return
+            closeCoordinator.enqueueOrFallback(closeTask(client), "WebRtcCloseFallback")
         }
     }
 

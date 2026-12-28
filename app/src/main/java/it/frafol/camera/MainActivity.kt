@@ -815,6 +815,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var motionPhotoBroken by remember { mutableStateOf(false) }
     var rawJpegBroken by remember { mutableStateOf(false) }
     var lastBindUsedMotionPhoto by remember { mutableStateOf(false) }
+    // Camera2 still route (independent sensor IDs) has its own Motion
+    // Photo recorder fed by the GL pipeline; it never went through the
+    // CameraX bind that creates the second preview stream, so Camera2
+    // shots used to save as plain JPEGs with no recorder/composition.
+    var camera2MotionActive by remember { mutableStateOf(false) }
+    var camera2MotionBroken by remember { mutableStateOf(false) }
     var lastBindUsedRawJpeg by remember { mutableStateOf(false) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     LaunchedEffect(deviceRotation, imageCapture, videoCapture) {
@@ -2496,6 +2502,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             // encoder. If preview+still+encoder cannot bind together, the
             // bind fallback marks it broken and the toggle hides.
             lastBindUsedMotionPhoto = motionPhotoActive()
+            camera2MotionActive = false
             if (lastBindUsedMotionPhoto) {
                 val motionPreview = Preview.Builder()
                     .setResolutionSelector(
@@ -2915,7 +2922,43 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!ok) {
             camera2Engine.closeAll()
             camera2Active = false
+            camera2MotionActive = false
             return false
+        }
+        // Motion Photo on the Camera2 still route: the GL pipeline
+        // renders every preview frame upright into the always-on
+        // encoder (its recorder output is idle in Photo mode), so no
+        // extra HAL stream is needed. Detach/stop in every other
+        // Camera2 mode, where that GL output belongs to recording.
+        if (photoSession && motionPhotoActive() && !camera2MotionBroken) {
+            try {
+                motionRecorderRef[0]?.stop()
+                val recorder = MotionPhotoRecorder(1080, 1920)
+                recorder.start()
+                motionRecorderRef[0] = recorder
+                camera2Engine.setMotionPhotoSurface(recorder.surface)
+                camera2MotionActive = true
+                AppLog.i(
+                    "MotionPhoto",
+                    "Camera2 recorder started camera=$id size=1080x1920 " +
+                        "stream=${cfg.previewSize.width}x${cfg.previewSize.height}"
+                )
+            } catch (error: Exception) {
+                AppLog.w("MotionPhoto", "Camera2 recorder failed to start camera=$id", error)
+                camera2Engine.setMotionPhotoSurface(null)
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+                camera2MotionActive = false
+                camera2MotionBroken = true
+            }
+        } else {
+            if (camera2MotionActive) {
+                camera2Engine.setMotionPhotoSurface(null)
+                motionRecorderRef[0]?.stop()
+                motionRecorderRef[0] = null
+                AppLog.i("MotionPhoto", "Camera2 recorder stopped (mode=$captureMode)")
+            }
+            camera2MotionActive = false
         }
         minZoomRatio = cfg.zoomMin
         maxZoomRatio = cfg.zoomMax
@@ -4463,6 +4506,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val multi = maxOf(if (lensTuning != null && lensTuning.multiFrame > 1 && settings.multiFrameStills && !isFlashOn) lensTuning.multiFrame else 1, if (!isFlashOn) tuningNow().mergedFrames else 1)
             val sharpenAmount = lensTuning?.sharpen ?: 0f
             val shotOrientation = camera2Engine.jpegOrientation(deviceRotation)
+            val motionRecorder = if (camera2MotionActive) motionRecorderRef[0] else null
+            val motionShutterElapsedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            AppLog.i(
+                "MotionPhoto",
+                "Camera2 shutter motionRequested=${settings.motionPhoto} " +
+                    "motionActive=$camera2MotionActive recorder=${motionRecorder != null} " +
+                    "bufferSamples=${motionRecorder?.buffer?.size()}"
+            )
             val operation = captureOperations.begin(CaptureOperationRegistry.Kind.CAMERA2_STILL)
             if (multi > 1) {
                 isProcessingNight = nightGate.begin()
@@ -4492,6 +4543,48 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // The camera is free as soon as the JPEG(s) are in memory. Post-processing
                     // continues on the background dispatcher and must not block another exposure.
                     if (camera2CaptureGeneration == captureGeneration) isProcessingCamera2Photo = false
+                    // Motion Photo tail (+1.5 s), then extract the MP4.
+                    // The clip travels with the photo through stacking,
+                    // the processing queue and the enhancer, and is
+                    // composed last: any re-encode before composition
+                    // would strip the XMP container and orphan the video.
+                    var motionMp4Bytes: ByteArray? = null
+                    var motionPresentationUs = -1L
+                    if (motionRecorder != null && frames.isNotEmpty()) {
+                        val waitMs = (motionShutterElapsedUs + 1_500_000L -
+                            SystemClock.elapsedRealtimeNanos() / 1_000L) / 1_000L
+                        if (waitMs > 0) delay(waitMs)
+                        val extracted = withContext(Dispatchers.IO) {
+                            val mp4File = java.io.File(
+                                context.cacheDir, "motion_camera2_$fileName.mp4"
+                            )
+                            try {
+                                // GL already rendered the clip upright.
+                                val presentationUs = motionRecorder.writeMp4(
+                                    mp4File, motionShutterElapsedUs, 0
+                                )
+                                if (presentationUs != null && mp4File.length() > 0) {
+                                    presentationUs to mp4File.readBytes()
+                                } else {
+                                    null
+                                }
+                            } catch (error: Exception) {
+                                AppLog.w("MotionPhoto", "Camera2 MP4 extraction failed", error)
+                                null
+                            } finally {
+                                try { mp4File.delete() } catch (_: Exception) {}
+                            }
+                        }
+                        if (extracted != null) {
+                            motionPresentationUs = extracted.first
+                            motionMp4Bytes = extracted.second
+                        }
+                        AppLog.i(
+                            "MotionPhoto",
+                            "Camera2 extraction mp4Bytes=${motionMp4Bytes?.size} " +
+                                "presentationUs=$motionPresentationUs"
+                        )
+                    }
                     val jpeg: ByteArray? = frames.firstOrNull()?.jpeg
                     var stackedUri: Uri? = null
                     if (frames.size >= 2) {
@@ -4518,7 +4611,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             fallbackSensorIso = capturedSensorIso,
                             fallbackExposureSeconds = capturedExposureSeconds,
                             cropZoom = swCrop,
-                            resultLabel = tr("Photo saved to Gallery")
+                            resultLabel = tr("Photo saved to Gallery"),
+                            motionMp4Bytes = motionMp4Bytes,
+                            motionPresentationUs = motionPresentationUs
                         )
                         queuedForBackground = PhotoProcessingQueue.enqueue(context, request) != null
                         if (queuedForBackground) null else withContext(Dispatchers.Default) {
@@ -4564,9 +4659,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                         }
                     }
-                    if (queuedForBackground) return@launch
-                    if (savedUri != null) {
-                        capturedMedia = CapturedMedia(savedUri, false, tr("Photo saved to Gallery"))
+                    if (queuedForBackground) {
+                        AppLog.i(
+                            "MotionPhoto",
+                            "Camera2 photo queued for processing motionMp4Bytes=${motionMp4Bytes?.size}"
+                        )
+                        return@launch
+                    }
+                    val finalUri = if (savedUri != null && motionMp4Bytes != null &&
+                        motionPresentationUs >= 0L
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            MotionPhotoComposer.composeSavedPhoto(
+                                context, savedUri, "${prefix}_$fileName",
+                                motionMp4Bytes, motionPresentationUs
+                            )
+                        } ?: savedUri
+                    } else {
+                        savedUri
+                    }
+                    if (finalUri != null) {
+                        capturedMedia = CapturedMedia(finalUri, false, tr("Photo saved to Gallery"))
                     } else {
                         Toast.makeText(context, tr("Photo error: {0}", tr("try again")), Toast.LENGTH_LONG).show()
                     }
