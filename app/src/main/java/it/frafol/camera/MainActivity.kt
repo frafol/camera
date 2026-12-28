@@ -3085,7 +3085,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             settings.lastFps = TargetFps.FPS_30
             settings.save()
         }
-        var cfg = (if (photoSession) {
+        val primaryCfg = if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
             camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
         } else {
@@ -3098,9 +3098,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     (captureMode == CaptureMode.SLOW_MOTION || !supportsNativeLensSwitching()),
                 preferFpsOverResolution = captureMode == CaptureMode.SLOW_MOTION
             )
-        }) ?: run {
+        }
+        // The 720p retry below only ran after a session-open failure. A
+        // sensor that cannot even negotiate 1080p30 (or whose advertised
+        // format is rejected during negotiation) must get the same real
+        // fallback instead of making Timelapse/Cinematic unavailable.
+        val fallbackCfg = if (primaryCfg == null &&
+            (captureMode == CaptureMode.CINEMATIC || captureMode == CaptureMode.TIMELAPSE ||
+                captureMode == CaptureMode.HORIZON_LOCK)
+        ) {
+            AppLog.w(
+                "CameraRoute",
+                "$captureMode negotiation failed on camera $id at " +
+                    "$requestedResolution/${reqFps}fps; retrying 720p30"
+            )
+            camera2Engine.negotiateAny(
+                id = id,
+                preferred = VideoRes.HD_720,
+                targetFps = 30,
+                allowFpsFallback = true
+            )
+        } else {
+            null
+        }
+        var cfg = primaryCfg ?: fallbackCfg ?: run {
             // Negotiation failed: never leave the previous session running
             // behind a failed bind (LOG/Flat included).
+            AppLog.w(
+                "CameraRoute",
+                "$captureMode negotiation failed on camera $id at " +
+                    "$requestedResolution/${reqFps}fps"
+            )
             camera2Engine.closeAll()
             camera2Active = false
             return false
@@ -3108,11 +3136,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (photoSession) {
             AppLog.i("CameraPreview", "Camera2 photo $id stream: ${cfg.previewSize.width}x${cfg.previewSize.height}")
         }
-        if (!camera2Active) {
-            camera2Texture = null
-            camera2Surface = null
-            if (profile != VideoColorProfile.LOG10) camera2LogSurface = null
-        }
+        // Do not clear the preview texture/surface here. Special modes now
+        // compose their preview before the bind, so the available callback
+        // may already have fired; clearing the reference would wait forever
+        // for a callback Android will not repeat. Fresh generations clear
+        // these references in prepareFreshCamera2Preview(), after teardown
+        // and before the old view is destroyed.
         camera2Active = true
         val surface = if (captureMode == CaptureMode.LIVE) {
             null
@@ -3124,6 +3153,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2LogSurface
             }
             if (logSurface == null) {
+                AppLog.w(
+                    "CameraRoute",
+                    "$captureMode LOG preview surface timed out camera=$id " +
+                        "generation=$camera2PreviewGeneration"
+                )
                 camera2Engine.closeAll()
                 camera2Active = false
                 return false
@@ -3135,6 +3169,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 camera2Texture
             }
             if (tex == null) {
+                AppLog.w(
+                    "CameraRoute",
+                    "$captureMode preview texture timed out camera=$id " +
+                        "generation=$camera2PreviewGeneration"
+                )
                 camera2Engine.closeAll()
                 camera2Active = false
                 return false
@@ -3240,7 +3279,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             }
         }
         if (!ok && (captureMode == CaptureMode.CINEMATIC ||
-                captureMode == CaptureMode.TIMELAPSE)
+                captureMode == CaptureMode.TIMELAPSE ||
+                captureMode == CaptureMode.HORIZON_LOCK)
         ) {
             // A physical sensor can advertise 1080p30 and still refuse
             // the session (the Edge ultra-wide did exactly that entering
@@ -3347,6 +3387,44 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
 
     /**
+     * Tears the old Camera2/Dual session down before a fresh preview
+     * generation destroys its TextureView/SurfaceView.
+     *
+     * PR #79 incremented the generation first. The old GL pipeline could
+     * therefore keep rendering/swapping into a destroyed preview surface
+     * while the next bind negotiated and waited for the new texture; on the
+     * Edge that wedged Timelapse, Slow Motion and Cinematic behind the same
+     * "Camera2 pipeline unavailable" error. The order is the fix: stop the
+     * engines and detach GL first, only then replace the view.
+     */
+    suspend fun prepareFreshCamera2Preview() {
+        if (dualActive) {
+            dualEngine.stopAndAwait()
+            dualActive = false
+            dualRecording = false
+        }
+        if (camera2MotionActive) {
+            camera2Engine.setMotionPhotoSurface(null)
+            motionRecorderRef[0]?.stop()
+            motionRecorderRef[0] = null
+            camera2MotionActive = false
+        }
+        camera2Engine.closeAll()
+        camera2Active = false
+        camera2Recording = false
+        try { camera2Surface?.release() } catch (_: Exception) {}
+        camera2Texture = null
+        camera2Surface = null
+        camera2LogSurface = null
+        camera2PreviewGeneration += 1
+        AppLog.i(
+            "CameraRoute",
+            "Prepared fresh Camera2 preview mode=$captureMode " +
+                "generation=$camera2PreviewGeneration"
+        )
+    }
+
+    /**
      * Special-mode binds (LOG/Flat, Timelapse/Slow/Cinematic, Horizon,
      * Dual, Live) extracted from bindCameraForLens: the combined method
      * exceeded the JVM 64 KB method limit. Returns true when the mode
@@ -3359,16 +3437,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         startZoom: Float,
         cameraIdOverride: String?
     ): Boolean {
-                // Every special-mode bind gets a brand-new preview view.
-                // Reusing the previous mode's TextureView kept its last
-                // frame frozen on screen (and its SurfaceTexture could
-                // already be destroyed) when the new session failed or
-                // was still opening.
-                camera2PreviewGeneration += 1
-                camera2Texture = null
-                camera2Surface = null
-                camera2LogSurface = null
-                camera2Active = false
+                // Only modes handled here get a fresh preview view. Doing
+                // this for every bind also destroyed the working Photo /
+                // physical-Video TextureView before the generic route ran.
+                // Live keeps its existing pipeline and has no local
+                // Camera2 preview surface to replace.
+                if (Camera2PreviewLifecycle.needsFreshPreview(
+                        captureMode,
+                        settings.videoColorProfile
+                    )
+                ) {
+                    prepareFreshCamera2Preview()
+                }
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile != VideoColorProfile.OFF
                 ) {
@@ -3410,10 +3490,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             cameraPlan.lensIds[LensType.WIDE]
                         ).distinct()
                     }
-                    val profileId = candidates.firstOrNull {
+                    val profileCandidates = candidates.filter {
                         caps.supportsVideoColorProfile(profile, it)
                     }
-                    if (profileId == null) {
+                    if (profileCandidates.isEmpty()) {
                         camera2Active = false
                         cameraError = tr(
                             if (profile == VideoColorProfile.LOG10) {
@@ -3424,9 +3504,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         )
                         return true
                     }
-                    selectedLensId = profileId
-                    if (startCamera2(lens, startZoom, profileId)) {
+                    var startedProfileId: String? = null
+                    for (profileId in profileCandidates) {
+                        selectedLensId = profileId
+                        if (startCamera2(lens, startZoom, profileId)) {
+                            startedProfileId = profileId
+                            break
+                        }
+                        AppLog.w(
+                            "CameraRoute",
+                            "$profile bind failed on camera $profileId; " +
+                                "trying next candidate"
+                        )
+                        prepareFreshCamera2Preview()
+                    }
+                    if (startedProfileId != null) {
                         selectedLens = lens
+                        selectedLensId = startedProfileId
                     } else {
                         camera2Active = false
                         cameraError = tr(
@@ -3503,10 +3597,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "$captureMode bind failed on camera $candidate; " +
                                 "trying next candidate"
                         )
-                        camera2PreviewGeneration += 1
-                        camera2Texture = null
-                        camera2Surface = null
-                        camera2Active = false
+                        prepareFreshCamera2Preview()
                     }
                     if (startedId != null) {
                         selectedLens = if (!front &&
@@ -3550,9 +3641,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         cameraError = tr("Horizon Lock is not available on this phone")
                         return true
                     }
-                    selectedLensId = horizonId
-                    if (startCamera2(lens, startZoom, horizonId)) {
-                        selectedLens = lens
+                    val horizonCandidates = listOfNotNull(
+                        horizonId,
+                        cameraPlan.logicalId,
+                        cameraPlan.hiddenLogicalId,
+                        cameraPlan.lensIds[lens],
+                        cameraPlan.lensIds[LensType.WIDE]
+                    ).distinct()
+                    var startedHorizonId: String? = null
+                    for (candidate in horizonCandidates) {
+                        selectedLensId = candidate
+                        if (startCamera2(lens, startZoom, candidate)) {
+                            startedHorizonId = candidate
+                            break
+                        }
+                        AppLog.w(
+                            "CameraRoute",
+                            "Horizon Lock bind failed on camera $candidate; " +
+                                "trying next candidate"
+                        )
+                        prepareFreshCamera2Preview()
+                    }
+                    if (startedHorizonId != null) {
+                        selectedLens = if (
+                            startedHorizonId == cameraPlan.lensIds[LensType.WIDE] &&
+                            startedHorizonId != horizonId
+                        ) {
+                            LensType.WIDE
+                        } else {
+                            lens
+                        }
+                        selectedLensId = startedHorizonId
                     } else {
                         camera2Active = false
                         cameraError = tr(
@@ -3693,19 +3812,46 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         cameraError = tr("Camera not available")
                         return true
                     }
-                    selectedLensId = requestedId
-                    camera2Active = false
-                    camera2Recording = false
-                    if (startCamera2(lens, startZoom, requestedId)) {
-                        selectedLens = lens
-                        return true
+                    val liveCandidates = if (front) {
+                        listOf(requestedId)
+                    } else {
+                        listOfNotNull(
+                            requestedId,
+                            cameraPlan.logicalId,
+                            cameraPlan.lensIds[LensType.WIDE],
+                            cameraPlan.lensIds[lens],
+                            cameraPlan.hiddenLogicalId.takeUnless { hiddenLogicalFailed }
+                        ).distinct()
                     }
-                    camera2Active = false
-                    if (useHiddenLogical) {
-                        hiddenLogicalFailed = true
-                        AppLog.w("CameraRoute", "Hidden logical camera $requestedId failed; using single sensors")
-                        scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
-                        return true
+                    for (candidate in liveCandidates) {
+                        selectedLensId = candidate
+                        camera2Active = false
+                        camera2Recording = false
+                        if (startCamera2(lens, startZoom, candidate)) {
+                            selectedLens = if (
+                                candidate == cameraPlan.lensIds[LensType.WIDE] &&
+                                candidate != requestedId
+                            ) {
+                                LensType.WIDE
+                            } else {
+                                lens
+                            }
+                            selectedLensId = candidate
+                            return true
+                        }
+                        camera2Active = false
+                        if (candidate == cameraPlan.hiddenLogicalId) {
+                            hiddenLogicalFailed = true
+                            AppLog.w(
+                                "CameraRoute",
+                                "Hidden logical camera $candidate failed; using single sensors"
+                            )
+                        } else {
+                            AppLog.w(
+                                "CameraRoute",
+                                "Live bind failed on camera $candidate; trying next candidate"
+                            )
+                        }
                     }
                     cameraError = tr("Unable to start the camera")
                     liveController.reportCameraError("Unable to start the camera")
@@ -6965,17 +7111,40 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
     val setExposure = ui.setExposure
     val nudgeExposure = ui.nudgeExposure
     val focusAt = ui.focusAt
-        // Direct Camera2/OpenGL preview for independently exposed physical sensors (Photo and Video)
-        if ((camera2Active || dualActive) && captureMode != CaptureMode.LIVE && !starsMode) {
+        // While a special Camera2 mode binds, cover the stale CameraX
+        // preview underneath, but keep the new Camera2 preview itself on
+        // top: covering it too made a successful bind look black until the
+        // whole bind returned. The error cover below stays on top so a
+        // failed session never presents its last frame as live.
+        if (captureMode != CaptureMode.LIVE && !starsMode && isSwitchingLens &&
+            Camera2PreviewLifecycle.needsFreshPreview(captureMode, settings.videoColorProfile)
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        }
+
+        // Direct Camera2/OpenGL preview for independently exposed physical
+        // sensors (Photo and Video). Special modes compose it from the mode
+        // itself, before camera2Active flips in startCamera2, so the
+        // SurfaceTexture/Surface callback can fire before the bind waits
+        // for it instead of depending on that mid-bind state toggle.
+        if (Camera2PreviewLifecycle.previewExpected(
+                mode = captureMode,
+                videoColorProfile = settings.videoColorProfile,
+                camera2Active = camera2Active,
+                dualActive = dualActive,
+                starsMode = starsMode
+            )
+        ) {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
                 val w = maxWidth
                 val h = maxHeight
                 val cw = if (w / h > previewAspect) h * previewAspect else w
                 val ch = if (w / h > previewAspect) h else w / previewAspect
+                val previewGeneration = camera2PreviewGeneration
                 if (captureMode == CaptureMode.VIDEO &&
                     settings.videoColorProfile == VideoColorProfile.LOG10 && !dualActive
                 ) {
-                    key(camera2PreviewGeneration) {
+                    key(previewGeneration) {
                     AndroidView(
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
@@ -6983,31 +7152,48 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                                 holder.setFormat(PixelFormat.RGBA_1010102)
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
-                                        camera2LogSurface = holder.surface
+                                        if (ui.camera2PreviewGenerationState.intValue == previewGeneration) {
+                                            ui.camera2LogSurfaceState.value = holder.surface
+                                        }
                                     }
                                     override fun surfaceChanged(
                                         holder: SurfaceHolder, format: Int, width: Int, height: Int
                                     ) {
-                                        camera2LogSurface = holder.surface
+                                        if (ui.camera2PreviewGenerationState.intValue == previewGeneration) {
+                                            ui.camera2LogSurfaceState.value = holder.surface
+                                        }
                                     }
                                     override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        if (camera2LogSurface === holder.surface) {
-                                            camera2LogSurface = null
+                                        if (ui.camera2LogSurfaceState.value === holder.surface) {
+                                            ui.camera2LogSurfaceState.value = null
                                         }
                                     }
                                 })
                             }
                         },
-                        modifier = Modifier.requiredSize(cw, ch)
+                        modifier = Modifier.requiredSize(cw, ch),
+                        onRelease = { view ->
+                            if (ui.camera2LogSurfaceState.value === view.holder.surface) {
+                                ui.camera2LogSurfaceState.value = null
+                            }
+                        }
                     )
                     }
-                } else key(camera2PreviewGeneration) { AndroidView(
+                } else key(previewGeneration) { AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             camera2ViewHolder[0] = this
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    camera2Texture = st
+                                    if (ui.camera2PreviewGenerationState.intValue != previewGeneration) return
+                                    if (ui.camera2TextureState.value !== st) {
+                                        // A Surface wrapper belongs to exactly
+                                        // one SurfaceTexture; never reuse the
+                                        // previous generation's wrapper.
+                                        try { ui.camera2SurfaceState.value?.release() } catch (_: Exception) {}
+                                        ui.camera2SurfaceState.value = null
+                                    }
+                                    ui.camera2TextureState.value = st
                                 }
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
                                     // Keep the buffer aspect equal to the view aspect, whatever order things happen in
@@ -7016,10 +7202,10 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                                     }
                                 }
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    if (camera2Texture === st) {
-                                        try { camera2Surface?.release() } catch (_: Exception) {}
-                                        camera2Texture = null
-                                        camera2Surface = null
+                                    if (ui.camera2TextureState.value === st) {
+                                        try { ui.camera2SurfaceState.value?.release() } catch (_: Exception) {}
+                                        ui.camera2TextureState.value = null
+                                        ui.camera2SurfaceState.value = null
                                     }
                                     return true
                                 }
@@ -7027,20 +7213,16 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                             }
                         }
                     },
-                    modifier = Modifier.requiredSize(cw, ch)
+                    modifier = Modifier.requiredSize(cw, ch),
+                    onRelease = { view ->
+                        if (camera2ViewHolder[0] === view) camera2ViewHolder[0] = null
+                    }
                 ) }
             }
         }
 
-        // Never show the previous mode frozen while a special Camera2
-        // mode is binding or after it failed: cover the stale preview
-        // until a real session is running.
-        if (captureMode != CaptureMode.LIVE && !starsMode &&
-            (cameraError != null || (isSwitchingLens && captureMode in setOf(
-                CaptureMode.CINEMATIC, CaptureMode.TIMELAPSE,
-                CaptureMode.SLOW_MOTION, CaptureMode.HORIZON_LOCK
-            )))
-        ) {
+        // After a failed bind, never present the last frame as live.
+        if (captureMode != CaptureMode.LIVE && !starsMode && cameraError != null) {
             Box(Modifier.fillMaxSize().background(Color.Black))
         }
 
