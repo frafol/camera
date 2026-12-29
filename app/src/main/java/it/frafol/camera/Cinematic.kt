@@ -20,8 +20,13 @@ import android.os.SystemClock
  * turned the effect off mid-recording.
  */
 object CinematicMath {
-    const val MASK_SHORT_SIDE = 224
-    const val MASK_LONG_SIDE = 384
+    // Offline-only analysis size. 224x384 upscaled 4.8x to the
+    // 1080x1920 output made hair/ear edges visibly coarse in the
+    // 2026-12-29 field render; stage 2 has no realtime budget, so
+    // MODNet runs at 288x512 (3.75x upscale) and only render time
+    // grows. Preview stays on the 256 Selfie model.
+    const val MASK_SHORT_SIDE = 288
+    const val MASK_LONG_SIDE = 512
 
     /** Offline MODNet analysis dimensions in output orientation. */
     fun analysisDimensions(portrait: Boolean): Pair<Int, Int> =
@@ -151,8 +156,13 @@ object CinematicMath {
      */
     fun calibrateMask(mask: FloatArray): FloatArray {
         for (i in mask.indices) {
-            val p = ((mask[i].coerceIn(0f, 1f) - 0.04f) / 0.92f).coerceIn(0f, 1f)
-            mask[i] = p * p * (3f - 2f * p)
+            val p = ((mask[i].coerceIn(0f, 1f) - 0.03f) / 0.94f).coerceIn(0f, 1f)
+            // Half-strength S-curve: the full smoothstep steepened
+            // the feathered hair/ear band frame to frame (edge
+            // flicker) and pushed mid-alpha edge texels toward
+            // background. Interior still solidifies.
+            val s = p * p * (3f - 2f * p)
+            mask[i] = p * 0.5f + s * 0.5f
         }
         return mask
     }

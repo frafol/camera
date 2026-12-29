@@ -137,7 +137,7 @@ object CinematicTwoStage {
     fun bidirectionalMask(
         window: List<MaskFrame>,
         centerIndex: Int,
-        sigmaFrames: Float = 1.35f
+        sigmaFrames: Float = 1.65f
     ): FloatArray {
         require(window.isNotEmpty()) { "empty mask window" }
         require(centerIndex in window.indices) { "center outside mask window" }

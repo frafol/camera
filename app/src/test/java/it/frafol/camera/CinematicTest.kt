@@ -79,7 +79,9 @@ class CinematicTest {
         assertEquals(0f, out[0], 0.001f)
         assertTrue(out[1] < 0.01f)
         assertEquals(0.5f, out[2], 0.02f)
-        assertTrue(out[3] > 0.98f)
+        // Half-strength S-curve: interior solid but the feathered
+        // edge band is no longer steepened into flicker.
+        assertTrue(out[3] > 0.94f)
         assertEquals(1f, out[4], 0.001f)
     }
 
@@ -107,7 +109,7 @@ class CinematicTest {
         assertTrue(PersonSegmenter.MODEL_URL.contains("/resolve/fa2fa546"))
         assertTrue(PersonSegmenter.MODEL_URL.endsWith("onnx/model.onnx"))
         assertEquals(462_352L, PersonSegmenter.FALLBACK_MODEL_BYTES)
-        assertEquals(224 to 384, CinematicMath.analysisDimensions(true))
-        assertEquals(384 to 224, CinematicMath.analysisDimensions(false))
+        assertEquals(288 to 512, CinematicMath.analysisDimensions(true))
+        assertEquals(512 to 288, CinematicMath.analysisDimensions(false))
     }
 }

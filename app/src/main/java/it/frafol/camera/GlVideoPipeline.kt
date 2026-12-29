@@ -266,11 +266,22 @@ internal object GlVideoShaders {
                 precision mediump float;
                 uniform sampler2D uSceneTex;
                 uniform sampler2D uMaskTex;
+                uniform vec2 uSceneTexel;
                 uniform vec2 uMaskTexel;
                 uniform float uMaskDilate;
                 varying vec2 vUv;
                 void main() {
-                    vec3 scene = texture2D(uSceneTex, vUv).rgb;
+                    // Box-average the scene texels this quarter-res
+                    // pixel covers. Point-sampling aliased sharp
+                    // background detail (shelf edges, panel seams)
+                    // into the blur source, where it survived the
+                    // Kawase passes as sharp patches.
+                    vec3 scene = (
+                        texture2D(uSceneTex, vUv + uSceneTexel * vec2(-1.0, -1.0)).rgb +
+                        texture2D(uSceneTex, vUv + uSceneTexel * vec2(1.0, -1.0)).rgb +
+                        texture2D(uSceneTex, vUv + uSceneTexel * vec2(-1.0, 1.0)).rgb +
+                        texture2D(uSceneTex, vUv + uSceneTexel * vec2(1.0, 1.0)).rgb
+                    ) * 0.25;
                     // Dilated exclusion: the blur source must not contain
                     // subject-edge colours at all. Sampling the raw mask
                     // here let a one-texel rim of sharp subject leak into
@@ -321,11 +332,18 @@ internal object GlVideoShaders {
                     vec3 centerColor = sharp;
                     float mAcc = 0.0;
                     float wAcc = 0.0;
-                    for (int j = -1; j <= 1; j++) {
-                        for (int i = -1; i <= 1; i++) {
+                    for (int j = -2; j <= 2; j++) {
+                        for (int i = -2; i <= 2; i++) {
                             bool cross = i == 0 || j == 0;
-                            bool useTap = uGuidedTaps > 8.5 ||
-                                (uGuidedTaps > 4.5 && cross) ||
+                            bool inner = i >= -1 && i <= 1 && j >= -1 && j <= 1;
+                            // Offline compose asks for 25 taps: a
+                            // 5x5 guided neighbourhood feathers the
+                            // matte edge over ~2 mask texels instead
+                            // of snapping to the nearest texel (hard
+                            // cut-out hair/ears in the field render).
+                            bool useTap = uGuidedTaps > 20.5 ||
+                                (uGuidedTaps > 8.5 && inner) ||
+                                (uGuidedTaps > 4.5 && cross && inner) ||
                                 (uGuidedTaps <= 4.5 && i == 0 && j == 0);
                             if (!useTap) continue;
                             vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel * max(uMaskDilate * 0.65, 1.0);
@@ -338,8 +356,13 @@ internal object GlVideoShaders {
                             vec3 dc = sc - centerColor;
                             float colorDist = dot(dc, dc);
                             float lumaDist = abs(lum(sc) - lc);
-                            float w = exp(-colorDist * 28.0 - lumaDist * 4.0) /
-                                (1.0 + 0.65 * float(i * i + j * j));
+                            // Softer colour gate: exp(-28*d) rejected
+                            // every neighbour across a hair/background
+                            // boundary, so the centre tap dominated
+                            // and the edge followed the coarse mask
+                            // grid instead of the image edge.
+                            float w = exp(-colorDist * 10.0 - lumaDist * 2.0) /
+                                (1.0 + 0.45 * float(i * i + j * j));
                             mAcc += m * w;
                             wAcc += w;
                         }
@@ -350,11 +373,17 @@ internal object GlVideoShaders {
                     // edge texels mostly sharp. The dilated
                     // premultiplied background still cannot leak
                     // subject colours into the halo.
-                    float subject = smoothstep(0.14, 0.58, mAcc / max(wAcc, 1e-5));
+                    float subject = smoothstep(0.10, 0.66, mAcc / max(wAcc, 1e-5));
                     vec4 premult = texture2D(uBlurTex, vUv);
-                    vec3 unpremult = premult.rgb / max(premult.a, 0.001);
+                    vec3 unpremult = clamp(
+                        premult.rgb / max(premult.a, 0.001), 0.0, 1.0);
+                    // Extrapolate the blurred background almost to
+                    // the subject edge. Falling back to sharp below
+                    // alpha 0.20 painted a sharp halo ring around
+                    // hair/shoulders where the dilated exclusion
+                    // had driven the background weight down.
                     vec3 blurred = mix(sharp, unpremult,
-                        smoothstep(0.02, 0.20, premult.a));
+                        smoothstep(0.004, 0.045, premult.a));
                     vec3 composed = mix(blurred, sharp, subject);
                     vec3 outColor = mix(sharp, composed, clamp(uEffectAlpha, 0.0, 1.0));
                     if (uDebugView > 0.5 && uDebugView < 1.5) {
@@ -1576,6 +1605,11 @@ class GlVideoPipeline(
         down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(it, maskDilateTexels)
         }
+        down.uniform("uSceneTexel").takeIf { it >= 0 }?.let {
+            GLES20.glUniform2f(
+                it, 1f / outW.coerceAtLeast(1), 1f / outH.coerceAtLeast(1)
+            )
+        }
         down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
             GLES20.glUniform2f(
                 it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
@@ -1585,7 +1619,7 @@ class GlVideoPipeline(
 
         val kawase = cineKawaseProg!!
         var readIndex = 0
-        val baseRadius = 0.20f + cinematicIntensity * 1.9f
+        val baseRadius = 0.28f + cinematicIntensity * 2.35f
         for (pass in 0 until quality.blurPasses) {
             val writeIndex = 1 - readIndex
             val radius = baseRadius * (1f + pass * 0.62f)

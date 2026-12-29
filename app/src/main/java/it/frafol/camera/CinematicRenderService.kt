@@ -1227,7 +1227,7 @@ internal class CinematicOfflineRenderer(
                             )
                             val result = segmenter.segment(
                                 analysisBitmap,
-                                CinematicMath.Quality.FULL.modelLongSide
+                                CinematicMath.MASK_LONG_SIDE
                             )
                             if (result == null) {
                                 // No frame is skipped: a failed mask is
@@ -1887,6 +1887,10 @@ internal class OfflineGl(
             bindTexture(downProgram, "uSceneTex", 0, sceneTexture)
             bindTexture(downProgram, "uMaskTex", 1, maskTexture)
             uniform2f(
+                downProgram, "uSceneTexel",
+                1f / outW.coerceAtLeast(1), 1f / outH.coerceAtLeast(1)
+            )
+            uniform2f(
                 downProgram, "uMaskTexel",
                 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
             )
@@ -1894,8 +1898,8 @@ internal class OfflineGl(
         }
         var src = blurSlots[0]
         var dst = blurSlots[1]
-        val baseRadius = 0.20f + effect * 1.9f
-        repeat(5) { pass ->
+        val baseRadius = 0.28f + effect * 2.35f
+        repeat(6) { pass ->
             val radius = baseRadius * (1f + pass * 0.62f)
             drawPass(kawaseProgram, dst, blurW, blurH) {
                 bindTexture(kawaseProgram, "uTex", 0, src.texture)
@@ -1920,7 +1924,7 @@ internal class OfflineGl(
             // empty mask composes the sharp scene. No stale fade.
             uniform1f(composeProgram, "uEffectAlpha", 1f)
             uniform1f(composeProgram, "uDebugView", 0f)
-            uniform1f(composeProgram, "uGuidedTaps", 9f)
+            uniform1f(composeProgram, "uGuidedTaps", 25f)
         }
     }
 
