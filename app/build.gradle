@@ -214,3 +214,18 @@ tasks.register('verifyReleaseDex') {
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
+
+// Temporary CI diagnostic: surface the Gradle failure as a workflow
+// annotation (full job logs are not reachable from the connector).
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def msg = result.failure.toString().replace('%', '%25').replace('\r', ' ').replace('\n', ' | ')
+        println "::error title=Gradle failure::${msg.take(900)}"
+        def cause = result.failure.cause
+        while (cause != null) {
+            def cmsg = cause.toString().replace('%', '%25').replace('\r', ' ').replace('\n', ' | ')
+            println "::error title=Gradle cause::${cmsg.take(900)}"
+            cause = cause.cause
+        }
+    }
+}
