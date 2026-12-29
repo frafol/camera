@@ -114,6 +114,20 @@ class PersonSegmenter(
         private set
     @Volatile var delegateName: String = ""
         private set
+
+    /** 0..100 while this stage's model downloads, -1 otherwise. */
+    val downloadPercent: Int
+        get() = when (preference) {
+            Preference.PREVIEW_SELFIE -> selfieDownloadPercent
+            Preference.POST_MODNET -> modnetDownloadPercent
+        }
+
+    /** Last download/session failure for this stage, for UI + logs. */
+    val lastError: String?
+        get() = when (preference) {
+            Preference.PREVIEW_SELFIE -> selfieLastError
+            Preference.POST_MODNET -> modnetLastError
+        }
     @Volatile var modelName: String = ""
         private set
 
@@ -150,6 +164,8 @@ class PersonSegmenter(
             if (!downloadsInProgress.add(spec.fileName)) return
         }
         if (state != State.READY) state = State.DOWNLOADING
+        setDownloadPercent(spec, 0)
+        Log.i(TAG, "model download started name=${spec.name} bytes=${spec.bytes}")
         downloadThread = Thread({
             var conn: HttpURLConnection? = null
             val file = modelFile(spec)
@@ -171,6 +187,10 @@ class PersonSegmenter(
                             if (read < 0) break
                             got += read
                             if (got > spec.bytes) error("model larger than pinned size")
+                            setDownloadPercent(
+                                spec,
+                                (got * 100L / spec.bytes).toInt().coerceIn(0, 100)
+                            )
                             out.write(buf, 0, read)
                         }
                     }
@@ -178,10 +198,14 @@ class PersonSegmenter(
                 if (!verified(spec, part)) error("model SHA-256 mismatch")
                 if (file.exists()) file.delete()
                 if (!part.renameTo(file)) error("model rename failed")
+                setDownloadPercent(spec, -1)
+                setLastError(spec, null)
                 state = State.READY
                 Log.i(TAG, "model ready name=${spec.name} bytes=${spec.bytes}")
             } catch (e: Throwable) {
                 Log.w(TAG, "model download failed name=${spec.name}", e)
+                setDownloadPercent(spec, -1)
+                setLastError(spec, e.message ?: e.javaClass.simpleName)
                 part.delete()
                 if (!closed) {
                     // Backoff per model, shared across instances, so
@@ -212,20 +236,45 @@ class PersonSegmenter(
         val now = SystemClock.elapsedRealtime()
         return when (preference) {
             Preference.PREVIEW_SELFIE -> {
-                if (verified(SELFIE, modelFile(SELFIE))) SELFIE
+                if (verified(SELFIE, modelFile(SELFIE))) {
+                    if (state == State.NOT_STARTED) state = State.READY
+                    SELFIE
+                }
                 else {
                     if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
                     null
                 }
             }
             Preference.POST_MODNET -> {
-                if (verified(MODNET, modelFile(MODNET))) MODNET
+                if (verified(MODNET, modelFile(MODNET))) {
+                    if (state == State.NOT_STARTED) state = State.READY
+                    MODNET
+                }
                 else {
                     if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
                     null
                 }
             }
         }
+    }
+
+    /**
+     * Starts this stage's model download now (or confirms the cached
+     * file) without creating a session. Entering Cinematic prefetches
+     * both models so the download is visible in the HUD up front and
+     * the offline render never discovers a missing model at 0%.
+     */
+    fun prefetch() {
+        desiredModel()
+    }
+
+    private fun setDownloadPercent(spec: ModelSpec, percent: Int) {
+        if (spec.modnet) modnetDownloadPercent = percent
+        else selfieDownloadPercent = percent
+    }
+
+    private fun setLastError(spec: ModelSpec, error: String?) {
+        if (spec.modnet) modnetLastError = error else selfieLastError = error
     }
 
     /**
@@ -236,14 +285,23 @@ class PersonSegmenter(
     fun ensureReadyBlocking(
         timeoutMs: Long = 180_000L,
         cancelled: () -> Boolean = { false },
-        onProgress: (State) -> Unit = {}
+        onProgress: (State, Int) -> Unit = { _, _ -> }
     ): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var lastLoggedState: State? = null
         while (!closed && !cancelled() &&
             SystemClock.elapsedRealtime() < deadline
         ) {
             if (ensureSession() != null) return true
-            onProgress(state)
+            if (state != lastLoggedState) {
+                lastLoggedState = state
+                Log.i(
+                    TAG,
+                    "ensureReady preference=$preference state=$state " +
+                        "downloadPercent=$downloadPercent error=$lastError"
+                )
+            }
+            onProgress(state, downloadPercent)
             try {
                 Thread.sleep(200L)
             } catch (_: InterruptedException) {
@@ -554,6 +612,18 @@ class PersonSegmenter(
         private val downloadsInProgress = HashSet<String>()
         @Volatile private var modnetFailedUntilMs = 0L
         @Volatile private var selfieFailedUntilMs = 0L
+        @Volatile private var modnetDownloadPercent = -1
+        @Volatile private var selfieDownloadPercent = -1
+        @Volatile private var modnetLastError: String? = null
+        @Volatile private var selfieLastError: String? = null
+
+        /** User retry: forget failure backoff so downloads restart now. */
+        fun clearDownloadBackoff() {
+            modnetFailedUntilMs = 0L
+            selfieFailedUntilMs = 0L
+            modnetLastError = null
+            selfieLastError = null
+        }
         private const val RETRY_BACKOFF_MS = 30_000L
         private const val TRIAL_RUNS = 5
         private const val FAST_ENOUGH_MS = 30f

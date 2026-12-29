@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Downloading preview model...",
   "Preview blur unavailable; recording stays sharp": "Preview blur unavailable; recording stays sharp",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.",
-  "Re-render last Cinematic at this blur": "Re-render last Cinematic at this blur"
+  "Re-render last Cinematic at this blur": "Re-render last Cinematic at this blur",
+  "Cinematic models ready": "Cinematic models ready",
+  "Retry model download": "Retry model download",
+  "Retry Cinematic render": "Retry Cinematic render",
+  "Cinematic render failed. Tap to retry": "Cinematic render failed. Tap to retry"
 }

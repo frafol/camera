@@ -783,6 +783,7 @@ private class CameraInterfaceUiState {
     lateinit var slowNativeForActiveLensState: MutableState<Boolean>
     lateinit var cinematicStatsState: MutableState<CinematicStats>
     lateinit var cinematicDebugViewState: MutableIntState
+    lateinit var cinematicEngine: CinematicMaskEngine
     lateinit var dualMainIsFrontState: MutableState<Boolean>
     lateinit var isActivelyZoomingState: MutableState<Boolean>
     lateinit var previewOriginState: MutableState<Offset>
@@ -6850,6 +6851,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.slowMotionRecordingState = slowMotionRecordingState
     ui.slowNativeForActiveLensState = slowNativeForActiveLensState
     ui.cinematicStatsState = cinematicStatsState
+    ui.cinematicEngine = cinematicEngine
     ui.cinematicDebugViewState = cinematicDebugViewState
     ui.dualMainIsFrontState = dualMainIsFrontState
     ui.isActivelyZoomingState = isActivelyZoomingState
@@ -7731,7 +7733,8 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
 
         if ((photoProcessing.pendingPhotos > 0 ||
                 photoProcessing.slowMotionJobs > 0 ||
-                photoProcessing.cinematicJobs > 0) && !showSettings) {
+                photoProcessing.cinematicJobs > 0 ||
+                photoProcessing.cinematicError != null) && !showSettings) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
                     .clickable { showPhotoProcessingDetails = true },
@@ -7752,7 +7755,21 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                         } else {
                             null
                         }
-                    if (progress != null) {
+                    if (photoProcessing.cinematicError != null &&
+                        photoProcessing.cinematicJobs == 0 &&
+                        photoProcessing.pendingPhotos == 0 &&
+                        photoProcessing.slowMotionJobs == 0
+                    ) {
+                        // Failed render stays visible until retried:
+                        // it used to vanish at 0% with only a
+                        // low-importance notification.
+                        Text(
+                            text = "!",
+                            color = Color(0xFFFFB4AB),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else if (progress != null) {
                         CircularProgressIndicator(
                             progress = { progress },
                             modifier = Modifier.size(16.dp),
@@ -7773,6 +7790,8 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                             photoProcessing.cinematicJobs > 0 ->
                                 tr("Rendering Cinematic video") +
                                     " · ${photoProcessing.cinematicPercent}%"
+                            photoProcessing.cinematicError != null ->
+                                tr("Cinematic render failed. Tap to retry")
                             else -> tr("Interpolating slow motion") +
                                 " · ${photoProcessing.slowMotionPercent}%"
                         },
@@ -7822,6 +7841,23 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                                 progress = { photoProcessing.cinematicPercent / 100f },
                                 modifier = Modifier.fillMaxWidth()
                             )
+                        }
+                        if (photoProcessing.cinematicError != null) {
+                            Text(
+                                tr("Cinematic render failed") + ": " +
+                                    photoProcessing.cinematicError
+                            )
+                            Text(tr("The sharp original is saved in Gallery"))
+                            TextButton(
+                                onClick = {
+                                    showPhotoProcessingDetails = false
+                                    CinematicRenderService.retryLast(
+                                        context, settings.cinematicBlurIntensity
+                                    )
+                                }
+                            ) {
+                                Text(tr("Retry Cinematic render"))
+                            }
                         }
                     }
                 },
@@ -8044,6 +8080,7 @@ private fun ColumnScope.CameraModeControls(ui: CameraInterfaceUiState) {
     var timelapseDimmed by ui.timelapseDimmedState
     var slowMotionRecording by ui.slowMotionRecordingState
     var cinematicStats by ui.cinematicStatsState
+    val cinematicEngine = ui.cinematicEngine
     var cinematicDebugView by ui.cinematicDebugViewState
     var dualMainIsFront by ui.dualMainIsFrontState
     val horizonRollState = ui.horizonRollState
@@ -8454,10 +8491,25 @@ AnimatedVisibility(
                         text = when {
                             cinematicStats.modelState ==
                                 PersonSegmenter.State.DOWNLOADING ->
-                                tr("Downloading preview model...")
+                                tr("Downloading preview model...") +
+                                    if (cinematicStats.modelDownloadPercent in 0..100) {
+                                        " ${cinematicStats.modelDownloadPercent}%"
+                                    } else {
+                                        ""
+                                    }
+                            cinematicStats.renderModelState ==
+                                PersonSegmenter.State.DOWNLOADING ->
+                                tr("Downloading Cinematic model…") +
+                                    if (cinematicStats.renderModelDownloadPercent in 0..100) {
+                                        " ${cinematicStats.renderModelDownloadPercent}%"
+                                    } else {
+                                        ""
+                                    }
                             cinematicStats.modelState ==
+                                PersonSegmenter.State.FAILED ||
+                                cinematicStats.renderModelState ==
                                 PersonSegmenter.State.FAILED ->
-                                tr("Preview blur unavailable; recording stays sharp")
+                                tr("Cinematic model could not be downloaded")
                             cinematicStats.maskUpdatesPerSec <= 0f ->
                                 tr("Finding the subject...")
                             !cinematicStats.subjectPresent ->
@@ -8469,6 +8521,32 @@ AnimatedVisibility(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
+                    if (cinematicStats.modelState ==
+                        PersonSegmenter.State.FAILED ||
+                        cinematicStats.renderModelState ==
+                        PersonSegmenter.State.FAILED
+                    ) {
+                        TextButton(
+                            onClick = { cinematicEngine.retryModelDownloads() }
+                        ) {
+                            Text(
+                                text = tr("Retry model download"),
+                                color = Color(0xFF8AB4F8),
+                                fontSize = 11.sp
+                            )
+                        }
+                    } else if (cinematicStats.modelState ==
+                        PersonSegmenter.State.READY &&
+                        cinematicStats.renderModelState ==
+                        PersonSegmenter.State.READY
+                    ) {
+                        Text(
+                            text = tr("Cinematic models ready"),
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
                     Text(
                         text = tr(
                             "Tap a subject to keep it sharp. Blur renders " +

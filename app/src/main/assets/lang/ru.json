@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Загрузка модели предпросмотра...",
   "Preview blur unavailable; recording stays sharp": "Размытие предпросмотра недоступно; запись останется резкой",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Коснитесь объекта, чтобы сохранить его резким. Размытие рендерится после записи; резкий оригинал всегда сохраняется.",
-  "Re-render last Cinematic at this blur": "Повторно отрендерить последнее Кинематографическое с этим размытием"
+  "Re-render last Cinematic at this blur": "Повторно отрендерить последнее Кинематографическое с этим размытием",
+  "Cinematic models ready": "Кинематографические модели готовы",
+  "Retry model download": "Повторить загрузку модели",
+  "Retry Cinematic render": "Повторить рендеринг Кинематографического видео",
+  "Cinematic render failed. Tap to retry": "Рендеринг не удался. Нажмите, чтобы повторить"
 }

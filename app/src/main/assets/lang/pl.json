@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Pobieranie modelu podglądu...",
   "Preview blur unavailable; recording stays sharp": "Rozmycie podglądu niedostępne; nagranie pozostanie ostre",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Dotknij obiektu, aby pozostał ostry. Rozmycie jest renderowane po nagraniu; ostry oryginał jest zawsze zapisywany.",
-  "Re-render last Cinematic at this blur": "Wyrenderuj ponownie ostatni Filmowy z tym rozmyciem"
+  "Re-render last Cinematic at this blur": "Wyrenderuj ponownie ostatni Filmowy z tym rozmyciem",
+  "Cinematic models ready": "Modele Filmowe gotowe",
+  "Retry model download": "Ponów pobieranie modelu",
+  "Retry Cinematic render": "Ponów renderowanie Filmowe",
+  "Cinematic render failed. Tap to retry": "Renderowanie Filmowe nie powiodło się. Dotknij, aby ponowić"
 }

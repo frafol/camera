@@ -16,7 +16,9 @@ data class PhotoProcessingSnapshot(
     val slowMotionPercent: Int = 0,
     /** Cinematic offline render running in its foreground service. */
     val cinematicJobs: Int = 0,
-    val cinematicPercent: Int = 0
+    val cinematicPercent: Int = 0,
+    /** Last Cinematic render failure, shown in the pill until retried. */
+    val cinematicError: String? = null
 ) {
     val progress: Float?
         get() = if (totalUnits > 0) (completedUnits.toFloat() / totalUnits).coerceIn(0f, 1f) else null
@@ -79,7 +81,8 @@ object PhotoProcessingMonitor {
                 slowMotionJobs = current.slowMotionJobs,
                 slowMotionPercent = current.slowMotionPercent,
                 cinematicJobs = current.cinematicJobs,
-                cinematicPercent = current.cinematicPercent
+                cinematicPercent = current.cinematicPercent,
+                cinematicError = current.cinematicError
             )
         }
     }
@@ -115,8 +118,19 @@ object PhotoProcessingMonitor {
     fun cinematicStarted() = synchronized(lock) {
         _snapshot.value = _snapshot.value.copy(
             cinematicJobs = _snapshot.value.cinematicJobs + 1,
-            cinematicPercent = 0
+            cinematicPercent = 0,
+            cinematicError = null
         )
+    }
+
+    fun cinematicFailed(error: String?) = synchronized(lock) {
+        _snapshot.value = _snapshot.value.copy(
+            cinematicError = error ?: "Cinematic render failed"
+        )
+    }
+
+    fun cinematicErrorCleared() = synchronized(lock) {
+        _snapshot.value = _snapshot.value.copy(cinematicError = null)
     }
 
     fun cinematicProgress(percent: Int) = synchronized(lock) {
@@ -145,14 +159,16 @@ object PhotoProcessingMonitor {
                 slowMotionJobs = current.slowMotionJobs,
                 slowMotionPercent = current.slowMotionPercent,
                 cinematicJobs = current.cinematicJobs,
-                cinematicPercent = current.cinematicPercent
+                cinematicPercent = current.cinematicPercent,
+                cinematicError = current.cinematicError
             )
         } else {
             PhotoProcessingSnapshot(
                 slowMotionJobs = current.slowMotionJobs,
                 slowMotionPercent = current.slowMotionPercent,
                 cinematicJobs = current.cinematicJobs,
-                cinematicPercent = current.cinematicPercent
+                cinematicPercent = current.cinematicPercent,
+                cinematicError = current.cinematicError
             )
         }
     }

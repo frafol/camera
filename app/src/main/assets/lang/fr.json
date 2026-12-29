@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Téléchargement du modèle d'aperçu...",
   "Preview blur unavailable; recording stays sharp": "Flou d'aperçu indisponible ; l'enregistrement reste net",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Touchez un sujet pour le garder net. Le flou est rendu après l'enregistrement ; l'original net est toujours enregistré.",
-  "Re-render last Cinematic at this blur": "Rendre à nouveau le dernier Cinématique avec ce flou"
+  "Re-render last Cinematic at this blur": "Rendre à nouveau le dernier Cinématique avec ce flou",
+  "Cinematic models ready": "Modèles Cinématique prêts",
+  "Retry model download": "Réessayer le téléchargement du modèle",
+  "Retry Cinematic render": "Réessayer le rendu Cinématique",
+  "Cinematic render failed. Tap to retry": "Échec du rendu Cinématique. Touchez pour réessayer"
 }

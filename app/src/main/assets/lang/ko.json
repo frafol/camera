@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "미리보기 모델 다운로드 중...",
   "Preview blur unavailable; recording stays sharp": "미리보기 흐림을 사용할 수 없습니다; 녹화는 선명하게 유지됩니다",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "피사체를 탭하면 선명하게 유지됩니다. 흐림은 녹화 후 렌더링되며 선명한 원본은 항상 저장됩니다.",
-  "Re-render last Cinematic at this blur": "이 흐림으로 마지막 시네마틱 다시 렌더링"
+  "Re-render last Cinematic at this blur": "이 흐림으로 마지막 시네마틱 다시 렌더링",
+  "Cinematic models ready": "시네마틱 모델 준비 완료",
+  "Retry model download": "모델 다운로드 다시 시도",
+  "Retry Cinematic render": "시네마틱 렌더링 다시 시도",
+  "Cinematic render failed. Tap to retry": "시네마틱 렌더링 실패. 다시 시도하려면 탭하세요"
 }

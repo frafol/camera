@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Đang tải mô hình xem trước...",
   "Preview blur unavailable; recording stays sharp": "Làm mờ xem trước không khả dụng; bản ghi vẫn sắc nét",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Chạm vào chủ thể để giữ sắc nét. Làm mờ được kết xuất sau khi ghi; bản gốc sắc nét luôn được lưu.",
-  "Re-render last Cinematic at this blur": "Kết xuất lại Điện ảnh cuối với mức mờ này"
+  "Re-render last Cinematic at this blur": "Kết xuất lại Điện ảnh cuối với mức mờ này",
+  "Cinematic models ready": "Mô hình Điện ảnh đã sẵn sàng",
+  "Retry model download": "Thử tải lại mô hình",
+  "Retry Cinematic render": "Thử kết xuất Điện ảnh lại",
+  "Cinematic render failed. Tap to retry": "Kết xuất Điện ảnh thất bại. Chạm để thử lại"
 }

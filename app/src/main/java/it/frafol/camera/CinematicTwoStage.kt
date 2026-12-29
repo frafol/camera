@@ -157,6 +157,108 @@ object CinematicTwoStage {
     )
 
     /**
+     * Preview-only mask cleanup. The Selfie model regularly paints
+     * bed linen / furniture blobs as a "subject" (field report: objects
+     * on the bed kept sharp). With no tap seed the old code returned the
+     * raw mask unchanged, so every blob survived. Here disconnected
+     * components must earn their place: a solid core (p >= 0.5) of at
+     * least 0.35% of the frame, mean probability >= 0.60, and either
+     * the largest component, a substantial area (>= 1.2%), or at least
+     * a quarter of the largest component (second person). Everything
+     * else is zeroed; feather pixels next to a kept component survive
+     * capped, so hair/edges are not clipped.
+     */
+    fun cleanPreviewMask(
+        mask: FloatArray,
+        width: Int,
+        height: Int
+    ): SubjectSelection {
+        val size = width * height
+        if (width <= 0 || height <= 0 || mask.size < size) {
+            return SubjectSelection(FloatArray(size.coerceAtLeast(0)), 0.5f, 0.5f, 0f, false)
+        }
+        val labels = IntArray(size) { -1 }
+        val components = mutableListOf<Component>()
+        val stack = IntArray(size)
+        for (start in 0 until size) {
+            if (labels[start] >= 0 || mask[start] < 0.5f) continue
+            val id = components.size
+            var sp = 0
+            stack[sp++] = start
+            labels[start] = id
+            var count = 0
+            var sumX = 0.0
+            var sumY = 0.0
+            var sumP = 0.0
+            while (sp > 0) {
+                val px = stack[--sp]
+                val x = px % width
+                val y = px / width
+                count++
+                sumX += x
+                sumY += y
+                sumP += mask[px]
+                if (x > 0) {
+                    val q = px - 1
+                    if (labels[q] < 0 && mask[q] >= 0.5f) { labels[q] = id; stack[sp++] = q }
+                }
+                if (x + 1 < width) {
+                    val q = px + 1
+                    if (labels[q] < 0 && mask[q] >= 0.5f) { labels[q] = id; stack[sp++] = q }
+                }
+                if (y > 0) {
+                    val q = px - width
+                    if (labels[q] < 0 && mask[q] >= 0.5f) { labels[q] = id; stack[sp++] = q }
+                }
+                if (y + 1 < height) {
+                    val q = px + width
+                    if (labels[q] < 0 && mask[q] >= 0.5f) { labels[q] = id; stack[sp++] = q }
+                }
+            }
+            if (count > 0) {
+                components += Component(
+                    id = id, count = count,
+                    centroidX = (sumX / count / width).toFloat(),
+                    centroidY = (sumY / count / height).toFloat(),
+                    meanProbability = (sumP / count).toFloat()
+                )
+            }
+        }
+        val largest = components.maxByOrNull { it.count }
+            ?: return SubjectSelection(FloatArray(size), 0.5f, 0.5f, 0f, false)
+        val kept = components.filter { component ->
+            val area = component.count.toFloat() / size
+            area >= 0.0035f && component.meanProbability >= 0.60f &&
+                (component.id == largest.id || area >= 0.012f ||
+                    component.count >= largest.count * 0.25f)
+        }
+        if (kept.isEmpty()) {
+            return SubjectSelection(FloatArray(size), 0.5f, 0.5f, 0f, false)
+        }
+        val keptIds = kept.map { it.id }.toHashSet()
+        val out = FloatArray(size)
+        for (i in 0 until size) {
+            if (labels[i] in keptIds) {
+                out[i] = mask[i].coerceIn(0f, 1f)
+            } else if (mask[i] > 0f) {
+                val x = i % width
+                val y = i / width
+                val nearKept =
+                    (x > 0 && labels[i - 1] in keptIds) ||
+                        (x + 1 < width && labels[i + 1] in keptIds) ||
+                        (y > 0 && labels[i - width] in keptIds) ||
+                        (y + 1 < height && labels[i + width] in keptIds)
+                if (nearKept) out[i] = mask[i].coerceIn(0f, 0.65f)
+            }
+        }
+        val main = kept.maxByOrNull { it.count } ?: largest
+        return SubjectSelection(
+            out, main.centroidX, main.centroidY,
+            kept.sumOf { it.count }.toFloat() / size, true
+        )
+    }
+
+    /**
      * Keeps only the connected subject component at / nearest to a seed.
      *
      * The seed is the user's tap for the first frame and the previous
@@ -174,13 +276,15 @@ object CinematicTwoStage {
         threshold: Float = 0.42f
     ): SubjectSelection {
         val size = width * height
-        if (seedX == null || seedY == null || width <= 0 || height <= 0 ||
-            mask.size < size
-        ) {
-            val stats = CinematicMath.subjectStats(mask)
+        if (seedX == null || seedY == null) {
+            // No tap: every substantial person stays sharp, but
+            // disconnected furniture/bedding blobs are removed instead
+            // of returning the raw mask (field false subjects).
+            return cleanPreviewMask(mask, width, height)
+        }
+        if (width <= 0 || height <= 0 || mask.size < size) {
             return SubjectSelection(
-                mask.copyOf(size.coerceAtLeast(0)), seedX ?: 0.5f, seedY ?: 0.5f,
-                stats.areaFraction, stats.areaFraction > 0f
+                FloatArray(size.coerceAtLeast(0)), seedX, seedY, 0f, false
             )
         }
         val labels = IntArray(size) { -1 }
@@ -264,9 +368,9 @@ object CinematicTwoStage {
                     distance * 1.6f
             } ?: components.first()
         }
-        // Ignore specks: a chosen component under 0.15% of frame is noise,
+        // Ignore specks: a chosen component under 0.35% of frame is noise,
         // not a person the user tapped.
-        if (chosen.count < size * 0.0015f) {
+        if (chosen.count < size * 0.0035f) {
             return SubjectSelection(FloatArray(size), seedX, seedY, 0f, false)
         }
         val out = FloatArray(size)
