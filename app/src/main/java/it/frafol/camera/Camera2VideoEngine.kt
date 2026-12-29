@@ -106,6 +106,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var glCinematicUploadSink: ((Float) -> Unit)? = null
     @Volatile private var glCinematicReadySink: (() -> Boolean)? = null
     @Volatile private var glCinematicDebugView = 0
+    @Volatile private var glCinematicDebugEnabled = false
     @Volatile private var glStreamLookMatrix: FloatArray? = null
     @Volatile private var glStreamLookVignette = 0f
     @Volatile private var glStreamLookGrain = 0f
@@ -128,6 +129,7 @@ class Camera2VideoEngine(private val context: Context) {
         gl.cinematicUploadSink = glCinematicUploadSink
         gl.cinematicAnalysisReadySink = glCinematicReadySink
         gl.setCinematicDebugView(glCinematicDebugView)
+        gl.setCinematicDebugEnabled(glCinematicDebugEnabled)
         gl.setStreamLook(glStreamLookMatrix, glStreamLookVignette, glStreamLookGrain)
         gl.setHyperlapseStabilization(glHyperlapseStabilization)
         gl.setVideoColorProfile(videoColorProfile, logPreviewLut)
@@ -593,6 +595,10 @@ class Camera2VideoEngine(private val context: Context) {
     fun setCinematicDebugView(view: Int) {
         glCinematicDebugView = view
         gl.setCinematicDebugView(view)
+    }
+    fun setCinematicDebugEnabled(enabled: Boolean) {
+        glCinematicDebugEnabled = enabled
+        gl.setCinematicDebugEnabled(enabled)
     }
     fun setCinematicSinks(
         frameSink: ((CinematicFrame) -> Boolean)?,
