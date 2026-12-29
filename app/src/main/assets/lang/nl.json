@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Cinematic-rendering mislukt. Tik om opnieuw te proberen",
   "Cinematic debug overlay": "Cinematic-debugoverlay",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Toont masker, diepte, CoC en gekozen onderwerp in de preview en schrijft gedetailleerde Cinematic-logs. Voor het diagnosticeren van vervagingsproblemen.",
-  "Cinematic debug view": "Cinematic-debugweergave"
+  "Cinematic debug view": "Cinematic-debugweergave",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: normale preview. Mask: onderwerp wit, achtergrond zwart. Overlay: groen onderwerp en rode achtergrond over het beeld. Depth: helderder betekent dichterbij. CoC: hoeveelheid onscherpte per pixel (rood, voorgrond groen en onderwerp blauw). Subject: gevolgd onderwerp groen, al het andere rood, geel richtkruis in het midden."
 }

@@ -55,6 +55,35 @@ import org.json.JSONObject
  * from the master in a remux pass, never re-encoded. Failure or
  * cancellation deletes only the render output; the master stays.
  */
+/** Offline-only shader sources, exposed for compile/link tests. */
+internal object CinematicOfflineShaders {
+    val oesVertex = """
+        attribute vec4 aPos; attribute vec2 aTex;
+        uniform mat4 uStm; uniform float uRotCos; uniform float uRotSin;
+        varying vec2 vTex;
+        void main() {
+            gl_Position = aPos;
+            vec2 d = aTex - vec2(0.5);
+            vec2 r = vec2(uRotCos * d.x - uRotSin * d.y,
+                          uRotSin * d.x + uRotCos * d.y) + vec2(0.5);
+            vTex = (uStm * vec4(r, 0.0, 1.0)).xy;
+        }
+    """.trimIndent()
+    val oesFragment = """
+        #extension GL_OES_EGL_image_external : require
+        precision mediump float;
+        uniform samplerExternalOES uTex;
+        varying vec2 vTex;
+        void main() { gl_FragColor = texture2D(uTex, vTex); }
+    """.trimIndent()
+    val copyFragment = """
+        precision mediump float;
+        uniform sampler2D uTex;
+        varying vec2 vUv;
+        void main() { gl_FragColor = texture2D(uTex, vUv); }
+    """.trimIndent()
+}
+
 class CinematicRenderService : Service() {
     private data class Job(
         val source: Uri,
@@ -1934,25 +1963,8 @@ internal class OfflineGl(
 
     fun createPrograms() {
         oesProgram = program(
-            """
-            attribute vec4 aPos; attribute vec2 aTex;
-            uniform mat4 uStm; uniform float uRotCos; uniform float uRotSin;
-            varying vec2 vTex;
-            void main() {
-                gl_Position = aPos;
-                vec2 d = aTex - vec2(0.5);
-                vec2 r = vec2(uRotCos * d.x - uRotSin * d.y,
-                              uRotSin * d.x + uRotCos * d.y) + vec2(0.5);
-                vTex = (uStm * vec4(r, 0.0, 1.0)).xy;
-            }
-            """.trimIndent(),
-            """
-            #extension GL_OES_EGL_image_external : require
-            precision mediump float;
-            uniform samplerExternalOES uTex;
-            varying vec2 vTex;
-            void main() { gl_FragColor = texture2D(uTex, vTex); }
-            """.trimIndent()
+            CinematicOfflineShaders.oesVertex,
+            CinematicOfflineShaders.oesFragment
         )
         downProgram = program(
             GlVideoShaders.cinematicVertex,
@@ -1968,12 +1980,7 @@ internal class OfflineGl(
         )
         copyProgram = program(
             GlVideoShaders.cinematicVertex,
-            """
-            precision mediump float;
-            uniform sampler2D uTex;
-            varying vec2 vUv;
-            void main() { gl_FragColor = texture2D(uTex, vUv); }
-            """.trimIndent()
+            CinematicOfflineShaders.copyFragment
         )
     }
 

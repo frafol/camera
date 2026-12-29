@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Sinematik işleme başarısız oldu. Yeniden denemek için dokunun",
   "Cinematic debug overlay": "Sinematik hata ayıklama katmanı",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Önizlemede maskeyi, derinliği, CoC'yi ve seçilen özneyi gösterir ve ayrıntılı Sinematik günlükleri yazar. Bulanıklık sorunlarını teşhis etmek için.",
-  "Cinematic debug view": "Sinematik hata ayıklama görünümü"
+  "Cinematic debug view": "Sinematik hata ayıklama görünümü",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: normal önizleme. Mask: konu beyaz, arka plan siyah. Overlay: görüntünün üzerinde yeşil konu ve kırmızı arka plan. Depth: daha parlak, daha yakın demek. CoC: piksel başına bulanıklık miktarı (kırmızı, ön plan yeşil ve konu mavi). Subject: izlenen konu yeşil, geri kalan her şey kırmızı, merkezde sarı nişangah."
 }

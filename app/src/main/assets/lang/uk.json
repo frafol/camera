@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Рендеринг не вдався. Торкніться, щоб повторити",
   "Cinematic debug overlay": "Налагоджувальний оверлей Кіно",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Показує маску, глибину, CoC і вибраний об'єкт у попередньому перегляді та пише детальні логи Кіно. Для діагностики проблем розмиття.",
-  "Cinematic debug view": "Налагоджувальний вигляд Кіно"
+  "Cinematic debug view": "Налагоджувальний вигляд Кіно",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: звичайний перегляд. Mask: об'єкт білий, фон чорний. Overlay: зелений об'єкт і червоний фон поверх зображення. Depth: світліше означає ближче. CoC: кількість розмиття на піксель (червоний, передній план зелений, об'єкт синій). Subject: відстежуваний об'єкт зелений, усе інше червоне, жовтий приціл у центрі."
 }

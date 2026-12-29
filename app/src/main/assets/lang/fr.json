@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Échec du rendu Cinématique. Touchez pour réessayer",
   "Cinematic debug overlay": "Superposition de débogage Cinématique",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Affiche masque, profondeur, CoC et sujet choisi dans l'aperçu et écrit des journaux Cinématique détaillés. Pour diagnostiquer les problèmes de flou.",
-  "Cinematic debug view": "Vue de débogage Cinématique"
+  "Cinematic debug view": "Vue de débogage Cinématique",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off : aperçu normal. Mask : sujet blanc, arrière-plan noir. Overlay : sujet vert et arrière-plan rouge sur l'image. Depth : plus clair signifie plus proche. CoC : quantité de flou par pixel (rouge, premier plan vert et sujet bleu). Subject : sujet suivi en vert, tout le reste en rouge, réticule jaune en son centre."
 }

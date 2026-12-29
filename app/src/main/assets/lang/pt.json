@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "A renderização Cinematográfica falhou. Toque para tentar novamente",
   "Cinematic debug overlay": "Sobreposição de depuração Cinemática",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Mostra máscara, profundidade, CoC e sujeito escolhido na pré-visualização e escreve registos detalhados do Cinemática. Para diagnosticar problemas de desfocagem.",
-  "Cinematic debug view": "Vista de depuração Cinemática"
+  "Cinematic debug view": "Vista de depuração Cinemática",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: pré-visualização normal. Mask: sujeito branco, fundo preto. Overlay: sujeito verde e fundo vermelho sobre a imagem. Depth: mais claro significa mais perto. CoC: quantidade de desfoque por pixel (vermelho, primeiro plano verde e sujeito azul). Subject: sujeito rastreado verde, todo o resto vermelho, mira amarela no centro."
 }

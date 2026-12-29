@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Render Sinematik gagal. Ketuk untuk mencoba lagi",
   "Cinematic debug overlay": "Overlay debug Sinematik",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Menampilkan masker, kedalaman, CoC, dan subjek terpilih di pratinjau serta menulis log Sinematik terperinci. Untuk mendiagnosis masalah blur.",
-  "Cinematic debug view": "Tampilan debug Sinematik"
+  "Cinematic debug view": "Tampilan debug Sinematik",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: pratinjau normal. Mask: subjek putih, latar hitam. Overlay: subjek hijau dan latar merah di atas gambar. Depth: lebih terang berarti lebih dekat. CoC: jumlah blur per piksel (merah, latar depan hijau dan subjek biru). Subject: subjek terlacak hijau, sisanya merah, bidikan kuning di tengahnya."
 }
