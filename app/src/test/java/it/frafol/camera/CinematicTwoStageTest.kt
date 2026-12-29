@@ -123,6 +123,21 @@ class CinematicTwoStageTest {
     }
 
     @Test
+    fun fusionFillsPrimaryCollapseFromSecondary() {
+        // MODNet collapsed (empty), Selfie still sees the legs.
+        val primary = FloatArray(4 * 4)
+        val secondary = FloatArray(2 * 2) { 0.9f }
+        val fused = CinematicTwoStage.fuseMax(primary, 4, 4, secondary, 2, 2)
+        assertTrue(fused.all { it > 0.85f })
+        // Primary detail is never lowered by the secondary.
+        val detailed = FloatArray(4 * 4) { 0.95f }
+        val kept = CinematicTwoStage.fuseMax(
+            detailed, 4, 4, FloatArray(2 * 2), 2, 2
+        )
+        assertTrue(kept.all { it == 0.95f })
+    }
+
+    @Test
     fun renderPercentAndFrameEstimate() {
         assertEquals(0, CinematicTwoStage.renderPercent(0, 300))
         assertEquals(50, CinematicTwoStage.renderPercent(150, 300))

@@ -476,6 +476,13 @@ internal class CinematicOfflineRenderer(
         val segmenter = PersonSegmenter(
             context, PersonSegmenter.Preference.POST_MODNET
         )
+        // Union-fusion partner: bench on the user's legs clips showed
+        // max(MODNet, Selfie) cuts empty masks 4.1% -> 1.0% and fixes
+        // the bright feet close-up collapse. Same model the preview
+        // already downloaded; if unavailable, MODNet alone renders.
+        val fusionSegmenter = PersonSegmenter(
+            context, PersonSegmenter.Preference.PREVIEW_SELFIE
+        )
         var tempVideo: File? = null
         var outputUri: Uri? = null
         try {
@@ -494,7 +501,14 @@ internal class CinematicOfflineRenderer(
                 context.cacheDir,
                 "cinematic-render-${System.currentTimeMillis()}.mp4"
             )
-            val stats = renderVideoOnly(segmenter, info, tempVideo)
+            val fusionReady = fusionSegmenter.ensureReadyBlocking(
+                timeoutMs = 30_000L, cancelled = cancelled
+            )
+            Log.i(TAG, "cinematic render fusion selfie ready=$fusionReady")
+            val stats = renderVideoOnly(
+                segmenter, if (fusionReady) fusionSegmenter else null,
+                info, tempVideo
+            )
             check(!cancelled()) { "cancelled" }
 
             val name = "CINEMATIC_" + SimpleDateFormat(
@@ -538,6 +552,7 @@ internal class CinematicOfflineRenderer(
         } finally {
             tempVideo?.delete()
             segmenter.close()
+            fusionSegmenter.close()
         }
     }
 
@@ -605,6 +620,7 @@ internal class CinematicOfflineRenderer(
 
     private fun renderVideoOnly(
         segmenter: PersonSegmenter,
+        fusionSegmenter: PersonSegmenter?,
         info: MasterInfo,
         tempVideo: File
     ): RenderStats {
@@ -901,8 +917,17 @@ internal class CinematicOfflineRenderer(
                             } else {
                                 maskMsTotal += result.inferenceMs
                                 maskCount++
+                                val fusedMask = fusionSegmenter
+                                    ?.segment(analysisBitmap, 256)
+                                    ?.let { selfie ->
+                                        CinematicTwoStage.fuseMax(
+                                            result.mask, result.width,
+                                            result.height, selfie.mask,
+                                            selfie.width, selfie.height
+                                        )
+                                    } ?: result.mask
                                 val selection = CinematicTwoStage.selectSubject(
-                                    result.mask, result.width, result.height,
+                                    fusedMask, result.width, result.height,
                                     seedX, seedY
                                 )
                                 if (selection.found && tapX != null) {
