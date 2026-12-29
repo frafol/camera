@@ -255,7 +255,9 @@ object CinematicRedesign {
         val meanBlue: Float = 0f,
         val meanDepth: Float = Float.NaN,
         val missedFrames: Int = 0,
-        val locked: Boolean = false
+        val locked: Boolean = false,
+        /** False when no colour was available (mask-only frames). */
+        val appearanceKnown: Boolean = false
     )
 
     data class TrackResult(
@@ -338,15 +340,47 @@ object CinematicRedesign {
                     }
                     val ranked = usable.sortedBy { score(it) }
                     val best = ranked.first()
-                    // Occlusion / re-entry gate: a far, unlike candidate
-                    // is not silently adopted as the same identity.
+                    // Occlusion / re-entry gate with a minimum
+                    // similarity that NEVER expires: after 45 missed
+                    // frames a different person must not inherit the
+                    // identity just because the real subject stayed
+                    // hidden. Appearance (area/colour/depth) must stay
+                    // similar; a far re-entry is allowed only when the
+                    // appearance match is strong.
                     val bestDistance = hypot(
                         best.centroidX - predictedX,
                         best.centroidY - predictedY
                     )
-                    if ((score(best) > 0.55f || bestDistance > 0.24f) &&
-                        s.missedFrames < 45
-                    ) null else best
+                    val bestArea = best.count.toFloat() / size
+                    val areaCost = if (s.areaFraction > 0f) {
+                        abs(ln((bestArea + 1e-5f) / (s.areaFraction + 1e-5f)))
+                    } else 0f
+                    val colourCost = sqrt(
+                        (best.meanRed - s.meanRed) * (best.meanRed - s.meanRed) +
+                            (best.meanGreen - s.meanGreen) *
+                            (best.meanGreen - s.meanGreen) +
+                            (best.meanBlue - s.meanBlue) *
+                            (best.meanBlue - s.meanBlue)
+                    )
+                    val depthCost = if (best.meanDepth.isFinite() &&
+                        s.meanDepth.isFinite()
+                    ) abs(best.meanDepth - s.meanDepth) else 0f
+                    val appearanceCost = areaCost * 0.35f +
+                        colourCost * 0.55f + depthCost * 0.45f
+                    // Unknown appearance (mask-only frames, colour
+                    // all zero) is not a strong match: far
+                    // candidates stay rejected without colour/depth
+                    // evidence, at any missed-frame count.
+                    val appearanceEvidence = s.appearanceKnown &&
+                        argb != null
+                    val similarEnough = if (appearanceEvidence) {
+                        appearanceCost <= 0.30f &&
+                            (bestDistance <= 0.24f ||
+                                appearanceCost <= 0.12f)
+                    } else {
+                        bestDistance <= 0.24f && score(best) <= 0.55f
+                    }
+                    if (!similarEnough) null else best
                 }
                 autoSelectLargest -> usable.maxByOrNull {
                     it.count * (0.65f + 0.35f * it.meanProbability)
@@ -394,7 +428,9 @@ object CinematicRedesign {
                 meanBlue = chosen.meanBlue,
                 meanDepth = chosen.meanDepth,
                 missedFrames = 0,
-                locked = tapped || old?.locked == true
+                locked = tapped || old?.locked == true,
+                appearanceKnown = argb != null ||
+                    old?.appearanceKnown == true
             )
             state = next
             return TrackResult(out, next, true, chosen)
@@ -509,10 +545,20 @@ object CinematicRedesign {
     }
 
     /**
-     * Block-matching flow from [from] to [to] on luma. Search is
-     * bounded and confidence comes from the best/second-best match
-     * ratio plus residual, so occlusions and scene cuts down-weight
-     * temporal fusion instead of dragging ghosts.
+     * Pyramidal coarse-to-fine flow from [from] to [to] on luma.
+     *
+     * The previous exhaustive search evaluated (2r+1)^2 = 441
+     * candidates per block at full resolution (measured 21.4 ms
+     * median per neighbour pair at 288x512 on the host JVM). This
+     * version searches a 5x5 neighbourhood around the propagated
+     * offset at each pyramid level (quarter, half, full), with
+     * early-terminated SAD: 75 candidates, most on downsampled
+     * planes. On Android the identical algorithm runs in native
+     * code ([CinematicNativeFlow]); this Kotlin path is the
+     * fallback and the unit-test reference. Confidence comes from
+     * the best/second-best ratio plus residual at the finest level,
+     * so occlusions and scene cuts down-weight temporal fusion
+     * instead of dragging ghosts.
      */
     fun estimateFlow(
         from: FloatArray,
@@ -532,47 +578,131 @@ object CinematicRedesign {
         ) {
             return FlowField(bw, bh, blockSize, dx, dy, confidence, 0f, true)
         }
+        // Native pyramidal implementation when the .so is present
+        // (Android); identical maths, no per-candidate Kotlin loops.
+        CinematicNativeFlow.estimate(
+            from, to, width, height, blockSize, searchRadius
+        )?.let { packed ->
+            if (packed.size >= bw * bh * 3 + 2) {
+                var confSum = 0f
+                for (i in 0 until bw * bh) {
+                    dx[i] = packed[i * 3]
+                    dy[i] = packed[i * 3 + 1]
+                    confidence[i] = packed[i * 3 + 2].coerceIn(0f, 1f)
+                    confSum += confidence[i]
+                }
+                val meanConf = confSum / max(1, bw * bh)
+                val meanResidual = packed[bw * bh * 3 + 1]
+                return FlowField(
+                    bw, bh, blockSize, dx, dy, confidence, meanConf,
+                    sceneCut = meanResidual > 0.16f || meanConf < 0.18f
+                )
+            }
+        }
+        // Pyramid: level 0 = full, each next level halves both axes.
+        val levels = ArrayList<Triple<FloatArray, FloatArray, Pair<Int, Int>>>()
+        levels.add(Triple(from, to, width to height))
+        while (levels.size < 3) {
+            val (pf, pt, dims) = levels.last()
+            val (pw, ph) = dims
+            if (min(pw, ph) <= 64) break
+            val nw = max(1, pw / 2); val nh = max(1, ph / 2)
+            fun down(plane: FloatArray): FloatArray {
+                val out = FloatArray(nw * nh)
+                for (y in 0 until nh) for (x in 0 until nw) {
+                    val sx = min(x * 2, pw - 1); val sy = min(y * 2, ph - 1)
+                    val sx1 = min(sx + 1, pw - 1); val sy1 = min(sy + 1, ph - 1)
+                    out[y * nw + x] = 0.25f * (
+                        plane[sy * pw + sx] + plane[sy * pw + sx1] +
+                            plane[sy1 * pw + sx] + plane[sy1 * pw + sx1]
+                        )
+                }
+                return out
+            }
+            levels.add(Triple(down(pf), down(pt), nw to nh))
+        }
         var confSum = 0f
         var residualSum = 0f
         for (by in 0 until bh) for (bx in 0 until bw) {
             val x0 = bx * blockSize
             val y0 = by * blockSize
+            var offsetX = 0
+            var offsetY = 0
             var best = Float.MAX_VALUE
             var second = Float.MAX_VALUE
-            var bestDx = 0; var bestDy = 0
-            for (oy in -searchRadius..searchRadius) {
-                for (ox in -searchRadius..searchRadius) {
-                    var sad = 0f
-                    var samples = 0
-                    var y = y0
-                    while (y < min(y0 + blockSize, height)) {
-                        val ty = y + oy
-                        if (ty in 0 until height) {
-                            var x = x0
-                            while (x < min(x0 + blockSize, width)) {
-                                val tx = x + ox
-                                if (tx in 0 until width) {
-                                    sad += abs(from[y * width + x] - to[ty * width + tx])
-                                    samples++
+            // Coarse to fine. At level L one plane pixel covers
+            // 2^L full-resolution pixels; the 5x5 search around the
+            // propagated offset covers +/-2*2^L full-res pixels,
+            // so three levels reach the old +/-10..14 radius.
+            for (level in levels.size - 1 downTo 0) {
+                val (lf, lt, dims) = levels[level]
+                val (lw, lh) = dims
+                val scale = 1 shl level
+                val lx0 = x0 / scale; val ly0 = y0 / scale
+                val lBlock = max(4, blockSize / scale)
+                val step = if (level == 0) 2 else 1
+                val reach = if (level == levels.size - 1) {
+                    max(2, searchRadius / scale + 1)
+                } else 2
+                var levelBest = Float.MAX_VALUE
+                var levelSecond = Float.MAX_VALUE
+                var levelBestDx = offsetX
+                var levelBestDy = offsetY
+                for (oy in -reach..reach) {
+                    for (ox in -reach..reach) {
+                        val candX = offsetX + ox * scale
+                        val candY = offsetY + oy * scale
+                        if (abs(candX) > searchRadius + scale ||
+                            abs(candY) > searchRadius + scale
+                        ) continue
+                        val tx0 = lx0 + candX / scale
+                        val ty0 = ly0 + candY / scale
+                        var sad = 0f
+                        var samples = 0
+                        val abort = levelBest * 64f
+                        var y = 0
+                        while (y < lBlock && ly0 + y < lh) {
+                            val ty = ty0 + y
+                            if (ty in 0 until lh) {
+                                var x = 0
+                                while (x < lBlock && lx0 + x < lw) {
+                                    val tx = tx0 + x
+                                    if (tx in 0 until lw) {
+                                        sad += abs(
+                                            lf[(ly0 + y) * lw + lx0 + x] -
+                                                lt[ty * lw + tx]
+                                        )
+                                        samples++
+                                        if (sad > abort && samples > 8) break
+                                    }
+                                    x += step
                                 }
-                                x += 2
                             }
+                            if (sad > abort && samples > 8) break
+                            y += step
                         }
-                        y += 2
+                        if (samples < 8) continue
+                        val score = sad / samples +
+                            0.0015f * (abs(candX) + abs(candY))
+                        if (score < levelBest) {
+                            levelSecond = levelBest
+                            levelBest = score
+                            levelBestDx = candX; levelBestDy = candY
+                        } else if (score < levelSecond) {
+                            levelSecond = score
+                        }
                     }
-                    if (samples < 8) continue
-                    val score = sad / samples +
-                        0.0015f * (abs(ox) + abs(oy))
-                    if (score < best) {
-                        second = best; best = score; bestDx = ox; bestDy = oy
-                    } else if (score < second) {
-                        second = score
-                    }
+                }
+                offsetX = levelBestDx
+                offsetY = levelBestDy
+                if (level == 0) {
+                    best = levelBest
+                    second = levelSecond
                 }
             }
             val index = by * bw + bx
-            dx[index] = bestDx.toFloat()
-            dy[index] = bestDy.toFloat()
+            dx[index] = offsetX.toFloat()
+            dy[index] = offsetY.toFloat()
             val uniqueness = if (second.isFinite() && second > 1e-6f) {
                 (1f - best / second).coerceIn(0f, 1f)
             } else 0f
@@ -906,10 +1036,16 @@ object CinematicRedesign {
     data class ForegroundColour(val red: Float, val green: Float, val blue: Float)
 
     /**
-     * Estimates decontaminated foreground colour in the uncertain
-     * band: observed = alpha*F + (1-alpha)*B, with B sampled from
-     * confident background. Returns per-pixel RGB planes; compose
-     * uses the same premultiplied-exclusion principle in GL.
+     * Decontaminated foreground colour with a LOCAL background
+     * estimate. Observed = alpha*F + (1-alpha)*B; B is estimated
+     * per pixel from nearby confident-background pixels (box-filtered
+     * background-weighted colour divided by box-filtered background
+     * weight, two radii so the estimate reaches across the subject
+     * edge), not from one global background average. The returned
+     * RGB planes are uploaded as a texture and the GL compose
+     * blends them in only in the uncertain alpha band, so hair/ear
+     * edges carry foreground colour instead of a background-tinted
+     * halo. Confident foreground (alpha ~ 1) is returned unchanged.
      */
     fun decontaminateForeground(
         argb: IntArray,
@@ -918,29 +1054,101 @@ object CinematicRedesign {
         height: Int
     ): Triple<FloatArray, FloatArray, FloatArray> {
         val size = width * height
-        val red = FloatArray(size); val green = FloatArray(size); val blue = FloatArray(size)
-        var bgR = 0.0; var bgG = 0.0; var bgB = 0.0; var bgN = 0
-        for (i in 0 until min(size, argb.size)) {
-            if (mask.getOrElse(i) { 0f } <= 0.05f) {
-                val c = argb[i]
-                bgR += ((c shr 16) and 0xFF) / 255.0
-                bgG += ((c shr 8) and 0xFF) / 255.0
-                bgB += (c and 0xFF) / 255.0
-                bgN++
+        val red = FloatArray(size); val green = FloatArray(size)
+        val blue = FloatArray(size)
+        if (width <= 0 || height <= 0 || argb.size < size ||
+            mask.size < size
+        ) return Triple(red, green, blue)
+        // Confident-background weight and weighted colour planes.
+        val bgWeight = FloatArray(size)
+        val bgR = FloatArray(size); val bgG = FloatArray(size)
+        val bgB = FloatArray(size)
+        var globalR = 0.0; var globalG = 0.0; var globalB = 0.0
+        var globalN = 0
+        for (i in 0 until size) {
+            val c = argb[i]
+            val r = ((c shr 16) and 0xFF) / 255f
+            val g = ((c shr 8) and 0xFF) / 255f
+            val b = (c and 0xFF) / 255f
+            red[i] = r; green[i] = g; blue[i] = b
+            val w = (1f - mask[i].coerceIn(0f, 1f)).let {
+                // Only confident background votes for B.
+                if (mask[i] <= 0.05f) 1f else 0f
+            }
+            bgWeight[i] = w
+            bgR[i] = r * w; bgG[i] = g * w; bgB[i] = b * w
+            if (w > 0f) {
+                globalR += r; globalG += g; globalB += b; globalN++
             }
         }
-        if (bgN > 0) { bgR /= bgN; bgG /= bgN; bgB /= bgN }
-        for (i in 0 until min(size, argb.size)) {
-            val c = argb[i]
-            val a = mask.getOrElse(i) { 0f }.coerceIn(0.08f, 1f)
-            red[i] = ((((c shr 16) and 0xFF) / 255f) - (1f - a) * bgR.toFloat()) / a
-            green[i] = ((((c shr 8) and 0xFF) / 255f) - (1f - a) * bgG.toFloat()) / a
-            blue[i] = (((c and 0xFF) / 255f) - (1f - a) * bgB.toFloat()) / a
-            red[i] = red[i].coerceIn(0f, 1f)
-            green[i] = green[i].coerceIn(0f, 1f)
-            blue[i] = blue[i].coerceIn(0f, 1f)
+        if (globalN == 0) return Triple(red, green, blue)
+        globalR /= globalN; globalG /= globalN; globalB /= globalN
+        // Local estimate at two radii; the wider one fills pixels
+        // whose neighbourhood has no confident background.
+        val radius = max(6, min(width, height) / 24)
+        val localW = boxBlur(bgWeight, width, height, radius)
+        val localR = boxBlur(bgR, width, height, radius)
+        val localG = boxBlur(bgG, width, height, radius)
+        val localB = boxBlur(bgB, width, height, radius)
+        val wideW = boxBlur(bgWeight, width, height, radius * 3)
+        val wideR = boxBlur(bgR, width, height, radius * 3)
+        val wideG = boxBlur(bgG, width, height, radius * 3)
+        val wideB = boxBlur(bgB, width, height, radius * 3)
+        for (i in 0 until size) {
+            val a = mask[i].coerceIn(0f, 1f)
+            // Only the uncertain band needs decontamination.
+            if (a <= 0.03f || a >= 0.97f) continue
+            val estR: Float; val estG: Float; val estB: Float
+            when {
+                localW[i] > 0.02f -> {
+                    estR = localR[i] / localW[i]
+                    estG = localG[i] / localW[i]
+                    estB = localB[i] / localW[i]
+                }
+                wideW[i] > 0.01f -> {
+                    estR = wideR[i] / wideW[i]
+                    estG = wideG[i] / wideW[i]
+                    estB = wideB[i] / wideW[i]
+                }
+                else -> {
+                    estR = globalR.toFloat(); estG = globalG.toFloat()
+                    estB = globalB.toFloat()
+                }
+            }
+            val denom = max(a, 0.08f)
+            red[i] = ((red[i] - (1f - a) * estR) / denom).coerceIn(0f, 1f)
+            green[i] = ((green[i] - (1f - a) * estG) / denom)
+                .coerceIn(0f, 1f)
+            blue[i] = ((blue[i] - (1f - a) * estB) / denom)
+                .coerceIn(0f, 1f)
         }
         return Triple(red, green, blue)
+    }
+
+    /** Packs decontaminated foreground RGB into GL bytes (rows flipped). */
+    fun foregroundToGlBytes(
+        foreground: Triple<FloatArray, FloatArray, FloatArray>,
+        width: Int,
+        height: Int
+    ): ByteArray {
+        val out = ByteArray(width * height * 4)
+        val (r, g, b) = foreground
+        for (y in 0 until height) {
+            val srcRow = (height - 1 - y) * width
+            val dstRow = y * width * 4
+            for (x in 0 until width) {
+                val src = srcRow + x
+                val dst = dstRow + x * 4
+                out[dst] = (r.getOrElse(src) { 0f }.coerceIn(0f, 1f) * 255f)
+                    .toInt().toByte()
+                out[dst + 1] = (g.getOrElse(src) { 0f }.coerceIn(0f, 1f) *
+                    255f).toInt().toByte()
+                out[dst + 2] = (b.getOrElse(src) { 0f }.coerceIn(0f, 1f) *
+                    255f).toInt().toByte()
+                out[dst + 3] = 255.toByte()
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------

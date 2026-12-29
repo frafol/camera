@@ -255,4 +255,125 @@ class CinematicRedesignTest {
         assertEquals(0.toByte(), bytes[9])
         assertEquals(255.toByte(), bytes[13])
     }
+
+    @Test
+    fun trackerNeverAdoptsDifferentCandidateAfterLongOcclusion() {
+        val tracker = CinematicRedesign.SubjectTracker()
+        val w = 100; val h = 100
+        fun argbFor(mask: FloatArray, red: Int, green: Int, blue: Int):
+            IntArray {
+            val subject = (0xFF shl 24) or (red shl 16) or
+                (green shl 8) or blue
+            val background = (0xFF shl 24) or (40 shl 16) or
+                (40 shl 8) or 40
+            return IntArray(w * h) {
+                if (mask[it] >= 0.5f) subject else background
+            }
+        }
+        // Subject: red, left. Tap locks identity 1.
+        val subjectMask = rectMask(w, h, 10, 30, 28, 75)
+        val first = tracker.update(
+            subjectMask, w, h, tapX = 0.19f, tapY = 0.5f,
+            argb = argbFor(subjectMask, 220, 30, 30)
+        )
+        assertTrue(first.found)
+        val identity = first.state.identity
+        // 60 occluded frames: beyond the old 45-frame expiry.
+        repeat(60) {
+            val empty = FloatArray(w * h)
+            val r = tracker.update(empty, w, h, argb = argbFor(empty, 0, 0, 0))
+            assertFalse(r.found)
+        }
+        assertTrue(tracker.state!!.missedFrames > 45)
+        // A different candidate (blue, larger, far right) must NOT
+        // inherit the identity, however long the occlusion lasted.
+        val otherMask = rectMask(w, h, 68, 25, 95, 80)
+        val other = tracker.update(
+            otherMask, w, h, argb = argbFor(otherMask, 30, 30, 220)
+        )
+        assertFalse(
+            "different candidate adopted after >45 misses", other.found
+        )
+        assertEquals(identity, tracker.state!!.identity)
+        // The real subject re-entering far away with the same
+        // appearance is reacquired under the same identity.
+        val backMask = rectMask(w, h, 72, 30, 90, 75)
+        val back = tracker.update(
+            backMask, w, h, argb = argbFor(backMask, 220, 30, 30)
+        )
+        assertTrue(back.found)
+        assertEquals(identity, back.state.identity)
+        assertEquals(0, back.state.missedFrames)
+    }
+
+    @Test
+    fun decontaminationUsesLocalBackgroundNotGlobalAverage() {
+        val w = 80; val h = 40
+        val argb = IntArray(w * h)
+        val mask = FloatArray(w * h)
+        // Left background red, right background blue. Subject band in
+        // the right half with alpha 0.5 over blue: observed colour is
+        // the mix of green foreground and blue background.
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            argb[i] = if (x < w / 2) {
+                (0xFF shl 24) or (255 shl 16)
+            } else {
+                (0xFF shl 24) or 255
+            }
+            if (x in 55..64 && y in 10..29) {
+                mask[i] = 0.5f
+                // 0.5 * green(0,200,0) + 0.5 * blue(0,0,255)
+                argb[i] = (0xFF shl 24) or (100 shl 8) or 127
+            }
+            if (x in 58..61 && y in 14..25) {
+                mask[i] = 1f
+                argb[i] = (0xFF shl 24) or (200 shl 8)
+            }
+        }
+        val (r, g, b) = CinematicRedesign.decontaminateForeground(
+            argb, mask, w, h
+        )
+        val edge = 20 * w + 56
+        // Local (blue) background removed: green foreground recovered,
+        // no red contamination from the distant left background.
+        assertTrue("red channel contaminated: ${r[edge]}", r[edge] < 0.15f)
+        assertTrue("green not recovered: ${g[edge]}", g[edge] > 0.6f)
+        assertTrue("blue not removed: ${b[edge]}", b[edge] < 0.2f)
+        // Confident foreground unchanged.
+        val core = 20 * w + 60
+        assertEquals(200f / 255f, g[core], 0.02f)
+    }
+
+    @Test
+    fun pyramidalFlowRecoversShift() {
+        val w = 160; val h = 120
+        val random = kotlin.random.Random(7)
+        val base = FloatArray(w * h) { random.nextFloat() }
+        val from = FloatArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            var sum = 0f; var n = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                val xx = x + dx; val yy = y + dy
+                if (xx in 0 until w && yy in 0 until h) {
+                    sum += base[yy * w + xx]; n++
+                }
+            }
+            from[y * w + x] = sum / n
+        }
+        val shiftX = 6; val shiftY = -4
+        val to = FloatArray(w * h) { 0.5f }
+        for (y in 0 until h) for (x in 0 until w) {
+            val sx = x - shiftX; val sy = y - shiftY
+            if (sx in 0 until w && sy in 0 until h) {
+                to[y * w + x] = from[sy * w + sx]
+            }
+        }
+        val flow = CinematicRedesign.estimateFlow(from, to, w, h, 16, 10)
+        assertFalse(flow.sceneCut)
+        val dxs = flow.dx.sorted()
+        val dys = flow.dy.sorted()
+        assertEquals(shiftX.toFloat(), dxs[dxs.size / 2], 1.0f)
+        assertEquals(shiftY.toFloat(), dys[dys.size / 2], 1.0f)
+    }
 }

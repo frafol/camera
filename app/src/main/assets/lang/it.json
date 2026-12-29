@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tocca un soggetto per tenerlo a fuoco. La sfocatura viene renderizzata dopo la registrazione; l'originale nitido è sempre salvato.",
   "Retry model download": "Riprova download modello",
   "Retry Cinematic render": "Riprova rendering Cinematografica",
-  "Cinematic render failed. Tap to retry": "Rendering Cinematografica fallito. Tocca per riprovare"
+  "Cinematic render failed. Tap to retry": "Rendering Cinematografica fallito. Tocca per riprovare",
+  "Cinematic debug overlay": "Overlay di debug Cinematografica",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Mostra maschera, profondità, CoC e soggetto scelto nell'anteprima e scrive log dettagliati della Cinematografica. Per diagnosticare problemi di sfocatura.",
+  "Cinematic debug view": "Vista di debug Cinematografica"
 }

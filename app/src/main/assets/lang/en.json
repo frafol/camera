@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.",
   "Retry model download": "Retry model download",
   "Retry Cinematic render": "Retry Cinematic render",
-  "Cinematic render failed. Tap to retry": "Cinematic render failed. Tap to retry"
+  "Cinematic render failed. Tap to retry": "Cinematic render failed. Tap to retry",
+  "Cinematic debug overlay": "Cinematic debug overlay",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.",
+  "Cinematic debug view": "Cinematic debug view"
 }

@@ -234,6 +234,8 @@ data class CinematicMaskUpdate(
     val coc: FloatArray? = null,
     val foreground: FloatArray? = null,
     val depth: FloatArray? = null,
+    /** Decontaminated foreground RGB, GL row order, analysis size. */
+    val foregroundColourGlBytes: ByteArray? = null,
     val stats: CinematicStats
 )
 
@@ -268,7 +270,10 @@ data class CinematicStats(
     val depthDownloadPercent: Int = -1,
     val focusDisparity: Float = 0f,
     val subjectIdentity: Int = 0,
-    val subjectLocked: Boolean = false
+    val subjectLocked: Boolean = false,
+    val subjectCentroidX: Float = 0.5f,
+    val subjectCentroidY: Float = 0.5f,
+    val subjectMissedFrames: Int = 0
 )
 
 /**
@@ -296,6 +301,9 @@ class CinematicMaskEngine(private val context: Context) {
 
     /** Simulated aperture for depth-of-field CoC, f/1.4..f/16. */
     @Volatile var aperture: Float = 2.8f
+
+    /** Settings debug toggle: verbose per-second preview logs. */
+    @Volatile var debugEnabled: Boolean = false
 
     /**
      * Render-model (MODNet) prefetcher, created with the engine so
@@ -519,6 +527,10 @@ class CinematicMaskEngine(private val context: Context) {
                     var focusDisparity = rackFocus.value
                     var subjectIdentity = 0
                     var subjectLocked = false
+                    var subjectCentroidX = 0.5f
+                    var subjectCentroidY = 0.5f
+                    var subjectMissedFrames = 0
+                    var foregroundColourGlBytes: ByteArray? = null
                     // Depth for this exact frame. While the model
                     // downloads this returns null and the labelled
                     // synthetic fallback is used; a stale depth map
@@ -628,6 +640,9 @@ class CinematicMaskEngine(private val context: Context) {
                         present = tracked.found
                         subjectIdentity = tracked.state.identity
                         subjectLocked = tracked.state.locked
+                        subjectCentroidX = tracked.state.centroidX
+                        subjectCentroidY = tracked.state.centroidY
+                        subjectMissedFrames = tracked.state.missedFrames
                         area = tracked.state.areaFraction
                         mask = if (present) {
                             val luma = if (argb != null) {
@@ -651,6 +666,33 @@ class CinematicMaskEngine(private val context: Context) {
                             CinematicMath.calibratePreviewMask(guided)
                         } else {
                             FloatArray(maskW * maskH)
+                        }
+                        // Decontaminated foreground colour with a
+                        // local background estimate; GL blends it in
+                        // the uncertain band only.
+                        if (present) {
+                            val pixels = if (argb != null) argb else {
+                                val scaled = Bitmap.createScaledBitmap(
+                                    frame.bitmap, maskW, maskH, true
+                                )
+                                val px = IntArray(maskW * maskH)
+                                try {
+                                    scaled.getPixels(
+                                        px, 0, maskW, 0, 0, maskW, maskH
+                                    )
+                                } finally {
+                                    scaled.recycle()
+                                }
+                                px
+                            }
+                            foregroundColourGlBytes =
+                                CinematicRedesign.foregroundToGlBytes(
+                                    CinematicRedesign
+                                        .decontaminateForeground(
+                                            pixels, mask, maskW, maskH
+                                        ),
+                                    maskW, maskH
+                                )
                         }
                         // Depth -> focus plane -> CoC for this frame.
                         val rawDepth = depthForMask
@@ -719,7 +761,10 @@ class CinematicMaskEngine(private val context: Context) {
                         depthDownloadPercent = depthEstimator.downloadPercent,
                         focusDisparity = focusDisparity,
                         subjectIdentity = subjectIdentity,
-                        subjectLocked = subjectLocked
+                        subjectLocked = subjectLocked,
+                        subjectCentroidX = subjectCentroidX,
+                        subjectCentroidY = subjectCentroidY,
+                        subjectMissedFrames = subjectMissedFrames
                     )
                     lastStats = stats
                     if (running && gen == generation) {
@@ -740,12 +785,16 @@ class CinematicMaskEngine(private val context: Context) {
                                 coc = coc,
                                 foreground = foreground,
                                 depth = depthPlane,
+                                foregroundColourGlBytes =
+                                    foregroundColourGlBytes,
                                 stats = stats
                             )
                         )
                         onStats?.invoke(stats)
                     }
-                    if (now - lastStatsLogMs >= 5_000L) {
+                    if (now - lastStatsLogMs >=
+                        if (debugEnabled) 1_000L else 5_000L
+                    ) {
                         lastStatsLogMs = now
                         AppLog.i(
                             "Cinematic",
@@ -757,7 +806,10 @@ class CinematicMaskEngine(private val context: Context) {
                                 "renderModel=${renderSeg.state}/${renderSeg.downloadPercent}% " +
                                 "depth=${depthEstimator.state}/${depthEstimator.providerName} " +
                                 "depthMs=$depthMs focus=$focusDisparity " +
-                                "identity=$subjectIdentity locked=$subjectLocked"
+                                "identity=$subjectIdentity locked=$subjectLocked " +
+                                "centroid=$subjectCentroidX,$subjectCentroidY " +
+                                "missed=$subjectMissedFrames aperture=$aperture " +
+                                "flowNative=${CinematicNativeFlow.available}"
                         )
                     }
                 } finally {

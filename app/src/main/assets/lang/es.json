@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Toca un sujeto para mantenerlo nítido. El desenfoque se renderiza después de grabar; el original nítido siempre se guarda.",
   "Retry model download": "Reintentar descarga del modelo",
   "Retry Cinematic render": "Reintentar renderizado cinematográfico",
-  "Cinematic render failed. Tap to retry": "El renderizado cinematográfico falló. Toca para reintentar"
+  "Cinematic render failed. Tap to retry": "El renderizado cinematográfico falló. Toca para reintentar",
+  "Cinematic debug overlay": "Superposición de depuración Cinemática",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Muestra máscara, profundidad, CoC y sujeto elegido en la vista previa y escribe registros detallados de Cinemática. Para diagnosticar problemas de desenfoque.",
+  "Cinematic debug view": "Vista de depuración Cinemática"
 }

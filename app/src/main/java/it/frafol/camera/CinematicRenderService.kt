@@ -951,6 +951,7 @@ internal class CinematicOfflineRenderer(
             }
             val composed = glRef.createSlot(info.outWidth, info.outHeight)
             val maskTexture = glRef.createMaskTexture()
+            val foregroundColourTexture = glRef.createMaskTexture()
 
             extractor = MediaExtractor().apply {
                 setDataSource(context, master, null)
@@ -1088,6 +1089,10 @@ internal class CinematicOfflineRenderer(
                     Log.i(
                         TAG,
                         "cinematic render temporal flowAlignedMs=$temporalMs " +
+                            "flowBackend=" +
+                            (if (CinematicNativeFlow.available) {
+                                "native-pyramidal"
+                            } else "kotlin-pyramidal") + " " +
                             "focus=${center.focusDisparity} aperture=$aperture"
                     )
                 }
@@ -1123,11 +1128,19 @@ internal class CinematicOfflineRenderer(
                     maskTexture, filtered, centerCoc, centerForeground,
                     centerDepth, center.maskWidth, center.maskHeight
                 )
+                if (center.foregroundColourGlBytes != null) {
+                    glRef.uploadForegroundColour(
+                        foregroundColourTexture,
+                        center.foregroundColourGlBytes!!,
+                        center.maskWidth, center.maskHeight
+                    )
+                }
                 glRef.compose(
                     center.texture, maskTexture, blurSlots, composed,
                     info.outWidth, info.outHeight, blurW, blurH,
                     intensity, center.maskWidth, center.maskHeight,
-                    center.ptsUs / 1_000_000f
+                    center.ptsUs / 1_000_000f,
+                    foregroundColourTexture = foregroundColourTexture
                 )
                 // Encoder backpressure: free finished output buffers
                 // before queueing another input frame. swapBuffers
@@ -1444,16 +1457,23 @@ internal class CinematicOfflineRenderer(
                                         radius = 4, epsilon = 0.0015f
                                     )
                                 } else FloatArray(result.width * result.height)
-                                // Foreground decontamination is
-                                // estimated for the uncertain band;
-                                // GL premultiplied layers apply the
-                                // same exclusion in compose.
-                                if (argb != null && decoded % 30L == 0L) {
-                                    CinematicRedesign.decontaminateForeground(
-                                        argb, guidedMask,
-                                        result.width, result.height
-                                    )
-                                }
+                                // Decontaminated foreground colour
+                                // (local background estimate) for
+                                // every frame; GL compose blends it
+                                // in the uncertain alpha band.
+                                val foregroundColourGlBytes =
+                                    if (argb != null && tracked.found) {
+                                        CinematicRedesign
+                                            .foregroundToGlBytes(
+                                                CinematicRedesign
+                                                    .decontaminateForeground(
+                                                        argb, guidedMask,
+                                                        result.width,
+                                                        result.height
+                                                    ),
+                                                result.width, result.height
+                                            )
+                                    } else null
                                 val alignedDepth = if (rawDepth != null) {
                                     val (aligned, alignment) =
                                         CinematicRedesign.alignDepth(
@@ -1490,6 +1510,8 @@ internal class CinematicOfflineRenderer(
                                 slot.mask = guidedMask
                                 slot.luma = luma
                                 slot.depth = alignedDepth
+                                slot.foregroundColourGlBytes =
+                                    foregroundColourGlBytes
                                 slot.focusDisparity = rackFocus.update(
                                     CinematicRedesign.focusDisparity(
                                         alignedDepth, guidedMask
@@ -2049,6 +2071,23 @@ internal class OfflineGl(
 
     fun createMaskTexture(): Int = createTexture(2, 2)
 
+    fun uploadForegroundColour(
+        texture: Int,
+        glBytes: ByteArray,
+        w: Int,
+        h: Int
+    ) {
+        if (w <= 0 || h <= 0 || glBytes.size < w * h * 4) return
+        val bytes = ByteBuffer.allocateDirect(w * h * 4)
+            .order(ByteOrder.nativeOrder())
+        bytes.put(glBytes, 0, w * h * 4).position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bytes
+        )
+    }
+
     fun uploadPackedMask(
         texture: Int,
         mask: FloatArray,
@@ -2156,7 +2195,8 @@ internal class OfflineGl(
         intensity: Float,
         maskW: Int,
         maskH: Int,
-        timeSeconds: Float = 0f
+        timeSeconds: Float = 0f,
+        foregroundColourTexture: Int = 0
     ) {
         val effect = intensity.coerceIn(0f, 1f)
         fun downsampleLayer(target: CinematicOfflineRendererSlot, layerMode: Float) {
@@ -2213,6 +2253,13 @@ internal class OfflineGl(
             bindTexture(composeProgram, "uMaskTex", 2, maskTexture)
             bindTexture(composeProgram, "uBlurSmallTex", 3, blurSlots[2].texture)
             bindTexture(composeProgram, "uForegroundTex", 4, foreground.texture)
+            bindTexture(
+                composeProgram, "uForegroundColourTex", 5,
+                if (foregroundColourTexture != 0) {
+                    foregroundColourTexture
+                } else maskTexture
+            )
+            uniform2f(composeProgram, "uSubjectCentroid", 0.5f, 0.5f)
             uniform2f(
                 composeProgram, "uMaskTexel",
                 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
@@ -2341,6 +2388,7 @@ internal class CinematicOfflineRendererSlot(
     var maskHeight: Int = 0,
     var luma: FloatArray? = null,
     var depth: FloatArray? = null,
+    var foregroundColourGlBytes: ByteArray? = null,
     var focusDisparity: Float = 0.65f,
     var rendered: Boolean = false
 )

@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Ketuk subjek agar tetap tajam. Blur dirender setelah merekam; asli tajam selalu tersimpan.",
   "Retry model download": "Coba lagi unduhan model",
   "Retry Cinematic render": "Coba lagi render Sinematik",
-  "Cinematic render failed. Tap to retry": "Render Sinematik gagal. Ketuk untuk mencoba lagi"
+  "Cinematic render failed. Tap to retry": "Render Sinematik gagal. Ketuk untuk mencoba lagi",
+  "Cinematic debug overlay": "Overlay debug Sinematik",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Menampilkan masker, kedalaman, CoC, dan subjek terpilih di pratinjau serta menulis log Sinematik terperinci. Untuk mendiagnosis masalah blur.",
+  "Cinematic debug view": "Tampilan debug Sinematik"
 }

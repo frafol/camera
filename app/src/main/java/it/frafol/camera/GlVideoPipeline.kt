@@ -343,7 +343,9 @@ internal object GlVideoShaders {
                 uniform sampler2D uBlurTex;
                 uniform sampler2D uBlurSmallTex;
                 uniform sampler2D uForegroundTex;
+                uniform sampler2D uForegroundColourTex;
                 uniform sampler2D uMaskTex;
+                uniform vec2 uSubjectCentroid;
                 uniform vec2 uMaskTexel;
                 uniform float uEffectAlpha;
                 uniform float uGuidedTaps;
@@ -412,7 +414,19 @@ internal object GlVideoShaders {
                     // Controlled highlight recovery in blurred areas.
                     float highlight = smoothstep(0.62, 1.0, lum(bgLarge));
                     blurredLinear *= 1.0 + highlight * coc * 0.38;
-                    vec3 composedLinear = mix(blurredLinear, sharpLinear, subject);
+                    // Decontaminated foreground colour (local
+                    // background estimate, CPU/native analysis res):
+                    // blended only in the uncertain alpha band so
+                    // hair/ear edges lose the background tint
+                    // without touching confident subject pixels.
+                    vec3 fgDecontaminated = texture2D(
+                        uForegroundColourTex, vUv).rgb;
+                    float uncertainBand = 4.0 * subject * (1.0 - subject);
+                    vec3 subjectLinear = mix(
+                        sharpLinear, toLinear(fgDecontaminated),
+                        clamp(uncertainBand, 0.0, 1.0) * 0.85);
+                    vec3 composedLinear = mix(
+                        blurredLinear, subjectLinear, subject);
                     // Foreground layer (nearer than focus) blurs over
                     // the subject edge; without it near objects get a
                     // sharp cut-out rim against the subject.
@@ -436,8 +450,20 @@ internal object GlVideoShaders {
                         outColor = mix(sharp, tint, 0.45);
                     } else if (uDebugView >= 2.5 && uDebugView < 3.5) {
                         outColor = vec3(packed.a);
-                    } else if (uDebugView >= 3.5) {
+                    } else if (uDebugView >= 3.5 && uDebugView < 4.5) {
                         outColor = vec3(coc, packed.b, subject);
+                    } else if (uDebugView >= 4.5) {
+                        // Chosen subject: green tint on the tracked
+                        // matte, red elsewhere, crosshair centroid.
+                        vec3 tint = mix(
+                            vec3(1.0, 0.15, 0.15), vec3(0.1, 1.0, 0.25),
+                            subject);
+                        outColor = mix(sharp, tint, 0.45);
+                        vec2 d = abs(vUv - uSubjectCentroid);
+                        if ((d.x < 0.0016 && d.y < 0.045) ||
+                            (d.y < 0.0016 && d.x < 0.045)) {
+                            outColor = vec3(1.0, 0.85, 0.0);
+                        }
                     }
                     gl_FragColor = vec4(outColor, 1.0);
                 }
@@ -677,6 +703,10 @@ class GlVideoPipeline(
     @Volatile var cinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile var cinematicUploadSink: ((Float) -> Unit)? = null
     private var maskTex = 0
+    private var foregroundColourTex = 0
+    @Volatile private var cinematicSubjectCentroidX = 0.5f
+    @Volatile private var cinematicSubjectCentroidY = 0.5f
+    @Volatile private var cinematicDebugEnabled = false
     private var maskW = 0
     private var maskH = 0
     @Volatile private var maskReady = false
@@ -1064,9 +1094,16 @@ class GlVideoPipeline(
         cinematicQuality = quality
     }
 
-    /** Debug only: 0 off, 1 mask only, 2 mask overlay. */
+    /**
+     * Cinematic debug views (Settings toggle, works in release):
+     * 0 off, 1 mask, 2 overlay, 3 depth, 4 CoC, 5 chosen subject.
+     */
     fun setCinematicDebugView(view: Int) {
-        cinematicDebugView = view.coerceIn(0, 4)
+        cinematicDebugView = view.coerceIn(0, 5)
+    }
+
+    fun setCinematicDebugEnabled(enabled: Boolean) {
+        cinematicDebugEnabled = enabled
     }
 
     /** Uploads the newest person mask on the GL thread with its frame time. */
@@ -1119,6 +1156,49 @@ class GlVideoPipeline(
                         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf
                     )
                 }
+                // Decontaminated foreground colour texture, same
+                // analysis size/rows as the packed mask.
+                val fgBytes = update.foregroundColourGlBytes
+                if (fgBytes != null && fgBytes.size >= width * height * 4) {
+                    if (foregroundColourTex == 0) {
+                        val t = IntArray(1)
+                        GLES20.glGenTextures(1, t, 0)
+                        foregroundColourTex = t[0]
+                        GLES20.glBindTexture(
+                            GLES20.GL_TEXTURE_2D, foregroundColourTex
+                        )
+                        GLES20.glTexParameteri(
+                            GLES20.GL_TEXTURE_2D,
+                            GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR
+                        )
+                        GLES20.glTexParameteri(
+                            GLES20.GL_TEXTURE_2D,
+                            GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR
+                        )
+                        GLES20.glTexParameteri(
+                            GLES20.GL_TEXTURE_2D,
+                            GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE
+                        )
+                        GLES20.glTexParameteri(
+                            GLES20.GL_TEXTURE_2D,
+                            GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
+                        )
+                    }
+                    val fgBuf = ByteBuffer.allocateDirect(width * height * 4)
+                        .order(ByteOrder.nativeOrder())
+                    fgBuf.put(fgBytes, 0, width * height * 4).position(0)
+                    GLES20.glBindTexture(
+                        GLES20.GL_TEXTURE_2D, foregroundColourTex
+                    )
+                    GLES20.glTexImage2D(
+                        GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                        width, height, 0, GLES20.GL_RGBA,
+                        GLES20.GL_UNSIGNED_BYTE, fgBuf
+                    )
+                }
+                cinematicSubjectCentroidX = update.stats.subjectCentroidX
+                // Stats centroid is top-down; GL vUv.y=0 is bottom.
+                cinematicSubjectCentroidY = 1f - update.stats.subjectCentroidY
                 maskW = width
                 maskH = height
                 maskFrameTimestampMs = update.frameTimestampMs
@@ -1170,6 +1250,7 @@ class GlVideoPipeline(
                 if (fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
             }
             deleteTex(maskTex); maskTex = 0; maskW = 0; maskH = 0
+            deleteTex(foregroundColourTex); foregroundColourTex = 0
             deleteTex(sceneTex); sceneTex = 0
             deleteFbo(sceneFbo); sceneFbo = 0
             deleteTex(composedTex); composedTex = 0
@@ -1726,6 +1807,16 @@ class GlVideoPipeline(
         bindCineTexture(2, maskTex, compose, "uMaskTex")
         bindCineTexture(3, blurTex[2], compose, "uBlurSmallTex")
         bindCineTexture(4, blurTex[fgIndex], compose, "uForegroundTex")
+        bindCineTexture(
+            5,
+            if (foregroundColourTex != 0) foregroundColourTex else maskTex,
+            compose, "uForegroundColourTex"
+        )
+        compose.uniform("uSubjectCentroid").takeIf { it >= 0 }?.let {
+            GLES20.glUniform2f(
+                it, cinematicSubjectCentroidX, cinematicSubjectCentroidY
+            )
+        }
         compose.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
             GLES20.glUniform2f(
                 it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
@@ -1747,7 +1838,10 @@ class GlVideoPipeline(
         }
         compose.uniform("uDebugView").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(
-                it, if (BuildConfig.DEBUG) cinematicDebugView.toFloat() else 0f
+                it,
+                if (BuildConfig.DEBUG || cinematicDebugEnabled) {
+                    cinematicDebugView.toFloat()
+                } else 0f
             )
         }
         drawCineQuad(compose)

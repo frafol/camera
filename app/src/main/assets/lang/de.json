@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tippe auf ein Motiv, um es scharf zu halten. Die Unschärfe wird nach der Aufnahme gerendert; das scharfe Original wird immer gespeichert.",
   "Retry model download": "Modelldownload erneut versuchen",
   "Retry Cinematic render": "Cinematic-Rendering erneut versuchen",
-  "Cinematic render failed. Tap to retry": "Cinematic-Rendering fehlgeschlagen. Zum Wiederholen tippen"
+  "Cinematic render failed. Tap to retry": "Cinematic-Rendering fehlgeschlagen. Zum Wiederholen tippen",
+  "Cinematic debug overlay": "Cinematic-Debug-Overlay",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Zeigt Maske, Tiefe, CoC und gewähltes Motiv in der Vorschau und schreibt detaillierte Cinematic-Protokolle. Zur Diagnose von Unschärfeproblemen.",
+  "Cinematic debug view": "Cinematic-Debug-Ansicht"
 }

@@ -293,6 +293,18 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             CinematicRedesign.intensityToAperture(cinematicBlurIntensity)
         ).coerceIn(1.4f, 16f)
     )
+    /**
+     * Cinematic debug overlay + verbose logs (Settings toggle).
+     * View: 0 off, 1 mask, 2 overlay, 3 depth, 4 CoC,
+     * 5 chosen subject. Works in release builds so field reports
+     * can show mask/depth/CoC/subject without a debug APK.
+     */
+    var cinematicDebugEnabled by mutableStateOf(
+        prefs.getBoolean("cinematicDebugEnabled", false)
+    )
+    var cinematicDebugView by mutableIntStateOf(
+        prefs.getInt("cinematicDebugView", 0).coerceIn(0, 5)
+    )
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -427,6 +439,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("slowMotionRate", slowMotionRate.ordinal)
             .putFloat("cinematicBlurIntensity", cinematicBlurIntensity)
             .putFloat("cinematicAperture", cinematicAperture)
+            .putBoolean("cinematicDebugEnabled", cinematicDebugEnabled)
+            .putInt("cinematicDebugView", cinematicDebugView)
             .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
@@ -510,6 +524,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         slowMotionRate = SlowMotionRate.FPS_120
         cinematicBlurIntensity = 0.45f
         cinematicAperture = CinematicRedesign.intensityToAperture(0.45f)
+        cinematicDebugEnabled = false
+        cinematicDebugView = 0
         hyperlapseSpeed = HyperlapseSpeed.X2
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false

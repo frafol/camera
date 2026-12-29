@@ -48,9 +48,10 @@ Verified in code before changing behaviour:
 - "Which subject" (`SubjectTracker`) is separated from "where are
   its edges" (matte refinement). Identity assignment scores
   predicted position (velocity model), area, mean colour and mean
-  depth, with an occlusion gate: a far/unlike candidate is not
-  adopted, the identity survives missed frames and reacquires on
-  re-entry.
+  depth, with an occlusion gate and a minimum-similarity rule that
+  never expires: after 45+ missed frames a different candidate
+  still cannot inherit the identity (unit-tested); the real subject
+  reacquires on re-entry when appearance matches.
 - Tap works outside the person category: a tap outside the person
   matte seeds a prompt region from colour + relative depth
   (animal/object), which the same tracker then carries.
@@ -72,14 +73,24 @@ Verified in code before changing behaviour:
   two uncertain-trimap tiles, merged only where the base matte is
   uncertain (trimap: foreground >= 0.92, background <= 0.06).
 - Temporal fusion is flow-aligned: neighbour mattes are warped by
-  block-matching optical flow into centre coordinates, weighted by
-  match confidence and agreement, reset on scene cuts. The old
-  unaligned per-pixel fusion is no longer used by the renderer.
+  pyramidal coarse-to-fine optical flow into centre coordinates,
+  weighted by match confidence and agreement, reset on scene cuts.
+  The old exhaustive Kotlin block search (441 candidates/block,
+  21.4 ms median per neighbour pair at 288x512 on the host JVM) is
+  replaced by a native (JNI/C++) pyramidal search with an identical
+  Kotlin fallback: 5.7 ms median Kotlin pyramidal, 3.3 ms median
+  native, same host/synthetic shift, flow recovered exactly.
+  Device timings are logged (`flowBackend=`, `flowAlignedMs=`) and
+  not yet measured on the Edge 60 Pro.
 - Guided filter (box form) snaps the matte to luma edges in both
   stages; the GL compose keeps its colour-gated guided taps.
-- Foreground decontamination is estimated in the uncertain band
-  (`observed = alpha*F + (1-alpha)*B`); GL layers use premultiplied
-  exclusion so subject colour cannot leak into the background.
+- Foreground decontamination uses a **local** background estimate
+  (box-filtered confident-background colour at two radii, not a
+  global average) in `observed = alpha*F + (1-alpha)*B`. The
+  decontaminated RGB is uploaded as a texture in both preview and
+  offline render and the GL compose blends it in only in the
+  uncertain alpha band; premultiplied layer exclusion keeps subject
+  colour out of the background.
 - Model comparison: MODNet fp32 (Apache-2.0, 25.9 MB, pinned) stays
   the offline matte; Selfie (Apache-2.0, 0.46 MB) stays preview and
   fusion partner. BiRefNet lite-matting (MIT weights) was rejected
@@ -147,3 +158,14 @@ Verified in code before changing behaviour:
 - Acceptance clips and annotated metrics (IoU/boundary/flicker).
 - RGBA16F FBO support on the device driver.
 - Tap-object tracking quality on animals/objects.
+- Native flow library load/timing on device (Kotlin pyramidal
+  fallback is unit-tested; the renderer logs which backend ran).
+
+## Debug tooling
+
+Settings > Cinematic > "Cinematic debug overlay" (works in release
+builds): preview views Off / Mask / Overlay / Depth / CoC / Subject
+(chosen-subject tint + centroid crosshair), HUD metrics including
+depth provider/ms, focus disparity, subject identity/locked/missed
+frames, and verbose Cinematic logs (preview 1 s cadence, render
+flow backend + timing).

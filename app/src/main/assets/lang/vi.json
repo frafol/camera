@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Chạm vào chủ thể để giữ sắc nét. Làm mờ được kết xuất sau khi ghi; bản gốc sắc nét luôn được lưu.",
   "Retry model download": "Thử tải lại mô hình",
   "Retry Cinematic render": "Thử kết xuất Điện ảnh lại",
-  "Cinematic render failed. Tap to retry": "Kết xuất Điện ảnh thất bại. Chạm để thử lại"
+  "Cinematic render failed. Tap to retry": "Kết xuất Điện ảnh thất bại. Chạm để thử lại",
+  "Cinematic debug overlay": "Lớp phủ gỡ lỗi Điện ảnh",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Hiển thị mặt nạ, độ sâu, CoC và chủ thể đã chọn trong bản xem trước và ghi nhật ký Điện ảnh chi tiết. Để chẩn đoán sự cố làm mờ.",
+  "Cinematic debug view": "Chế độ xem gỡ lỗi Điện ảnh"
 }
