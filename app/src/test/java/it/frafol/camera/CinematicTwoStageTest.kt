@@ -236,4 +236,150 @@ class CinematicTwoStageTest {
         assertTrue(selected.found)
         assertEquals(0.8f, selected.mask[2 * w + 2], 0.001f)
     }
+
+    @Test
+    fun offlineWindowRendersOldestOnceLookaheadArrives() {
+        val lookahead = CinematicTwoStage.POST_LOOKAHEAD_FRAMES
+        // Not enough future context yet: wait, do not render newest.
+        assertNull(
+            CinematicTwoStage.nextOfflineRenderIndex(
+                List(lookahead) { false }, force = false
+            )
+        )
+        // Oldest frame now has full future context.
+        assertEquals(
+            0,
+            CinematicTwoStage.nextOfflineRenderIndex(
+                List(lookahead + 1) { false }, force = false
+            )
+        )
+        // Rendered past context is skipped, order stays oldest-first.
+        assertEquals(
+            2,
+            CinematicTwoStage.nextOfflineRenderIndex(
+                listOf(true, true, false, false, false, false),
+                force = false
+            )
+        )
+        // EOS force renders the tail with partial future context.
+        assertEquals(
+            0,
+            CinematicTwoStage.nextOfflineRenderIndex(
+                listOf(false), force = true
+            )
+        )
+        assertNull(
+            CinematicTwoStage.nextOfflineRenderIndex(
+                listOf(true, true), force = true
+            )
+        )
+        // Recycling keeps lookahead past frames, never unrendered ones.
+        assertEquals(
+            1,
+            CinematicTwoStage.offlineRecycleCount(
+                listOf(true, true, true, true, false), force = false
+            )
+        )
+        assertEquals(
+            0,
+            CinematicTwoStage.offlineRecycleCount(
+                listOf(false, false), force = false
+            )
+        )
+        assertEquals(
+            2,
+            CinematicTwoStage.offlineRecycleCount(
+                listOf(true, true, true, true, true), force = false
+            )
+        )
+        assertEquals(
+            3,
+            CinematicTwoStage.offlineRecycleCount(
+                listOf(true, true, true), force = true
+            )
+        )
+    }
+
+    @Test
+    fun offlineSlotPoolSimulationNeverExhaustsOrDropsFrames() {
+        // Simulates the service loop: decoder produces a frame only
+        // when a slot is free (backpressure flush first), each frame
+        // is masked into its slot, flushReady renders oldest-first
+        // through a capacity-limited encoder that must be drained
+        // before queueing another frame, EOS force-flushes the tail.
+        // Regression: the old centre choice exhausted the pool at
+        // frame 7 and rendered out of order.
+        class FakeSlot(var frame: Int = -1, var rendered: Boolean = false)
+
+        for (total in listOf(1, 2, 3, 4, 7, 8, 30, 300, 3000)) {
+            val pool = ArrayDeque<FakeSlot>()
+            repeat(CinematicTwoStage.POST_SLOT_POOL_SIZE) {
+                pool.addLast(FakeSlot())
+            }
+            val window = ArrayDeque<FakeSlot>()
+            val order = mutableListOf<Int>()
+            var encoderQueued = 0
+            val encoderCapacity = 2
+            var encoderDrains = 0
+            var maxWindow = 0
+
+            fun flush(force: Boolean) {
+                while (true) {
+                    val flags = window.map { it.rendered }
+                    val index = CinematicTwoStage
+                        .nextOfflineRenderIndex(flags, force)
+                    if (index != null) {
+                        // Drain-before-swap contract of renderSlot.
+                        if (encoderQueued >= encoderCapacity) {
+                            encoderQueued = 0
+                            encoderDrains++
+                        }
+                        val slot = window.elementAt(index)
+                        slot.rendered = true
+                        order += slot.frame
+                        encoderQueued++
+                        assertTrue(encoderQueued <= encoderCapacity)
+                        continue
+                    }
+                    val recycle = CinematicTwoStage
+                        .offlineRecycleCount(flags, force)
+                    repeat(recycle) { pool.addLast(window.removeFirst()) }
+                    break
+                }
+            }
+
+            for (frame in 0 until total) {
+                // Decoder backpressure: flush before releasing the
+                // next decoded frame; a slot must be available.
+                if (pool.isEmpty()) flush(force = false)
+                assertTrue(
+                    "pool exhausted at frame $frame of $total",
+                    pool.isNotEmpty()
+                )
+                val slot = pool.removeFirst()
+                slot.frame = frame
+                slot.rendered = false
+                window.addLast(slot)
+                if (window.size > maxWindow) maxWindow = window.size
+                flush(force = false)
+            }
+            flush(force = true)
+
+            assertEquals(
+                "every frame rendered exactly once, in order",
+                (0 until total).toList(), order
+            )
+            assertTrue(window.isEmpty())
+            assertEquals(
+                CinematicTwoStage.POST_SLOT_POOL_SIZE, pool.size
+            )
+            assertTrue(
+                "window stays bounded by past+centre+future",
+                maxWindow <= CinematicTwoStage.POST_LOOKAHEAD_FRAMES * 2 + 1
+            )
+            if (total > encoderCapacity) {
+                assertTrue("encoder was drained", encoderDrains > 0)
+            }
+        }
+    }
 }
