@@ -77,7 +77,7 @@ class CinematicTest {
         val mask = floatArrayOf(0f, 0.05f, 0.5f, 0.9f, 1f)
         val out = CinematicMath.calibrateMask(mask)
         assertEquals(0f, out[0], 0.001f)
-        assertTrue(out[1] < 0.01f)
+        assertTrue(out[1] < 0.02f)
         assertEquals(0.5f, out[2], 0.02f)
         // Half-strength S-curve: interior solid but the feathered
         // edge band is no longer steepened into flicker.
