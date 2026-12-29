@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Киноэффект недоступен",
   "Cinematic effect paused: mask too slow": "Киноэффект приостановлен: маска слишком медленная",
   "No subject": "Нет объекта",
-  "Subject found": "Объект найден",
   "Preparing Cinematic render…": "Подготовка рендеринга Кинематографического…",
   "Cinematic render cancelled": "Рендеринг Кинематографического отменён",
   "The sharp original is saved in Gallery": "Резкий оригинал сохранён в Галерее",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Загрузка модели предпросмотра...",
   "Preview blur unavailable; recording stays sharp": "Размытие предпросмотра недоступно; запись останется резкой",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Коснитесь объекта, чтобы сохранить его резким. Размытие рендерится после записи; резкий оригинал всегда сохраняется.",
-  "Re-render last Cinematic at this blur": "Повторно отрендерить последнее Кинематографическое с этим размытием",
-  "Cinematic models ready": "Кинематографические модели готовы",
   "Retry model download": "Повторить загрузку модели",
   "Retry Cinematic render": "Повторить рендеринг Кинематографического видео",
   "Cinematic render failed. Tap to retry": "Рендеринг не удался. Нажмите, чтобы повторить"

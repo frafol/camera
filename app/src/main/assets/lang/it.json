@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Effetto cinematografico non disponibile",
   "Cinematic effect paused: mask too slow": "Effetto cinematografico in pausa: maschera troppo lenta",
   "No subject": "Nessun soggetto",
-  "Subject found": "Soggetto trovato",
   "Preparing Cinematic render…": "Preparazione rendering Cinematografica…",
   "Cinematic render cancelled": "Rendering Cinematografica annullato",
   "The sharp original is saved in Gallery": "L'originale nitido è salvato in Galleria",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Download modello anteprima...",
   "Preview blur unavailable; recording stays sharp": "Sfocatura anteprima non disponibile; la registrazione resta nitida",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tocca un soggetto per tenerlo a fuoco. La sfocatura viene renderizzata dopo la registrazione; l'originale nitido è sempre salvato.",
-  "Re-render last Cinematic at this blur": "Renderizza di nuovo l'ultima Cinematografica con questa sfocatura",
-  "Cinematic models ready": "Modelli Cinematografica pronti",
   "Retry model download": "Riprova download modello",
   "Retry Cinematic render": "Riprova rendering Cinematografica",
   "Cinematic render failed. Tap to retry": "Rendering Cinematografica fallito. Tocca per riprovare"

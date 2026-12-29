@@ -8454,10 +8454,10 @@ AnimatedVisibility(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier
-                        .background(Color(0xC81B1B22), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .background(Color(0xB31B1B22), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -8487,40 +8487,43 @@ AnimatedVisibility(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Text(
-                        text = when {
-                            cinematicStats.modelState ==
-                                PersonSegmenter.State.DOWNLOADING ->
-                                tr("Downloading preview model...") +
-                                    if (cinematicStats.modelDownloadPercent in 0..100) {
-                                        " ${cinematicStats.modelDownloadPercent}%"
-                                    } else {
-                                        ""
-                                    }
+                    val cinematicStatus = when {
+                        cinematicStats.modelState ==
+                            PersonSegmenter.State.DOWNLOADING ->
+                            tr("Downloading preview model...") +
+                                if (cinematicStats.modelDownloadPercent in 0..100) {
+                                    " ${cinematicStats.modelDownloadPercent}%"
+                                } else {
+                                    ""
+                                }
+                        cinematicStats.renderModelState ==
+                            PersonSegmenter.State.DOWNLOADING ->
+                            tr("Downloading Cinematic model…") +
+                                if (cinematicStats.renderModelDownloadPercent in 0..100) {
+                                    " ${cinematicStats.renderModelDownloadPercent}%"
+                                } else {
+                                    ""
+                                }
+                        cinematicStats.modelState ==
+                            PersonSegmenter.State.FAILED ||
                             cinematicStats.renderModelState ==
-                                PersonSegmenter.State.DOWNLOADING ->
-                                tr("Downloading Cinematic model…") +
-                                    if (cinematicStats.renderModelDownloadPercent in 0..100) {
-                                        " ${cinematicStats.renderModelDownloadPercent}%"
-                                    } else {
-                                        ""
-                                    }
-                            cinematicStats.modelState ==
-                                PersonSegmenter.State.FAILED ||
-                                cinematicStats.renderModelState ==
-                                PersonSegmenter.State.FAILED ->
-                                tr("Cinematic model could not be downloaded")
-                            cinematicStats.maskUpdatesPerSec <= 0f ->
-                                tr("Finding the subject...")
-                            !cinematicStats.subjectPresent ->
-                                tr("No subject")
-                            else -> tr("Subject found")
-                        },
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                            PersonSegmenter.State.FAILED ->
+                            tr("Cinematic model could not be downloaded")
+                        cinematicStats.maskUpdatesPerSec <= 0f ->
+                            tr("Finding the subject...")
+                        !cinematicStats.subjectPresent ->
+                            tr("No subject")
+                        else -> null
+                    }
+                    if (cinematicStatus != null) {
+                        Text(
+                            text = cinematicStatus,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                     if (cinematicStats.modelState ==
                         PersonSegmenter.State.FAILED ||
                         cinematicStats.renderModelState ==
@@ -8531,44 +8534,6 @@ AnimatedVisibility(
                         ) {
                             Text(
                                 text = tr("Retry model download"),
-                                color = Color(0xFF8AB4F8),
-                                fontSize = 11.sp
-                            )
-                        }
-                    } else if (cinematicStats.modelState ==
-                        PersonSegmenter.State.READY &&
-                        cinematicStats.renderModelState ==
-                        PersonSegmenter.State.READY
-                    ) {
-                        Text(
-                            text = tr("Cinematic models ready"),
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
-                    }
-                    Text(
-                        text = tr(
-                            "Tap a subject to keep it sharp. Blur renders " +
-                                "after recording; the sharp original is always saved."
-                        ),
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 11.sp,
-                        maxLines = 2
-                    )
-                    val lastMaster = CinematicRenderJobs.lastMaster(context)
-                    if (lastMaster != null) {
-                        TextButton(
-                            onClick = {
-                                CinematicRenderService.start(
-                                    context, lastMaster.source,
-                                    settings.cinematicBlurIntensity,
-                                    lastMaster.tapX, lastMaster.tapY
-                                )
-                            }
-                        ) {
-                            Text(
-                                text = tr("Re-render last Cinematic at this blur"),
                                 color = Color(0xFF8AB4F8),
                                 fontSize = 11.sp
                             )

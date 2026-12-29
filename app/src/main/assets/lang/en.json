@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Cinematic effect unavailable",
   "Cinematic effect paused: mask too slow": "Cinematic effect paused: mask too slow",
   "No subject": "No subject",
-  "Subject found": "Subject found",
   "Preparing Cinematic render…": "Preparing Cinematic render…",
   "Cinematic render cancelled": "Cinematic render cancelled",
   "The sharp original is saved in Gallery": "The sharp original is saved in Gallery",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Downloading preview model...",
   "Preview blur unavailable; recording stays sharp": "Preview blur unavailable; recording stays sharp",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.",
-  "Re-render last Cinematic at this blur": "Re-render last Cinematic at this blur",
-  "Cinematic models ready": "Cinematic models ready",
   "Retry model download": "Retry model download",
   "Retry Cinematic render": "Retry Cinematic render",
   "Cinematic render failed. Tap to retry": "Cinematic render failed. Tap to retry"

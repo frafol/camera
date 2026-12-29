@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Cinematic-effect niet beschikbaar",
   "Cinematic effect paused: mask too slow": "Cinematic-effect gepauzeerd: masker te traag",
   "No subject": "Geen onderwerp",
-  "Subject found": "Onderwerp gevonden",
   "Preparing Cinematic render…": "Cinematic-rendering voorbereiden…",
   "Cinematic render cancelled": "Cinematic-rendering geannuleerd",
   "The sharp original is saved in Gallery": "Het scherpe origineel is opgeslagen in de Galerij",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Voorbeeldmodel downloaden...",
   "Preview blur unavailable; recording stays sharp": "Voorbeeldonscherpte niet beschikbaar; opname blijft scherp",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tik op een onderwerp om het scherp te houden. Onscherpte wordt na de opname gerenderd; het scherpe origineel wordt altijd opgeslagen.",
-  "Re-render last Cinematic at this blur": "Laatste Cinematic opnieuw renderen met deze onscherpte",
-  "Cinematic models ready": "Cinematic-modellen klaar",
   "Retry model download": "Modeldownload opnieuw proberen",
   "Retry Cinematic render": "Cinematic-rendering opnieuw proberen",
   "Cinematic render failed. Tap to retry": "Cinematic-rendering mislukt. Tik om opnieuw te proberen"

@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "シネマティック効果は利用できません",
   "Cinematic effect paused: mask too slow": "シネマティック効果を一時停止: マスクが遅すぎます",
   "No subject": "被写体なし",
-  "Subject found": "被写体を検出",
   "Preparing Cinematic render…": "シネマティックのレンダリングを準備中…",
   "Cinematic render cancelled": "シネマティックのレンダリングをキャンセルしました",
   "The sharp original is saved in Gallery": "シャープなオリジナルはギャラリーに保存されています",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "プレビューモデルをダウンロード中...",
   "Preview blur unavailable; recording stays sharp": "プレビューのぼかしは利用できません。録画はシャープなままです",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "被写体をタップするとシャープに保たれます。ぼかしは録画後にレンダリングされ、シャープなオリジナルは常に保存されます。",
-  "Re-render last Cinematic at this blur": "このぼかしで最後のシネマティックを再レンダリング",
-  "Cinematic models ready": "シネマティックモデル準備完了",
   "Retry model download": "モデルダウンロードを再試行",
   "Retry Cinematic render": "シネマティックレンダリングを再試行",
   "Cinematic render failed. Tap to retry": "シネマティックレンダリングに失敗しました。タップして再試行"

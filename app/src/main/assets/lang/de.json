@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Cinematic-Effekt nicht verfügbar",
   "Cinematic effect paused: mask too slow": "Cinematic-Effekt pausiert: Maske zu langsam",
   "No subject": "Kein Motiv",
-  "Subject found": "Motiv gefunden",
   "Preparing Cinematic render…": "Cinematic-Rendering wird vorbereitet…",
   "Cinematic render cancelled": "Cinematic-Rendering abgebrochen",
   "The sharp original is saved in Gallery": "Das scharfe Original ist in der Galerie gespeichert",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Vorschaumodell wird heruntergeladen...",
   "Preview blur unavailable; recording stays sharp": "Vorschau-Unschärfe nicht verfügbar; Aufnahme bleibt scharf",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Tippe auf ein Motiv, um es scharf zu halten. Die Unschärfe wird nach der Aufnahme gerendert; das scharfe Original wird immer gespeichert.",
-  "Re-render last Cinematic at this blur": "Letztes Cinematic mit dieser Unschärfe erneut rendern",
-  "Cinematic models ready": "Cinematic-Modelle bereit",
   "Retry model download": "Modelldownload erneut versuchen",
   "Retry Cinematic render": "Cinematic-Rendering erneut versuchen",
   "Cinematic render failed. Tap to retry": "Cinematic-Rendering fehlgeschlagen. Zum Wiederholen tippen"

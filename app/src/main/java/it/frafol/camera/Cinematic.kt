@@ -97,17 +97,19 @@ object CinematicMath {
 
     /** True when the mask is effectively an empty room. */
     fun subjectWeak(stats: SubjectStats): Boolean =
-        stats.areaFraction < 0.0035f || stats.meanProbability < 0.02f
+        stats.areaFraction < 0.0015f || stats.meanProbability < 0.012f
 
     /**
-     * Preview Selfie calibration: the model has a wide soft band and
-     * paints bedding/furniture at 0.2-0.5 probability. A firmer curve
-     * than the MODNet matte calibration suppresses that band before
-     * component cleanup, without min-max normalisation.
+     * Preview Selfie calibration: suppress the lowest soft band
+     * (bedding/furniture wash) without shrinking a moving subject.
+     * The firmer 0.18/0.64 curve shipped in 1.10.15 clipped limbs and
+     * hair in motion (field report: preview worse moving), so this
+     * curve only removes p < 0.12 and keeps mid probabilities usable;
+     * disconnected false subjects are component cleanup's job.
      */
     fun calibratePreviewMask(mask: FloatArray): FloatArray {
         for (i in mask.indices) {
-            val p = ((mask[i].coerceIn(0f, 1f) - 0.18f) / 0.64f)
+            val p = ((mask[i].coerceIn(0f, 1f) - 0.12f) / 0.76f)
                 .coerceIn(0f, 1f)
             mask[i] = p * p * (3f - 2f * p)
         }
@@ -431,7 +433,7 @@ class CinematicMaskEngine(private val context: Context) {
                         } else {
                             val selection = CinematicTwoStage.selectSubject(
                                 result.mask, result.width, result.height,
-                                seedX, seedY
+                                seedX, seedY, previewCleanup = true
                             )
                             if (selection.found && subjectSeedX != null) {
                                 seedX = selection.centroidX

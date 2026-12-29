@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "التأثير السينمائي غير متاح",
   "Cinematic effect paused: mask too slow": "توقف التأثير السينمائي مؤقتًا: القناع بطيء جدًا",
   "No subject": "لا يوجد موضوع",
-  "Subject found": "تم العثور على الموضوع",
   "Preparing Cinematic render…": "جارٍ تحضير معالجة السينمائي…",
   "Cinematic render cancelled": "أُلغيت معالجة السينمائي",
   "The sharp original is saved in Gallery": "الأصل الحاد محفوظ في المعرض",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "جارٍ تنزيل نموذج المعاينة...",
   "Preview blur unavailable; recording stays sharp": "تمويه المعاينة غير متاح؛ يبقى التسجيل حادًا",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "المس موضوعًا لإبقائه حادًا. تتم معالجة التمويه بعد التسجيل؛ ويُحفظ الأصل الحاد دائمًا.",
-  "Re-render last Cinematic at this blur": "إعادة معالجة آخر سينمائي بهذا التمويه",
-  "Cinematic models ready": "نماذج السينمائية جاهزة",
   "Retry model download": "إعادة تنزيل النموذج",
   "Retry Cinematic render": "إعادة عرض السينمائية",
   "Cinematic render failed. Tap to retry": "فشل عرض السينمائية. انقر للمحاولة مجددًا"

@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "Efeito cinematográfico indisponível",
   "Cinematic effect paused: mask too slow": "Efeito cinematográfico em pausa: máscara demasiado lenta",
   "No subject": "Sem sujeito",
-  "Subject found": "Sujeito encontrado",
   "Preparing Cinematic render…": "Preparando renderização Cinematográfica…",
   "Cinematic render cancelled": "Renderização Cinematográfica cancelada",
   "The sharp original is saved in Gallery": "O original nítido está salvo na Galeria",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "Baixando modelo de prévia...",
   "Preview blur unavailable; recording stays sharp": "Desfoque de prévia indisponível; a gravação continua nítida",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Toque em um sujeito para mantê-lo nítido. O desfoque é renderizado após a gravação; o original nítido é sempre salvo.",
-  "Re-render last Cinematic at this blur": "Renderizar novamente o último Cinematográfico com este desfoque",
-  "Cinematic models ready": "Modelos Cinematográficos prontos",
   "Retry model download": "Tentar novamente o download do modelo",
   "Retry Cinematic render": "Tentar novamente a renderização Cinematográfica",
   "Cinematic render failed. Tap to retry": "A renderização Cinematográfica falhou. Toque para tentar novamente"
