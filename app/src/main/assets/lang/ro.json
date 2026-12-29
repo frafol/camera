@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Se descarcă modelul de previzualizare...",
   "Preview blur unavailable; recording stays sharp": "Blurul de previzualizare indisponibil; înregistrarea rămâne clară",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Atinge un subiect pentru a-l păstra clar. Blurul este randat după înregistrare; originalul clar este întotdeauna salvat.",
-  "Re-render last Cinematic at this blur": "Randează din nou ultimul Cinematografic cu acest blur"
+  "Re-render last Cinematic at this blur": "Randează din nou ultimul Cinematografic cu acest blur",
+  "Cinematic models ready": "Modelele Cinematografice sunt gata",
+  "Retry model download": "Reîncearcă descărcarea modelului",
+  "Retry Cinematic render": "Reîncearcă randarea Cinematografică",
+  "Cinematic render failed. Tap to retry": "Randarea Cinematografică a eșuat. Atinge pentru a reîncerca"
 }

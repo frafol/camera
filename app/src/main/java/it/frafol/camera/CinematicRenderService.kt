@@ -75,6 +75,19 @@ class CinematicRenderService : Service() {
             cancelled = true
             return START_STICKY
         }
+        if (intent?.action == ACTION_RETRY) {
+            // Notification / pill retry: forget attempts and requeue
+            // the last master at its saved tap.
+            val last = CinematicRenderJobs.lastMaster(this)
+            if (last != null) {
+                start(
+                    this, last.source,
+                    intent.getFloatExtra(EXTRA_INTENSITY, last.intensity),
+                    last.tapX, last.tapY, manualRetry = true
+                )
+            }
+            return START_STICKY
+        }
         val source = intent?.getStringExtra(EXTRA_SOURCE)?.let { Uri.parse(it) }
         if (source == null) {
             stopSelf(startId)
@@ -95,11 +108,18 @@ class CinematicRenderService : Service() {
         CinematicRenderJobs.saveLastMaster(this, job.source, job.tapX, job.tapY)
         acquireWakeLock()
         updateProgress(0, tr("Preparing Cinematic render…"), indeterminate = true)
-        if (worker == null) {
-            cancelled = false
-            worker = Thread({ runQueue() }, "CinematicRender").apply {
-                isDaemon = true
-                start()
+        Log.i(
+            TAG,
+            "cinematic render queued source=$source intensity=${job.intensity} " +
+                "queue=${synchronized(queue) { queue.size }}"
+        )
+        synchronized(queue) {
+            if (worker == null) {
+                cancelled = false
+                worker = Thread({ runQueue() }, "CinematicRender").apply {
+                    isDaemon = true
+                    start()
+                }
             }
         }
         return START_STICKY
@@ -150,26 +170,65 @@ class CinematicRenderService : Service() {
                 }
                 PhotoProcessingMonitor.cinematicFinished()
                 when {
-                    cancelled -> notifyTerminal(
-                        tr("Cinematic render cancelled"),
-                        tr("The sharp original is saved in Gallery"), null
-                    )
-                    result != null -> notifyTerminal(
-                        tr("Cinematic video ready"),
-                        tr("Background blur rendered from the sharp original"), result
-                    )
-                    else -> notifyTerminal(
-                        tr("Cinematic render failed"),
-                        failure ?: tr("The sharp original is saved in Gallery"), job.source
-                    )
+                    cancelled -> {
+                        CinematicRenderJobs.clearPending(this, job.source)
+                        notifyTerminal(
+                            tr("Cinematic render cancelled"),
+                            tr("The sharp original is saved in Gallery"), null
+                        )
+                    }
+                    result != null -> {
+                        CinematicRenderJobs.clearPending(this, job.source)
+                        notifyTerminal(
+                            tr("Cinematic video ready"),
+                            tr("Background blur rendered from the sharp original"), result
+                        )
+                    }
+                    else -> {
+                        // Never swallow the failure: keep the job
+                        // persisted with attempt/backoff, surface the
+                        // error in the in-app pill and in a default-
+                        // importance notification with a Retry action.
+                        // The sharp master stays in Gallery either way.
+                        val attempts = CinematicRenderJobs.recordFailure(
+                            this, job.source, job.intensity, job.tapX, job.tapY
+                        )
+                        Log.e(
+                            TAG,
+                            "cinematic render failed attempt=$attempts " +
+                                "source=${job.source} error=$failure"
+                        )
+                        PhotoProcessingMonitor.cinematicFailed(failure)
+                        notifyTerminal(
+                            tr("Cinematic render failed"),
+                            failure ?: tr("The sharp original is saved in Gallery"),
+                            job.source, retryIntensity = job.intensity
+                        )
+                    }
                 }
             }
         } finally {
-            worker = null
-            try { wakeLock?.release() } catch (_: Exception) {}
-            wakeLock = null
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            // A job queued while this worker was finishing must not be
+            // killed by stopSelf: hand over to a fresh worker instead.
+            val restart = synchronized(queue) {
+                worker = null
+                if (queue.isNotEmpty()) {
+                    cancelled = false
+                    worker = Thread({ runQueue() }, "CinematicRender").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!restart) {
+                try { wakeLock?.release() } catch (_: Exception) {}
+                wakeLock = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -257,10 +316,15 @@ class CinematicRenderService : Service() {
         return builder.build()
     }
 
-    private fun notifyTerminal(title: String, text: String, uri: Uri?) {
+    private fun notifyTerminal(
+        title: String,
+        text: String,
+        uri: Uri?,
+        retryIntensity: Float? = null
+    ) {
         try {
             ensureChannel()
-            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(this, TERMINAL_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -281,6 +345,20 @@ class CinematicRenderService : Service() {
                     )
                 )
             }
+            if (retryIntensity != null) {
+                val retryIntent = PendingIntent.getService(
+                    this, 43,
+                    Intent(this, CinematicRenderService::class.java)
+                        .setAction(ACTION_RETRY)
+                        .putExtra(EXTRA_INTENSITY, retryIntensity),
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    android.R.drawable.ic_menu_rotate,
+                    tr("Retry Cinematic render"), retryIntent
+                )
+            }
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
                 .notify(NOTIFICATION_ID + 1, builder.build())
         } catch (e: Exception) {
@@ -298,13 +376,26 @@ class CinematicRenderService : Service() {
                 )
             )
         }
+        // Terminal success/failure on its own default-importance
+        // channel: a failed render on the low progress channel was
+        // effectively invisible (field: render "skipped" at 0%).
+        if (manager.getNotificationChannel(TERMINAL_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    TERMINAL_CHANNEL_ID, tr("Cinematic rendering"),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
     }
 
     companion object {
         private const val TAG = "CinematicRender"
         private const val CHANNEL_ID = "cinematic_render"
+        private const val TERMINAL_CHANNEL_ID = "cinematic_render_result"
         private const val NOTIFICATION_ID = 7311
         private const val ACTION_CANCEL = "it.frafol.camera.CINEMATIC_CANCEL"
+        private const val ACTION_RETRY = "it.frafol.camera.CINEMATIC_RETRY"
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_INTENSITY = "intensity"
         private const val EXTRA_TAP_X = "tapX"
@@ -315,8 +406,18 @@ class CinematicRenderService : Service() {
             source: Uri,
             intensity: Float,
             tapX: Float?,
-            tapY: Float?
+            tapY: Float?,
+            manualRetry: Boolean = false
         ) {
+            // Persist BEFORE starting and clear only on success/cancel:
+            // clearing on startForegroundService success meant a render
+            // that failed seconds later left no job to retry and no
+            // trace except a low-importance notification.
+            CinematicRenderJobs.persistPending(
+                context, source, intensity, tapX, tapY,
+                resetAttempts = manualRetry
+            )
+            PhotoProcessingMonitor.cinematicErrorCleared()
             val intent = Intent(context, CinematicRenderService::class.java).apply {
                 putExtra(EXTRA_SOURCE, source.toString())
                 putExtra(EXTRA_INTENSITY, intensity)
@@ -327,23 +428,36 @@ class CinematicRenderService : Service() {
             }
             try {
                 context.startForegroundService(intent)
-                CinematicRenderJobs.clearPending(context, source)
             } catch (e: Exception) {
-                // Background start refused: persist and retry on resume.
-                Log.w(TAG, "cinematic render start refused, persisting", e)
-                CinematicRenderJobs.persistPending(
-                    context, source, intensity, tapX, tapY
+                // Background start refused: job stays persisted and
+                // resumePending retries it when the app returns.
+                Log.w(TAG, "cinematic render start refused, persisted", e)
+                PhotoProcessingMonitor.cinematicFailed(
+                    e.message ?: "render start refused"
                 )
             }
         }
 
         fun resumePending(context: Context) {
-            CinematicRenderJobs.pending(context).forEach { pending ->
-                start(
-                    context, pending.source, pending.intensity,
-                    pending.tapX, pending.tapY
-                )
-            }
+            val now = System.currentTimeMillis()
+            CinematicRenderJobs.pending(context)
+                .filter { it.attempts < CinematicRenderJobs.MAX_ATTEMPTS &&
+                    it.nextRetryAtMs <= now }
+                .forEach { pending ->
+                    start(
+                        context, pending.source, pending.intensity,
+                        pending.tapX, pending.tapY
+                    )
+                }
+        }
+
+        /** Manual retry from pill/HUD: reset attempts, render last master. */
+        fun retryLast(context: Context, intensity: Float) {
+            val last = CinematicRenderJobs.lastMaster(context) ?: return
+            start(
+                context, last.source, intensity, last.tapX, last.tapY,
+                manualRetry = true
+            )
         }
     }
 }
@@ -354,8 +468,12 @@ object CinematicRenderJobs {
         val source: Uri,
         val intensity: Float,
         val tapX: Float?,
-        val tapY: Float?
+        val tapY: Float?,
+        val attempts: Int = 0,
+        val nextRetryAtMs: Long = 0L
     )
+
+    const val MAX_ATTEMPTS = 3
 
     private const val PREFS = "cinematic_render"
     private const val KEY_PENDING = "pending"
@@ -369,8 +487,61 @@ object CinematicRenderJobs {
         source: Uri,
         intensity: Float,
         tapX: Float?,
-        tapY: Float?
+        tapY: Float?,
+        resetAttempts: Boolean = false
     ) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val array = try {
+            JSONArray(prefs.getString(KEY_PENDING, "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val kept = JSONArray()
+        var attempts = 0
+        var nextRetryAtMs = 0L
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            if (item.optString("source") != source.toString()) {
+                kept.put(item)
+            } else if (!resetAttempts) {
+                attempts = item.optInt("attempts", 0)
+                nextRetryAtMs = item.optLong("nextRetryAtMs", 0L)
+            }
+        }
+        kept.put(JSONObject().apply {
+            put("source", source.toString())
+            put("intensity", intensity.toDouble())
+            put("attempts", attempts)
+            put("nextRetryAtMs", nextRetryAtMs)
+            if (tapX != null && tapY != null) {
+                put("tapX", tapX.toDouble())
+                put("tapY", tapY.toDouble())
+            }
+        })
+        prefs.edit().putString(KEY_PENDING, kept.toString()).apply()
+    }
+
+    /**
+     * Records a failed render attempt with exponential backoff and
+     * returns the attempt count. The job stays persisted (never
+     * silently dropped) until success, cancel or manual retry.
+     */
+    @Synchronized
+    fun recordFailure(
+        context: Context,
+        source: Uri,
+        intensity: Float,
+        tapX: Float?,
+        tapY: Float?
+    ): Int {
+        val existing = pending(context)
+            .firstOrNull { it.source == source }
+        val attempts = (existing?.attempts ?: 0) + 1
+        val backoffMs = when (attempts) {
+            1 -> 60_000L
+            2 -> 5 * 60_000L
+            else -> 15 * 60_000L
+        }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val array = try {
             JSONArray(prefs.getString(KEY_PENDING, "[]"))
@@ -385,12 +556,18 @@ object CinematicRenderJobs {
         kept.put(JSONObject().apply {
             put("source", source.toString())
             put("intensity", intensity.toDouble())
+            put("attempts", attempts)
+            put(
+                "nextRetryAtMs",
+                System.currentTimeMillis() + backoffMs
+            )
             if (tapX != null && tapY != null) {
                 put("tapX", tapX.toDouble())
                 put("tapY", tapY.toDouble())
             }
         })
         prefs.edit().putString(KEY_PENDING, kept.toString()).apply()
+        return attempts
     }
 
     @Synchronized
@@ -426,7 +603,9 @@ object CinematicRenderJobs {
                         Uri.parse(source),
                         item.optDouble("intensity", 0.45).toFloat(),
                         if (item.has("tapX")) item.optDouble("tapX").toFloat() else null,
-                        if (item.has("tapY")) item.optDouble("tapY").toFloat() else null
+                        if (item.has("tapY")) item.optDouble("tapY").toFloat() else null,
+                        item.optInt("attempts", 0),
+                        item.optLong("nextRetryAtMs", 0L)
                     )
                 )
             }
@@ -487,16 +666,45 @@ internal class CinematicOfflineRenderer(
         var outputUri: Uri? = null
         try {
             onProgress(0, tr("Preparing Cinematic render…"))
+            Log.i(
+                TAG,
+                "cinematic render start source=$master intensity=$intensity " +
+                    "modnetState=${segmenter.state} " +
+                    "downloadPercent=${segmenter.downloadPercent}"
+            )
             check(
                 segmenter.ensureReadyBlocking(
                     cancelled = cancelled,
-                    onProgress = {
-                        onProgress(0, tr("Downloading Cinematic model…"))
+                    onProgress = { state, percent ->
+                        onProgress(
+                            0,
+                            tr("Downloading Cinematic model…") +
+                                if (percent in 0..100) " $percent%" else ""
+                        )
+                        Log.i(
+                            TAG,
+                            "cinematic render waiting model state=$state " +
+                                "downloadPercent=$percent"
+                        )
                     }
                 )
-            ) { tr("Cinematic model could not be downloaded") }
+            ) {
+                tr("Cinematic model could not be downloaded") +
+                    (segmenter.lastError?.let { ": $it" } ?: "")
+            }
+            Log.i(
+                TAG,
+                "cinematic render model ready model=${segmenter.modelName} " +
+                    "provider=${segmenter.delegateName}"
+            )
 
             val info = probeMaster()
+            Log.i(
+                TAG,
+                "cinematic render master ${info.width}x${info.height} " +
+                    "rotation=${info.rotation} out=${info.outWidth}x${info.outHeight} " +
+                    "durationUs=${info.durationUs} fps=${info.fps} audio=${info.hasAudio}"
+            )
             tempVideo = File(
                 context.cacheDir,
                 "cinematic-render-${System.currentTimeMillis()}.mp4"
@@ -678,8 +886,10 @@ internal class CinematicOfflineRenderer(
                 ?: MediaFormat.MIMETYPE_VIDEO_AVC
 
             val oesTexture = gl.createOesTexture()
+            val frameLatch = java.util.concurrent.Semaphore(0)
             surfaceTexture = SurfaceTexture(oesTexture).apply {
                 setDefaultBufferSize(info.width, info.height)
+                setOnFrameAvailableListener { frameLatch.release() }
             }
             decoderSurface = Surface(surfaceTexture)
             decoder = MediaCodec.createDecoderByType(mime).apply {
@@ -740,6 +950,10 @@ internal class CinematicOfflineRenderer(
                 val codec = encoder ?: return
                 val mux = muxer ?: return
                 val bufferInfo = MediaCodec.BufferInfo()
+                // EOS drain must wait for the encoder: returning on the
+                // first TRY_AGAIN left the muxer with no samples and
+                // the whole render failed after the last frame.
+                val deadline = SystemClock.elapsedRealtime() + 15_000L
                 while (true) {
                     val index = codec.dequeueOutputBuffer(
                         bufferInfo, if (endOfStream) 10_000L else 0L
@@ -767,7 +981,14 @@ internal class CinematicOfflineRenderer(
                             codec.releaseOutputBuffer(index, false)
                             if (eos) return
                         }
-                        else -> return
+                        else -> {
+                            if (!endOfStream) return
+                            check(SystemClock.elapsedRealtime() < deadline) {
+                                "encoder EOS drain timed out " +
+                                    "muxerStarted=$muxerStarted rendered=$rendered"
+                            }
+                            check(!cancelled()) { "cancelled" }
+                        }
                     }
                 }
             }
@@ -856,10 +1077,23 @@ internal class CinematicOfflineRenderer(
 
             var inputDone = false
             var outputDone = false
+            var lastDecodeProgressAt = SystemClock.elapsedRealtime()
+            var lastDecodedCount = -1L
             val bufferInfo = MediaCodec.BufferInfo()
             val transform = FloatArray(16)
             while (!outputDone) {
                 check(!cancelled()) { "cancelled" }
+                if (decoded != lastDecodedCount) {
+                    lastDecodedCount = decoded
+                    lastDecodeProgressAt = SystemClock.elapsedRealtime()
+                } else if (SystemClock.elapsedRealtime() -
+                    lastDecodeProgressAt > 20_000L
+                ) {
+                    error(
+                        "cinematic render decoder stalled decoded=$decoded " +
+                            "rendered=$rendered inputDone=$inputDone"
+                    )
+                }
                 if (!inputDone) {
                     val inputIndex = decoder.dequeueInputBuffer(10_000L)
                     if (inputIndex >= 0) {
@@ -889,6 +1123,20 @@ internal class CinematicOfflineRenderer(
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         if (bufferInfo.size > 0) {
                             decoder.releaseOutputBuffer(outputIndex, true)
+                            // Wait for the frame to actually land in the
+                            // SurfaceTexture instead of sampling whatever
+                            // (or nothing) was there: a missed frame
+                            // here silently desyncs mask and image.
+                            if (!frameLatch.tryAcquire(
+                                    2, java.util.concurrent.TimeUnit.SECONDS
+                                )
+                            ) {
+                                Log.w(
+                                    TAG,
+                                    "cinematic render decoder frame latch " +
+                                        "timeout decoded=$decoded"
+                                )
+                            }
                             surfaceTexture.updateTexImage()
                             surfaceTexture.getTransformMatrix(transform)
                             val slot = slotPool.removeFirstOrNull()
@@ -964,12 +1212,26 @@ internal class CinematicOfflineRenderer(
                 }
             }
             flushReady(force = true)
+            check(decoded > 0L) {
+                "cinematic render decoded zero frames from master"
+            }
             check(rendered == decoded) {
                 "rendered $rendered of $decoded decoded frames"
             }
+            Log.i(
+                TAG,
+                "cinematic render frames done decoded=$decoded rendered=$rendered"
+            )
             encoder.signalEndOfInputStream()
             drainEncoder(endOfStream = true)
-            if (muxerStarted) muxer.stop()
+            check(muxerStarted) {
+                "cinematic render encoder produced no output format " +
+                    "rendered=$rendered"
+            }
+            muxer.stop()
+            check(tempVideo.length() > 0L) {
+                "cinematic render temp video empty"
+            }
             return RenderStats(
                 decoded, rendered,
                 if (maskCount > 0) maskMsTotal / maskCount else 0f
@@ -1092,6 +1354,7 @@ internal class CinematicOfflineRenderer(
 /** Minimal EGL/GLES2 context for the offline renderer. */
 internal class OfflineGl(private val width: Int, private val height: Int) {
     val display: EGLDisplay
+    private val config: EGLConfig
     private val context: EGLContext
     private val pbuffer: EGLSurface
     private var current: EGLSurface
@@ -1132,7 +1395,7 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
                 display, configAttribs, 0, configs, 0, 1, count, 0
             ) && count[0] > 0
         ) { "no EGL config" }
-        val config = configs[0]!!
+        config = configs[0]!!
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
@@ -1154,28 +1417,30 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
         } else {
             // Encoder surface wrapper is created once per render call;
             // cache by surface identity to avoid leaking EGL surfaces.
+            // Reuse the context's own config (a second chooseConfig can
+            // return a config incompatible with the context on Mali)
+            // and mark the surface recordable: MediaCodec input
+            // surfaces require EGL_RECORDABLE_ANDROID on several
+            // drivers, otherwise creation/swap fails and the render
+            // died at the first composed frame, still showing 0%.
             eglSurfaces.getOrPut(surface) {
-                val configs = arrayOfNulls<EGLConfig>(1)
-                val count = IntArray(1)
-                val attribs = intArrayOf(
-                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
-                    EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-                    EGL14.EGL_NONE
+                val created = EGL14.eglCreateWindowSurface(
+                    display, config, surface,
+                    intArrayOf(EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE), 0
                 )
-                EGL14.eglChooseConfig(
-                    display, attribs, 0, configs, 0, 1, count, 0
-                )
-                EGL14.eglCreateWindowSurface(
-                    display, configs[0], surface,
-                    intArrayOf(EGL14.EGL_NONE), 0
-                )
+                check(created != EGL14.EGL_NO_SURFACE) {
+                    "eglCreateWindowSurface failed " +
+                        "error=0x${Integer.toHexString(EGL14.eglGetError())}"
+                }
+                created
             }
         }
         check(
             EGL14.eglMakeCurrent(display, target, target, context)
-        ) { "eglMakeCurrent failed" }
+        ) {
+            "eglMakeCurrent failed " +
+                "error=0x${Integer.toHexString(EGL14.eglGetError())}"
+        }
         current = target
     }
 
@@ -1184,8 +1449,18 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
     fun currentSurface(): EGLSurface = current
 
     fun swapBuffers(surface: Surface) {
-        val target = eglSurfaces[surface] ?: return
-        EGL14.eglSwapBuffers(display, target)
+        val target = eglSurfaces[surface]
+            ?: error("encoder EGL surface missing")
+        check(EGL14.eglSwapBuffers(display, target)) {
+            "eglSwapBuffers failed " +
+                "error=0x${Integer.toHexString(EGL14.eglGetError())}"
+        }
+    }
+
+    private companion object {
+        // EGL_ANDROID_recordable: required for MediaCodec input
+        // surfaces on several drivers; not in the EGL14 constants.
+        const val EGL_RECORDABLE_ANDROID = 0x3142
     }
 
     fun createPrograms() {

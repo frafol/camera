@@ -144,4 +144,56 @@ class CinematicTwoStageTest {
         assertEquals(100, CinematicTwoStage.renderPercent(400, 300))
         assertEquals(300L, CinematicTwoStage.estimatedFrames(10_000_000L, 30f))
     }
+
+    @Test
+    fun previewCleanupRemovesBeddingBlobKeepsPerson() {
+        val w = 100
+        val h = 100
+        val mask = FloatArray(w * h)
+        // Person: solid component, 20x40.
+        for (y in 20 until 60) for (x in 40 until 60) mask[y * w + x] = 0.95f
+        // Bedding blob: small soft component away from the person.
+        for (y in 80 until 86) for (x in 5 until 15) mask[y * w + x] = 0.55f
+        // Soft furniture wash with no solid core.
+        for (y in 70 until 95) for (x in 70 until 95) mask[y * w + x] = 0.35f
+        val cleaned = CinematicTwoStage.cleanPreviewMask(mask, w, h)
+        assertTrue(cleaned.found)
+        assertTrue(cleaned.mask[40 * w + 50] > 0.9f)
+        assertEquals(0f, cleaned.mask[82 * w + 10], 0.001f)
+        assertEquals(0f, cleaned.mask[82 * w + 82], 0.001f)
+        // No-seed selection goes through the same cleanup.
+        val noSeed = CinematicTwoStage.selectSubject(mask, w, h, null, null)
+        assertTrue(noSeed.found)
+        assertEquals(0f, noSeed.mask[82 * w + 10], 0.001f)
+    }
+
+    @Test
+    fun previewCleanupKeepsTwoPeopleAndRejectsSoftNoise() {
+        val w = 100
+        val h = 100
+        val mask = FloatArray(w * h)
+        for (y in 20 until 60) {
+            for (x in 10 until 28) mask[y * w + x] = 0.95f
+            for (x in 70 until 88) mask[y * w + x] = 0.92f
+        }
+        val cleaned = CinematicTwoStage.cleanPreviewMask(mask, w, h)
+        assertTrue(cleaned.found)
+        assertTrue(cleaned.mask[40 * w + 18] > 0.9f)
+        assertTrue(cleaned.mask[40 * w + 78] > 0.9f)
+
+        val noise = FloatArray(w * h) { 0.30f }
+        assertFalse(CinematicTwoStage.cleanPreviewMask(noise, w, h).found)
+        assertTrue(
+            CinematicMath.subjectWeak(CinematicMath.subjectStats(noise))
+        )
+    }
+
+    @Test
+    fun previewCalibrationSuppressesSoftBand() {
+        val mask = floatArrayOf(0.10f, 0.35f, 0.60f, 0.95f)
+        val out = CinematicMath.calibratePreviewMask(mask)
+        assertEquals(0f, out[0], 0.001f)
+        assertTrue(out[1] < 0.20f)
+        assertTrue(out[3] > 0.95f)
+    }
 }

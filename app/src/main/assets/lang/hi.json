@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "पूर्वावलोकन मॉडल डाउनलोड हो रहा है...",
   "Preview blur unavailable; recording stays sharp": "पूर्वावलोकन ब्लर उपलब्ध नहीं; रिकॉर्डिंग शार्प रहेगी",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "किसी विषय को शार्प रखने के लिए उसे छुएँ। ब्लर रिकॉर्डिंग के बाद रेंडर होता है; शार्प मूल हमेशा सहेजा जाता है।",
-  "Re-render last Cinematic at this blur": "इस ब्लर के साथ अंतिम सिनेमैटिक फिर से रेंडर करें"
+  "Re-render last Cinematic at this blur": "इस ब्लर के साथ अंतिम सिनेमैटिक फिर से रेंडर करें",
+  "Cinematic models ready": "सिनेमैटिक मॉडल तैयार हैं",
+  "Retry model download": "मॉडल डाउनलोड फिर से आज़माएँ",
+  "Retry Cinematic render": "सिनेमैटिक रेंडर फिर से आज़माएँ",
+  "Cinematic render failed. Tap to retry": "सिनेमैटिक रेंडर विफल रहा। फिर से आज़माने के लिए टैप करें"
 }

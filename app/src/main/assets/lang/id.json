@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Mengunduh model pratinjau...",
   "Preview blur unavailable; recording stays sharp": "Blur pratinjau tidak tersedia; rekaman tetap tajam",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Ketuk subjek agar tetap tajam. Blur dirender setelah merekam; asli tajam selalu tersimpan.",
-  "Re-render last Cinematic at this blur": "Render ulang Sinematik terakhir dengan blur ini"
+  "Re-render last Cinematic at this blur": "Render ulang Sinematik terakhir dengan blur ini",
+  "Cinematic models ready": "Model Sinematik siap",
+  "Retry model download": "Coba lagi unduhan model",
+  "Retry Cinematic render": "Coba lagi render Sinematik",
+  "Cinematic render failed. Tap to retry": "Render Sinematik gagal. Ketuk untuk mencoba lagi"
 }

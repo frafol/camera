@@ -1052,5 +1052,9 @@
   "Downloading preview model...": "Önizleme modeli indiriliyor...",
   "Preview blur unavailable; recording stays sharp": "Önizleme bulanıklığı kullanılamıyor; kayıt keskin kalır",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Keskin tutmak için bir konuya dokunun. Bulanıklık kayıttan sonra işlenir; keskin orijinal her zaman kaydedilir.",
-  "Re-render last Cinematic at this blur": "Son Sinematik'i bu bulanıklıkla yeniden işle"
+  "Re-render last Cinematic at this blur": "Son Sinematik'i bu bulanıklıkla yeniden işle",
+  "Cinematic models ready": "Sinematik modeller hazır",
+  "Retry model download": "Model indirmeyi yeniden dene",
+  "Retry Cinematic render": "Sinematik işlemeyi yeniden dene",
+  "Cinematic render failed. Tap to retry": "Sinematik işleme başarısız oldu. Yeniden denemek için dokunun"
 }

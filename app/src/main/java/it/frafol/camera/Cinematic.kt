@@ -97,7 +97,22 @@ object CinematicMath {
 
     /** True when the mask is effectively an empty room. */
     fun subjectWeak(stats: SubjectStats): Boolean =
-        stats.areaFraction < 0.0015f || stats.meanProbability < 0.012f
+        stats.areaFraction < 0.0035f || stats.meanProbability < 0.02f
+
+    /**
+     * Preview Selfie calibration: the model has a wide soft band and
+     * paints bedding/furniture at 0.2-0.5 probability. A firmer curve
+     * than the MODNet matte calibration suppresses that band before
+     * component cleanup, without min-max normalisation.
+     */
+    fun calibratePreviewMask(mask: FloatArray): FloatArray {
+        for (i in mask.indices) {
+            val p = ((mask[i].coerceIn(0f, 1f) - 0.18f) / 0.64f)
+                .coerceIn(0f, 1f)
+            mask[i] = p * p * (3f - 2f * p)
+        }
+        return mask
+    }
 
     /**
      * Fixed alpha calibration. MODNet already returns a matting alpha;
@@ -161,6 +176,9 @@ data class CinematicStats(
     val maskPeriodMs: Float = 0f,
     val effectEnabled: Boolean = true,
     val modelState: PersonSegmenter.State = PersonSegmenter.State.NOT_STARTED,
+    val modelDownloadPercent: Int = -1,
+    val renderModelState: PersonSegmenter.State = PersonSegmenter.State.NOT_STARTED,
+    val renderModelDownloadPercent: Int = -1,
     val delegate: String = "",
     val modelName: String = "",
     val maskWidth: Int = 0,
@@ -190,6 +208,20 @@ class CinematicMaskEngine(private val context: Context) {
     /** User tap seed in output-normalized coordinates, if any. */
     @Volatile var subjectSeedX: Float? = null
     @Volatile var subjectSeedY: Float? = null
+
+    /**
+     * Render-model (MODNet) prefetcher, created with the engine so
+     * entering Cinematic starts BOTH downloads visibly instead of the
+     * render discovering a missing 26 MB model after recording.
+     * Cached models report READY immediately: no download is asked
+     * for again, and the HUD says so.
+     */
+    @Volatile private var renderPrefetch: PersonSegmenter? = null
+
+    fun retryModelDownloads() {
+        PersonSegmenter.clearDownloadBackoff()
+        renderPrefetch?.prefetch()
+    }
 
     private val lock = Object()
     private val lifecycleLock = Object()
@@ -324,6 +356,12 @@ class CinematicMaskEngine(private val context: Context) {
         val seg = PersonSegmenter(
             context, PersonSegmenter.Preference.PREVIEW_SELFIE
         )
+        val renderSeg = PersonSegmenter(
+            context, PersonSegmenter.Preference.POST_MODNET
+        )
+        renderPrefetch = renderSeg
+        renderSeg.prefetch()
+        seg.prefetch()
         var lastDoneMs = 0L
         var seedX = subjectSeedX
         var seedY = subjectSeedY
@@ -399,7 +437,7 @@ class CinematicMaskEngine(private val context: Context) {
                                 seedX = selection.centroidX
                                 seedY = selection.centroidY
                             }
-                            mask = CinematicMath.calibrateMask(selection.mask)
+                            mask = CinematicMath.calibratePreviewMask(selection.mask)
                             present = selection.found
                             area = selection.areaFraction
                         }
@@ -423,6 +461,9 @@ class CinematicMaskEngine(private val context: Context) {
                         } else 0f,
                         effectEnabled = present,
                         modelState = seg.state,
+                        modelDownloadPercent = seg.downloadPercent,
+                        renderModelState = renderSeg.state,
+                        renderModelDownloadPercent = renderSeg.downloadPercent,
                         delegate = seg.delegateName,
                         modelName = seg.modelName,
                         maskWidth = maskW,
@@ -454,7 +495,9 @@ class CinematicMaskEngine(private val context: Context) {
                             "preview model=${seg.modelName} provider=${seg.delegateName} " +
                                 "state=${seg.state} inferenceMs=$inferenceMsEma " +
                                 "preprocessMs=$preprocessMsEma readbackMs=$readbackMsEma " +
-                                "maskRate=$updatesPerSec subject=$present area=$area"
+                                "maskRate=$updatesPerSec subject=$present area=$area " +
+                                "previewModel=${seg.state}/${seg.downloadPercent}% " +
+                                "renderModel=${renderSeg.state}/${renderSeg.downloadPercent}%"
                         )
                     }
                 } finally {
@@ -464,6 +507,8 @@ class CinematicMaskEngine(private val context: Context) {
             }
         } finally {
             seg.close()
+            renderSeg.close()
+            if (renderPrefetch === renderSeg) renderPrefetch = null
         }
     }
 
