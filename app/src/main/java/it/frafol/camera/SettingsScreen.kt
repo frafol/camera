@@ -992,7 +992,7 @@ fun FullProSettingsScreen(
                                 )
                             )
                             Text(
-                                text = tr("1080p30 video with the background blurred and the subject kept sharp. The subject mask runs on the phone; if the phone gets hot, quality is reduced to keep 30 fps and the app warns you."),
+                                text = tr("Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved."),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp

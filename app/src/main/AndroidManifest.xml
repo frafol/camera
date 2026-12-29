@@ -88,6 +88,11 @@
             android:foregroundServiceType="camera"
             android:stopWithTask="false" />
         <service
+            android:name=".CinematicRenderService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing"
+            android:stopWithTask="false" />
+        <service
             android:name=".SlowMotionInterpolationService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing"

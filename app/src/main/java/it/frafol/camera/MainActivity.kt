@@ -1038,8 +1038,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val photoProcessing by photoProcessingState
     val showPhotoProcessingDetailsState = remember { mutableStateOf(false) }
     var showPhotoProcessingDetails by showPhotoProcessingDetailsState
-    LaunchedEffect(photoProcessing.pendingPhotos, photoProcessing.slowMotionJobs) {
-        if (photoProcessing.pendingPhotos == 0 && photoProcessing.slowMotionJobs == 0) {
+    LaunchedEffect(
+        photoProcessing.pendingPhotos, photoProcessing.slowMotionJobs,
+        photoProcessing.cinematicJobs
+    ) {
+        if (photoProcessing.pendingPhotos == 0 &&
+            photoProcessing.slowMotionJobs == 0 &&
+            photoProcessing.cinematicJobs == 0
+        ) {
             showPhotoProcessingDetails = false
         }
     }
@@ -1072,6 +1078,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
         SlowMotionInterpolationService.resumePending(context)
+        CinematicRenderService.resumePending(context)
         val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
         if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
         launch {
@@ -1449,6 +1456,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var cinematicStats by cinematicStatsState
     var cinematicThermalWarned by remember { mutableStateOf(false) }
     val cinematicDebugViewState = remember { mutableIntStateOf(0) }
+    // Tap-to-keep-sharp subject seed, output-normalized. Null = every
+    // person stays sharp. Snapshotted into the render job at stop.
+    var cinematicTapX by remember { mutableStateOf<Float?>(null) }
+    var cinematicTapY by remember { mutableStateOf<Float?>(null) }
     val dualMainIsFrontState = remember { mutableStateOf(settings.dualMainFront) }
     var dualMainIsFront by dualMainIsFrontState
     val horizonRollState = remember { mutableFloatStateOf(0f) }
@@ -1527,7 +1538,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         cinematicThermalWarned = true
                         Toast.makeText(
                             context,
-                            tr("Phone is hot: cinematic quality reduced to keep 30 fps"),
+                            tr("Phone is hot: Cinematic preview may slow down, recording stays sharp"),
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -6027,7 +6038,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val uri = camera2Engine.stopRecording()
                     vibrate(25)
                     if (uri != null) {
-                        capturedMedia = CapturedMedia(uri, true, tr("Video saved to Gallery"))
+                        if (captureMode == CaptureMode.CINEMATIC) {
+                            // Sharp master + audio are already saved;
+                            // blur renders offline from it, every frame.
+                            capturedMedia = CapturedMedia(
+                                uri, true,
+                                tr("Sharp original saved; rendering Cinematic blur")
+                            )
+                            CinematicRenderService.start(
+                                context, uri,
+                                settings.cinematicBlurIntensity,
+                                cinematicTapX, cinematicTapY
+                            )
+                        } else {
+                            capturedMedia = CapturedMedia(
+                                uri, true, tr("Video saved to Gallery")
+                            )
+                        }
                     } else {
                         if (!recordingKeptWarning) {
                         Toast.makeText(context, tr("Recording not completed"), Toast.LENGTH_SHORT).show()
@@ -6384,6 +6411,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             focusMarkerKey++
             return
         }
+        if (captureMode == CaptureMode.CINEMATIC) {
+            // Tap selects the subject to keep sharp (preview + render),
+            // in output-normalized coordinates for the current framing.
+            val outAspect = if (previewAspect > 1f) 16f / 9f else 9f / 16f
+            val visibleW = if (previewAspect < outAspect) {
+                previewAspect / outAspect
+            } else 1f
+            val visibleH = if (previewAspect > outAspect) {
+                outAspect / previewAspect
+            } else 1f
+            cinematicTapX = (0.5f + ((position.x / w) - 0.5f) * visibleW)
+                .coerceIn(0f, 1f)
+            cinematicTapY = (0.5f + ((position.y / h) - 0.5f) * visibleH)
+                .coerceIn(0f, 1f)
+            cinematicEngine.subjectSeedX = cinematicTapX
+            cinematicEngine.subjectSeedY = cinematicTapY
+        }
         if (camera2Active) {
             // the GL frame is 9:16 and is cropped (cover) into the preview box
             val frameAspect = 9f / 16f
@@ -6568,6 +6612,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     }
                                     slowMotionRecording = false
                                 }
+                                if (captureMode == CaptureMode.CINEMATIC &&
+                                    camera2Engine.recording
+                                ) {
+                                    // Finalize the sharp master and queue
+                                    // the offline render instead of
+                                    // discarding the URI in closeAll.
+                                    val uri = camera2Engine.stopRecording()
+                                    if (uri != null) {
+                                        CinematicRenderService.start(
+                                            context, uri,
+                                            settings.cinematicBlurIntensity,
+                                            cinematicTapX, cinematicTapY
+                                        )
+                                    }
+                                }
                                 dualEngine.stopAndAwait()
                                 dualActive = false
                                 dualRecording = false
@@ -6583,6 +6642,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // Returning from background with the Activity still
                     // alive never re-runs LaunchedEffect(Unit).
                     SlowMotionInterpolationService.resumePending(context)
+                    CinematicRenderService.resumePending(context)
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
                         scope.launch {
                             delay(160)
@@ -7669,8 +7729,9 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
             }
         }
 
-        if ((photoProcessing.pendingPhotos > 0 || photoProcessing.slowMotionJobs > 0) &&
-            !showSettings) {
+        if ((photoProcessing.pendingPhotos > 0 ||
+                photoProcessing.slowMotionJobs > 0 ||
+                photoProcessing.cinematicJobs > 0) && !showSettings) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
                     .clickable { showPhotoProcessingDetails = true },
@@ -7684,7 +7745,9 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val progress = photoProcessing.progress
-                        ?: if (photoProcessing.slowMotionJobs > 0) {
+                        ?: if (photoProcessing.cinematicJobs > 0) {
+                            photoProcessing.cinematicPercent / 100f
+                        } else if (photoProcessing.slowMotionJobs > 0) {
                             photoProcessing.slowMotionPercent / 100f
                         } else {
                             null
@@ -7707,6 +7770,9 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                                     } else {
                                         ""
                                     }
+                            photoProcessing.cinematicJobs > 0 ->
+                                tr("Rendering Cinematic video") +
+                                    " · ${photoProcessing.cinematicPercent}%"
                             else -> tr("Interpolating slow motion") +
                                 " · ${photoProcessing.slowMotionPercent}%"
                         },
@@ -7744,6 +7810,16 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
                             )
                             LinearProgressIndicator(
                                 progress = { photoProcessing.slowMotionPercent / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (photoProcessing.cinematicJobs > 0) {
+                            Text(
+                                tr("Rendering Cinematic video") +
+                                    " · ${photoProcessing.cinematicPercent}%"
+                            )
+                            LinearProgressIndicator(
+                                progress = { photoProcessing.cinematicPercent / 100f },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -7976,6 +8052,7 @@ private fun ColumnScope.CameraModeControls(ui: CameraInterfaceUiState) {
     val settings = ui.settings
     val caps = ui.caps
     val pro = ui.pro
+    val context = ui.context
     val camera2Engine = ui.camera2Engine
     val dualEngine = ui.dualEngine
     val zoomTargetRef = ui.zoomTargetRef
@@ -8377,21 +8454,14 @@ AnimatedVisibility(
                         text = when {
                             cinematicStats.modelState ==
                                 PersonSegmenter.State.DOWNLOADING ->
-                                tr("Downloading person model...")
+                                tr("Downloading preview model...")
                             cinematicStats.modelState ==
                                 PersonSegmenter.State.FAILED ->
-                                tr("Cinematic effect unavailable")
+                                tr("Preview blur unavailable; recording stays sharp")
                             cinematicStats.maskUpdatesPerSec <= 0f ->
                                 tr("Finding the subject...")
-                            // Empty room first: effectEnabled is also
-                            // false with no subject, which used to
-                            // report "mask too slow" at a healthy rate.
                             !cinematicStats.subjectPresent ->
                                 tr("No subject")
-                            cinematicStats.maskTooSlow ->
-                                tr("Cinematic effect paused: mask too slow")
-                            cinematicStats.quality != CinematicMath.Quality.FULL ->
-                                tr("quality reduced")
                             else -> tr("Subject found")
                         },
                         color = Color.White.copy(alpha = 0.85f),
@@ -8399,6 +8469,33 @@ AnimatedVisibility(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
+                    Text(
+                        text = tr(
+                            "Tap a subject to keep it sharp. Blur renders " +
+                                "after recording; the sharp original is always saved."
+                        ),
+                        color = Color.White.copy(alpha = 0.75f),
+                        fontSize = 11.sp,
+                        maxLines = 2
+                    )
+                    val lastMaster = CinematicRenderJobs.lastMaster(context)
+                    if (lastMaster != null) {
+                        TextButton(
+                            onClick = {
+                                CinematicRenderService.start(
+                                    context, lastMaster.source,
+                                    settings.cinematicBlurIntensity,
+                                    lastMaster.tapX, lastMaster.tapY
+                                )
+                            }
+                        ) {
+                            Text(
+                                text = tr("Re-render last Cinematic at this blur"),
+                                color = Color(0xFF8AB4F8),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                     if (BuildConfig.DEBUG) {
                         Text(
                             text = String.format(

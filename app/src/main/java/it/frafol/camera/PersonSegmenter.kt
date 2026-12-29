@@ -77,8 +77,19 @@ internal class ModelVerificationCache(
     }
 }
 
-class PersonSegmenter(context: Context) {
+class PersonSegmenter(
+    context: Context,
+    private val preference: Preference = Preference.POST_MODNET
+) {
     enum class State { NOT_STARTED, DOWNLOADING, READY, FAILED }
+
+    /**
+     * Two-stage Cinematic model split: the delayed preview only ever
+     * runs the lightweight Selfie model, the offline render only ever
+     * runs MODNet. Neither stage silently substitutes the other model:
+     * preview quality is indicative, render quality is the product.
+     */
+    enum class Preference { PREVIEW_SELFIE, POST_MODNET }
 
     data class Result(
         val mask: FloatArray,
@@ -178,13 +189,6 @@ class PersonSegmenter(context: Context) {
                     if (spec.modnet) {
                         modnetFailedUntilMs =
                             SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                        // Fall back to the small model for this session.
-                        if (!verified(SELFIE, modelFile(SELFIE)) &&
-                            SystemClock.elapsedRealtime() >= selfieFailedUntilMs
-                        ) {
-                            downloadAsync(SELFIE)
-                            return@Thread
-                        }
                     } else {
                         selfieFailedUntilMs =
                             SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -203,21 +207,51 @@ class PersonSegmenter(context: Context) {
         }, "CinematicModelDownload").apply { isDaemon = true; start() }
     }
 
-    /**
-     * Best model available right now. MODNet when cached; otherwise
-     * its download starts and the tiny Selfie fallback (462 KB) is
-     * fetched in parallel from the first open, so the effect works
-     * while the 25.9 MB model is still arriving instead of staying
-     * sharp for the whole first download. Both respect the shared
-     * per-model failure backoff.
-     */
+    /** Preferred model for this stage, downloading it on first use. */
     private fun desiredModel(): ModelSpec? {
         val now = SystemClock.elapsedRealtime()
-        if (verified(MODNET, modelFile(MODNET))) return MODNET
-        if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
-        if (verified(SELFIE, modelFile(SELFIE))) return SELFIE
-        if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
-        return null
+        return when (preference) {
+            Preference.PREVIEW_SELFIE -> {
+                if (verified(SELFIE, modelFile(SELFIE))) SELFIE
+                else {
+                    if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
+                    null
+                }
+            }
+            Preference.POST_MODNET -> {
+                if (verified(MODNET, modelFile(MODNET))) MODNET
+                else {
+                    if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
+                    null
+                }
+            }
+        }
+    }
+
+    /**
+     * Blocks until the preferred model is downloaded, verified and a
+     * session exists. Used by the offline render, which must not start
+     * with the preview model or skip frames while MODNet downloads.
+     */
+    fun ensureReadyBlocking(
+        timeoutMs: Long = 180_000L,
+        cancelled: () -> Boolean = { false },
+        onProgress: (State) -> Unit = {}
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (!closed && !cancelled() &&
+            SystemClock.elapsedRealtime() < deadline
+        ) {
+            if (ensureSession() != null) return true
+            onProgress(state)
+            try {
+                Thread.sleep(200L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return false
     }
 
     private fun createSession(spec: ModelSpec, provider: String): OrtSession {
@@ -383,8 +417,8 @@ class PersonSegmenter(context: Context) {
 
     /**
      * Segments [src] (output-orientation analysis frame). Returns null
-     * while the model downloads or if inference fails; the engine
-     * holds/warps the last good mask in that case.
+     * while the model downloads or if inference fails; callers must not
+     * substitute another frame's mask.
      */
     fun segment(src: Bitmap, longSide: Int = 384): Result? {
         if (closed) return null
@@ -401,27 +435,9 @@ class PersonSegmenter(context: Context) {
                 resetSession()
                 val nextIndex = PROVIDERS.indexOf(failedProvider) + 1
                 if (nextIndex !in PROVIDERS.indices) {
-                    // MODNet unusable on every provider: try fallback model.
-                    if (spec.modnet && verified(SELFIE, modelFile(SELFIE))) {
-                        modnetFailedUntilMs =
-                            SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                        spec = SELFIE
-                        providerIndex = 0
-                        benchmarking = false
-                        sess = try {
-                            createSession(spec, PROVIDERS[0]).also {
-                                session = it; activeModel = spec
-                                delegateName = PROVIDERS[0]; modelName = spec.name
-                            }
-                        } catch (retryError: Throwable) {
-                            Log.w(TAG, "fallback init failed", retryError)
-                            state = State.FAILED
-                            nextRetryMs =
-                                SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
-                            return null
-                        }
-                        continue
-                    }
+                    // No cross-model substitution in the two-stage
+                    // architecture: preview stays Selfie, render stays
+                    // MODNet, and failure is reported honestly.
                     state = State.FAILED
                     nextRetryMs =
                         SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -474,7 +490,10 @@ class PersonSegmenter(context: Context) {
         }
         val next = providerIndex + 1
         when {
-            avg <= FAST_ENOUGH_MS -> benchmarking = false
+            // Measure every provider (NNAPI, which may dispatch to
+            // GPU/NPU, XNNPACK and plain CPU) and keep the fastest on
+            // this device; stopping at the first "fast enough" provider
+            // never actually compared GPU against CPU.
             next in PROVIDERS.indices -> switchProvider(spec, next)
             else -> {
                 benchmarking = false

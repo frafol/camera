@@ -579,13 +579,11 @@ class GlVideoPipeline(
     @Volatile private var hyperShiftX = 0f
     @Volatile private var hyperShiftY = 0f
     @Volatile private var hyperRollDeg = 0f
-    // Cinematic: person mask (async thread) + output-space composed FBO.
-    // The scene is rendered once at canonical output dimensions with the
-    // same zoom/rotation transforms as recording; mask, blur and compose
-    // all sample that frame in output UV space, and preview + encoder
-    // both draw the composed texture. That removes the old double-crop
-    // risk where vUv came from transformed texture coordinates while the
-    // mask/blur came from an already-rendered frame.
+    // Cinematic two-stage: the scene is rendered once at canonical
+    // output dimensions. The recorder always draws that sharp scene
+    // (the master). The preview draws a delayed composed texture: a
+    // queued scene frame is composed only with the mask whose
+    // timestamp matches it exactly, never with a newer/older mask.
     @Volatile private var cinematicEnabled = false
     @Volatile private var cinematicInternalPass = false
     @Volatile private var cinematicFinalPass = false
@@ -593,7 +591,7 @@ class GlVideoPipeline(
     @Volatile private var cinematicQuality = CinematicMath.Quality.FULL
     @Volatile private var cinematicDebugView = 0
     private val cinematicGeneration = AtomicInteger(0)
-    @Volatile var cinematicFrameSink: ((CinematicFrame) -> Unit)? = null
+    @Volatile var cinematicFrameSink: ((CinematicFrame) -> Boolean)? = null
     @Volatile var cinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile var cinematicUploadSink: ((Float) -> Unit)? = null
     private var maskTex = 0
@@ -617,6 +615,14 @@ class GlVideoPipeline(
     private var composedW = 0
     private var composedH = 0
     @Volatile private var composedReady = false
+    // Delayed preview queue: up to 4 scene textures waiting for their
+    // own mask. Slots are pooled; evicted/expired entries return here.
+    private class PreviewSlot(var tex: Int = 0, var fbo: Int = 0)
+    private val previewQueue =
+        CinematicTwoStage.PreviewFrameQueue<PreviewSlot>(
+            CinematicTwoStage.PREVIEW_QUEUE_CAPACITY
+        )
+    private val previewSlotPool = ArrayDeque<PreviewSlot>()
     private val blurTex = IntArray(2)
     private val blurFbo = IntArray(2)
     private var blurW = 0
@@ -895,6 +901,8 @@ class GlVideoPipeline(
         composedReady = false
         cinematicEffectAlpha = 0f
         maskEffectStrength = 0f
+        // Queued preview frames belong to the old framing.
+        previewQueue.clear().forEach { previewSlotPool.addLast(it.value) }
     }
 
     /** Turns the video denoise on/off (live). [strength] 1.0 = default (0.6 light .. 1.4 strong). */
@@ -1041,6 +1049,25 @@ class GlVideoPipeline(
                 maskEffectStrength = update.effectStrength
                 maskDilateTexels = update.dilateTexels
                 maskReady = true
+                // Compose only the queued frame captured at this exact
+                // timestamp. A mask whose frame was evicted (or never
+                // queued) is discarded, never applied to another frame.
+                val entry = previewQueue.takeExact(
+                    update.frameTimestampMs, update.generation
+                )
+                if (entry == null) {
+                    Log.w(
+                        tag,
+                        "cinematic preview mask discarded: no queued frame " +
+                            "for ts=${update.frameTimestampMs}"
+                    )
+                } else {
+                    val slot = entry.value
+                    if (composeCinematic(slot.tex, update.effectStrength)) {
+                        composedReady = true
+                    }
+                    previewSlotPool.addLast(slot)
+                }
             } catch (e: Exception) {
                 Log.w(tag, "cinematic mask upload failed", e)
             } finally {
@@ -1073,6 +1100,13 @@ class GlVideoPipeline(
             }
             deleteTex(analysisTex); analysisTex = 0
             deleteFbo(analysisFbo); analysisFbo = 0
+            previewQueue.clear().forEach { entry ->
+                deleteTex(entry.value.tex); deleteFbo(entry.value.fbo)
+            }
+            previewSlotPool.forEach { slot ->
+                deleteTex(slot.tex); deleteFbo(slot.fbo)
+            }
+            previewSlotPool.clear()
             listOf(cineDownProg, cineKawaseProg, cineComposeProg).forEach { prog ->
                 if (prog != null) GLES20.glDeleteProgram(prog.id)
             }
@@ -1520,6 +1554,88 @@ class GlVideoPipeline(
         if (location >= 0) GLES20.glUniform1i(location, unit)
     }
 
+
+    /**
+     * Composes one queued preview frame with its own mask into
+     * [composedTex]. Called on the GL thread from mask upload.
+     */
+    private fun composeCinematic(sceneTexture: Int, effectStrength: Float): Boolean {
+        if (!ensureCinematicPrograms()) return false
+        val outW = composedW
+        val outH = composedH
+        if (outW <= 0 || outH <= 0 || blurW <= 0 || blurH <= 0) return false
+        val quality = cinematicQuality
+        val down = cineDownProg!!
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[0])
+        GLES20.glViewport(0, 0, blurW, blurH)
+        GLES20.glUseProgram(down.id)
+        bindCineTexture(0, sceneTexture, down, "uSceneTex")
+        bindCineTexture(1, maskTex, down, "uMaskTex")
+        down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(it, maskDilateTexels)
+        }
+        down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
+            GLES20.glUniform2f(
+                it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
+            )
+        }
+        drawCineQuad(down)
+
+        val kawase = cineKawaseProg!!
+        var readIndex = 0
+        val baseRadius = 0.20f + cinematicIntensity * 1.9f
+        for (pass in 0 until quality.blurPasses) {
+            val writeIndex = 1 - readIndex
+            val radius = baseRadius * (1f + pass * 0.62f)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
+            GLES20.glViewport(0, 0, blurW, blurH)
+            GLES20.glUseProgram(kawase.id)
+            bindCineTexture(0, blurTex[readIndex], kawase, "uTex")
+            val offsetLocation = kawase.uniform("uOffset")
+            if (offsetLocation >= 0) {
+                GLES20.glUniform2f(
+                    offsetLocation,
+                    radius / blurW.toFloat(), radius / blurH.toFloat()
+                )
+            }
+            drawCineQuad(kawase)
+            readIndex = writeIndex
+        }
+
+        val compose = cineComposeProg!!
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, composedFbo)
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glUseProgram(compose.id)
+        bindCineTexture(0, sceneTexture, compose, "uSceneTex")
+        bindCineTexture(1, blurTex[readIndex], compose, "uBlurTex")
+        bindCineTexture(2, maskTex, compose, "uMaskTex")
+        compose.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
+            GLES20.glUniform2f(
+                it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
+            )
+        }
+        compose.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(it, maskDilateTexels)
+        }
+        // Full strength for this frame's own mask; an empty mask
+        // composes sharp. No stale fade, no rate-gate ramp.
+        compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(it, effectStrength.coerceIn(0f, 1f))
+        }
+        compose.uniform("uGuidedTaps").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(it, quality.guidedTaps.toFloat())
+        }
+        compose.uniform("uDebugView").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(
+                it, if (BuildConfig.DEBUG) cinematicDebugView.toFloat() else 0f
+            )
+        }
+        drawCineQuad(compose)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        return true
+    }
+
     /**
      * Once per camera frame in Cinematic mode.
      *
@@ -1527,10 +1643,10 @@ class GlVideoPipeline(
      *    (1080x1920 portrait, 1920x1080 landscape) with recording zoom
      *    and rotation. Preview and encoder later draw this same composed
      *    texture, so their framing cannot diverge.
-     * 2. Downsample scene+mask to quarter resolution as premultiplied
-     *    background, dual-Kawase blur it, then compose with guided mask
-     *    upsampling in output UV space.
-     * 3. Offer the newest analysis frame (256x256) to the async person
+     * 2. Queue the scene frame (max 4) and offer its 256x256 analysis
+     *    frame to the Selfie segmenter; composition happens when that
+     *    frame's own mask returns. The recorder draws the sharp scene.
+     * 3. Offer the analysis frame (256x256) to the async person
      *    segmenter. Readback buffers and bitmaps are pooled. A PBO path
      *    was evaluated and rejected for this pipeline: the 8-bit GL
      *    context is GLES2 (PBOs need GLES3), and forcing GLES3 for one
@@ -1538,10 +1654,7 @@ class GlVideoPipeline(
      *    rectangular analysis readback is measured and reported in debug stats.
      */
     private fun runCinematicPasses() {
-        if (!cinematicEnabled || mode != Mode.NORMAL) {
-            composedReady = false
-            return
-        }
+        if (!cinematicEnabled || mode != Mode.NORMAL) return
         val nowNs = SystemClock.elapsedRealtimeNanos()
         if (lastCineFrameNs > 0L) cinematicStatsSink?.invoke(nowNs - lastCineFrameNs)
         lastCineFrameNs = nowNs
@@ -1592,132 +1705,17 @@ class GlVideoPipeline(
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
-            val nowMs = SystemClock.elapsedRealtime()
-            val staleFade = if (maskReady) {
-                CinematicMath.staleFade(maskFrameTimestampMs, nowMs, maskPeriodMs)
-            } else {
-                0f
-            }
-            val targetAlpha = if (
-                maskReady && maskEffectEnabled &&
-                (maskSubjectPresent || maskEffectStrength > 0.001f) &&
-                cinematicIntensity > 0.001f
-            ) {
-                // The engine's sustained rate gate (below 10 masks/s
-                // pauses with a warning) is already folded into
-                // maskEffectStrength with a ramp; applying an instant
-                // rate factor here too would flicker around the floor.
-                staleFade * maskEffectStrength.coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val dtMs = if (lastCinematicComposeMs > 0L) {
-                (nowMs - lastCinematicComposeMs).coerceIn(1L, 100L).toFloat()
-            } else {
-                33f
-            }
-            lastCinematicComposeMs = nowMs
-            // Rise smoothly. Falls are also smoothed (220 ms): tracking
-            // a falling stale-fade instantly was the visible flicker
-            // when the mask period approached the old 250 ms deadline.
-            // The adaptive deadline in staleFade is what bounds how
-            // long an old mask can linger, not an instantaneous alpha.
-            val tau = if (targetAlpha >= cinematicEffectAlpha) 140f else 220f
-            val alphaStep = 1f - exp(-dtMs / tau)
-            cinematicEffectAlpha +=
-                (targetAlpha - cinematicEffectAlpha) * alphaStep
-            if (targetAlpha == 0f && cinematicEffectAlpha < 0.01f) {
-                cinematicEffectAlpha = 0f
-            }
-
-            if (maskReady && ensureCinematicPrograms()) {
-                val down = cineDownProg!!
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[0])
-                GLES20.glViewport(0, 0, bw, bh)
-                GLES20.glUseProgram(down.id)
-                bindCineTexture(0, sceneTex, down, "uSceneTex")
-                bindCineTexture(1, maskTex, down, "uMaskTex")
-                down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform1f(it, maskDilateTexels)
-                }
-                down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform2f(
-                        it,
-                        1f / maskW.coerceAtLeast(1),
-                        1f / maskH.coerceAtLeast(1)
-                    )
-                }
-                drawCineQuad(down)
-
-                val kawase = cineKawaseProg!!
-                var readIndex = 0
-                val baseRadius = 0.20f + cinematicIntensity * 1.9f
-                for (pass in 0 until quality.blurPasses) {
-                    val writeIndex = 1 - readIndex
-                    val radius = baseRadius * (1f + pass * 0.62f)
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
-                    GLES20.glViewport(0, 0, bw, bh)
-                    GLES20.glUseProgram(kawase.id)
-                    bindCineTexture(0, blurTex[readIndex], kawase, "uTex")
-                    val offsetLocation = kawase.uniform("uOffset")
-                    if (offsetLocation >= 0) {
-                        // Texel offsets: radius is in pixels on both axes,
-                        // so the blur is not stretched by the 9:16 aspect.
-                        GLES20.glUniform2f(
-                            offsetLocation,
-                            radius / bw.toFloat(),
-                            radius / bh.toFloat()
-                        )
-                    }
-                    drawCineQuad(kawase)
-                    readIndex = writeIndex
-                }
-
-                val compose = cineComposeProg!!
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, composedFbo)
-                GLES20.glViewport(0, 0, outW, outH)
-                GLES20.glUseProgram(compose.id)
-                bindCineTexture(0, sceneTex, compose, "uSceneTex")
-                bindCineTexture(1, blurTex[readIndex], compose, "uBlurTex")
-                bindCineTexture(2, maskTex, compose, "uMaskTex")
-                compose.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform2f(
-                        it,
-                        1f / maskW.coerceAtLeast(1),
-                        1f / maskH.coerceAtLeast(1)
-                    )
-                }
-                compose.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform1f(it, maskDilateTexels)
-                }
-                compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform1f(it, cinematicEffectAlpha)
-                }
-                compose.uniform("uGuidedTaps").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform1f(it, quality.guidedTaps.toFloat())
-                }
-                compose.uniform("uDebugView").takeIf { it >= 0 }?.let {
-                    GLES20.glUniform1f(
-                        it,
-                        if (BuildConfig.DEBUG) cinematicDebugView.toFloat() else 0f
-                    )
-                }
-                drawCineQuad(compose)
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                composedReady = true
-            } else {
-                // No mask yet: preview/encoder draw the sharp scene FBO.
-                composedReady = false
-            }
-
+            // No compose here: the current scene is the sharp master
+            // frame. Preview composition happens in uploadCinematicMask
+            // when this frame's own mask returns.
             val sink = cinematicFrameSink ?: return
-            if (cineFrameCount % quality.analysisEveryNFrames != 0L) return
-            // Backpressure: do not pay the GL readback for a frame the
-            // inference thread would only replace. This keeps the
-            // rendered frame rate and the displayed mask fresher.
+            // Backpressure: only queue a preview frame when inference
+            // will process it next, so it is never replaced and its
+            // mask can never land on a different frame.
             if (cinematicAnalysisReadySink?.invoke() == false) return
-            val (sizeW, sizeH) = CinematicMath.analysisDimensions(outH >= outW)
+            // Selfie Segmenter is a 256x256 model; analysis is square.
+            val sizeW = 256
+            val sizeH = 256
             if (analysisTex == 0 || analysisW != sizeW || analysisH != sizeH) {
                 ensureCineTarget(analysisTex, analysisFbo, sizeW, sizeH).let {
                     analysisTex = it.first; analysisFbo = it.second
@@ -1773,7 +1771,31 @@ class GlVideoPipeline(
             bitmap.copyPixelsFromBuffer(analysisFlipBuffer)
             val readbackMs =
                 (SystemClock.elapsedRealtimeNanos() - readbackStart) / 1_000_000f
-            sink(
+            // Queue this exact scene frame for delayed preview. If the
+            // engine refuses it (busy race), unqueue immediately.
+            val slot = previewSlotPool.removeFirstOrNull() ?: PreviewSlot()
+            ensureCineTarget(slot.tex, slot.fbo, outW, outH).let {
+                slot.tex = it.first; slot.fbo = it.second
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, slot.fbo)
+            GLES20.glViewport(0, 0, outW, outH)
+            cinematicInternalPass = true
+            cinematicFinalPass = true
+            try {
+                val p = texProg
+                if (p != null) {
+                    draw(p, GLES20.GL_TEXTURE_2D, sceneTex, identity, 0, 1f, 1f)
+                }
+            } finally {
+                cinematicFinalPass = false
+                cinematicInternalPass = false
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            val evicted = previewQueue.offer(
+                frameTimestampMs, cinematicGeneration.get(), slot
+            )
+            evicted.forEach { previewSlotPool.addLast(it.value) }
+            val accepted = sink(
                 CinematicFrame(
                     bitmap = bitmap,
                     timestampMs = frameTimestampMs,
@@ -1790,9 +1812,13 @@ class GlVideoPipeline(
                     }
                 )
             )
+            if (!accepted) {
+                previewQueue.takeExact(
+                    frameTimestampMs, cinematicGeneration.get()
+                )?.let { previewSlotPool.addLast(it.value) }
+            }
         } catch (e: Exception) {
             Log.w(tag, "cinematic pass failed", e)
-            composedReady = false
         }
     }
 
@@ -2156,9 +2182,15 @@ class GlVideoPipeline(
         when (mode) {
             Mode.NORMAL -> {
                 if (cinematicFinal) {
-                    // Preview and encoder sample the identical composed
-                    // output-space texture; only cover-fit differs.
-                    val finalTex = if (composedReady) composedTex else sceneTex
+                    // Two-stage split: recorder always receives the
+                    // sharp scene (master); preview receives the
+                    // delayed frame composed with its own mask, or the
+                    // sharp scene until the first synced frame lands.
+                    val finalTex = if (isPreview && composedReady) {
+                        composedTex
+                    } else {
+                        sceneTex
+                    }
                     cinematicFinalPass = true
                     try {
                         val prog = texProg
