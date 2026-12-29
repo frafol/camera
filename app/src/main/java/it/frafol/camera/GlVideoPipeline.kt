@@ -344,7 +344,13 @@ internal object GlVideoShaders {
                             wAcc += w;
                         }
                     }
-                    float subject = smoothstep(0.26, 0.74, mAcc / max(wAcc, 1e-5));
+                    // Soft lower knee: 0.26/0.74 compressed the
+                    // feathered matte edge (hair, ears) to near-zero
+                    // alpha and blurred it; 0.14/0.58 keeps mid-alpha
+                    // edge texels mostly sharp. The dilated
+                    // premultiplied background still cannot leak
+                    // subject colours into the halo.
+                    float subject = smoothstep(0.14, 0.58, mAcc / max(wAcc, 1e-5));
                     vec4 premult = texture2D(uBlurTex, vUv);
                     vec3 unpremult = premult.rgb / max(premult.a, 0.001);
                     vec3 blurred = mix(sharp, unpremult,
@@ -1016,14 +1022,10 @@ class GlVideoPipeline(
                 }
                 // Mask rows are top-first (bitmap order); GL v=0 is the
                 // first uploaded row and output vUv.y=0 is frame bottom.
-                for (y in 0 until height) {
-                    val srcRow = (height - 1 - y) * width
-                    val dstRow = y * width
-                    for (x in 0 until width) {
-                        maskUploadBytes[dstRow + x] =
-                            (update.mask[srcRow + x].coerceIn(0f, 1f) * 255f).toInt().toByte()
-                    }
-                }
+                // One shared helper with the offline renderer, whose
+                // unflipped upload rendered flipped mattes.
+                CinematicMath.maskToGlBytes(update.mask, width, height)
+                    .copyInto(maskUploadBytes)
                 val buf = maskUploadBuffer ?: return@post
                 buf.clear()
                 buf.put(maskUploadBytes).position(0)

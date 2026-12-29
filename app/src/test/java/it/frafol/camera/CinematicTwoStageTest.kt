@@ -191,6 +191,31 @@ class CinematicTwoStageTest {
     }
 
     @Test
+    fun maskToGlBytesFlipsRowsForGlUpload() {
+        // Asymmetric matte: head (narrow) at top, torso (wide) at
+        // bottom, bitmap order. GL v=0 is frame bottom, so the
+        // first uploaded row must be the mask's last row. The
+        // offline renderer uploaded unflipped and rendered the
+        // silhouette vertically flipped (field report 2026-12-29).
+        val w = 4
+        val h = 3
+        val mask = floatArrayOf(
+            0f, 1f, 1f, 0f, // top: head
+            0f, 0.5f, 0.5f, 0f, // neck
+            1f, 1f, 1f, 1f // bottom: torso
+        )
+        val bytes = CinematicMath.maskToGlBytes(mask, w, h)
+        assertEquals(w * h, bytes.size)
+        // First GL row (frame bottom) = torso, fully subject.
+        for (x in 0 until w) assertEquals(255, bytes[x].toInt() and 0xFF)
+        // Last GL row (frame top) = head, subject only in middle.
+        assertEquals(0, bytes[2 * w].toInt() and 0xFF)
+        assertEquals(255, bytes[2 * w + 1].toInt() and 0xFF)
+        assertEquals(255, bytes[2 * w + 2].toInt() and 0xFF)
+        assertEquals(0, bytes[2 * w + 3].toInt() and 0xFF)
+    }
+
+    @Test
     fun previewCalibrationSuppressesSoftBand() {
         val mask = floatArrayOf(0.10f, 0.35f, 0.60f, 0.95f)
         val out = CinematicMath.calibratePreviewMask(mask)

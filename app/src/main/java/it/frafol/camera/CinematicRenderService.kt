@@ -849,6 +849,11 @@ internal class CinematicOfflineRenderer(
         var rendered = 0L
         var maskMsTotal = 0f
         var maskCount = 0L
+        // Last filtered matte geometry, logged with progress so a
+        // flipped/shrunk silhouette is visible in AppLog numbers
+        // (centroidY near 0 = matte at frame top) without a video.
+        var lastMaskArea = 0f
+        var lastMaskCentroidY = 0f
         val totalFrames = CinematicTwoStage.estimatedFrames(
             info.durationUs, info.fps
         )
@@ -1033,6 +1038,24 @@ internal class CinematicOfflineRenderer(
                 val filtered = CinematicTwoStage.bidirectionalMask(
                     maskFrames, centerIndex
                 )
+                if (center.maskWidth > 0 && center.maskHeight > 0) {
+                    var areaCount = 0
+                    var sumY = 0.0
+                    for (y in 0 until center.maskHeight) {
+                        val row = y * center.maskWidth
+                        for (x in 0 until center.maskWidth) {
+                            if (filtered[row + x] >= 0.5f) {
+                                areaCount++
+                                sumY += y
+                            }
+                        }
+                    }
+                    lastMaskArea = areaCount.toFloat() /
+                        (center.maskWidth * center.maskHeight)
+                    lastMaskCentroidY = if (areaCount > 0) {
+                        (sumY / areaCount / center.maskHeight).toFloat()
+                    } else 0f
+                }
                 glRef.uploadMask(
                     maskTexture, filtered, center.maskWidth, center.maskHeight
                 )
@@ -1250,7 +1273,9 @@ internal class CinematicOfflineRenderer(
                                         "model=${segmenter.modelName} " +
                                         "provider=${segmenter.delegateName} " +
                                         "maskAvgMs=${if (maskCount > 0) maskMsTotal / maskCount else 0f} " +
-                                        "window=${slots.size} pool=${slotPool.size}"
+                                        "window=${slots.size} pool=${slotPool.size} " +
+                                        "maskArea=$lastMaskArea " +
+                                        "maskCentroidY=$lastMaskCentroidY"
                                 )
                             }
                         } else {
@@ -1755,11 +1780,13 @@ internal class OfflineGl(
     fun createMaskTexture(): Int = createTexture(2, 2)
 
     fun uploadMask(texture: Int, mask: FloatArray, w: Int, h: Int) {
+        // Shared with the preview: mask rows are top-first, GL v=0
+        // is frame bottom. Uploading unflipped here rendered every
+        // offline matte vertically flipped (field report
+        // 2026-12-29: silhouette wrong, worse than preview).
         val bytes = ByteBuffer.allocateDirect(w * h)
             .order(ByteOrder.nativeOrder())
-        for (i in 0 until w * h) {
-            bytes.put((mask[i].coerceIn(0f, 1f) * 255f).toInt().toByte())
-        }
+        bytes.put(CinematicMath.maskToGlBytes(mask, w, h))
         bytes.position(0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)

@@ -66,6 +66,33 @@ object CinematicMath {
     }
 
     /**
+     * Converts a top-down (bitmap-order) person mask to GL texture
+     * bytes. GL v=0 is the first uploaded row and the compose quad's
+     * vUv.y=0 is the frame bottom, so rows must be flipped on upload.
+     * The preview always did this inline; the offline renderer did
+     * not, so rendered masks were vertically flipped (wide torso
+     * matte over the ceiling, narrow head matte over the chest:
+     * hair, ears and shoulders blurred while the face stayed sharp,
+     * field report 2026-12-29). Both stages share this one helper
+     * so they can never diverge again.
+     */
+    fun maskToGlBytes(mask: FloatArray, width: Int, height: Int): ByteArray {
+        require(width > 0 && height > 0 && mask.size >= width * height) {
+            "mask buffer too small"
+        }
+        val out = ByteArray(width * height)
+        for (y in 0 until height) {
+            val srcRow = (height - 1 - y) * width
+            val dstRow = y * width
+            for (x in 0 until width) {
+                out[dstRow + x] =
+                    (mask[srcRow + x].coerceIn(0f, 1f) * 255f).toInt().toByte()
+            }
+        }
+        return out
+    }
+
+    /**
      * Blur/compose cost levels. Both stages run FULL: preview cost is
      * bounded by the Selfie model, offline render has no realtime
      * budget. The enum stays so GL pass parameters have one home.
@@ -484,7 +511,10 @@ class CinematicMaskEngine(private val context: Context) {
                                 effectEnabled = present,
                                 generation = frame.generation,
                                 effectStrength = if (present) 1f else 0f,
-                                dilateTexels = 1f,
+                                // Same exclusion dilation as the
+                                // offline render; 1 texel eroded
+                                // hair/ears in the preview matte.
+                                dilateTexels = 1.5f,
                                 stats = stats
                             )
                         )
