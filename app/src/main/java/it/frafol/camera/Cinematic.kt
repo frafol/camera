@@ -150,7 +150,7 @@ object CinematicMath {
             // measured rate at 10/s, so requiring 15/s there could never
             // recover after a transient thermal/slow period.
             !moderate && current == Quality.MINIMAL &&
-                maskUpdatesPerSec >= 13f && inferenceMs < 66f -> Quality.REDUCED
+                maskUpdatesPerSec >= 9.5f && inferenceMs < 66f -> Quality.REDUCED
             !moderate && current == Quality.REDUCED &&
                 maskUpdatesPerSec >= 14.5f && inferenceMs < 50f -> Quality.FULL
             else -> current
