@@ -8381,13 +8381,15 @@ AnimatedVisibility(
                             cinematicStats.modelState ==
                                 PersonSegmenter.State.FAILED ->
                                 tr("Cinematic effect unavailable")
-                            !cinematicStats.effectEnabled &&
-                                cinematicStats.maskUpdatesPerSec > 0f ->
-                                tr("Cinematic effect paused: mask too slow")
                             cinematicStats.maskUpdatesPerSec <= 0f ->
                                 tr("Finding the subject...")
+                            // Empty room first: effectEnabled is also
+                            // false with no subject, which used to
+                            // report "mask too slow" at a healthy rate.
                             !cinematicStats.subjectPresent ->
                                 tr("No subject")
+                            cinematicStats.maskTooSlow ->
+                                tr("Cinematic effect paused: mask too slow")
                             cinematicStats.quality != CinematicMath.Quality.FULL ->
                                 tr("quality reduced")
                             else -> tr("Subject found")

@@ -17,11 +17,11 @@ class CinematicTest {
 
         // Small jitter is heavily damped.
         assertTrue(out[0] > 0.5f)
-        assertTrue(out[0] < 0.515f)
+        assertTrue(out[0] < 0.52f)
         // Medium change moves, but does not jump.
-        assertTrue(out[1] in 0.04f..0.10f)
+        assertTrue(out[1] in 0.05f..0.13f)
         // Large change: most of the step in 33 ms.
-        assertTrue(out[2] > 0.55f)
+        assertTrue(out[2] > 0.65f)
     }
 
     @Test
@@ -33,7 +33,7 @@ class CinematicTest {
             floatArrayOf(0f), floatArrayOf(1f), dtMs = 66L
         )[0]
 
-        assertTrue(fast in 0.30f..0.45f)
+        assertTrue(fast in 0.40f..0.60f)
         assertTrue(slow > 0.80f)
         assertTrue(slow > fast)
     }
@@ -81,16 +81,18 @@ class CinematicTest {
         assertTrue(CinematicMath.subjectPresent(true, borderline))
 
         val gone = CinematicMath.SubjectStats(
-            areaFraction = 0.002f,
-            meanProbability = 0.04f
+            areaFraction = 0.001f,
+            meanProbability = 0.01f
         )
         assertFalse(CinematicMath.subjectPresent(true, gone))
     }
 
     @Test
-    fun staleMaskFadesToZeroBy250Ms() {
-        assertEquals(1f, CinematicMath.staleFade(1_000L, 1_180L), 0.001f)
-        assertEquals(0f, CinematicMath.staleFade(1_000L, 1_300L), 0.001f)
+    fun staleMaskFadesGraduallyNeverSnapsSharp() {
+        assertEquals(1f, CinematicMath.staleFade(1_000L, 1_220L), 0.001f)
+        val mid = CinematicMath.staleFade(1_000L, 1_500L)
+        assertTrue(mid in 0.2f..0.8f)
+        assertEquals(0f, CinematicMath.staleFade(1_000L, 2_900L), 0.001f)
         assertEquals(0f, CinematicMath.staleFade(0L, 1_000L), 0.001f)
         assertEquals(0f, CinematicMath.staleFade(1_100L, 1_000L), 0.001f)
     }
@@ -102,19 +104,88 @@ class CinematicTest {
         assertEquals(
             1f, CinematicMath.staleFade(1_000L, 1_200L, 125f), 0.001f
         )
-        val mid = CinematicMath.staleFade(1_000L, 1_260L, 125f)
+        val mid = CinematicMath.staleFade(1_000L, 1_500L, 125f)
         assertTrue(mid in 0.2f..0.8f)
         assertEquals(
-            0f, CinematicMath.staleFade(1_000L, 1_400L, 125f), 0.001f
+            0f, CinematicMath.staleFade(1_000L, 2_900L, 125f), 0.001f
         )
     }
 
     @Test
-    fun rateStrengthIsGradual() {
+    fun rateStrengthFollowsTenMaskFloor() {
         assertEquals(0f, CinematicMath.rateStrength(0f), 0.001f)
-        assertEquals(0.45f, CinematicMath.rateStrength(5f), 0.001f)
-        assertTrue(CinematicMath.rateStrength(8f) in 0.6f..0.75f)
+        assertEquals(0f, CinematicMath.rateStrength(5f), 0.001f)
+        assertEquals(0f, CinematicMath.rateStrength(9.9f), 0.001f)
+        assertEquals(1f, CinematicMath.rateStrength(10f), 0.001f)
         assertEquals(1f, CinematicMath.rateStrength(15f), 0.001f)
+    }
+
+    @Test
+    fun rateGatePausesBelowTenAndResumesWithHysteresis() {
+        val gate = CinematicMath.RateGate()
+        // Startup / brief dip: not paused.
+        assertFalse(gate.update(6f, 1_000L))
+        assertFalse(gate.update(6f, 2_999L))
+        // Sustained below 10 masks/s for 2 s: effect off.
+        assertTrue(gate.update(6f, 3_000L))
+        // Hovering at the floor does not resume it.
+        assertTrue(gate.update(10.5f, 4_000L))
+        assertTrue(gate.update(10.5f, 6_000L))
+        // Sustained recovery past the resume threshold resumes.
+        assertTrue(gate.update(12f, 7_000L))
+        assertFalse(gate.update(12f, 8_000L))
+        // A healthy rate never pauses.
+        assertFalse(gate.update(15f, 20_000L))
+    }
+
+    @Test
+    fun flipRgbaRowsRectangularPortraitAndLandscape() {
+        // Regression: portrait rows are 224*4 bytes while the scratch
+        // row is sized for the 384 long side; copying the whole
+        // scratch underflowed and no mask was ever produced.
+        for ((width, height) in listOf(224 to 384, 384 to 224, 4 to 3)) {
+            val src = java.nio.ByteBuffer.allocate(width * height * 4)
+            for (y in 0 until height) {
+                for (x in 0 until width * 4) {
+                    src.put(((y * 31 + x) and 0xFF).toByte())
+                }
+            }
+            val dst = java.nio.ByteBuffer.allocate(width * height * 4)
+            val scratch = ByteArray(384 * 4)
+            CinematicMath.flipRgbaRows(src, dst, scratch, width, height)
+            for (y in 0 until height) {
+                for (x in 0 until width * 4) {
+                    val expected = (((height - 1 - y) * 31 + x) and 0xFF).toByte()
+                    assertEquals(
+                        "w=$width h=$height y=$y x=$x",
+                        expected, dst.get(y * width * 4 + x)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun modelVerificationIsCachedPerFileIdentity() {
+        val file = java.io.File.createTempFile("modnet", ".onnx")
+        try {
+            file.writeBytes(ByteArray(16) { it.toByte() })
+            var hashes = 0
+            val cache = ModelVerificationCache { hashes++; "abc" }
+            assertTrue(cache.verified(file, 16L, "abc"))
+            // Per-mask calls must not re-hash the 25.9 MB model.
+            repeat(50) { assertTrue(cache.verified(file, 16L, "abc")) }
+            assertEquals(1, hashes)
+            // Wrong size never verifies and does not hash.
+            assertFalse(cache.verified(file, 17L, "abc"))
+            assertEquals(1, hashes)
+            // A replaced file (new mtime) is re-verified.
+            file.setLastModified(file.lastModified() + 10_000L)
+            assertTrue(cache.verified(file, 16L, "abc"))
+            assertEquals(2, hashes)
+        } finally {
+            file.delete()
+        }
     }
 
     @Test
@@ -130,8 +201,8 @@ class CinematicTest {
         assertTrue(tracker.update(strong, 500L))
         // Sustained weakness exits after the hold.
         assertTrue(tracker.update(weak, 600L))
-        assertTrue(tracker.update(weak, 1_200L))
-        assertFalse(tracker.update(weak, 1_350L))
+        assertTrue(tracker.update(weak, 2_000L))
+        assertFalse(tracker.update(weak, 2_150L))
     }
 
     @Test
@@ -147,9 +218,9 @@ class CinematicTest {
         val mask = floatArrayOf(0f, 0.05f, 0.5f, 0.9f, 1f)
         val out = CinematicMath.calibrateMask(mask)
         assertEquals(0f, out[0], 0.001f)
-        assertEquals(0f, out[1], 0.001f)
+        assertTrue(out[1] < 0.01f)
         assertEquals(0.5f, out[2], 0.02f)
-        assertTrue(out[3] > 0.95f)
+        assertTrue(out[3] > 0.98f)
         assertEquals(1f, out[4], 0.001f)
     }
 
@@ -206,10 +277,10 @@ class CinematicTest {
                 PowerManager.THERMAL_STATUS_NONE, 30f
             )
         )
-        // 9 masks/s stays REDUCED (weakened by rateStrength), it is
-        // not pushed to MINIMAL any more.
+        // Below the 10 masks/s floor REDUCED drops to MINIMAL: the
+        // smaller model input is the real cost that can recover rate.
         assertEquals(
-            CinematicMath.Quality.REDUCED,
+            CinematicMath.Quality.MINIMAL,
             CinematicMath.qualityFor(
                 CinematicMath.Quality.REDUCED, 9f,
                 PowerManager.THERMAL_STATUS_NONE, 30f
@@ -273,12 +344,13 @@ class CinematicTest {
 
     @Test
     fun slowRateMustBeSustainedBeforeDisablingEffect() {
-        assertFalse(CinematicMath.slowRateSustained(4f, 1_000L, 3_499L))
-        assertTrue(CinematicMath.slowRateSustained(4f, 1_000L, 3_500L))
-        // 9 masks/s is degraded, not disabled: rateStrength weakens it.
-        assertFalse(CinematicMath.slowRateSustained(9f, 1_000L, 9_000L))
+        assertFalse(CinematicMath.slowRateSustained(9f, 1_000L, 2_999L))
+        assertTrue(CinematicMath.slowRateSustained(9f, 1_000L, 3_000L))
+        assertTrue(CinematicMath.slowRateSustained(4f, 1_000L, 3_000L))
+        // At/above the 10 masks/s floor the effect stays on.
+        assertFalse(CinematicMath.slowRateSustained(10f, 1_000L, 9_000L))
         assertFalse(CinematicMath.slowRateSustained(0f, 1_000L, 5_000L))
-        assertFalse(CinematicMath.slowRateSustained(4f, 0L, 5_000L))
+        assertFalse(CinematicMath.slowRateSustained(9f, 0L, 5_000L))
     }
 
     @Test
@@ -309,11 +381,44 @@ class CinematicTest {
 
     @Test
     fun personModelIsPinned() {
-        assertEquals(256, PersonSegmenter.INPUT_SIZE)
-        assertEquals(CinematicMath.MASK_SIZE, PersonSegmenter.INPUT_SIZE)
-        assertEquals(462_352L, PersonSegmenter.MODEL_BYTES)
+        assertEquals("MODNet", PersonSegmenter.MODEL_NAME)
+        assertEquals(25_888_640L, PersonSegmenter.MODEL_BYTES)
         assertEquals(64, PersonSegmenter.MODEL_SHA256.length)
-        assertTrue(PersonSegmenter.MODEL_URL.contains("/resolve/be49485c"))
+        assertTrue(PersonSegmenter.MODEL_URL.contains("/resolve/fa2fa546"))
         assertTrue(PersonSegmenter.MODEL_URL.endsWith("onnx/model.onnx"))
+        assertEquals(462_352L, PersonSegmenter.FALLBACK_MODEL_BYTES)
+        assertEquals(224 to 384, CinematicMath.analysisDimensions(true))
+        assertEquals(384 to 224, CinematicMath.analysisDimensions(false))
+    }
+
+    @Test
+    fun heldMaskStrengthNeverSnaps() {
+        assertEquals(1f, CinematicMath.heldStrength(0L), 0.001f)
+        assertEquals(1f, CinematicMath.heldStrength(700L), 0.001f)
+        assertTrue(CinematicMath.heldStrength(1_250L) in 0.4f..0.6f)
+        assertEquals(0f, CinematicMath.heldStrength(1_800L), 0.001f)
+        var previous = 1f
+        for (age in 0L..1_800L step 50L) {
+            val strength = CinematicMath.heldStrength(age)
+            assertTrue(previous - strength < 0.06f)
+            previous = strength
+        }
+    }
+
+    @Test
+    fun warpAndDilateRectangularMask() {
+        val width = 8; val height = 12
+        val mask = FloatArray(width * height)
+        mask[6 * width + 4] = 1f
+        val warped = CinematicMath.warpMask(mask, width, height, 1.5f, -2f)
+        assertTrue(warped[4 * width + 5] > 0.4f)
+        assertTrue(warped[4 * width + 6] > 0.4f)
+        val dilated = CinematicMath.dilateMask(mask, width, height, 2)
+        assertEquals(1f, dilated[4 * width + 2], 0.001f)
+        assertEquals(0f, dilated[3 * width + 4], 0.001f)
+        assertTrue(
+            CinematicMath.motionDilationTexels(300f, 100L) >
+                CinematicMath.motionDilationTexels(0f, 100L)
+        )
     }
 }

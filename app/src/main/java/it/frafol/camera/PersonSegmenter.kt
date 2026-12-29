@@ -15,31 +15,87 @@ import java.nio.FloatBuffer
 import java.security.MessageDigest
 
 /**
- * Person segmentation for Cinematic, downloaded on first use.
+ * Person matting for Cinematic, downloaded on first use.
  *
- * The model is Google's MediaPipe Selfie Segmentation network converted
- * to ONNX (Apache License 2.0), pinned by revision, byte size and
- * SHA-256 below. It runs on the ONNX Runtime already shipped for
- * Portrait/Slow Motion, so Cinematic adds no native runtime to the APK:
- * the previous MediaPipe Tasks dependency bundled tens of MB of native
- * libraries into every variant for this one 256x256 model. The model
- * itself (462,352 bytes) is fetched only when Cinematic is first opened,
- * verified before use and cached for offline use. Until it is ready
- * Cinematic stays sharp instead of falling back to a salient-object
- * mask that invents a subject in an empty room.
+ * Primary model is MODNet (Apache License 2.0), pinned by revision,
+ * byte size and SHA-256. Offline tests on the user's own Cinematic
+ * clips showed the previous MediaPipe Selfie model collapsing on
+ * legs without a face in frame (holes, empty masks, fail-open sharp
+ * room), while MODNet produced solid mattes with clean edges. MODNet
+ * is 25.9 MB, so it is fetched only when Cinematic is first opened,
+ * verified before use and cached for offline use; it is never bundled
+ * in the APK. While it downloads (or if the download fails) the small
+ * Selfie model is used when already cached / downloadable, so the
+ * mode still works on first open; the engine holds/warps its mask
+ * through weak results either way.
  *
- * Input is RGB scaled to 0..1 in NCHW order; output `alphas` is the raw
- * person probability. Probabilities are used as-is, never min-max
- * normalised. NNAPI is tried first, then XNNPACK, then plain CPU; a
- * provider that fails to create or run is dropped for the next one.
+ * MODNet input is RGB normalised to -1..1, NCHW, portrait 224x384 /
+ * landscape 384x224 at full quality (multiples of 32, no square
+ * stretch crushing legs); lower quality levels shrink the long side,
+ * which is the real inference cost. Output is the raw matting alpha,
+ * never min-max normalised. Selfie fallback input is 256x256 RGB
+ * 0..1. Both run on the ONNX Runtime already shipped for
+ * Portrait/Slow Motion. Providers are timed and the fastest kept:
+ * NNAPI is not automatically fastest on MediaTek drivers.
  */
+/**
+ * SHA-256 verification cache keyed by file identity (path, length,
+ * last-modified). Verification runs once per downloaded file, not
+ * once per mask: re-hashing 25.9 MB on every inference call cost
+ * hundreds of MB/s of hashing on the inference thread and alone
+ * could keep the mask rate under target. A replaced file (different
+ * length or mtime) is re-verified.
+ */
+internal class ModelVerificationCache(
+    private val hashFile: (File) -> String?
+) {
+    private data class Entry(
+        val length: Long,
+        val lastModified: Long,
+        val sha256: String,
+        val verified: Boolean
+    )
+
+    private val entries = HashMap<String, Entry>()
+
+    @Synchronized
+    fun verified(file: File, expectedBytes: Long, expectedSha256: String): Boolean {
+        if (!file.exists() || file.length() != expectedBytes) return false
+        val key = file.absolutePath
+        val cached = entries[key]
+        if (cached != null && cached.length == file.length() &&
+            cached.lastModified == file.lastModified() &&
+            cached.sha256 == expectedSha256
+        ) {
+            return cached.verified
+        }
+        val ok = hashFile(file) == expectedSha256
+        entries[key] = Entry(
+            file.length(), file.lastModified(), expectedSha256, ok
+        )
+        return ok
+    }
+}
+
 class PersonSegmenter(context: Context) {
     enum class State { NOT_STARTED, DOWNLOADING, READY, FAILED }
 
     data class Result(
         val mask: FloatArray,
+        val width: Int,
+        val height: Int,
         val preprocessMs: Float,
-        val inferenceMs: Float
+        val inferenceMs: Float,
+        val modelName: String
+    )
+
+    private data class ModelSpec(
+        val name: String,
+        val fileName: String,
+        val bytes: Long,
+        val sha256: String,
+        val url: String,
+        val modnet: Boolean
     )
 
     private val appContext = context.applicationContext
@@ -47,64 +103,50 @@ class PersonSegmenter(context: Context) {
         private set
     @Volatile var delegateName: String = ""
         private set
+    @Volatile var modelName: String = ""
+        private set
 
     private var session: OrtSession? = null
     private var sessionOptions: OrtSession.SessionOptions? = null
-    // Provider benchmarking: NNAPI is not automatically fastest (on
-    // some MediaTek drivers it falls back to a slow CPU path), and the
-    // old code stuck with the first provider that merely created.
-    // Each provider is timed over its first runs; a slow one is
-    // replaced by the next, and the fastest measured provider wins.
+    private var activeModel: ModelSpec? = null
     private var providerIndex = 0
     private var trialRuns = 0
     private var trialMs = 0f
+    private var warmupDone = false
     private var bestProviderIndex = -1
     private var bestProviderMs = Float.MAX_VALUE
     private var benchmarking = true
     private var downloadThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var nextRetryMs = 0L
-    private val mask = FloatArray(INPUT_SIZE * INPUT_SIZE)
-    private val inputData = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
-    private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+    private var mask = FloatArray(0)
+    private var inputData = FloatArray(0)
+    private var pixels = IntArray(0)
 
-    private fun modelFile(): File =
-        File(File(appContext.filesDir, "cinematic_models").apply { mkdirs() }, MODEL_FILE)
+    private fun modelFile(spec: ModelSpec): File =
+        File(File(appContext.filesDir, "cinematic_models").apply { mkdirs() }, spec.fileName)
 
-    private fun verified(file: File): Boolean {
-        if (!file.exists() || file.length() != MODEL_BYTES) return false
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    digest.update(buf, 0, read)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) } == MODEL_SHA256
-        } catch (_: Throwable) {
-            false
+    private fun verified(spec: ModelSpec, file: File): Boolean =
+        verificationCache.verified(file, spec.bytes, spec.sha256)
+
+    private fun downloadAsync(spec: ModelSpec) {
+        if (closed) return
+        // One download per model file across segmenter instances:
+        // leaving and re-entering Cinematic creates a new segmenter,
+        // and two writers on the same .part file corrupted each
+        // other's download.
+        synchronized(downloadLock) {
+            if (!downloadsInProgress.add(spec.fileName)) return
         }
-    }
-
-    private fun ensureModelAsync() {
-        if (state == State.READY || state == State.DOWNLOADING || closed) return
-        if (SystemClock.elapsedRealtime() < nextRetryMs) return
-        val file = modelFile()
-        if (verified(file)) {
-            state = State.READY
-            return
-        }
-        state = State.DOWNLOADING
+        if (state != State.READY) state = State.DOWNLOADING
         downloadThread = Thread({
             var conn: HttpURLConnection? = null
-            val part = File(file.parentFile, "$MODEL_FILE.part")
+            val file = modelFile(spec)
+            val part = File(file.parentFile, "${spec.fileName}.part")
             try {
-                conn = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                conn = (URL(spec.url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
-                    readTimeout = 30_000
+                    readTimeout = 60_000
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "CameraEdge")
                 }
@@ -117,44 +159,87 @@ class PersonSegmenter(context: Context) {
                             val read = input.read(buf)
                             if (read < 0) break
                             got += read
-                            if (got > MODEL_BYTES) error("model larger than pinned size")
+                            if (got > spec.bytes) error("model larger than pinned size")
                             out.write(buf, 0, read)
                         }
                     }
                 }
-                if (!verified(part)) error("model SHA-256 mismatch")
+                if (!verified(spec, part)) error("model SHA-256 mismatch")
                 if (file.exists()) file.delete()
                 if (!part.renameTo(file)) error("model rename failed")
                 state = State.READY
-                Log.i(TAG, "person model ready bytes=$MODEL_BYTES")
+                Log.i(TAG, "model ready name=${spec.name} bytes=${spec.bytes}")
             } catch (e: Throwable) {
-                Log.w(TAG, "person model download failed", e)
+                Log.w(TAG, "model download failed name=${spec.name}", e)
                 part.delete()
                 if (!closed) {
-                    state = State.FAILED
-                    nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                    // Backoff per model, shared across instances, so
+                    // offline re-entry does not retry in a tight loop.
+                    if (spec.modnet) {
+                        modnetFailedUntilMs =
+                            SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                        // Fall back to the small model for this session.
+                        if (!verified(SELFIE, modelFile(SELFIE)) &&
+                            SystemClock.elapsedRealtime() >= selfieFailedUntilMs
+                        ) {
+                            downloadAsync(SELFIE)
+                            return@Thread
+                        }
+                    } else {
+                        selfieFailedUntilMs =
+                            SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                    }
+                    if (activeModel == null) {
+                        state = State.FAILED
+                        nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                    }
                 }
             } finally {
                 conn?.disconnect()
+                synchronized(downloadLock) {
+                    downloadsInProgress.remove(spec.fileName)
+                }
             }
         }, "CinematicModelDownload").apply { isDaemon = true; start() }
     }
 
-    private fun createSession(provider: String): OrtSession {
+    /**
+     * Best model available right now. MODNet when cached; otherwise
+     * its download starts and the tiny Selfie fallback (462 KB) is
+     * fetched in parallel from the first open, so the effect works
+     * while the 25.9 MB model is still arriving instead of staying
+     * sharp for the whole first download. Both respect the shared
+     * per-model failure backoff.
+     */
+    private fun desiredModel(): ModelSpec? {
+        val now = SystemClock.elapsedRealtime()
+        if (verified(MODNET, modelFile(MODNET))) return MODNET
+        if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
+        if (verified(SELFIE, modelFile(SELFIE))) return SELFIE
+        if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
+        return null
+    }
+
+    private fun createSession(spec: ModelSpec, provider: String): OrtSession {
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(
-                Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            )
+            // XNNPACK runs the Convs on its own pool: give it the cores
+            // and keep the ORT pool at 1 for fallback ops. An empty
+            // XNNPACK map defaults to a single thread, which made the
+            // provider look slow for the wrong reason.
+            setIntraOpNumThreads(if (provider == PROVIDER_XNNPACK) 1 else cores)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             when (provider) {
                 PROVIDER_NNAPI -> addNnapi()
-                PROVIDER_XNNPACK -> addXnnpack(emptyMap())
+                PROVIDER_XNNPACK -> addXnnpack(
+                    mapOf("intra_op_num_threads" to cores.toString())
+                )
             }
         }
         return try {
             OrtEnvironment.getEnvironment()
-                .createSession(modelFile().absolutePath, options)
+                .createSession(modelFile(spec).absolutePath, options)
                 .also { sessionOptions = options }
         } catch (e: Throwable) {
             try { options.close() } catch (_: Throwable) {}
@@ -163,7 +248,21 @@ class PersonSegmenter(context: Context) {
     }
 
     private fun ensureSession(): OrtSession? {
-        session?.let { return it }
+        val desired = desiredModel()
+        if (desired == null) {
+            if (state != State.DOWNLOADING) state = State.DOWNLOADING
+            return null
+        }
+        if (session != null && activeModel == desired) return session
+        if (session != null && activeModel != desired) {
+            // MODNet finished downloading: upgrade from fallback.
+            Log.i(TAG, "upgrading model ${activeModel?.name} -> ${desired.name}")
+            resetSession()
+            providerIndex = 0
+            benchmarking = true
+            bestProviderIndex = -1
+            bestProviderMs = Float.MAX_VALUE
+        }
         if (SystemClock.elapsedRealtime() < nextRetryMs) return null
         if (providerIndex !in PROVIDERS.indices) {
             providerIndex = 0
@@ -171,20 +270,22 @@ class PersonSegmenter(context: Context) {
             bestProviderIndex = -1
             bestProviderMs = Float.MAX_VALUE
         }
-        ensureModelAsync()
-        if (state != State.READY) return null
         while (providerIndex in PROVIDERS.indices) {
             val provider = PROVIDERS[providerIndex]
             try {
-                val created = createSession(provider)
+                val created = createSession(desired, provider)
                 session = created
+                activeModel = desired
                 delegateName = provider
+                modelName = desired.name
+                state = State.READY
                 trialRuns = 0
                 trialMs = 0f
-                Log.i(TAG, "person segmenter provider=$provider")
+                warmupDone = false
+                Log.i(TAG, "segmenter model=${desired.name} provider=$provider")
                 return created
             } catch (e: Throwable) {
-                Log.w(TAG, "person segmenter $provider init failed", e)
+                Log.w(TAG, "segmenter ${desired.name} $provider init failed", e)
                 providerIndex++
             }
         }
@@ -201,24 +302,50 @@ class PersonSegmenter(context: Context) {
         delegateName = ""
     }
 
-    private fun runOnce(sess: OrtSession, src: Bitmap): Result? {
+    /** Model input dimensions for [src] at [longSide] quality. */
+    private fun inputDimensions(spec: ModelSpec, src: Bitmap, longSide: Int): Pair<Int, Int> {
+        if (!spec.modnet) return INPUT_SIZE to INPUT_SIZE
+        val portrait = src.height >= src.width
+        val long = longSide.coerceIn(192, 512)
+        // Short side keeps 9:16-ish aspect in multiples of 32:
+        // 384->224, 320->192, 256->160.
+        val short = ((long * 9 / 16 + 31) / 32 * 32).coerceAtLeast(128)
+        return if (portrait) short to long else long to short
+    }
+
+    private fun runOnce(sess: OrtSession, spec: ModelSpec, src: Bitmap, longSide: Int): Result? {
+        val (inW, inH) = inputDimensions(spec, src, longSide)
+        val plane = inW * inH
+        if (pixels.size < plane) {
+            pixels = IntArray(plane)
+            inputData = FloatArray(3 * plane)
+            mask = FloatArray(plane)
+        }
         val preprocessStart = SystemClock.elapsedRealtimeNanos()
-        val scaled = if (src.width == INPUT_SIZE && src.height == INPUT_SIZE) {
+        val scaled = if (src.width == inW && src.height == inH) {
             src
         } else {
-            Bitmap.createScaledBitmap(src, INPUT_SIZE, INPUT_SIZE, true)
+            Bitmap.createScaledBitmap(src, inW, inH, true)
         }
         try {
-            scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+            scaled.getPixels(pixels, 0, inW, 0, 0, inW, inH)
         } finally {
             if (scaled !== src) scaled.recycle()
         }
-        val plane = INPUT_SIZE * INPUT_SIZE
-        for (i in 0 until plane) {
-            val c = pixels[i]
-            inputData[i] = BYTE_TO_FLOAT[(c shr 16) and 0xFF]
-            inputData[plane + i] = BYTE_TO_FLOAT[(c shr 8) and 0xFF]
-            inputData[2 * plane + i] = BYTE_TO_FLOAT[c and 0xFF]
+        if (spec.modnet) {
+            for (i in 0 until plane) {
+                val c = pixels[i]
+                inputData[i] = MODNET_LUT[(c shr 16) and 0xFF]
+                inputData[plane + i] = MODNET_LUT[(c shr 8) and 0xFF]
+                inputData[2 * plane + i] = MODNET_LUT[c and 0xFF]
+            }
+        } else {
+            for (i in 0 until plane) {
+                val c = pixels[i]
+                inputData[i] = BYTE_TO_FLOAT[(c shr 16) and 0xFF]
+                inputData[plane + i] = BYTE_TO_FLOAT[(c shr 8) and 0xFF]
+                inputData[2 * plane + i] = BYTE_TO_FLOAT[c and 0xFF]
+            }
         }
         val preprocessMs =
             (SystemClock.elapsedRealtimeNanos() - preprocessStart) / 1_000_000f
@@ -227,73 +354,88 @@ class PersonSegmenter(context: Context) {
         val outputName = sess.outputNames.iterator().next()
         val tensor = OnnxTensor.createTensor(
             OrtEnvironment.getEnvironment(),
-            FloatBuffer.wrap(inputData),
-            longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
+            FloatBuffer.wrap(inputData, 0, 3 * plane),
+            longArrayOf(1, 3, inH.toLong(), inW.toLong())
         )
         try {
             sess.run(mapOf(inputName to tensor), setOf(outputName)).use { result ->
                 val out = result[0] as OnnxTensor
                 val buffer = out.floatBuffer
-                if (buffer.remaining() < mask.size) {
+                if (buffer.remaining() < plane) {
                     Log.w(
                         TAG,
-                        "person mask ${buffer.remaining()} values, " +
-                            "expected ${mask.size}"
+                        "mask ${buffer.remaining()} values, expected $plane model=${spec.name}"
                     )
                     return null
                 }
-                buffer.get(mask, 0, mask.size)
-                for (i in mask.indices) {
-                    mask[i] = mask[i].coerceIn(0f, 1f)
-                }
+                buffer.get(mask, 0, plane)
+                for (i in 0 until plane) mask[i] = mask[i].coerceIn(0f, 1f)
             }
         } finally {
             tensor.close()
         }
         val inferenceMs =
             (SystemClock.elapsedRealtimeNanos() - inferenceStart) / 1_000_000f
-        return Result(mask, preprocessMs, inferenceMs)
+        return Result(
+            mask.copyOf(plane), inW, inH, preprocessMs, inferenceMs, spec.name
+        )
     }
 
     /**
-     * Segments [src] (any aspect; stretched to the square model input so
-     * mask coordinates map back to the full output frame). Returns null
-     * while the model downloads or if inference fails.
+     * Segments [src] (output-orientation analysis frame). Returns null
+     * while the model downloads or if inference fails; the engine
+     * holds/warps the last good mask in that case.
      */
-    fun segment(src: Bitmap): Result? {
+    fun segment(src: Bitmap, longSide: Int = 384): Result? {
         if (closed) return null
         var sess = ensureSession() ?: return null
+        var spec = activeModel ?: return null
         while (true) {
             try {
-                val result = runOnce(sess, src)
-                if (result != null) noteProviderTiming(result.inferenceMs)
+                val result = runOnce(sess, spec, src, longSide)
+                if (result != null) noteProviderTiming(spec, result.inferenceMs)
                 return result
             } catch (e: Throwable) {
                 val failedProvider = delegateName
-                Log.w(TAG, "person inference failed provider=$failedProvider", e)
+                Log.w(TAG, "inference failed model=${spec.name} provider=$failedProvider", e)
                 resetSession()
                 val nextIndex = PROVIDERS.indexOf(failedProvider) + 1
                 if (nextIndex !in PROVIDERS.indices) {
+                    // MODNet unusable on every provider: try fallback model.
+                    if (spec.modnet && verified(SELFIE, modelFile(SELFIE))) {
+                        modnetFailedUntilMs =
+                            SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                        spec = SELFIE
+                        providerIndex = 0
+                        benchmarking = false
+                        sess = try {
+                            createSession(spec, PROVIDERS[0]).also {
+                                session = it; activeModel = spec
+                                delegateName = PROVIDERS[0]; modelName = spec.name
+                            }
+                        } catch (retryError: Throwable) {
+                            Log.w(TAG, "fallback init failed", retryError)
+                            state = State.FAILED
+                            nextRetryMs =
+                                SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
+                            return null
+                        }
+                        continue
+                    }
                     state = State.FAILED
                     nextRetryMs =
                         SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                     return null
                 }
-                // One immediate retry on the next provider: an NNAPI
-                // driver that rejects this graph must not kill the mode.
                 providerIndex = nextIndex
                 benchmarking = false
                 sess = try {
-                    createSession(PROVIDERS[nextIndex]).also {
+                    createSession(spec, PROVIDERS[nextIndex]).also {
                         session = it
                         delegateName = PROVIDERS[nextIndex]
                     }
                 } catch (retryError: Throwable) {
-                    Log.w(
-                        TAG,
-                        "person ${PROVIDERS[nextIndex]} init failed",
-                        retryError
-                    )
+                    Log.w(TAG, "${spec.name} ${PROVIDERS[nextIndex]} init failed", retryError)
                     state = State.FAILED
                     nextRetryMs =
                         SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -306,20 +448,25 @@ class PersonSegmenter(context: Context) {
     /**
      * Times the current provider over [TRIAL_RUNS] inferences. A
      * provider averaging over [FAST_ENOUGH_MS] is challenged by the
-     * next one; after the last trial the fastest measured provider is
-     * restored. Runs on the inference thread between masks, so the
-     * one-off session recreation costs at most one mask period.
+     * next one; after the last trial the fastest measured wins.
      */
-    private fun noteProviderTiming(inferenceMs: Float) {
+    private fun noteProviderTiming(spec: ModelSpec, inferenceMs: Float) {
         if (!benchmarking) return
+        // Discard each provider's first run: graph compilation /
+        // NNAPI partition setup made the first provider (NNAPI) look
+        // slowest for a one-off reason and skewed the choice.
+        if (!warmupDone) {
+            warmupDone = true
+            return
+        }
         trialRuns++
         trialMs += inferenceMs
         if (trialRuns < TRIAL_RUNS) return
         val avg = trialMs / trialRuns
         Log.i(
             TAG,
-            "person provider ${PROVIDERS[providerIndex]} avgInferenceMs=%.1f"
-                .format(java.util.Locale.US, avg)
+            "provider model=${spec.name} ${PROVIDERS[providerIndex]} " +
+                "avgInferenceMs=%.1f".format(java.util.Locale.US, avg)
         )
         if (avg < bestProviderMs) {
             bestProviderMs = avg
@@ -328,29 +475,32 @@ class PersonSegmenter(context: Context) {
         val next = providerIndex + 1
         when {
             avg <= FAST_ENOUGH_MS -> benchmarking = false
-            next in PROVIDERS.indices -> switchProvider(next)
+            next in PROVIDERS.indices -> switchProvider(spec, next)
             else -> {
                 benchmarking = false
                 if (bestProviderIndex in PROVIDERS.indices &&
                     bestProviderIndex != providerIndex
                 ) {
-                    switchProvider(bestProviderIndex)
+                    switchProvider(spec, bestProviderIndex)
                 }
             }
         }
     }
 
-    private fun switchProvider(index: Int) {
+    private fun switchProvider(spec: ModelSpec, index: Int) {
         resetSession()
         providerIndex = index
         trialRuns = 0
         trialMs = 0f
+        warmupDone = false
         try {
-            session = createSession(PROVIDERS[index])
+            session = createSession(spec, PROVIDERS[index])
+            activeModel = spec
             delegateName = PROVIDERS[index]
-            Log.i(TAG, "person segmenter provider=${PROVIDERS[index]}")
+            modelName = spec.name
+            Log.i(TAG, "segmenter model=${spec.name} provider=${PROVIDERS[index]}")
         } catch (e: Throwable) {
-            Log.w(TAG, "person ${PROVIDERS[index]} init failed", e)
+            Log.w(TAG, "${spec.name} ${PROVIDERS[index]} init failed", e)
             benchmarking = false
             state = State.FAILED
             nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -360,30 +510,67 @@ class PersonSegmenter(context: Context) {
     fun close() {
         closed = true
         resetSession()
-        // Download is bounded by connect/read timeouts and checks state on
-        // completion; do not block mode teardown on the network.
         downloadThread = null
     }
 
     companion object {
         private const val TAG = "PersonSegmenter"
+        private val verificationCache = ModelVerificationCache { file ->
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        digest.update(buf, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        private val downloadLock = Object()
+        private val downloadsInProgress = HashSet<String>()
+        @Volatile private var modnetFailedUntilMs = 0L
+        @Volatile private var selfieFailedUntilMs = 0L
         private const val RETRY_BACKOFF_MS = 30_000L
-        private const val TRIAL_RUNS = 6
-        private const val FAST_ENOUGH_MS = 28f
+        private const val TRIAL_RUNS = 5
+        private const val FAST_ENOUGH_MS = 30f
         private val BYTE_TO_FLOAT = FloatArray(256) { it / 255f }
+        private val MODNET_LUT = FloatArray(256) { it / 127.5f - 1f }
         private const val PROVIDER_NNAPI = "NNAPI"
         private const val PROVIDER_XNNPACK = "XNNPACK"
         private const val PROVIDER_CPU = "CPU"
         private val PROVIDERS =
             listOf(PROVIDER_NNAPI, PROVIDER_XNNPACK, PROVIDER_CPU)
+
         const val INPUT_SIZE = 256
-        const val MODEL_FILE = "mediapipe_selfie_segmentation.onnx"
-        const val MODEL_BYTES = 462_352L
+        const val MODEL_NAME = "MODNet"
+        const val MODEL_FILE = "modnet_fp32.onnx"
+        const val MODEL_BYTES = 25_888_640L
         const val MODEL_SHA256 =
-            "3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad"
+            "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9"
         const val MODEL_URL =
+            "https://huggingface.co/Xenova/modnet/resolve/" +
+                "fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx"
+        const val FALLBACK_MODEL_NAME = "SelfieSegmentation"
+        const val FALLBACK_MODEL_FILE = "mediapipe_selfie_segmentation.onnx"
+        const val FALLBACK_MODEL_BYTES = 462_352L
+        const val FALLBACK_MODEL_SHA256 =
+            "3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad"
+        const val FALLBACK_MODEL_URL =
             "https://huggingface.co/onnx-community/" +
                 "mediapipe_selfie_segmentation/resolve/" +
                 "be49485c8e027524be38591817fc5cd31bd9d00e/onnx/model.onnx"
+
+        private val MODNET = ModelSpec(
+            MODEL_NAME, MODEL_FILE, MODEL_BYTES, MODEL_SHA256, MODEL_URL, true
+        )
+        private val SELFIE = ModelSpec(
+            FALLBACK_MODEL_NAME, FALLBACK_MODEL_FILE, FALLBACK_MODEL_BYTES,
+            FALLBACK_MODEL_SHA256, FALLBACK_MODEL_URL, false
+        )
     }
 }
