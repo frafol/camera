@@ -141,9 +141,9 @@ class GlShaderLinkTest {
                 GlVideoShaders.cinematicDownsampleFragment
             )
             compileAndLink(
-                "cinematic-kawase",
+                "cinematic-disk-bokeh",
                 GlVideoShaders.cinematicVertex,
-                GlVideoShaders.cinematicKawaseFragment
+                GlVideoShaders.cinematicDiskBokehFragment
             )
             compileAndLink(
                 "cinematic-compose",
