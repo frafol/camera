@@ -901,7 +901,9 @@ internal class CinematicOfflineRenderer(
             glRef.createPrograms()
             val slots = ArrayDeque<CinematicOfflineRendererSlot>()
             val slotPool = ArrayDeque<CinematicOfflineRendererSlot>()
-            repeat(CinematicTwoStage.POST_LOOKAHEAD_FRAMES * 2 + 1) {
+            // Full bidirectional window plus one spare for the
+            // decoded frame in flight (see POST_SLOT_POOL_SIZE).
+            repeat(CinematicTwoStage.POST_SLOT_POOL_SIZE) {
                 slotPool.addLast(glRef.createSlot(info.outWidth, info.outHeight))
             }
             val blurDivisor = 4
@@ -1039,6 +1041,13 @@ internal class CinematicOfflineRenderer(
                     info.outWidth, info.outHeight, blurW, blurH,
                     intensity, center.maskWidth, center.maskHeight
                 )
+                // Encoder backpressure: free finished output buffers
+                // before queueing another input frame. swapBuffers
+                // can block when the encoder input queue is full;
+                // draining first (and again after the swap) keeps
+                // the single render thread from stalling against a
+                // full encoder while holding unrendered slots.
+                drainEncoder(false)
                 val surface = encoderSurface ?: error("encoder surface missing")
                 glRef.makeCurrent(surface)
                 glRef.drawTextureToViewport(
@@ -1070,35 +1079,27 @@ internal class CinematicOfflineRenderer(
             }
 
             fun flushReady(force: Boolean) {
-                val lookahead = CinematicTwoStage.POST_LOOKAHEAD_FRAMES
+                // Oldest-first with full future context, planned by
+                // the pure functions in CinematicTwoStage (unit
+                // tested by simulation). The previous version
+                // rendered slots.elementAt(lookahead) - the newest
+                // frame - so the first lookahead frames never
+                // rendered, never recycled, and the pool exhausted
+                // a few frames into every render.
                 while (true) {
-                    val center = when {
-                        slots.size > lookahead -> slots.elementAt(lookahead)
-                        force -> slots.firstOrNull { !it.rendered } ?: break
-                        else -> break
-                    }
-                    if (!center.rendered) {
-                        renderSlot(center, slots.toList())
-                    }
-                    // Recycle only frames that can no longer be past
-                    // context for an unrendered centre.
-                    var recycled = false
-                    while (slots.size > lookahead && slots.first().rendered) {
-                        slotPool.addLast(slots.removeFirst())
-                        recycled = true
-                    }
-                    if (!force) break
-                    if (slots.all { it.rendered }) {
-                        while (slots.isNotEmpty()) {
-                            slotPool.addLast(slots.removeFirst())
-                        }
-                        break
-                    }
-                    if (!recycled && center.rendered && slots.size <= lookahead) {
-                        // Remaining centres are in the deque; loop picks
-                        // the next unrendered one with full past context.
+                    val flags = slots.map { it.rendered }
+                    val centerIndex = CinematicTwoStage
+                        .nextOfflineRenderIndex(flags, force)
+                    if (centerIndex != null) {
+                        renderSlot(slots.elementAt(centerIndex), slots.toList())
                         continue
                     }
+                    val recycle = CinematicTwoStage
+                        .offlineRecycleCount(flags, force)
+                    repeat(recycle) {
+                        slotPool.addLast(slots.removeFirst())
+                    }
+                    break
                 }
             }
 
@@ -1149,6 +1150,26 @@ internal class CinematicOfflineRenderer(
                         val eos = bufferInfo.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         if (bufferInfo.size > 0) {
+                            // Decoder backpressure: never release a
+                            // decoded frame into the SurfaceTexture
+                            // without a slot to copy it into. Flush
+                            // ready centres (which drains the encoder)
+                            // to recycle slots first; holding the
+                            // decoder output buffer is what throttles
+                            // the decoder, and no frame is dropped.
+                            if (slotPool.isEmpty()) {
+                                flushReady(force = false)
+                            }
+                            if (slotPool.isEmpty()) {
+                                drainEncoder(false)
+                                flushReady(force = false)
+                            }
+                            check(slotPool.isNotEmpty()) {
+                                "render slot pool exhausted after flush " +
+                                    "decoded=$decoded rendered=$rendered " +
+                                    "window=${slots.size} " +
+                                    "windowRendered=${slots.count { it.rendered }}"
+                            }
                             frameLatch.drainPermits()
                             decoder.releaseOutputBuffer(outputIndex, true)
                             // Wait for the frame to actually land in the
@@ -1167,8 +1188,10 @@ internal class CinematicOfflineRenderer(
                             }
                             surfaceTexture.updateTexImage()
                             surfaceTexture.getTransformMatrix(transform)
-                            val slot = slotPool.removeFirstOrNull()
-                                ?: error("render slot pool exhausted")
+                            // Guaranteed by the backpressure check
+                            // above, before the decoder buffer was
+                            // released.
+                            val slot = slotPool.removeFirst()
                             slot.ptsUs = bufferInfo.presentationTimeUs
                             slot.rendered = false
                             glRef.drawOesToSlot(
@@ -1226,7 +1249,8 @@ internal class CinematicOfflineRenderer(
                                         "rendered=$rendered total~$totalFrames " +
                                         "model=${segmenter.modelName} " +
                                         "provider=${segmenter.delegateName} " +
-                                        "maskAvgMs=${if (maskCount > 0) maskMsTotal / maskCount else 0f}"
+                                        "maskAvgMs=${if (maskCount > 0) maskMsTotal / maskCount else 0f} " +
+                                        "window=${slots.size} pool=${slotPool.size}"
                                 )
                             }
                         } else {

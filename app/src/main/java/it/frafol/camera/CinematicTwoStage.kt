@@ -16,6 +16,67 @@ object CinematicTwoStage {
     const val PREVIEW_QUEUE_CAPACITY = 4
     const val POST_LOOKAHEAD_FRAMES = 3
 
+    /**
+     * Offline render slot pool: a full bidirectional window
+     * (lookahead past + centre + lookahead future) plus one spare
+     * slot for the decoded frame currently being copied/masked.
+     */
+    const val POST_SLOT_POOL_SIZE = POST_LOOKAHEAD_FRAMES * 2 + 2
+
+    /**
+     * Which window entry renders next, or null to wait for more
+     * decoded frames. Frames render strictly oldest-first: the
+     * oldest unrendered frame becomes ready once [lookahead] newer
+     * frames sit behind it as future context. With [force] (decoder
+     * EOS) the oldest unrendered frame renders with whatever future
+     * context exists, so the tail is never dropped.
+     *
+     * Field bug this replaces: the renderer picked the entry AT
+     * index [lookahead] (the newest frame) as centre, so the first
+     * [lookahead] frames were never rendered, never recycled, and
+     * the fixed slot pool ran dry a few frames into every render
+     * ("render slot pool exhausted").
+     */
+    fun nextOfflineRenderIndex(
+        rendered: List<Boolean>,
+        force: Boolean,
+        lookahead: Int = POST_LOOKAHEAD_FRAMES
+    ): Int? {
+        val index = rendered.indexOfFirst { !it }
+        if (index < 0) return null
+        val futureFrames = rendered.size - 1 - index
+        return if (force || futureFrames >= lookahead.coerceAtLeast(0)) {
+            index
+        } else {
+            null
+        }
+    }
+
+    /**
+     * How many entries at the front of the window can return to the
+     * slot pool. A rendered frame is kept while it can still be
+     * past context (within [lookahead] of the oldest unrendered
+     * frame); older rendered frames recycle immediately. When
+     * everything is rendered, the last [lookahead] stay as past
+     * context for the next centre unless [force] drains the window
+     * at EOS. Unrendered frames are never recycled: no frame is
+     * dropped to free a slot.
+     */
+    fun offlineRecycleCount(
+        rendered: List<Boolean>,
+        force: Boolean,
+        lookahead: Int = POST_LOOKAHEAD_FRAMES
+    ): Int {
+        if (rendered.isEmpty()) return 0
+        val keep = lookahead.coerceAtLeast(0)
+        val firstUnrendered = rendered.indexOfFirst { !it }
+        return if (firstUnrendered < 0) {
+            if (force) rendered.size else (rendered.size - keep).coerceAtLeast(0)
+        } else {
+            (firstUnrendered - keep).coerceAtLeast(0)
+        }
+    }
+
     /** Exact timestamp matching for the delayed preview queue. */
     class PreviewFrameQueue<T>(private val capacity: Int = PREVIEW_QUEUE_CAPACITY) {
         data class Entry<T>(val timestampMs: Long, val generation: Int, val value: T)
