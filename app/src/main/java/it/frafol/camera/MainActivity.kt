@@ -1555,6 +1555,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 analysisReadySink = { cinematicEngine.canAcceptFrame() }
             )
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+            cinematicEngine.aperture = settings.cinematicAperture
             cinematicEngine.start()
         } else {
             cinematicEngine.stop()
@@ -1569,7 +1570,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             camera2Engine.setCinematicSinks(null, null, null)
         }
     }
-    LaunchedEffect(captureMode, settings.cinematicBlurIntensity) {
+    LaunchedEffect(captureMode, settings.cinematicBlurIntensity, settings.cinematicAperture) {
+        cinematicEngine.aperture = settings.cinematicAperture
         if (captureMode == CaptureMode.CINEMATIC) {
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
         }
@@ -8464,7 +8466,7 @@ AnimatedVisibility(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = tr("Background blur"),
+                            text = tr("Default Aperture"),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -8474,6 +8476,9 @@ AnimatedVisibility(
                             value = settings.cinematicBlurIntensity,
                             onValueChange = {
                                 settings.cinematicBlurIntensity = it
+                                settings.cinematicAperture =
+                                    CinematicRedesign.intensityToAperture(it)
+                                cinematicEngine.aperture = settings.cinematicAperture
                                 camera2Engine.setCinematic(true, it)
                             },
                             onValueChangeFinished = { settings.save() },
@@ -8481,7 +8486,7 @@ AnimatedVisibility(
                             modifier = Modifier.width(170.dp)
                         )
                         Text(
-                            text = "${(settings.cinematicBlurIntensity * 100).toInt()}%",
+                            text = String.format(Locale.US, "f/%.1f", settings.cinematicAperture),
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -8501,6 +8506,14 @@ AnimatedVisibility(
                             tr("Downloading Cinematic model…") +
                                 if (cinematicStats.renderModelDownloadPercent in 0..100) {
                                     " ${cinematicStats.renderModelDownloadPercent}%"
+                                } else {
+                                    ""
+                                }
+                        cinematicStats.depthState ==
+                            CinematicDepth.State.DOWNLOADING ->
+                            tr("Downloading Cinematic model…") +
+                                if (cinematicStats.depthDownloadPercent in 0..100) {
+                                    " ${cinematicStats.depthDownloadPercent}%"
                                 } else {
                                     ""
                                 }
@@ -8527,7 +8540,9 @@ AnimatedVisibility(
                     if (cinematicStats.modelState ==
                         PersonSegmenter.State.FAILED ||
                         cinematicStats.renderModelState ==
-                        PersonSegmenter.State.FAILED
+                        PersonSegmenter.State.FAILED ||
+                        cinematicStats.depthState ==
+                        CinematicDepth.State.FAILED
                     ) {
                         TextButton(
                             onClick = { cinematicEngine.retryModelDownloads() }
@@ -8559,7 +8574,7 @@ AnimatedVisibility(
                             maxLines = 2
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Off", "Mask", "Overlay").forEachIndexed { index, label ->
+                            listOf("Off", "Mask", "Overlay", "Depth", "CoC").forEachIndexed { index, label ->
                                 TextButton(
                                     onClick = {
                                         cinematicDebugView = index

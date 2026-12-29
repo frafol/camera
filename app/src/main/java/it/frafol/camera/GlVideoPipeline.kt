@@ -269,25 +269,23 @@ internal object GlVideoShaders {
                 uniform vec2 uSceneTexel;
                 uniform vec2 uMaskTexel;
                 uniform float uMaskDilate;
+                uniform float uLayerMode;
                 varying vec2 vUv;
+                vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
                 void main() {
-                    // Box-average the scene texels this quarter-res
-                    // pixel covers. Point-sampling aliased sharp
-                    // background detail (shelf edges, panel seams)
-                    // into the blur source, where it survived the
-                    // Kawase passes as sharp patches.
+                    // Box-average the scene texels this reduced-res
+                    // pixel covers; point sampling aliased sharp
+                    // background detail into the blur source.
                     vec3 scene = (
                         texture2D(uSceneTex, vUv + uSceneTexel * vec2(-1.0, -1.0)).rgb +
                         texture2D(uSceneTex, vUv + uSceneTexel * vec2(1.0, -1.0)).rgb +
                         texture2D(uSceneTex, vUv + uSceneTexel * vec2(-1.0, 1.0)).rgb +
                         texture2D(uSceneTex, vUv + uSceneTexel * vec2(1.0, 1.0)).rgb
                     ) * 0.25;
-                    // Dilated exclusion: the blur source must not contain
-                    // subject-edge colours at all. Sampling the raw mask
-                    // here let a one-texel rim of sharp subject leak into
-                    // the premultiplied background and reappear as a
-                    // ghost halo around legs/hair after the Kawase passes.
-                    float subject = texture2D(uMaskTex, vUv).r;
+                    // Mask texture packs R=matte, G=CoC,
+                    // B=foreground layer, A=relative disparity.
+                    vec4 packed = texture2D(uMaskTex, vUv);
+                    float subject = packed.r;
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv - vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(0.0, uMaskTexel.y * uMaskDilate)).r);
@@ -296,36 +294,74 @@ internal object GlVideoShaders {
                     subject = max(subject, texture2D(uMaskTex, vUv - uMaskTexel * uMaskDilate).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, -uMaskTexel.y * uMaskDilate)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(-uMaskTexel.x * uMaskDilate, uMaskTexel.y * uMaskDilate)).r);
-                    float background = 1.0 - smoothstep(0.06, 0.42, subject);
-                    gl_FragColor = vec4(scene * background, background);
+                    float foreground = packed.b;
+                    // Layer 0: background behind the subject, with
+                    // subject and nearer foreground excluded so
+                    // neither colour leaks into the halo.
+                    // Layer 1: nearer-than-focus foreground only,
+                    // composited back over the subject edge.
+                    float weight = uLayerMode < 0.5
+                        ? (1.0 - smoothstep(0.06, 0.42, subject)) *
+                          (1.0 - smoothstep(0.25, 0.75, foreground))
+                        : smoothstep(0.18, 0.72, foreground) *
+                          (1.0 - smoothstep(0.35, 0.85, subject));
+                    // Premultiplied linear light: disk gathering and
+                    // highlight bokeh behave physically instead of
+                    // averaging gamma values toward grey.
+                    gl_FragColor = vec4(toLinear(scene) * weight, weight);
                 }
             """.trimIndent()
-            val cinematicKawaseFragment = """
+            val cinematicDiskBokehFragment = """
                 precision mediump float;
                 uniform sampler2D uTex;
                 uniform vec2 uOffset;
                 varying vec2 vUv;
                 void main() {
-                    vec4 c = texture2D(uTex, vUv) * 2.0;
-                    c += texture2D(uTex, vUv + vec2(-uOffset.x, -uOffset.y));
-                    c += texture2D(uTex, vUv + vec2(uOffset.x, -uOffset.y));
-                    c += texture2D(uTex, vUv + vec2(-uOffset.x, uOffset.y));
-                    c += texture2D(uTex, vUv + vec2(uOffset.x, uOffset.y));
-                    gl_FragColor = c / 6.0;
+                    // Variable-radius disk gather (golden-angle taps),
+                    // replacing the uniform Kawase kernel. Input is
+                    // premultiplied linear colour + layer weight, so
+                    // bright highlights form discs instead of being
+                    // clipped or smeared as squares.
+                    vec4 acc = texture2D(uTex, vUv) * 1.5;
+                    float wsum = 1.5;
+                    for (int i = 0; i < 24; i++) {
+                        float fi = float(i);
+                        float angle = fi * 2.39996323;
+                        float radius = sqrt((fi + 0.5) / 24.0);
+                        vec2 offset = vec2(cos(angle), sin(angle)) *
+                            radius * uOffset;
+                        float w = 1.0 - 0.18 * radius;
+                        acc += texture2D(uTex, vUv + offset) * w;
+                        wsum += w;
+                    }
+                    gl_FragColor = acc / wsum;
                 }
             """.trimIndent()
             val cinematicComposeFragment = """
                 precision mediump float;
                 uniform sampler2D uSceneTex;
                 uniform sampler2D uBlurTex;
+                uniform sampler2D uBlurSmallTex;
+                uniform sampler2D uForegroundTex;
                 uniform sampler2D uMaskTex;
                 uniform vec2 uMaskTexel;
                 uniform float uEffectAlpha;
                 uniform float uGuidedTaps;
                 uniform float uMaskDilate;
                 uniform float uDebugView;
+                uniform float uTime;
                 varying vec2 vUv;
                 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+                vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+                vec3 toSrgb(vec3 c) {
+                    // Soft highlight shoulder: recovered bokeh discs
+                    // roll off instead of clipping to flat white.
+                    vec3 rolled = c / (1.0 + 0.22 * max(c - vec3(0.72), vec3(0.0)));
+                    return pow(clamp(rolled, 0.0, 1.0), vec3(1.0 / 2.2));
+                }
+                float hash(vec2 p) {
+                    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+                }
                 void main() {
                     vec3 sharp = texture2D(uSceneTex, vUv).rgb;
                     float lc = lum(sharp);
@@ -336,11 +372,6 @@ internal object GlVideoShaders {
                         for (int i = -2; i <= 2; i++) {
                             bool cross = i == 0 || j == 0;
                             bool inner = i >= -1 && i <= 1 && j >= -1 && j <= 1;
-                            // Offline compose asks for 25 taps: a
-                            // 5x5 guided neighbourhood feathers the
-                            // matte edge over ~2 mask texels instead
-                            // of snapping to the nearest texel (hard
-                            // cut-out hair/ears in the field render).
                             bool useTap = uGuidedTaps > 20.5 ||
                                 (uGuidedTaps > 8.5 && inner) ||
                                 (uGuidedTaps > 4.5 && cross && inner) ||
@@ -348,49 +379,65 @@ internal object GlVideoShaders {
                             if (!useTap) continue;
                             vec2 maskOff = vec2(float(i), float(j)) * uMaskTexel * max(uMaskDilate * 0.65, 1.0);
                             float m = texture2D(uMaskTex, vUv + maskOff).r;
-                            // Guided samples sit at neighbouring mask
-                            // centres in the same UV space; the old
-                            // 4-scene-texel offset sampled a different
-                            // (anisotropic) neighbourhood than the mask.
                             vec3 sc = texture2D(uSceneTex, vUv + maskOff).rgb;
                             vec3 dc = sc - centerColor;
                             float colorDist = dot(dc, dc);
                             float lumaDist = abs(lum(sc) - lc);
-                            // Softer colour gate: exp(-28*d) rejected
-                            // every neighbour across a hair/background
-                            // boundary, so the centre tap dominated
-                            // and the edge followed the coarse mask
-                            // grid instead of the image edge.
                             float w = exp(-colorDist * 10.0 - lumaDist * 2.0) /
                                 (1.0 + 0.45 * float(i * i + j * j));
                             mAcc += m * w;
                             wAcc += w;
                         }
                     }
-                    // Soft lower knee: 0.26/0.74 compressed the
-                    // feathered matte edge (hair, ears) to near-zero
-                    // alpha and blurred it; 0.14/0.58 keeps mid-alpha
-                    // edge texels mostly sharp. The dilated
-                    // premultiplied background still cannot leak
-                    // subject colours into the halo.
                     float subject = smoothstep(0.10, 0.66, mAcc / max(wAcc, 1e-5));
-                    vec4 premult = texture2D(uBlurTex, vUv);
-                    vec3 unpremult = clamp(
-                        premult.rgb / max(premult.a, 0.001), 0.0, 1.0);
-                    // Extrapolate the blurred background almost to
-                    // the subject edge. Falling back to sharp below
-                    // alpha 0.20 painted a sharp halo ring around
-                    // hair/shoulders where the dilated exclusion
-                    // had driven the background weight down.
-                    vec3 blurred = mix(sharp, unpremult,
-                        smoothstep(0.004, 0.045, premult.a));
-                    vec3 composed = mix(blurred, sharp, subject);
+                    vec4 packed = texture2D(uMaskTex, vUv);
+                    float coc = clamp(packed.g, 0.0, 1.0);
+                    // Multi-radius bokeh pyramid: sharp background ->
+                    // small disk -> large disk, selected per pixel by
+                    // circle of confusion from depth + aperture.
+                    vec4 premultSmall = texture2D(uBlurSmallTex, vUv);
+                    vec4 premultLarge = texture2D(uBlurTex, vUv);
+                    vec3 bgSmall = clamp(
+                        premultSmall.rgb / max(premultSmall.a, 0.001), 0.0, 4.0);
+                    vec3 bgLarge = clamp(
+                        premultLarge.rgb / max(premultLarge.a, 0.001), 0.0, 4.0);
+                    float bgCoverage = smoothstep(
+                        0.004, 0.045, max(premultSmall.a, premultLarge.a));
+                    vec3 sharpLinear = toLinear(sharp);
+                    vec3 blurredLinear = mix(
+                        sharpLinear, bgSmall, smoothstep(0.02, 0.42, coc));
+                    blurredLinear = mix(
+                        blurredLinear, bgLarge, smoothstep(0.38, 0.96, coc));
+                    blurredLinear = mix(sharpLinear, blurredLinear, bgCoverage);
+                    // Controlled highlight recovery in blurred areas.
+                    float highlight = smoothstep(0.62, 1.0, lum(bgLarge));
+                    blurredLinear *= 1.0 + highlight * coc * 0.38;
+                    vec3 composedLinear = mix(blurredLinear, sharpLinear, subject);
+                    // Foreground layer (nearer than focus) blurs over
+                    // the subject edge; without it near objects get a
+                    // sharp cut-out rim against the subject.
+                    vec4 fg = texture2D(uForegroundTex, vUv);
+                    vec3 fgColour = clamp(fg.rgb / max(fg.a, 0.001), 0.0, 4.0);
+                    float fgAlpha = smoothstep(0.03, 0.55, fg.a) *
+                        clamp(packed.b * 1.6, 0.0, 1.0) * coc;
+                    composedLinear = mix(composedLinear, fgColour, fgAlpha * 0.92);
+                    vec3 composed = toSrgb(composedLinear);
+                    // Coherent grain in blurred zones, matched to the
+                    // master instead of plastic-smooth bokeh.
+                    float grain = (hash(vUv * vec2(1920.0, 1080.0) +
+                        fract(uTime) * 17.0) - 0.5) * 0.018 * coc *
+                        (1.0 - subject);
+                    composed = clamp(composed + grain, 0.0, 1.0);
                     vec3 outColor = mix(sharp, composed, clamp(uEffectAlpha, 0.0, 1.0));
                     if (uDebugView > 0.5 && uDebugView < 1.5) {
                         outColor = vec3(subject);
-                    } else if (uDebugView >= 1.5) {
+                    } else if (uDebugView >= 1.5 && uDebugView < 2.5) {
                         vec3 tint = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), subject);
                         outColor = mix(sharp, tint, 0.45);
+                    } else if (uDebugView >= 2.5 && uDebugView < 3.5) {
+                        outColor = vec3(packed.a);
+                    } else if (uDebugView >= 3.5) {
+                        outColor = vec3(coc, packed.b, subject);
                     }
                     gl_FragColor = vec4(outColor, 1.0);
                 }
@@ -658,8 +705,8 @@ class GlVideoPipeline(
             CinematicTwoStage.PREVIEW_QUEUE_CAPACITY
         )
     private val previewSlotPool = ArrayDeque<PreviewSlot>()
-    private val blurTex = IntArray(2)
-    private val blurFbo = IntArray(2)
+    private val blurTex = IntArray(6)
+    private val blurFbo = IntArray(6)
     private var blurW = 0
     private var blurH = 0
     private var cineFrameCount = 0L
@@ -1019,7 +1066,7 @@ class GlVideoPipeline(
 
     /** Debug only: 0 off, 1 mask only, 2 mask overlay. */
     fun setCinematicDebugView(view: Int) {
-        cinematicDebugView = view.coerceIn(0, 2)
+        cinematicDebugView = view.coerceIn(0, 4)
     }
 
     /** Uploads the newest person mask on the GL thread with its frame time. */
@@ -1044,17 +1091,19 @@ class GlVideoPipeline(
                     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
                     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
                 }
-                if (maskUploadBytes.size != width * height) {
-                    maskUploadBytes = ByteArray(width * height)
-                    maskUploadBuffer = ByteBuffer.allocateDirect(width * height)
+                if (maskUploadBytes.size != width * height * 4) {
+                    maskUploadBytes = ByteArray(width * height * 4)
+                    maskUploadBuffer = ByteBuffer.allocateDirect(width * height * 4)
                         .order(ByteOrder.nativeOrder())
                 }
                 // Mask rows are top-first (bitmap order); GL v=0 is the
                 // first uploaded row and output vUv.y=0 is frame bottom.
                 // One shared helper with the offline renderer, whose
                 // unflipped upload rendered flipped mattes.
-                CinematicMath.maskToGlBytes(update.mask, width, height)
-                    .copyInto(maskUploadBytes)
+                CinematicMath.packedMaskToGlBytes(
+                    update.mask, update.coc, update.foreground,
+                    update.depth, width, height
+                ).copyInto(maskUploadBytes)
                 val buf = maskUploadBuffer ?: return@post
                 buf.clear()
                 buf.put(maskUploadBytes).position(0)
@@ -1062,12 +1111,12 @@ class GlVideoPipeline(
                 if (maskW == width && maskH == height) {
                     GLES20.glTexSubImage2D(
                         GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
-                        GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf
                     )
                 } else {
                     GLES20.glTexImage2D(
                         GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
-                        GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf
                     )
                 }
                 maskW = width
@@ -1125,7 +1174,7 @@ class GlVideoPipeline(
             deleteFbo(sceneFbo); sceneFbo = 0
             deleteTex(composedTex); composedTex = 0
             deleteFbo(composedFbo); composedFbo = 0
-            for (i in 0..1) {
+            for (i in blurTex.indices) {
                 deleteTex(blurTex[i]); blurTex[i] = 0
                 deleteFbo(blurFbo[i]); blurFbo[i] = 0
             }
@@ -1549,7 +1598,7 @@ class GlVideoPipeline(
             cineKawaseProg = CineProg(
                 buildProgram(
                     GlVideoShaders.cinematicVertex,
-                    GlVideoShaders.cinematicKawaseFragment
+                    GlVideoShaders.cinematicDiskBokehFragment
                 )
             )
             cineComposeProg = CineProg(
@@ -1597,54 +1646,86 @@ class GlVideoPipeline(
         if (outW <= 0 || outH <= 0 || blurW <= 0 || blurH <= 0) return false
         val quality = cinematicQuality
         val down = cineDownProg!!
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[0])
-        GLES20.glViewport(0, 0, blurW, blurH)
-        GLES20.glUseProgram(down.id)
-        bindCineTexture(0, sceneTexture, down, "uSceneTex")
-        bindCineTexture(1, maskTex, down, "uMaskTex")
-        down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
-            GLES20.glUniform1f(it, maskDilateTexels)
-        }
-        down.uniform("uSceneTexel").takeIf { it >= 0 }?.let {
-            GLES20.glUniform2f(
-                it, 1f / outW.coerceAtLeast(1), 1f / outH.coerceAtLeast(1)
-            )
-        }
-        down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
-            GLES20.glUniform2f(
-                it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
-            )
-        }
-        drawCineQuad(down)
-
-        val kawase = cineKawaseProg!!
-        var readIndex = 0
-        val baseRadius = 0.28f + cinematicIntensity * 2.35f
-        for (pass in 0 until quality.blurPasses) {
-            val writeIndex = 1 - readIndex
-            val radius = baseRadius * (1f + pass * 0.62f)
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
+        fun downsampleLayer(targetIndex: Int, layerMode: Float) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[targetIndex])
             GLES20.glViewport(0, 0, blurW, blurH)
-            GLES20.glUseProgram(kawase.id)
-            bindCineTexture(0, blurTex[readIndex], kawase, "uTex")
-            val offsetLocation = kawase.uniform("uOffset")
-            if (offsetLocation >= 0) {
+            GLES20.glUseProgram(down.id)
+            bindCineTexture(0, sceneTexture, down, "uSceneTex")
+            bindCineTexture(1, maskTex, down, "uMaskTex")
+            down.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
+                GLES20.glUniform1f(it, maskDilateTexels)
+            }
+            down.uniform("uLayerMode").takeIf { it >= 0 }?.let {
+                GLES20.glUniform1f(it, layerMode)
+            }
+            down.uniform("uSceneTexel").takeIf { it >= 0 }?.let {
                 GLES20.glUniform2f(
-                    offsetLocation,
-                    radius / blurW.toFloat(), radius / blurH.toFloat()
+                    it, 1f / outW.coerceAtLeast(1), 1f / outH.coerceAtLeast(1)
                 )
             }
-            drawCineQuad(kawase)
-            readIndex = writeIndex
+            down.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
+                GLES20.glUniform2f(
+                    it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
+                )
+            }
+            drawCineQuad(down)
         }
+        val disk = cineKawaseProg!!
+        fun diskBlur(
+            sourceIndex: Int,
+            pingIndex: Int,
+            snapshotIndex: Int,
+            radiusScale: Float
+        ): Int {
+            var readIndex = sourceIndex
+            var writeIndex = pingIndex
+            val baseRadius = (0.55f + cinematicIntensity * 3.4f) * radiusScale
+            for (pass in 0 until quality.blurPasses) {
+                val radius = baseRadius * (1f + pass * 0.55f)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo[writeIndex])
+                GLES20.glViewport(0, 0, blurW, blurH)
+                GLES20.glUseProgram(disk.id)
+                bindCineTexture(0, blurTex[readIndex], disk, "uTex")
+                disk.uniform("uOffset").takeIf { it >= 0 }?.let {
+                    GLES20.glUniform2f(
+                        it,
+                        radius / blurW.toFloat(), radius / blurH.toFloat()
+                    )
+                }
+                drawCineQuad(disk)
+                val tmp = readIndex; readIndex = writeIndex; writeIndex = tmp
+                if (pass == 1) {
+                    // Small-radius level of the bokeh pyramid.
+                    GLES20.glBindFramebuffer(
+                        GLES20.GL_FRAMEBUFFER, blurFbo[snapshotIndex]
+                    )
+                    GLES20.glViewport(0, 0, blurW, blurH)
+                    GLES20.glUseProgram(disk.id)
+                    bindCineTexture(0, blurTex[readIndex], disk, "uTex")
+                    disk.uniform("uOffset").takeIf { it >= 0 }?.let {
+                        GLES20.glUniform2f(it, 0f, 0f)
+                    }
+                    drawCineQuad(disk)
+                }
+            }
+            return readIndex
+        }
+        // Background layer -> small + large disk levels.
+        downsampleLayer(0, 0f)
+        val bgLargeIndex = diskBlur(0, 1, 2, 1f)
+        // Foreground (nearer than focus) layer.
+        downsampleLayer(3, 1f)
+        val fgIndex = diskBlur(3, 4, 5, 0.8f)
 
         val compose = cineComposeProg!!
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, composedFbo)
         GLES20.glViewport(0, 0, outW, outH)
         GLES20.glUseProgram(compose.id)
         bindCineTexture(0, sceneTexture, compose, "uSceneTex")
-        bindCineTexture(1, blurTex[readIndex], compose, "uBlurTex")
+        bindCineTexture(1, blurTex[bgLargeIndex], compose, "uBlurTex")
         bindCineTexture(2, maskTex, compose, "uMaskTex")
+        bindCineTexture(3, blurTex[2], compose, "uBlurSmallTex")
+        bindCineTexture(4, blurTex[fgIndex], compose, "uForegroundTex")
         compose.uniform("uMaskTexel").takeIf { it >= 0 }?.let {
             GLES20.glUniform2f(
                 it, 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
@@ -1653,13 +1734,16 @@ class GlVideoPipeline(
         compose.uniform("uMaskDilate").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(it, maskDilateTexels)
         }
-        // Full strength for this frame's own mask; an empty mask
-        // composes sharp. No stale fade, no rate-gate ramp.
         compose.uniform("uEffectAlpha").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(it, effectStrength.coerceIn(0f, 1f))
         }
         compose.uniform("uGuidedTaps").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(it, quality.guidedTaps.toFloat())
+        }
+        compose.uniform("uTime").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(
+                it, (SystemClock.elapsedRealtime() % 100_000L) / 1000f
+            )
         }
         compose.uniform("uDebugView").takeIf { it >= 0 }?.let {
             GLES20.glUniform1f(
@@ -1679,10 +1763,10 @@ class GlVideoPipeline(
      *    (1080x1920 portrait, 1920x1080 landscape) with recording zoom
      *    and rotation. Preview and encoder later draw this same composed
      *    texture, so their framing cannot diverge.
-     * 2. Queue the scene frame (max 4) and offer its 256x256 analysis
+     * 2. Queue the scene frame (max 4) and offer its rectangular analysis
      *    frame to the Selfie segmenter; composition happens when that
      *    frame's own mask returns. The recorder draws the sharp scene.
-     * 3. Offer the analysis frame (256x256) to the async person
+     * 3. Offer the analysis frame to the async person
      *    segmenter. Readback buffers and bitmaps are pooled. A PBO path
      *    was evaluated and rejected for this pipeline: the 8-bit GL
      *    context is GLES2 (PBOs need GLES3), and forcing GLES3 for one
@@ -1715,7 +1799,7 @@ class GlVideoPipeline(
                 blurH = 0
             }
             if (blurTex[0] == 0 || blurW != bw || blurH != bh) {
-                for (i in 0..1) {
+                for (i in blurTex.indices) {
                     ensureCineTarget(blurTex[i], blurFbo[i], bw, bh).let {
                         blurTex[i] = it.first; blurFbo[i] = it.second
                     }
@@ -1749,9 +1833,10 @@ class GlVideoPipeline(
             // will process it next, so it is never replaced and its
             // mask can never land on a different frame.
             if (cinematicAnalysisReadySink?.invoke() == false) return
-            // Selfie Segmenter is a 256x256 model; analysis is square.
-            val sizeW = 256
-            val sizeH = 256
+            // Rectangular analysis preserving output aspect. The
+            // segmenter letterboxes into its square input; handing
+            // it a square-squashed frame deformed the subject.
+            val (sizeW, sizeH) = if (outW >= outH) 256 to 144 else 144 to 256
             if (analysisTex == 0 || analysisW != sizeW || analysisH != sizeH) {
                 ensureCineTarget(analysisTex, analysisFbo, sizeW, sizeH).let {
                     analysisTex = it.first; analysisFbo = it.second

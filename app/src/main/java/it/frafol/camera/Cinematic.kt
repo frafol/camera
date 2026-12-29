@@ -98,6 +98,42 @@ object CinematicMath {
     }
 
     /**
+     * Packs matte + CoC + foreground + disparity into one RGBA GL
+     * texture (rows flipped like [maskToGlBytes]). One texture keeps
+     * preview and offline compose on identical layer data.
+     */
+    fun packedMaskToGlBytes(
+        mask: FloatArray,
+        coc: FloatArray?,
+        foreground: FloatArray?,
+        depth: FloatArray?,
+        width: Int,
+        height: Int
+    ): ByteArray {
+        require(width > 0 && height > 0 && mask.size >= width * height) {
+            "mask buffer too small"
+        }
+        val out = ByteArray(width * height * 4)
+        fun byteAt(plane: FloatArray?, index: Int, fallback: Float): Byte {
+            val v = plane?.getOrNull(index) ?: fallback
+            return (v.coerceIn(0f, 1f) * 255f).toInt().toByte()
+        }
+        for (y in 0 until height) {
+            val srcRow = (height - 1 - y) * width
+            val dstRow = y * width * 4
+            for (x in 0 until width) {
+                val src = srcRow + x
+                val dst = dstRow + x * 4
+                out[dst] = byteAt(mask, src, 0f)
+                out[dst + 1] = byteAt(coc, src, 1f)
+                out[dst + 2] = byteAt(foreground, src, 0f)
+                out[dst + 3] = byteAt(depth, src, 0f)
+            }
+        }
+        return out
+    }
+
+    /**
      * Blur/compose cost levels. Both stages run FULL: preview cost is
      * bounded by the Selfie model, offline render has no realtime
      * budget. The enum stays so GL pass parameters have one home.
@@ -195,6 +231,9 @@ data class CinematicMaskUpdate(
     val generation: Int = 0,
     val effectStrength: Float = 1f,
     val dilateTexels: Float = 1f,
+    val coc: FloatArray? = null,
+    val foreground: FloatArray? = null,
+    val depth: FloatArray? = null,
     val stats: CinematicStats
 )
 
@@ -222,7 +261,14 @@ data class CinematicStats(
     val modelName: String = "",
     val maskWidth: Int = 0,
     val maskHeight: Int = 0,
-    val effectStrength: Float = 1f
+    val effectStrength: Float = 1f,
+    val depthMs: Float = 0f,
+    val depthProvider: String = "",
+    val depthState: CinematicDepth.State = CinematicDepth.State.NOT_STARTED,
+    val depthDownloadPercent: Int = -1,
+    val focusDisparity: Float = 0f,
+    val subjectIdentity: Int = 0,
+    val subjectLocked: Boolean = false
 )
 
 /**
@@ -248,6 +294,9 @@ class CinematicMaskEngine(private val context: Context) {
     @Volatile var subjectSeedX: Float? = null
     @Volatile var subjectSeedY: Float? = null
 
+    /** Simulated aperture for depth-of-field CoC, f/1.4..f/16. */
+    @Volatile var aperture: Float = 2.8f
+
     /**
      * Render-model (MODNet) prefetcher, created with the engine so
      * entering Cinematic starts BOTH downloads visibly instead of the
@@ -256,10 +305,13 @@ class CinematicMaskEngine(private val context: Context) {
      * for again, and the HUD says so.
      */
     @Volatile private var renderPrefetch: PersonSegmenter? = null
+    @Volatile private var depthPrefetch: CinematicDepth? = null
 
     fun retryModelDownloads() {
         PersonSegmenter.clearDownloadBackoff()
+        CinematicDepth.clearDownloadBackoff()
         renderPrefetch?.prefetch()
+        depthPrefetch?.prefetch()
     }
 
     private val lock = Object()
@@ -401,6 +453,14 @@ class CinematicMaskEngine(private val context: Context) {
         renderPrefetch = renderSeg
         renderSeg.prefetch()
         seg.prefetch()
+        val depthEstimator = CinematicDepth(context)
+        depthPrefetch = depthEstimator
+        depthEstimator.prefetch()
+        val tracker = CinematicRedesign.SubjectTracker()
+        val rackFocus = CinematicRedesign.RackFocus()
+        var previousDepth: FloatArray? = null
+        var tapConsumedX: Float? = null
+        var tapConsumedY: Float? = null
         var lastDoneMs = 0L
         var seedX = subjectSeedX
         var seedY = subjectSeedY
@@ -426,6 +486,11 @@ class CinematicMaskEngine(private val context: Context) {
                         seedX = subjectSeedX
                         seedY = subjectSeedY
                         seedGeneration = frame.generation
+                        if (subjectSeedX == null) {
+                            tracker.reset()
+                            tapConsumedX = null
+                            tapConsumedY = null
+                        }
                     }
                     readbackMsEma = ema(readbackMsEma, frame.readbackMs)
                     val result = try {
@@ -441,45 +506,185 @@ class CinematicMaskEngine(private val context: Context) {
                     }
                     lastDoneMs = now
 
-                    val mask: FloatArray
-                    val maskW: Int
-                    val maskH: Int
-                    val present: Boolean
+                    var mask: FloatArray
+                    var maskW: Int
+                    var maskH: Int
+                    var present: Boolean
                     var area = 0f
                     var mean = 0f
-                    if (result == null) {
-                        // Model downloading/failed: this frame previews
-                        // sharp with its own empty mask. Recording and
-                        // the offline render are unaffected.
+                    var depthMs = 0f
+                    var coc: FloatArray? = null
+                    var foreground: FloatArray? = null
+                    var depthPlane: FloatArray? = null
+                    var focusDisparity = rackFocus.value
+                    var subjectIdentity = 0
+                    var subjectLocked = false
+                    // Depth for this exact frame. While the model
+                    // downloads this returns null and the labelled
+                    // synthetic fallback is used; a stale depth map
+                    // from another frame is never substituted.
+                    val depthResult = try {
+                        depthEstimator.estimate(frame.bitmap)
+                    } catch (e: Throwable) {
+                        AppLog.w("Cinematic", "preview depth failed", e)
+                        null
+                    }
+                    if (depthResult != null) depthMs = depthResult.inferenceMs
+                    val framePixels = IntArray(
+                        frame.bitmap.width * frame.bitmap.height
+                    )
+                    frame.bitmap.getPixels(
+                        framePixels, 0, frame.bitmap.width,
+                        0, 0, frame.bitmap.width, frame.bitmap.height
+                    )
+                    if (result == null && seedX == null) {
                         maskW = PREVIEW_MASK_SIZE
                         maskH = PREVIEW_MASK_SIZE
                         mask = FloatArray(maskW * maskH)
                         present = false
                     } else {
-                        inferenceMsEma = ema(inferenceMsEma, result.inferenceMs)
-                        preprocessMsEma = ema(preprocessMsEma, result.preprocessMs)
-                        val stats = CinematicMath.subjectStats(result.mask)
-                        area = stats.areaFraction
-                        mean = stats.meanProbability
-                        maskW = result.width
-                        maskH = result.height
-                        if (CinematicMath.subjectWeak(stats)) {
-                            // Empty room: no invented silhouette.
-                            mask = FloatArray(maskW * maskH)
-                            present = false
+                        val baseMask: FloatArray
+                        if (result == null) {
+                            // Tap-any-object can still seed from
+                            // colour/depth while the person model
+                            // downloads.
+                            maskW = frame.bitmap.width
+                            maskH = frame.bitmap.height
+                            baseMask = FloatArray(maskW * maskH)
                         } else {
-                            val selection = CinematicTwoStage.selectSubject(
-                                result.mask, result.width, result.height,
-                                seedX, seedY, previewCleanup = true
-                            )
-                            if (selection.found && subjectSeedX != null) {
-                                seedX = selection.centroidX
-                                seedY = selection.centroidY
-                            }
-                            mask = CinematicMath.calibratePreviewMask(selection.mask)
-                            present = selection.found
-                            area = selection.areaFraction
+                            inferenceMsEma = ema(inferenceMsEma, result.inferenceMs)
+                            preprocessMsEma = ema(preprocessMsEma, result.preprocessMs)
+                            val rawStats = CinematicMath.subjectStats(result.mask)
+                            area = rawStats.areaFraction
+                            mean = rawStats.meanProbability
+                            maskW = result.width
+                            maskH = result.height
+                            baseMask = result.mask
                         }
+                        val argb = if (frame.bitmap.width == maskW &&
+                            frame.bitmap.height == maskH
+                        ) framePixels else null
+                        val depthForMask = depthResult?.let {
+                            CinematicRedesign.resizePlane(
+                                it.disparity, it.width, it.height, maskW, maskH
+                            )
+                        }
+                        val newTap = seedX != null && seedY != null &&
+                            (seedX != tapConsumedX || seedY != tapConsumedY)
+                        var tracked = tracker.update(
+                            baseMask, maskW, maskH,
+                            tapX = if (newTap) seedX else null,
+                            tapY = if (newTap) seedY else null,
+                            argb = argb,
+                            depth = depthForMask?.let {
+                                CinematicRedesign.normaliseDepth(it)
+                            }
+                        )
+                        // Tap outside the person matte: prompt-region
+                        // segmentation (animal/object) from colour +
+                        // depth, then the same identity tracker.
+                        val tapMaskValue = if (seedX != null && seedY != null) {
+                            val tx = (seedX!!.coerceIn(0f, 1f) * (maskW - 1)).toInt()
+                            val ty = (seedY!!.coerceIn(0f, 1f) * (maskH - 1)).toInt()
+                            baseMask.getOrElse(ty * maskW + tx) { 0f }
+                        } else 1f
+                        if (seedX != null && seedY != null &&
+                            (!tracked.found || tapMaskValue < 0.20f)
+                        ) {
+                            val promptPixels = if (argb != null) argb else {
+                                val scaled = Bitmap.createScaledBitmap(
+                                    frame.bitmap, maskW, maskH, true
+                                )
+                                val px = IntArray(maskW * maskH)
+                                try {
+                                    scaled.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+                                } finally {
+                                    scaled.recycle()
+                                }
+                                px
+                            }
+                            val prompt = CinematicRedesign.promptRegionMask(
+                                promptPixels, maskW, maskH, seedX!!, seedY!!,
+                                depthForMask?.let {
+                                    CinematicRedesign.normaliseDepth(it)
+                                }
+                            )
+                            if (CinematicMath.subjectStats(prompt).areaFraction > 0.0008f) {
+                                tracker.reset()
+                                tracked = tracker.update(
+                                    prompt, maskW, maskH,
+                                    tapX = seedX, tapY = seedY,
+                                    argb = promptPixels,
+                                    depth = depthForMask?.let {
+                                        CinematicRedesign.normaliseDepth(it)
+                                    }
+                                )
+                            }
+                        }
+                        if (newTap) {
+                            tapConsumedX = seedX
+                            tapConsumedY = seedY
+                        }
+                        present = tracked.found
+                        subjectIdentity = tracked.state.identity
+                        subjectLocked = tracked.state.locked
+                        area = tracked.state.areaFraction
+                        mask = if (present) {
+                            val luma = if (argb != null) {
+                                CinematicRedesign.lumaPlane(argb, maskW, maskH)
+                            } else {
+                                val scaled = Bitmap.createScaledBitmap(
+                                    frame.bitmap, maskW, maskH, true
+                                )
+                                val px = IntArray(maskW * maskH)
+                                try {
+                                    scaled.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+                                } finally {
+                                    scaled.recycle()
+                                }
+                                CinematicRedesign.lumaPlane(px, maskW, maskH)
+                            }
+                            val guided = CinematicRedesign.guidedFilter(
+                                luma, tracked.mask, maskW, maskH,
+                                radius = 3, epsilon = 0.002f
+                            )
+                            CinematicMath.calibratePreviewMask(guided)
+                        } else {
+                            FloatArray(maskW * maskH)
+                        }
+                        // Depth -> focus plane -> CoC for this frame.
+                        val rawDepth = depthForMask
+                        val alignedDepth = if (rawDepth != null) {
+                            val (aligned, _) = CinematicRedesign.alignDepth(
+                                rawDepth,
+                                previousDepth?.takeIf { it.size == rawDepth.size }
+                            )
+                            previousDepth = aligned
+                            // Edge-align depth to the matte guide.
+                            val luma = if (argb != null) {
+                                CinematicRedesign.lumaPlane(argb, maskW, maskH)
+                            } else aligned
+                            CinematicRedesign.guidedFilter(
+                                luma, aligned, maskW, maskH,
+                                radius = 3, epsilon = 0.004f
+                            )
+                        } else {
+                            previousDepth = null
+                            CinematicRedesign.fallbackDepthFromMask(
+                                mask, maskW, maskH
+                            )
+                        }
+                        depthPlane = alignedDepth
+                        val targetFocus = CinematicRedesign.focusDisparity(
+                            alignedDepth, mask
+                        )
+                        focusDisparity = rackFocus.update(targetFocus)
+                        coc = CinematicRedesign.circleOfConfusion(
+                            alignedDepth, mask, focusDisparity, aperture
+                        )
+                        foreground = CinematicRedesign.foregroundLayer(
+                            alignedDepth, mask, focusDisparity
+                        )
                     }
                     val stats = CinematicStats(
                         inferenceMs = inferenceMsEma,
@@ -507,7 +712,14 @@ class CinematicMaskEngine(private val context: Context) {
                         modelName = seg.modelName,
                         maskWidth = maskW,
                         maskHeight = maskH,
-                        effectStrength = if (present) 1f else 0f
+                        effectStrength = if (present) 1f else 0f,
+                        depthMs = depthMs,
+                        depthProvider = depthEstimator.providerName,
+                        depthState = depthEstimator.state,
+                        depthDownloadPercent = depthEstimator.downloadPercent,
+                        focusDisparity = focusDisparity,
+                        subjectIdentity = subjectIdentity,
+                        subjectLocked = subjectLocked
                     )
                     lastStats = stats
                     if (running && gen == generation) {
@@ -525,6 +737,9 @@ class CinematicMaskEngine(private val context: Context) {
                                 // offline render; 1 texel eroded
                                 // hair/ears in the preview matte.
                                 dilateTexels = 1.5f,
+                                coc = coc,
+                                foreground = foreground,
+                                depth = depthPlane,
                                 stats = stats
                             )
                         )
@@ -539,7 +754,10 @@ class CinematicMaskEngine(private val context: Context) {
                                 "preprocessMs=$preprocessMsEma readbackMs=$readbackMsEma " +
                                 "maskRate=$updatesPerSec subject=$present area=$area " +
                                 "previewModel=${seg.state}/${seg.downloadPercent}% " +
-                                "renderModel=${renderSeg.state}/${renderSeg.downloadPercent}%"
+                                "renderModel=${renderSeg.state}/${renderSeg.downloadPercent}% " +
+                                "depth=${depthEstimator.state}/${depthEstimator.providerName} " +
+                                "depthMs=$depthMs focus=$focusDisparity " +
+                                "identity=$subjectIdentity locked=$subjectLocked"
                         )
                     }
                 } finally {
@@ -550,7 +768,9 @@ class CinematicMaskEngine(private val context: Context) {
         } finally {
             seg.close()
             renderSeg.close()
+            depthEstimator.close()
             if (renderPrefetch === renderSeg) renderPrefetch = null
+            if (depthPrefetch === depthEstimator) depthPrefetch = null
         }
     }
 

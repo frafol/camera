@@ -284,8 +284,15 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var hyperlapseSpeed by mutableStateOf(enumPref("hyperlapseSpeed", HyperlapseSpeed.X2))
     /** Slow motion capture rate: 120 fps (4x) or 240 fps (8x), played at 30. */
     var slowMotionRate by mutableStateOf(enumPref("slowMotionRate", SlowMotionRate.FPS_120))
-    /** Cinematic background-blur intensity 0..1. */
+    /** Cinematic background-blur intensity 0..1 (legacy/render strength). */
     var cinematicBlurIntensity by mutableFloatStateOf(prefs.getFloat("cinematicBlurIntensity", 0.45f).coerceIn(0f, 1f))
+    /** Simulated Cinematic aperture f/1.4..f/16; drives CoC radius. */
+    var cinematicAperture by mutableFloatStateOf(
+        prefs.getFloat(
+            "cinematicAperture",
+            CinematicRedesign.intensityToAperture(cinematicBlurIntensity)
+        ).coerceIn(1.4f, 16f)
+    )
 
     // ---- PRO & COLOR SECTION ----
     var evCompensation by mutableFloatStateOf(prefs.getFloat("evCompensation", 0f).coerceIn(-3.0f, 3.0f))
@@ -419,6 +426,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("timelapseStyle", timelapseStyle.ordinal)
             .putInt("slowMotionRate", slowMotionRate.ordinal)
             .putFloat("cinematicBlurIntensity", cinematicBlurIntensity)
+            .putFloat("cinematicAperture", cinematicAperture)
             .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
             .putInt("zoomBadgeMode", zoomBadgeMode.ordinal)
             .putBoolean("maxScreenBrightness", maxScreenBrightness)
@@ -501,6 +509,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         timelapseStyle = TimelapseStyle.TIMELAPSE
         slowMotionRate = SlowMotionRate.FPS_120
         cinematicBlurIntensity = 0.45f
+        cinematicAperture = CinematicRedesign.intensityToAperture(0.45f)
         hyperlapseSpeed = HyperlapseSpeed.X2
         zoomBadgeMode = ZoomBadgeMode.ALWAYS
         maxScreenBrightness = false
