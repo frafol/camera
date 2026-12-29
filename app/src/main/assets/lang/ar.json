@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "فشل عرض السينمائية. انقر للمحاولة مجددًا",
   "Cinematic debug overlay": "تراكب تصحيح الوضع السينمائي",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "يعرض القناع والعمق وCoC والهدف المختار في المعاينة ويكتب سجلات مفصلة للوضع السينمائي. لتشخيص مشاكل التمويه.",
-  "Cinematic debug view": "عرض تصحيح الوضع السينمائي"
+  "Cinematic debug view": "عرض تصحيح الوضع السينمائي",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: معاينة عادية. Mask: الموضوع أبيض والخلفية سوداء. Overlay: موضوع أخضر وخلفية حمراء فوق الصورة. Depth: الأفتح يعني الأقرب. CoC: مقدار التمويه لكل بكسل (أحمر، مع مقدمة خضراء وموضوع أزرق). Subject: الموضوع المتتبع أخضر وكل ما عداه أحمر، مع علامة تصويب صفراء في مركزه."
 }

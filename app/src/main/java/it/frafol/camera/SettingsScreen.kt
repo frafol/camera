@@ -1027,6 +1027,15 @@ fun FullProSettingsScreen(
                                         settings.save()
                                     }
                                 )
+                                Text(
+                                    text = tr(
+                                        "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre."
+                                    ),
+                                    color = MaterialTheme.colorScheme
+                                        .onSurface.copy(alpha = 0.60f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
                             }
                         }
 

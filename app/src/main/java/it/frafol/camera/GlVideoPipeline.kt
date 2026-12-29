@@ -284,8 +284,8 @@ internal object GlVideoShaders {
                     ) * 0.25;
                     // Mask texture packs R=matte, G=CoC,
                     // B=foreground layer, A=relative disparity.
-                    vec4 packed = texture2D(uMaskTex, vUv);
-                    float subject = packed.r;
+                    vec4 maskLayers = texture2D(uMaskTex, vUv);
+                    float subject = maskLayers.r;
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv - vec2(uMaskTexel.x * uMaskDilate, 0.0)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(0.0, uMaskTexel.y * uMaskDilate)).r);
@@ -294,7 +294,7 @@ internal object GlVideoShaders {
                     subject = max(subject, texture2D(uMaskTex, vUv - uMaskTexel * uMaskDilate).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(uMaskTexel.x * uMaskDilate, -uMaskTexel.y * uMaskDilate)).r);
                     subject = max(subject, texture2D(uMaskTex, vUv + vec2(-uMaskTexel.x * uMaskDilate, uMaskTexel.y * uMaskDilate)).r);
-                    float foreground = packed.b;
+                    float foreground = maskLayers.b;
                     // Layer 0: background behind the subject, with
                     // subject and nearer foreground excluded so
                     // neither colour leaks into the halo.
@@ -393,8 +393,8 @@ internal object GlVideoShaders {
                         }
                     }
                     float subject = smoothstep(0.10, 0.66, mAcc / max(wAcc, 1e-5));
-                    vec4 packed = texture2D(uMaskTex, vUv);
-                    float coc = clamp(packed.g, 0.0, 1.0);
+                    vec4 maskLayers = texture2D(uMaskTex, vUv);
+                    float coc = clamp(maskLayers.g, 0.0, 1.0);
                     // Multi-radius bokeh pyramid: sharp background ->
                     // small disk -> large disk, selected per pixel by
                     // circle of confusion from depth + aperture.
@@ -448,7 +448,7 @@ internal object GlVideoShaders {
                     vec4 fg = texture2D(uForegroundTex, vUv);
                     vec3 fgColour = clamp(fg.rgb / max(fg.a, 0.001), 0.0, 4.0);
                     float fgAlpha = smoothstep(0.03, 0.55, fg.a) *
-                        clamp(packed.b * 1.6, 0.0, 1.0) * coc;
+                        clamp(maskLayers.b * 1.6, 0.0, 1.0) * coc;
                     composedLinear = mix(composedLinear, fgColour, fgAlpha * 0.92);
                     vec3 composed = toSrgb(composedLinear);
                     // Coherent grain in blurred zones, matched to the
@@ -464,9 +464,9 @@ internal object GlVideoShaders {
                         vec3 tint = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), subject);
                         outColor = mix(sharp, tint, 0.45);
                     } else if (uDebugView >= 2.5 && uDebugView < 3.5) {
-                        outColor = vec3(packed.a);
+                        outColor = vec3(maskLayers.a);
                     } else if (uDebugView >= 3.5 && uDebugView < 4.5) {
-                        outColor = vec3(coc, packed.b, subject);
+                        outColor = vec3(coc, maskLayers.b, subject);
                     } else if (uDebugView >= 4.5) {
                         // Chosen subject: green tint on the tracked
                         // matte, red elsewhere, crosshair centroid.

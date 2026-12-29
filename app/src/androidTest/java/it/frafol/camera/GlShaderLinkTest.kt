@@ -150,6 +150,16 @@ class GlShaderLinkTest {
                 GlVideoShaders.cinematicVertex,
                 GlVideoShaders.cinematicComposeFragment
             )
+            compileAndLink(
+                "cinematic-offline-oes",
+                CinematicOfflineShaders.oesVertex,
+                CinematicOfflineShaders.oesFragment
+            )
+            compileAndLink(
+                "cinematic-offline-copy",
+                GlVideoShaders.cinematicVertex,
+                CinematicOfflineShaders.copyFragment
+            )
         }
     }
 

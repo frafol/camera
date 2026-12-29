@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Rendering Cinematografica fallito. Tocca per riprovare",
   "Cinematic debug overlay": "Overlay di debug Cinematografica",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Mostra maschera, profondità, CoC e soggetto scelto nell'anteprima e scrive log dettagliati della Cinematografica. Per diagnosticare problemi di sfocatura.",
-  "Cinematic debug view": "Vista di debug Cinematografica"
+  "Cinematic debug view": "Vista di debug Cinematografica",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: anteprima normale. Mask: soggetto bianco, sfondo nero. Overlay: soggetto verde e sfondo rosso sopra l'immagine. Depth: più chiaro significa più vicino. CoC: quantità di sfocatura per pixel (rosso, con primo piano verde e soggetto blu). Subject: soggetto tracciato verde, tutto il resto rosso, mirino giallo al centro."
 }

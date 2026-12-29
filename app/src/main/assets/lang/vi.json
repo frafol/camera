@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "Kết xuất Điện ảnh thất bại. Chạm để thử lại",
   "Cinematic debug overlay": "Lớp phủ gỡ lỗi Điện ảnh",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Hiển thị mặt nạ, độ sâu, CoC và chủ thể đã chọn trong bản xem trước và ghi nhật ký Điện ảnh chi tiết. Để chẩn đoán sự cố làm mờ.",
-  "Cinematic debug view": "Chế độ xem gỡ lỗi Điện ảnh"
+  "Cinematic debug view": "Chế độ xem gỡ lỗi Điện ảnh",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: xem trước bình thường. Mask: chủ thể trắng, nền đen. Overlay: chủ thể xanh lá và nền đỏ trên hình. Depth: sáng hơn nghĩa là gần hơn. CoC: lượng mờ mỗi pixel (đỏ, tiền cảnh xanh lá và chủ thể xanh dương). Subject: chủ thể được theo dõi màu xanh lá, mọi thứ khác màu đỏ, tâm ngắm vàng ở giữa."
 }

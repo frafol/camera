@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "电影模式渲染失败。点按重试",
   "Cinematic debug overlay": "电影模式调试叠加层",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "在预览中显示蒙版、深度、CoC 和所选主体，并写入详细的电影模式日志。用于诊断模糊问题。",
-  "Cinematic debug view": "电影模式调试视图"
+  "Cinematic debug view": "电影模式调试视图",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off：正常预览。Mask：主体白色，背景黑色。Overlay：图像上绿色主体和红色背景。Depth：越亮表示越近。CoC：每像素模糊量（红色，前景绿色，主体蓝色）。Subject：跟踪主体为绿色，其余为红色，中心有黄色十字准线。"
 }

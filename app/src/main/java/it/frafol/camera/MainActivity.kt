@@ -1456,7 +1456,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val cinematicStatsState = remember { mutableStateOf(CinematicStats()) }
     var cinematicStats by cinematicStatsState
     var cinematicThermalWarned by remember { mutableStateOf(false) }
-    val cinematicDebugViewState = remember { mutableIntStateOf(0) }
+    val cinematicDebugViewState = remember {
+        mutableIntStateOf(settings.cinematicDebugView)
+    }
     // Tap-to-keep-sharp subject seed, output-normalized. Null = every
     // person stays sharp. Snapshotted into the render job at stop.
     var cinematicTapX by remember { mutableStateOf<Float?>(null) }
@@ -8607,32 +8609,50 @@ AnimatedVisibility(
                             fontSize = 10.sp,
                             maxLines = 2
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "Off", "Mask", "Overlay", "Depth", "CoC",
-                                "Subject"
-                            ).forEachIndexed { index, label ->
-                                TextButton(
-                                    onClick = {
-                                        cinematicDebugView = index
-                                        settings.cinematicDebugView = index
-                                        settings.cinematicDebugEnabled = true
-                                        settings.save()
-                                        camera2Engine
-                                            .setCinematicDebugEnabled(true)
-                                        camera2Engine
-                                            .setCinematicDebugView(index)
-                                    }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (cinematicDebugView == index) {
-                                            Color(0xFF8AB4F8)
-                                        } else {
-                                            Color.White
+                        // Equal-weight 3x2 grid: a single intrinsic-width
+                        // row squeezed the last label ("Subject") into a
+                        // vertical letter column on narrow previews.
+                        listOf(
+                            "Off", "Mask", "Overlay", "Depth", "CoC",
+                            "Subject"
+                        ).chunked(3).forEachIndexed { rowIndex, labels ->
+                            Row(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                labels.forEachIndexed { columnIndex, label ->
+                                    val index = rowIndex * 3 + columnIndex
+                                    TextButton(
+                                        onClick = {
+                                            cinematicDebugView = index
+                                            settings.cinematicDebugView =
+                                                index
+                                            settings.cinematicDebugEnabled =
+                                                true
+                                            settings.save()
+                                            camera2Engine
+                                                .setCinematicDebugEnabled(
+                                                    true
+                                                )
+                                            camera2Engine
+                                                .setCinematicDebugView(index)
                                         },
-                                        fontSize = 11.sp
-                                    )
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (
+                                                cinematicDebugView == index
+                                            ) {
+                                                Color(0xFF8AB4F8)
+                                            } else {
+                                                Color.White
+                                            },
+                                            fontSize = 11.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

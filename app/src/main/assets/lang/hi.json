@@ -1056,5 +1056,6 @@
   "Cinematic render failed. Tap to retry": "सिनेमैटिक रेंडर विफल रहा। फिर से आज़माने के लिए टैप करें",
   "Cinematic debug overlay": "सिनेमैटिक डिबग ओवरले",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "पूर्वावलोकन में मास्क, गहराई, CoC और चुना विषय दिखाता है और विस्तृत सिनेमैटिक लॉग लिखता है। ब्लर समस्याओं के निदान के लिए।",
-  "Cinematic debug view": "सिनेमैटिक डिबग दृश्य"
+  "Cinematic debug view": "सिनेमैटिक डिबग दृश्य",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: सामान्य पूर्वावलोकन। Mask: विषय सफेद, पृष्ठभूमि काली। Overlay: छवि पर हरा विषय और लाल पृष्ठभूमि। Depth: अधिक चमकीला मतलब अधिक पास। CoC: प्रति पिक्सेल धुंधलापन (लाल, अग्रभूमि हरी और विषय नीला)। Subject: ट्रैक किया गया विषय हरा, बाकी सब लाल, केंद्र में पीला क्रॉसहेयर।"
 }
