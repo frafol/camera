@@ -138,55 +138,46 @@ the second camera.
 ## Cinematic
 
 - **Cinematic** mode (in the **More** menu, shown in the mode bar only
-  while selected): 1080p30 video with a blurred background and the person
-  kept sharp, audio recorded as in Video mode. Blur intensity is adjustable
-  in the HUD (moderate 45% by default for new installs) and in
-  Settings > Video, and persists in the config registry.
-- The mask comes from MODNet person matting (Apache License 2.0,
-  25,888,640 bytes), downloaded only on first opening Cinematic from a
-  pinned revision, verified by size and SHA-256 before use, then cached
-  for offline use. It is never bundled in the APK. Input is portrait
-  224x384 / landscape 384x224 at full quality (no square stretch), and
-  lower quality levels shrink the model long side, which is the real
-  inference cost. While MODNet downloads, or if that download fails,
-  the small MediaPipe Selfie Segmentation ONNX model (462,352 bytes,
-  also pinned/verified/downloaded on demand) is the fallback; the app
-  upgrades to MODNet automatically once it is cached. Both run on the
-  ONNX Runtime already shipped for Portrait and Slow Motion. NNAPI,
-  XNNPACK and CPU are timed over their first runs and the fastest
-  measured provider is kept. Raw matting alpha is used with only a
-  fixed gentle calibration, never min-max normalisation, so an empty
-  room produces no subject. Until any model is ready (for example
-  first use offline) Cinematic stays sharp. Portrait mode still uses
-  its separate u2netp/silueta/MiDaS pipeline.
-- The scene is rendered once into a canonical output frame
-  (1080x1920 portrait, 1920x1080 landscape) with recording rotation and
-  zoom. Mask, premultiplied subject-excluded background, dual-Kawase blur
-  at quarter resolution (eighth at the lowest quality), guided mask
-  upsampling and composition all share that output space, and preview and
-  encoder draw the same composed texture. Inference is asynchronous,
-  latest-frame-wins and timestamped, and the GL readback is skipped
-  while inference is busy.
-- Once a subject has been seen, a weak, empty or failed mask never
-  fails open to the sharp original. The last good mask is warped by
-  the estimated global camera motion on every offered frame, held at
-  full strength through brief evidence loss, then faded gradually to
-  zero by 1.8 s. Per-pixel smoothing is asymmetric (fast acquisition,
-  slower release), mask dilation grows with measured motion speed and
-  mask age so a pan does not eat the subject. If the measured mask
-  rate stays below 10 masks/s the effect pauses with a HUD warning
-  (strength ramped, never snapped) and resumes once the rate
-  recovers; inference keeps probing while paused. The blur
-  source excludes a dilated subject mask, so subject-edge colours
-  cannot leak back as a halo. AppLog records model/provider, mask
-  dimensions, rate, age, timings, subject area/mean, held state,
-  effect strength, motion speed and subject acquire/lose events.
-- Quality degradation reduces real work: model input long side, blur
-  passes, blur resolution and guided-upsample taps first, analysis
-  cadence only at the lowest level.
-  The release HUD shows only subject/effect state. Debug builds also show
-  mask rate/age and readback/preprocess/inference/upload timings, plus
-  mask-only and mask-overlay views.
+  while selected) is two-stage. Recording always saves a sharp master
+  video with audio to the Gallery first; the background blur is
+  rendered afterwards from that master. The master is never modified
+  or deleted by rendering, cancellation or failure. Blur intensity
+  (45% by default) is adjustable in the HUD and Settings > Video, and
+  the last master can be re-rendered at a new intensity from the HUD.
+- Preview is delayed and frame-synchronised: scene frames queue in up
+  to 4 GL textures and each is composed only with the mask whose
+  timestamp matches it exactly. The preview model is the lightweight
+  MediaPipe Selfie Segmentation ONNX model (462,352 bytes, pinned
+  revision, size/SHA-256 verified, downloaded on first use, cached
+  offline). NNAPI (which may dispatch to GPU/NPU), XNNPACK and CPU are
+  all timed and the fastest measured provider on the device is kept.
+  There is no hold, warp or fade of old masks and no rate gate: if the
+  preview model is slow the preview simply updates slower, and the
+  effect never turns off mid-recording.
+- After recording, a foreground service decodes the master with
+  MediaCodec and computes a MODNet person-matting mask (Apache
+  License 2.0, 25,888,640 bytes, pinned/verified/downloaded on first
+  use, portrait 224x384 / landscape 384x224) for **every** frame, with
+  no realtime budget and no skipped frames. Masks are stabilised with
+  a bidirectional per-pixel temporal filter (past and future frames;
+  holes supported from both sides are filled, fast motion does not
+  drag a ghost), then guided-upsampled against the image in the
+  compose shader over a premultiplied subject-excluded dual-Kawase
+  background. Frames are re-encoded at the master's PTS and the audio
+  is copied sample-for-sample from the master, never re-encoded.
+  Progress, ETA and cancellation are shown in a live notification and
+  the in-app pill; pending jobs resume on next launch. Render logs
+  record model/provider, average mask ms, frame counts and elapsed
+  time per 10 s of video.
+- Tapping a subject keeps that person sharp (preview and render);
+  with two people the other is blurred. Without a tap every detected
+  person stays sharp. An empty room produces no invented subject:
+  weak masks compose sharp. Raw matting alpha gets only a fixed
+  gentle calibration, never min-max normalisation.
+- Known limits: selfie/portrait models are weakest on legs and feet
+  filling the foreground and on very close partial bodies; the
+  offline MODNet render is the quality reference, the preview is
+  indicative. Robust Video Matting was not used (GPL-3.0).
 
 ## LOG 10-bit and Flat video profiles
 

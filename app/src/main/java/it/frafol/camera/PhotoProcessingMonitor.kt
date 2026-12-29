@@ -13,7 +13,10 @@ data class PhotoProcessingSnapshot(
     val totalUnits: Int = 0,
     /** Slow-motion interpolation running in its foreground service. */
     val slowMotionJobs: Int = 0,
-    val slowMotionPercent: Int = 0
+    val slowMotionPercent: Int = 0,
+    /** Cinematic offline render running in its foreground service. */
+    val cinematicJobs: Int = 0,
+    val cinematicPercent: Int = 0
 ) {
     val progress: Float?
         get() = if (totalUnits > 0) (completedUnits.toFloat() / totalUnits).coerceIn(0f, 1f) else null
@@ -74,7 +77,9 @@ object PhotoProcessingMonitor {
             remaining > 0 -> current.copy(pendingPhotos = remaining, stage = "Photo queued")
             else -> PhotoProcessingSnapshot(
                 slowMotionJobs = current.slowMotionJobs,
-                slowMotionPercent = current.slowMotionPercent
+                slowMotionPercent = current.slowMotionPercent,
+                cinematicJobs = current.cinematicJobs,
+                cinematicPercent = current.cinematicPercent
             )
         }
     }
@@ -107,6 +112,29 @@ object PhotoProcessingMonitor {
         )
     }
 
+    fun cinematicStarted() = synchronized(lock) {
+        _snapshot.value = _snapshot.value.copy(
+            cinematicJobs = _snapshot.value.cinematicJobs + 1,
+            cinematicPercent = 0
+        )
+    }
+
+    fun cinematicProgress(percent: Int) = synchronized(lock) {
+        if (_snapshot.value.cinematicJobs > 0) {
+            _snapshot.value = _snapshot.value.copy(
+                cinematicPercent = percent.coerceIn(0, 100)
+            )
+        }
+    }
+
+    fun cinematicFinished() = synchronized(lock) {
+        val remaining = (_snapshot.value.cinematicJobs - 1).coerceAtLeast(0)
+        _snapshot.value = _snapshot.value.copy(
+            cinematicJobs = remaining,
+            cinematicPercent = if (remaining > 0) _snapshot.value.cinematicPercent else 0
+        )
+    }
+
     fun finishActive() = synchronized(lock) {
         val current = _snapshot.value
         val remaining = (current.pendingPhotos - 1).coerceAtLeast(0)
@@ -115,12 +143,16 @@ object PhotoProcessingMonitor {
                 pendingPhotos = remaining,
                 stage = "Photo queued",
                 slowMotionJobs = current.slowMotionJobs,
-                slowMotionPercent = current.slowMotionPercent
+                slowMotionPercent = current.slowMotionPercent,
+                cinematicJobs = current.cinematicJobs,
+                cinematicPercent = current.cinematicPercent
             )
         } else {
             PhotoProcessingSnapshot(
                 slowMotionJobs = current.slowMotionJobs,
-                slowMotionPercent = current.slowMotionPercent
+                slowMotionPercent = current.slowMotionPercent,
+                cinematicJobs = current.cinematicJobs,
+                cinematicPercent = current.cinematicPercent
             )
         }
     }

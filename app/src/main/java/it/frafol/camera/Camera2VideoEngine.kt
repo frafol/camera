@@ -101,7 +101,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var glCinematicEnabled = false
     @Volatile private var glCinematicIntensity = 0.45f
     @Volatile private var glCinematicQuality = CinematicMath.Quality.FULL
-    @Volatile private var glCinematicFrameSink: ((CinematicFrame) -> Unit)? = null
+    @Volatile private var glCinematicFrameSink: ((CinematicFrame) -> Boolean)? = null
     @Volatile private var glCinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile private var glCinematicUploadSink: ((Float) -> Unit)? = null
     @Volatile private var glCinematicReadySink: (() -> Boolean)? = null
@@ -595,7 +595,7 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setCinematicDebugView(view)
     }
     fun setCinematicSinks(
-        frameSink: ((CinematicFrame) -> Unit)?,
+        frameSink: ((CinematicFrame) -> Boolean)?,
         statsSink: ((Long) -> Unit)?,
         uploadSink: ((Float) -> Unit)? = null,
         analysisReadySink: (() -> Boolean)? = null
