@@ -30,6 +30,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
+import androidx.core.app.NotificationCompat
 import it.frafol.camera.AppLog as Log
 import java.io.File
 import java.nio.ByteBuffer
@@ -227,7 +228,7 @@ class CinematicRenderService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = Notification.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(tr("Rendering Cinematic video"))
             .setContentText(text)
@@ -235,27 +236,23 @@ class CinematicRenderService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(
-                Notification.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    tr("Cancel"), cancelIntent
-                ).build()
+                android.R.drawable.ic_menu_close_clear_cancel,
+                tr("Cancel"), cancelIntent
             )
         if (indeterminate) {
             builder.setProgress(0, 0, true)
         } else {
             builder.setProgress(100, percent.coerceIn(0, 100), false)
         }
-        if (Build.VERSION.SDK_INT >= 36) {
-            try {
-                builder.setRequestPromotedOngoing(true)
-                builder.setShortCriticalText("$percent%")
-                builder.setStyle(
-                    Notification.ProgressStyle()
-                        .setProgress(percent.coerceIn(0, 100))
-                )
-            } catch (_: Exception) {
-                // Promoted live update is best-effort.
-            }
+        try {
+            builder.setRequestPromotedOngoing(true)
+            builder.setShortCriticalText("$percent%")
+            builder.setStyle(
+                NotificationCompat.ProgressStyle()
+                    .setProgress(percent.coerceIn(0, 100))
+            )
+        } catch (_: Exception) {
+            // Promoted live update is best-effort.
         }
         return builder.build()
     }
@@ -263,7 +260,7 @@ class CinematicRenderService : Service() {
     private fun notifyTerminal(title: String, text: String, uri: Uri?) {
         try {
             ensureChannel()
-            val builder = Notification.Builder(this, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(title)
                 .setContentText(text)
