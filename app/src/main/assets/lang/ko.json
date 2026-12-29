@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "피사체를 탭하면 선명하게 유지됩니다. 흐림은 녹화 후 렌더링되며 선명한 원본은 항상 저장됩니다.",
   "Retry model download": "모델 다운로드 다시 시도",
   "Retry Cinematic render": "시네마틱 렌더링 다시 시도",
-  "Cinematic render failed. Tap to retry": "시네마틱 렌더링 실패. 다시 시도하려면 탭하세요"
+  "Cinematic render failed. Tap to retry": "시네마틱 렌더링 실패. 다시 시도하려면 탭하세요",
+  "Cinematic debug overlay": "시네마틱 디버그 오버레이",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "미리보기에서 마스크, 깊이, CoC, 선택한 피사체를 표시하고 자세한 시네마틱 로그를 기록합니다. 블러 문제 진단용입니다.",
+  "Cinematic debug view": "시네마틱 디버그 보기"
 }

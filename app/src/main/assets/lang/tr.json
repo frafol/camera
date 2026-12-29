@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Keskin tutmak için bir konuya dokunun. Bulanıklık kayıttan sonra işlenir; keskin orijinal her zaman kaydedilir.",
   "Retry model download": "Model indirmeyi yeniden dene",
   "Retry Cinematic render": "Sinematik işlemeyi yeniden dene",
-  "Cinematic render failed. Tap to retry": "Sinematik işleme başarısız oldu. Yeniden denemek için dokunun"
+  "Cinematic render failed. Tap to retry": "Sinematik işleme başarısız oldu. Yeniden denemek için dokunun",
+  "Cinematic debug overlay": "Sinematik hata ayıklama katmanı",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Önizlemede maskeyi, derinliği, CoC'yi ve seçilen özneyi gösterir ve ayrıntılı Sinematik günlükleri yazar. Bulanıklık sorunlarını teşhis etmek için.",
+  "Cinematic debug view": "Sinematik hata ayıklama görünümü"
 }

@@ -141,43 +141,63 @@ the second camera.
   while selected) is two-stage. Recording always saves a sharp master
   video with audio to the Gallery first; the background blur is
   rendered afterwards from that master. The master is never modified
-  or deleted by rendering, cancellation or failure. Blur intensity
-  (45% by default) is adjustable in the HUD and Settings > Video, and
-  the last master can be re-rendered at a new intensity from the HUD.
+  or deleted by rendering, cancellation or failure. Simulated
+  aperture (f/1.4-f/16) is adjustable in the HUD and Settings > Video
+  and drives the circle-of-confusion radius; changing it and
+  retrying a render re-renders from the sharp master.
 - Preview is delayed and frame-synchronised: scene frames queue in up
-  to 4 GL textures and each is composed only with the mask whose
-  timestamp matches it exactly. The preview model is the lightweight
-  MediaPipe Selfie Segmentation ONNX model (462,352 bytes, pinned
-  revision, size/SHA-256 verified, downloaded on first use, cached
-  offline). NNAPI (which may dispatch to GPU/NPU), XNNPACK and CPU are
-  all timed and the fastest measured provider on the device is kept.
-  There is no hold, warp or fade of old masks and no rate gate: if the
-  preview model is slow the preview simply updates slower, and the
+  to 4 GL textures and each is composed only with the mask and depth
+  estimated for that exact timestamp. Analysis frames keep the
+  output aspect and models letterbox instead of stretching. The
+  preview matte model is the lightweight MediaPipe Selfie
+  Segmentation ONNX model (462,352 bytes, pinned revision,
+  size/SHA-256 verified, downloaded on first use, cached offline).
+  NNAPI (which may dispatch to GPU/NPU), XNNPACK and CPU are all
+  timed and the fastest measured provider on the device is kept.
+  There is no hold, warp or fade of old masks and no rate gate: if
+  inference is slow the preview simply updates slower, and the
   effect never turns off mid-recording.
+- Subject identity is tracked separately from matte edges: a tap
+  locks one subject (person, animal or object via a colour/depth
+  prompt region), assignment uses predicted position, area,
+  appearance and depth, and short occlusions do not jump identity
+  to another person. Without a tap the largest credible person is
+  selected. An empty room produces no invented subject.
 - After recording, a foreground service decodes the master with
   MediaCodec and computes a MODNet person-matting mask (Apache
   License 2.0, 25,888,640 bytes, pinned/verified/downloaded on first
-  use, portrait 224x384 / landscape 384x224) for **every** frame, with
-  no realtime budget and no skipped frames. Masks are stabilised with
-  a bidirectional per-pixel temporal filter (past and future frames;
-  holes supported from both sides are filled, fast motion does not
-  drag a ghost), then guided-upsampled against the image in the
-  compose shader over a premultiplied subject-excluded dual-Kawase
-  background. Frames are re-encoded at the master's PTS and the audio
-  is copied sample-for-sample from the master, never re-encoded.
-  Progress, ETA and cancellation are shown in a live notification and
-  the in-app pill; pending jobs resume on next launch. Render logs
-  record model/provider, average mask ms, frame counts and elapsed
-  time per 10 s of video.
-- Tapping a subject keeps that person sharp (preview and render);
-  with two people the other is blurred. Without a tap every detected
-  person stays sharp. An empty room produces no invented subject:
-  weak masks compose sharp. Raw matting alpha gets only a fixed
-  gentle calibration, never min-max normalisation.
+  use, 288x512 portrait / 512x288 landscape) for **every** frame,
+  with no realtime budget and no skipped frames. A second pass
+  refines the subject crop and uncertain trimap tiles. Neighbour
+  mattes are aligned by optical flow before bidirectional temporal
+  fusion (scene cuts reset fusion), then guided-filtered against
+  the image. Frames are re-encoded at the master's PTS and the
+  audio is copied sample-for-sample from the master, never
+  re-encoded. Progress, ETA and cancellation are shown in a live
+  notification and the in-app pill; pending jobs resume on next
+  launch.
+- Depth of field uses Depth Anything V2 Small quantized ONNX
+  (Apache-2.0 Small weights only; 27,258,801 bytes,
+  pinned/verified/downloaded on first use) for relative disparity,
+  temporally stabilised and edge-aligned to the matte. The focus
+  plane is the subject's median disparity with damped rack focus;
+  blur radius follows circle of confusion, so objects at subject
+  distance stay nearly sharp. If the depth model cannot be
+  downloaded, a labelled synthetic fallback is used and logged.
+- Bokeh rendering gathers a variable-radius disk kernel at two
+  radii in linear light over separate background / subject /
+  foreground premultiplied layers, with soft highlight recovery and
+  coherent grain in blurred zones. Offline blur targets use RGBA16F
+  where the driver proves the framebuffer complete, RGBA8
+  otherwise. See `docs/cinematic-redesign.md` for phase notes,
+  model licence decisions and the acceptance harness
+  (`tools/cinematic_harness.py`).
 - Known limits: selfie/portrait models are weakest on legs and feet
   filling the foreground and on very close partial bodies; the
   offline MODNet render is the quality reference, the preview is
-  indicative. Robust Video Matting was not used (GPL-3.0).
+  indicative. Robust Video Matting was not used (GPL-3.0);
+  BiRefNet and EdgeTAM/EfficientTAM exports are not integrated
+  until pinned and benchmarked on device (see redesign doc).
 
 ## LOG 10-bit and Flat video profiles
 

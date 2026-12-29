@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Atinge un subiect pentru a-l păstra clar. Blurul este randat după înregistrare; originalul clar este întotdeauna salvat.",
   "Retry model download": "Reîncearcă descărcarea modelului",
   "Retry Cinematic render": "Reîncearcă randarea Cinematografică",
-  "Cinematic render failed. Tap to retry": "Randarea Cinematografică a eșuat. Atinge pentru a reîncerca"
+  "Cinematic render failed. Tap to retry": "Randarea Cinematografică a eșuat. Atinge pentru a reîncerca",
+  "Cinematic debug overlay": "Suprapunere depanare Cinematic",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Afișează masca, adâncimea, CoC și subiectul ales în previzualizare și scrie jurnale detaliate Cinematic. Pentru diagnosticarea problemelor de estompare.",
+  "Cinematic debug view": "Vizualizare depanare Cinematic"
 }

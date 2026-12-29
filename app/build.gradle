@@ -16,8 +16,8 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 102
-        versionName "1.10.18"
+        versionCode 103
+        versionName "1.10.19"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -52,6 +52,17 @@ android {
     }
     kotlinOptions {
         jvmTarget = '17'
+    }
+    // Native pyramidal optical flow for the Cinematic offline
+    // renderer (Kotlin fallback with identical maths when the .so
+    // cannot load). No workflow change: AGP/CMake run in the
+    // existing PR and release builds.
+    ndkVersion '27.0.12077973'
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
     }
     buildFeatures {
         compose true
@@ -203,3 +214,4 @@ tasks.register('verifyReleaseDex') {
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
+

@@ -35,7 +35,7 @@ class GlShaderSourceTest {
             "gl-fallback-2d" to GlVideoShaders.fallbackFragment2d,
             "cinematic-vertex" to GlVideoShaders.cinematicVertex,
             "cinematic-downsample" to GlVideoShaders.cinematicDownsampleFragment,
-            "cinematic-kawase" to GlVideoShaders.cinematicKawaseFragment,
+            "cinematic-disk-bokeh" to GlVideoShaders.cinematicDiskBokehFragment,
             "cinematic-compose" to GlVideoShaders.cinematicComposeFragment,
             "denoise-vertex" to GlVideoShaders.denoiseVertex,
             "denoise-fragment" to GlVideoShaders.denoiseFragment,

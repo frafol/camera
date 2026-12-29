@@ -664,6 +664,7 @@ internal class CinematicOfflineRenderer(
         val fusionSegmenter = PersonSegmenter(
             context, PersonSegmenter.Preference.PREVIEW_SELFIE
         )
+        val depthEstimator = CinematicDepth(context)
         var tempVideo: File? = null
         var outputUri: Uri? = null
         try {
@@ -715,8 +716,34 @@ internal class CinematicOfflineRenderer(
                 timeoutMs = 30_000L, cancelled = cancelled
             )
             Log.i(TAG, "cinematic render fusion selfie ready=$fusionReady")
+            // Depth is quality-critical but not master-critical: if
+            // the pinned model cannot be fetched, rendering proceeds
+            // with the labelled synthetic fallback instead of losing
+            // the render. The master is never at risk either way.
+            val depthReady = depthEstimator.ensureReadyBlocking(
+                timeoutMs = 120_000L, cancelled = cancelled,
+                onProgress = { state, percent ->
+                    onProgress(
+                        0,
+                        tr("Downloading Cinematic model…") +
+                            if (percent in 0..100) " $percent%" else ""
+                    )
+                    Log.i(
+                        TAG,
+                        "cinematic render waiting depth state=$state " +
+                            "downloadPercent=$percent"
+                    )
+                }
+            )
+            Log.i(
+                TAG,
+                "cinematic render depth ready=$depthReady " +
+                    "provider=${depthEstimator.providerName} " +
+                    "error=${depthEstimator.lastError}"
+            )
             val stats = renderVideoOnly(
                 segmenter, if (fusionReady) fusionSegmenter else null,
+                if (depthReady) depthEstimator else null,
                 info, tempVideo
             )
             check(!cancelled()) { "cancelled" }
@@ -763,6 +790,7 @@ internal class CinematicOfflineRenderer(
             tempVideo?.delete()
             segmenter.close()
             fusionSegmenter.close()
+            depthEstimator.close()
         }
     }
 
@@ -831,6 +859,7 @@ internal class CinematicOfflineRenderer(
     private fun renderVideoOnly(
         segmenter: PersonSegmenter,
         fusionSegmenter: PersonSegmenter?,
+        depthEstimator: CinematicDepth?,
         info: MasterInfo,
         tempVideo: File
     ): RenderStats {
@@ -911,14 +940,18 @@ internal class CinematicOfflineRenderer(
             repeat(CinematicTwoStage.POST_SLOT_POOL_SIZE) {
                 slotPool.addLast(glRef.createSlot(info.outWidth, info.outHeight))
             }
-            val blurDivisor = 4
+            val blurDivisor = 3
             val blurW = (info.outWidth / blurDivisor).coerceAtLeast(2)
             val blurH = (info.outHeight / blurDivisor).coerceAtLeast(2)
-            val blurSlots = listOf(
-                glRef.createSlot(blurW, blurH), glRef.createSlot(blurW, blurH)
-            )
+            // Background ping-pong + small level, foreground
+            // ping-pong + spare. Half-float where the driver proves
+            // the FBO complete, RGBA8 otherwise (logged).
+            val blurSlots = List(6) {
+                glRef.createSlot(blurW, blurH, preferHalfFloat = true)
+            }
             val composed = glRef.createSlot(info.outWidth, info.outHeight)
             val maskTexture = glRef.createMaskTexture()
+            val backgroundColourTexture = glRef.createMaskTexture()
 
             extractor = MediaExtractor().apply {
                 setDataSource(context, master, null)
@@ -969,14 +1002,24 @@ internal class CinematicOfflineRenderer(
                 tempVideo.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
 
+            // Portrait means height >= width. The old expression
+            // passed landscape-ness as portrait-ness, so portrait
+            // masters were analysed as 512x288 landscape bitmaps.
             val analysis = CinematicMath.analysisDimensions(
-                info.outWidth >= info.outHeight
+                info.outHeight >= info.outWidth
             )
             val analysisBitmap = Bitmap.createBitmap(
                 analysis.first, analysis.second, Bitmap.Config.ARGB_8888
             )
             var seedX = tapX
             var seedY = tapY
+            val tracker = CinematicRedesign.SubjectTracker()
+            val rackFocus = CinematicRedesign.RackFocus()
+            var previousDepth: FloatArray? = null
+            var depthMsTotal = 0f
+            var depthCount = 0L
+            var cropRefinements = 0L
+            val aperture = CinematicRedesign.intensityToAperture(intensity)
             var lastLogAt = SystemClock.elapsedRealtime()
             val renderStartedAt = SystemClock.elapsedRealtime()
 
@@ -1029,15 +1072,30 @@ internal class CinematicOfflineRenderer(
 
             fun renderSlot(center: CinematicOfflineRendererSlot, window: List<CinematicOfflineRendererSlot>) {
                 val centerIndex = window.indexOf(center)
-                val maskFrames = window.map { slot ->
-                    CinematicTwoStage.MaskFrame(
+                val temporalFrames = window.map { slot ->
+                    CinematicRedesign.TemporalFrame(
                         slot.mask ?: FloatArray(slot.maskWidth * slot.maskHeight),
+                        slot.luma ?: FloatArray(slot.maskWidth * slot.maskHeight),
                         slot.maskWidth, slot.maskHeight, slot.ptsUs
                     )
                 }
-                val filtered = CinematicTwoStage.bidirectionalMask(
-                    maskFrames, centerIndex
+                val temporalStart = SystemClock.elapsedRealtimeNanos()
+                val filtered = CinematicRedesign.flowAlignedBidirectionalMask(
+                    temporalFrames, centerIndex
                 )
+                val temporalMs =
+                    (SystemClock.elapsedRealtimeNanos() - temporalStart) / 1_000_000f
+                if (rendered % 30L == 0L) {
+                    Log.i(
+                        TAG,
+                        "cinematic render temporal flowAlignedMs=$temporalMs " +
+                            "flowBackend=" +
+                            (if (CinematicNativeFlow.available) {
+                                "native-pyramidal"
+                            } else "kotlin-pyramidal") + " " +
+                            "focus=${center.focusDisparity} aperture=$aperture"
+                    )
+                }
                 if (center.maskWidth > 0 && center.maskHeight > 0) {
                     var areaCount = 0
                     var sumY = 0.0
@@ -1056,13 +1114,39 @@ internal class CinematicOfflineRenderer(
                         (sumY / areaCount / center.maskHeight).toFloat()
                     } else 0f
                 }
-                glRef.uploadMask(
-                    maskTexture, filtered, center.maskWidth, center.maskHeight
+                val centerDepth = center.depth ?: CinematicRedesign
+                    .fallbackDepthFromMask(
+                        filtered, center.maskWidth, center.maskHeight
+                    )
+                val centerCoc = CinematicRedesign.circleOfConfusion(
+                    centerDepth, filtered, center.focusDisparity, aperture
                 )
+                val centerForeground = CinematicRedesign.foregroundLayer(
+                    centerDepth, filtered, center.focusDisparity
+                )
+                glRef.uploadPackedMask(
+                    maskTexture, filtered, centerCoc, centerForeground,
+                    centerDepth, center.maskWidth, center.maskHeight
+                )
+                if (center.backgroundColourGlBytes != null) {
+                    glRef.uploadBackgroundColour(
+                        backgroundColourTexture,
+                        center.backgroundColourGlBytes!!,
+                        center.maskWidth, center.maskHeight
+                    )
+                }
                 glRef.compose(
                     center.texture, maskTexture, blurSlots, composed,
                     info.outWidth, info.outHeight, blurW, blurH,
-                    intensity, center.maskWidth, center.maskHeight
+                    intensity, center.maskWidth, center.maskHeight,
+                    center.ptsUs / 1_000_000f,
+                    // No B estimate for this frame: pass 0 so the
+                    // compose keeps the subject exactly sharp
+                    // instead of reusing a stale estimate.
+                    backgroundColourTexture =
+                        if (center.backgroundColourGlBytes != null) {
+                            backgroundColourTexture
+                        } else 0
                 )
                 // Encoder backpressure: free finished output buffers
                 // before queueing another input frame. swapBuffers
@@ -1225,9 +1309,16 @@ internal class CinematicOfflineRenderer(
                                 slot, info.outWidth, info.outHeight,
                                 analysisBitmap
                             )
+                            val analysisPixels = IntArray(
+                                analysisBitmap.width * analysisBitmap.height
+                            )
+                            analysisBitmap.getPixels(
+                                analysisPixels, 0, analysisBitmap.width,
+                                0, 0, analysisBitmap.width, analysisBitmap.height
+                            )
                             val result = segmenter.segment(
                                 analysisBitmap,
-                                CinematicMath.Quality.FULL.modelLongSide
+                                CinematicMath.MASK_LONG_SIDE
                             )
                             if (result == null) {
                                 // No frame is skipped: a failed mask is
@@ -1239,7 +1330,7 @@ internal class CinematicOfflineRenderer(
                             } else {
                                 maskMsTotal += result.inferenceMs
                                 maskCount++
-                                val fusedMask = fusionSegmenter
+                                var fusedMask = fusionSegmenter
                                     ?.segment(analysisBitmap, 256)
                                     ?.let { selfie ->
                                         CinematicTwoStage.fuseMax(
@@ -1248,17 +1339,189 @@ internal class CinematicOfflineRenderer(
                                             selfie.width, selfie.height
                                         )
                                     } ?: result.mask
-                                val selection = CinematicTwoStage.selectSubject(
-                                    fusedMask, result.width, result.height,
-                                    seedX, seedY
+                                // Second pass: subject crop, then
+                                // uncertain trimap tiles. Offline has
+                                // no realtime budget; hair/fingers get
+                                // model pixels instead of an upscale.
+                                val bounds = CinematicRedesign.subjectBounds(
+                                    fusedMask, result.width, result.height
                                 )
-                                if (selection.found && tapX != null) {
-                                    seedX = selection.centroidX
-                                    seedY = selection.centroidY
+                                if (bounds != null && bounds.width >= 24 &&
+                                    bounds.height >= 24
+                                ) {
+                                    val cropBitmap = Bitmap.createBitmap(
+                                        analysisBitmap,
+                                        bounds.left, bounds.top,
+                                        bounds.width, bounds.height
+                                    )
+                                    try {
+                                        segmenter.segment(cropBitmap, 512)?.let { crop ->
+                                            fusedMask = CinematicRedesign.mergeRefinedCrop(
+                                                fusedMask, result.width, result.height,
+                                                crop.mask, crop.width, crop.height,
+                                                bounds
+                                            )
+                                            cropRefinements++
+                                        }
+                                    } finally {
+                                        cropBitmap.recycle()
+                                    }
+                                    val tiles = CinematicRedesign.uncertainTiles(
+                                        fusedMask, result.width, result.height,
+                                        tileSize = 192, maxTiles = 2
+                                    )
+                                    for (tile in tiles) {
+                                        if (tile.width < 24 || tile.height < 24) continue
+                                        val tileBitmap = Bitmap.createBitmap(
+                                            analysisBitmap,
+                                            tile.left, tile.top,
+                                            tile.width, tile.height
+                                        )
+                                        try {
+                                            segmenter.segment(tileBitmap, 384)?.let { refined ->
+                                                fusedMask = CinematicRedesign.mergeRefinedCrop(
+                                                    fusedMask, result.width, result.height,
+                                                    refined.mask, refined.width,
+                                                    refined.height, tile
+                                                )
+                                                cropRefinements++
+                                            }
+                                        } finally {
+                                            tileBitmap.recycle()
+                                        }
+                                    }
+                                }
+                                // Depth for this exact frame.
+                                val depthResult = depthEstimator?.estimate(
+                                    analysisBitmap
+                                )
+                                val rawDepth = depthResult?.let {
+                                    depthMsTotal += it.inferenceMs
+                                    depthCount++
+                                    CinematicRedesign.resizePlane(
+                                        it.disparity, it.width, it.height,
+                                        result.width, result.height
+                                    )
+                                }
+                                val normalisedDepth = rawDepth?.let {
+                                    CinematicRedesign.normaliseDepth(it)
+                                }
+                                val argb = if (analysisBitmap.width == result.width &&
+                                    analysisBitmap.height == result.height
+                                ) analysisPixels else null
+                                var tracked = tracker.update(
+                                    fusedMask, result.width, result.height,
+                                    tapX = if (decoded == 0L) tapX else null,
+                                    tapY = if (decoded == 0L) tapY else null,
+                                    argb = argb,
+                                    depth = normalisedDepth
+                                )
+                                val tapMaskValue = if (tapX != null && tapY != null) {
+                                    val tx = (tapX.coerceIn(0f, 1f) *
+                                        (result.width - 1)).toInt()
+                                    val ty = (tapY.coerceIn(0f, 1f) *
+                                        (result.height - 1)).toInt()
+                                    fusedMask.getOrElse(ty * result.width + tx) { 0f }
+                                } else 1f
+                                if (tapX != null && tapY != null && decoded == 0L &&
+                                    (!tracked.found || tapMaskValue < 0.20f) &&
+                                    argb != null
+                                ) {
+                                    val prompt = CinematicRedesign.promptRegionMask(
+                                        argb, result.width, result.height,
+                                        tapX, tapY, normalisedDepth
+                                    )
+                                    if (CinematicMath.subjectStats(prompt)
+                                            .areaFraction > 0.0008f
+                                    ) {
+                                        tracker.reset()
+                                        tracked = tracker.update(
+                                            prompt, result.width, result.height,
+                                            tapX = tapX, tapY = tapY,
+                                            argb = argb, depth = normalisedDepth
+                                        )
+                                        Log.i(
+                                            TAG,
+                                            "cinematic render prompt-object subject " +
+                                                "area=${tracked.state.areaFraction}"
+                                        )
+                                    }
+                                }
+                                if (tracked.found && tapX != null) {
+                                    seedX = tracked.state.centroidX
+                                    seedY = tracked.state.centroidY
+                                }
+                                val luma = if (argb != null) {
+                                    CinematicRedesign.lumaPlane(
+                                        argb, result.width, result.height
+                                    )
+                                } else FloatArray(result.width * result.height)
+                                val guidedMask = if (tracked.found) {
+                                    CinematicRedesign.guidedFilter(
+                                        luma, tracked.mask,
+                                        result.width, result.height,
+                                        radius = 4, epsilon = 0.0015f
+                                    )
+                                } else FloatArray(result.width * result.height)
+                                // Local background estimate B for
+                                // every frame; GL compose solves F
+                                // from the full-res sharp pixel.
+                                val backgroundColourGlBytes =
+                                    if (argb != null && tracked.found) {
+                                        CinematicRedesign
+                                            .backgroundColourToGlBytes(
+                                                CinematicRedesign
+                                                    .estimateBackgroundColour(
+                                                        argb, guidedMask,
+                                                        result.width,
+                                                        result.height
+                                                    ),
+                                                result.width, result.height
+                                            )
+                                    } else null
+                                val alignedDepth = if (rawDepth != null) {
+                                    val (aligned, alignment) =
+                                        CinematicRedesign.alignDepth(
+                                            rawDepth,
+                                            previousDepth?.takeIf {
+                                                it.size == rawDepth.size
+                                            }
+                                        )
+                                    previousDepth = aligned
+                                    if (decoded % 30L == 0L) {
+                                        Log.i(
+                                            TAG,
+                                            "cinematic render depth provider=" +
+                                                "${depthEstimator?.providerName} " +
+                                                "avgMs=${if (depthCount > 0) depthMsTotal / depthCount else 0f} " +
+                                                "alignScale=${alignment.scale} " +
+                                                "alignOffset=${alignment.offset} " +
+                                                "cropRefinements=$cropRefinements"
+                                        )
+                                    }
+                                    CinematicRedesign.guidedFilter(
+                                        luma, aligned,
+                                        result.width, result.height,
+                                        radius = 4, epsilon = 0.004f
+                                    )
+                                } else {
+                                    previousDepth = null
+                                    CinematicRedesign.fallbackDepthFromMask(
+                                        guidedMask, result.width, result.height
+                                    )
                                 }
                                 slot.maskWidth = result.width
                                 slot.maskHeight = result.height
-                                slot.mask = selection.mask
+                                slot.mask = guidedMask
+                                slot.luma = luma
+                                slot.depth = alignedDepth
+                                slot.backgroundColourGlBytes =
+                                    backgroundColourGlBytes
+                                slot.focusDisparity = rackFocus.update(
+                                    CinematicRedesign.focusDisparity(
+                                        alignedDepth, guidedMask
+                                    )
+                                )
                             }
                             slots.addLast(slot)
                             decoded++
@@ -1664,6 +1927,8 @@ internal class OfflineGl(
         // EGL14 constants. Never pass it as a surface attribute.
         const val EGL_RECORDABLE_ANDROID = 0x3142
         const val EGL_NATIVE_VISUAL_ID = 0x302E
+        const val GL_RGBA16F_EXT = 0x881A
+        const val GL_HALF_FLOAT_OES = 0x8D61
         private const val TAG = "CinematicRender"
     }
 
@@ -1695,7 +1960,7 @@ internal class OfflineGl(
         )
         kawaseProgram = program(
             GlVideoShaders.cinematicVertex,
-            GlVideoShaders.cinematicKawaseFragment
+            GlVideoShaders.cinematicDiskBokehFragment
         )
         composeProgram = program(
             GlVideoShaders.cinematicVertex,
@@ -1714,8 +1979,12 @@ internal class OfflineGl(
 
     class GlSlot(val texture: Int, val fbo: Int)
 
-    fun createSlot(w: Int, h: Int): CinematicOfflineRendererSlot {
-        val texture = createTexture(w, h)
+    fun createSlot(
+        w: Int,
+        h: Int,
+        preferHalfFloat: Boolean = false
+    ): CinematicOfflineRendererSlot {
+        val texture = createTexture(w, h, preferHalfFloat)
         val fbos = IntArray(1)
         GLES20.glGenFramebuffers(1, fbos, 0)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbos[0])
@@ -1723,15 +1992,30 @@ internal class OfflineGl(
             GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
             GLES20.GL_TEXTURE_2D, texture, 0
         )
-        check(
-            GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) ==
-                GLES20.GL_FRAMEBUFFER_COMPLETE
-        ) { "offline FBO incomplete" }
+        val complete = GLES20.glCheckFramebufferStatus(
+            GLES20.GL_FRAMEBUFFER
+        ) == GLES20.GL_FRAMEBUFFER_COMPLETE
+        if (!complete && preferHalfFloat) {
+            // Driver cannot render RGBA16F: fall back to RGBA8 for
+            // this slot instead of failing the whole render.
+            Log.w(TAG, "offline RGBA16F FBO incomplete, falling back RGBA8")
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glDeleteFramebuffers(1, fbos, 0)
+            GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
+            return createSlot(w, h, preferHalfFloat = false)
+        }
+        check(complete) { "offline FBO incomplete" }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         return CinematicOfflineRendererSlot(texture, fbos[0])
     }
 
-    private fun createTexture(w: Int, h: Int): Int {
+    private var halfFloatLogged = false
+
+    private fun createTexture(
+        w: Int,
+        h: Int,
+        preferHalfFloat: Boolean = false
+    ): Int {
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[0])
@@ -1747,10 +2031,23 @@ internal class OfflineGl(
         GLES20.glTexParameteri(
             GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
         )
-        GLES20.glTexImage2D(
-            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
-            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
-        )
+        if (preferHalfFloat) {
+            // FP16 where supported: probe with a real FBO below in
+            // createSlot; texture allocation alone is not proof.
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GL_RGBA16F_EXT, w, h, 0,
+                GLES20.GL_RGBA, GL_HALF_FLOAT_OES, null
+            )
+            if (!halfFloatLogged) {
+                halfFloatLogged = true
+                Log.i(TAG, "offline bokeh targets requesting RGBA16F")
+            }
+        } else {
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+        }
         return textures[0]
     }
 
@@ -1779,22 +2076,45 @@ internal class OfflineGl(
 
     fun createMaskTexture(): Int = createTexture(2, 2)
 
-    fun uploadMask(texture: Int, mask: FloatArray, w: Int, h: Int) {
-        // Shared with the preview: mask rows are top-first, GL v=0
-        // is frame bottom. Uploading unflipped here rendered every
-        // offline matte vertically flipped (field report
-        // 2026-12-29: silhouette wrong, worse than preview).
-        val bytes = ByteBuffer.allocateDirect(w * h)
+    fun uploadBackgroundColour(
+        texture: Int,
+        glBytes: ByteArray,
+        w: Int,
+        h: Int
+    ) {
+        if (w <= 0 || h <= 0 || glBytes.size < w * h * 4) return
+        val bytes = ByteBuffer.allocateDirect(w * h * 4)
             .order(ByteOrder.nativeOrder())
-        bytes.put(CinematicMath.maskToGlBytes(mask, w, h))
+        bytes.put(glBytes, 0, w * h * 4).position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bytes
+        )
+    }
+
+    fun uploadPackedMask(
+        texture: Int,
+        mask: FloatArray,
+        coc: FloatArray?,
+        foreground: FloatArray?,
+        depth: FloatArray?,
+        w: Int,
+        h: Int
+    ) {
+        // Shared packing with preview: R=matte, G=CoC,
+        // B=foreground, A=disparity; rows flipped for GL.
+        val bytes = ByteBuffer.allocateDirect(w * h * 4)
+            .order(ByteOrder.nativeOrder())
+        bytes.put(
+            CinematicMath.packedMaskToGlBytes(mask, coc, foreground, depth, w, h)
+        )
         bytes.position(0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glTexImage2D(
-            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, w, h, 0,
-            GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, bytes
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bytes
         )
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
     }
 
     fun drawOesToSlot(
@@ -1879,48 +2199,85 @@ internal class OfflineGl(
         blurH: Int,
         intensity: Float,
         maskW: Int,
-        maskH: Int
+        maskH: Int,
+        timeSeconds: Float = 0f,
+        backgroundColourTexture: Int = 0
     ) {
         val effect = intensity.coerceIn(0f, 1f)
-        // Downsample premultiplied background.
-        drawPass(downProgram, blurSlots[0], blurW, blurH) {
-            bindTexture(downProgram, "uSceneTex", 0, sceneTexture)
-            bindTexture(downProgram, "uMaskTex", 1, maskTexture)
-            uniform2f(
-                downProgram, "uMaskTexel",
-                1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
-            )
-            uniform1f(downProgram, "uMaskDilate", 1.5f)
-        }
-        var src = blurSlots[0]
-        var dst = blurSlots[1]
-        val baseRadius = 0.20f + effect * 1.9f
-        repeat(5) { pass ->
-            val radius = baseRadius * (1f + pass * 0.62f)
-            drawPass(kawaseProgram, dst, blurW, blurH) {
-                bindTexture(kawaseProgram, "uTex", 0, src.texture)
+        fun downsampleLayer(target: CinematicOfflineRendererSlot, layerMode: Float) {
+            drawPass(downProgram, target, blurW, blurH) {
+                bindTexture(downProgram, "uSceneTex", 0, sceneTexture)
+                bindTexture(downProgram, "uMaskTex", 1, maskTexture)
                 uniform2f(
-                    kawaseProgram, "uOffset",
-                    radius / blurW, radius / blurH
+                    downProgram, "uSceneTexel",
+                    1f / outW.coerceAtLeast(1), 1f / outH.coerceAtLeast(1)
                 )
+                uniform2f(
+                    downProgram, "uMaskTexel",
+                    1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
+                )
+                uniform1f(downProgram, "uMaskDilate", 1.5f)
+                uniform1f(downProgram, "uLayerMode", layerMode)
             }
-            val tmp = src; src = dst; dst = tmp
         }
+        fun diskBlur(
+            source: CinematicOfflineRendererSlot,
+            ping: CinematicOfflineRendererSlot,
+            snapshot: CinematicOfflineRendererSlot,
+            radiusScale: Float
+        ): CinematicOfflineRendererSlot {
+            var src = source
+            var dst = ping
+            val baseRadius = (0.65f + effect * 4.2f) * radiusScale
+            repeat(6) { pass ->
+                val radius = baseRadius * (1f + pass * 0.55f)
+                drawPass(kawaseProgram, dst, blurW, blurH) {
+                    bindTexture(kawaseProgram, "uTex", 0, src.texture)
+                    uniform2f(
+                        kawaseProgram, "uOffset",
+                        radius / blurW, radius / blurH
+                    )
+                }
+                val tmp = src; src = dst; dst = tmp
+                if (pass == 1) {
+                    drawPass(kawaseProgram, snapshot, blurW, blurH) {
+                        bindTexture(kawaseProgram, "uTex", 0, src.texture)
+                        uniform2f(kawaseProgram, "uOffset", 0f, 0f)
+                    }
+                }
+            }
+            return src
+        }
+        downsampleLayer(blurSlots[0], 0f)
+        val bgLarge = diskBlur(blurSlots[0], blurSlots[1], blurSlots[2], 1f)
+        downsampleLayer(blurSlots[3], 1f)
+        val foreground = diskBlur(blurSlots[3], blurSlots[4], blurSlots[5], 0.8f)
         drawPass(composeProgram, composed, outW, outH) {
             bindTexture(composeProgram, "uSceneTex", 0, sceneTexture)
-            bindTexture(composeProgram, "uBlurTex", 1, src.texture)
+            bindTexture(composeProgram, "uBlurTex", 1, bgLarge.texture)
             bindTexture(composeProgram, "uMaskTex", 2, maskTexture)
+            bindTexture(composeProgram, "uBlurSmallTex", 3, blurSlots[2].texture)
+            bindTexture(composeProgram, "uForegroundTex", 4, foreground.texture)
+            bindTexture(
+                composeProgram, "uBackgroundColourTex", 5,
+                if (backgroundColourTexture != 0) {
+                    backgroundColourTexture
+                } else maskTexture
+            )
+            uniform1f(
+                composeProgram, "uHasBackgroundColour",
+                if (backgroundColourTexture != 0) 1f else 0f
+            )
+            uniform2f(composeProgram, "uSubjectCentroid", 0.5f, 0.5f)
             uniform2f(
                 composeProgram, "uMaskTexel",
                 1f / maskW.coerceAtLeast(1), 1f / maskH.coerceAtLeast(1)
             )
             uniform1f(composeProgram, "uMaskDilate", 1.5f)
-            // Offline alpha is always full: intensity sets blur radius,
-            // the mask itself decides subject vs background, and an
-            // empty mask composes the sharp scene. No stale fade.
             uniform1f(composeProgram, "uEffectAlpha", 1f)
             uniform1f(composeProgram, "uDebugView", 0f)
-            uniform1f(composeProgram, "uGuidedTaps", 9f)
+            uniform1f(composeProgram, "uGuidedTaps", 25f)
+            uniform1f(composeProgram, "uTime", timeSeconds)
         }
     }
 
@@ -2038,5 +2395,9 @@ internal class CinematicOfflineRendererSlot(
     var mask: FloatArray? = null,
     var maskWidth: Int = 0,
     var maskHeight: Int = 0,
+    var luma: FloatArray? = null,
+    var depth: FloatArray? = null,
+    var backgroundColourGlBytes: ByteArray? = null,
+    var focusDisparity: Float = 0.65f,
     var rendered: Boolean = false
 )

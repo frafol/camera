@@ -397,12 +397,13 @@ class PersonSegmenter(
     /** Model input dimensions for [src] at [longSide] quality. */
     private fun inputDimensions(spec: ModelSpec, src: Bitmap, longSide: Int): Pair<Int, Int> {
         if (!spec.modnet) return INPUT_SIZE to INPUT_SIZE
-        val portrait = src.height >= src.width
-        val long = longSide.coerceIn(192, 512)
-        // Short side keeps 9:16-ish aspect in multiples of 32:
-        // 384->224, 320->192, 256->160.
-        val short = ((long * 9 / 16 + 31) / 32 * 32).coerceAtLeast(128)
-        return if (portrait) short to long else long to short
+        // Aspect comes from the actual frame/crop, not an assumed
+        // 9:16: a subject crop or a landscape master must not be
+        // stretched into a portrait-shaped tensor.
+        return CinematicRedesign.aspectModelSize(
+            src.width, src.height, longSide.coerceIn(192, 640),
+            multiple = 32, minShortSide = 128
+        )
     }
 
     private fun runOnce(sess: OrtSession, spec: ModelSpec, src: Bitmap, longSide: Int): Result? {
@@ -414,29 +415,44 @@ class PersonSegmenter(
             mask = FloatArray(plane)
         }
         val preprocessStart = SystemClock.elapsedRealtimeNanos()
-        val scaled = if (src.width == inW && src.height == inH) {
-            src
-        } else {
-            Bitmap.createScaledBitmap(src, inW, inH, true)
-        }
+        // Aspect-preserving letterbox for both models. Stretching a
+        // 9:16 frame into Selfie's 256x256 square (the old preview
+        // path) deformed the subject before inference; MODNet crops
+        // likewise keep their real aspect. Padding normalises to
+        // the model's neutral value and the output mask is cropped
+        // back to the content rectangle below.
+        val box = CinematicRedesign.letterbox(src.width, src.height, inW, inH)
+        val scaled = Bitmap.createScaledBitmap(
+            src, box.content.width, box.content.height, true
+        )
+        val contentPixels = IntArray(box.content.width * box.content.height)
         try {
-            scaled.getPixels(pixels, 0, inW, 0, 0, inW, inH)
+            scaled.getPixels(
+                contentPixels, 0, box.content.width,
+                0, 0, box.content.width, box.content.height
+            )
         } finally {
-            if (scaled !== src) scaled.recycle()
+            scaled.recycle()
         }
-        if (spec.modnet) {
-            for (i in 0 until plane) {
-                val c = pixels[i]
-                inputData[i] = MODNET_LUT[(c shr 16) and 0xFF]
-                inputData[plane + i] = MODNET_LUT[(c shr 8) and 0xFF]
-                inputData[2 * plane + i] = MODNET_LUT[c and 0xFF]
-            }
-        } else {
-            for (i in 0 until plane) {
-                val c = pixels[i]
-                inputData[i] = BYTE_TO_FLOAT[(c shr 16) and 0xFF]
-                inputData[plane + i] = BYTE_TO_FLOAT[(c shr 8) and 0xFF]
-                inputData[2 * plane + i] = BYTE_TO_FLOAT[c and 0xFF]
+        val pad = if (spec.modnet) 0f else 0.5f
+        for (i in 0 until plane) {
+            inputData[i] = pad
+            inputData[plane + i] = pad
+            inputData[2 * plane + i] = pad
+        }
+        for (y in 0 until box.content.height) {
+            for (x in 0 until box.content.width) {
+                val c = contentPixels[y * box.content.width + x]
+                val i = (box.content.top + y) * inW + box.content.left + x
+                if (spec.modnet) {
+                    inputData[i] = MODNET_LUT[(c shr 16) and 0xFF]
+                    inputData[plane + i] = MODNET_LUT[(c shr 8) and 0xFF]
+                    inputData[2 * plane + i] = MODNET_LUT[c and 0xFF]
+                } else {
+                    inputData[i] = BYTE_TO_FLOAT[(c shr 16) and 0xFF]
+                    inputData[plane + i] = BYTE_TO_FLOAT[(c shr 8) and 0xFF]
+                    inputData[2 * plane + i] = BYTE_TO_FLOAT[c and 0xFF]
+                }
             }
         }
         val preprocessMs =
@@ -468,8 +484,10 @@ class PersonSegmenter(
         }
         val inferenceMs =
             (SystemClock.elapsedRealtimeNanos() - inferenceStart) / 1_000_000f
+        val cropped = CinematicRedesign.cropPlane(mask, inW, inH, box.content)
         return Result(
-            mask.copyOf(plane), inW, inH, preprocessMs, inferenceMs, spec.name
+            cropped, box.content.width, box.content.height,
+            preprocessMs, inferenceMs, spec.name
         )
     }
 

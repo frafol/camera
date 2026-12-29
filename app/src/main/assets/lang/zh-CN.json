@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "点按主体可保持其清晰。虚化在录制后渲染；清晰原片始终保存。",
   "Retry model download": "重试模型下载",
   "Retry Cinematic render": "重试电影模式渲染",
-  "Cinematic render failed. Tap to retry": "电影模式渲染失败。点按重试"
+  "Cinematic render failed. Tap to retry": "电影模式渲染失败。点按重试",
+  "Cinematic debug overlay": "电影模式调试叠加层",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "在预览中显示蒙版、深度、CoC 和所选主体，并写入详细的电影模式日志。用于诊断模糊问题。",
+  "Cinematic debug view": "电影模式调试视图"
 }

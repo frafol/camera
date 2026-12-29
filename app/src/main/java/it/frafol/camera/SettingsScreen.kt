@@ -978,10 +978,14 @@ fun FullProSettingsScreen(
                         }
 
                         SettingsGroupCard(tr("CINEMATIC")) {
-                            SettingsGroupLabel(tr("Background blur"))
+                            SettingsGroupLabel(tr("Default Aperture"))
                             Slider(
                                 value = settings.cinematicBlurIntensity,
-                                onValueChange = { settings.cinematicBlurIntensity = it },
+                                onValueChange = {
+                                    settings.cinematicBlurIntensity = it
+                                    settings.cinematicAperture =
+                                        CinematicRedesign.intensityToAperture(it)
+                                },
                                 onValueChangeFinished = { settings.save() },
                                 valueRange = 0f..1f,
                                 modifier = Modifier.fillMaxWidth().height(30.dp),
@@ -992,11 +996,38 @@ fun FullProSettingsScreen(
                                 )
                             )
                             Text(
-                                text = tr("Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved."),
+                                text = tr("Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.") +
+                                    String.format(java.util.Locale.US, " f/%.1f", settings.cinematicAperture),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp
                             )
+                            ProSwitchRow(
+                                title = tr("Cinematic debug overlay"),
+                                subtitle = tr("Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems."),
+                                checked = settings.cinematicDebugEnabled,
+                                onCheckedChange = {
+                                    settings.cinematicDebugEnabled = it
+                                    if (!it) settings.cinematicDebugView = 0
+                                    settings.save()
+                                }
+                            )
+                            if (settings.cinematicDebugEnabled) {
+                                SettingsGroupLabel(tr("Cinematic debug view"))
+                                SegmentedOptionsRow(
+                                    options = listOf(
+                                        "Off", "Mask", "Overlay",
+                                        "Depth", "CoC", "Subject"
+                                    ),
+                                    selectedIndex = settings.cinematicDebugView,
+                                    enabled = true,
+                                    columns = 3,
+                                    onSelect = {
+                                        settings.cinematicDebugView = it
+                                        settings.save()
+                                    }
+                                )
+                            }
                         }
 
                         SettingsGroupCard(tr("TIMELAPSE")) {

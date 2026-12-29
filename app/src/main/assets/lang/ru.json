@@ -1053,5 +1053,8 @@
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "Коснитесь объекта, чтобы сохранить его резким. Размытие рендерится после записи; резкий оригинал всегда сохраняется.",
   "Retry model download": "Повторить загрузку модели",
   "Retry Cinematic render": "Повторить рендеринг Кинематографического видео",
-  "Cinematic render failed. Tap to retry": "Рендеринг не удался. Нажмите, чтобы повторить"
+  "Cinematic render failed. Tap to retry": "Рендеринг не удался. Нажмите, чтобы повторить",
+  "Cinematic debug overlay": "Отладочный оверлей Кино",
+  "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "Показывает маску, глубину, CoC и выбранный объект в предпросмотре и пишет подробные логи Кино. Для диагностики проблем размытия.",
+  "Cinematic debug view": "Отладочный вид Кино"
 }

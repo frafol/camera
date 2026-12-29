@@ -1555,6 +1555,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 analysisReadySink = { cinematicEngine.canAcceptFrame() }
             )
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+            cinematicEngine.aperture = settings.cinematicAperture
+            cinematicEngine.debugEnabled = settings.cinematicDebugEnabled
+            camera2Engine.setCinematicDebugEnabled(
+                settings.cinematicDebugEnabled
+            )
+            camera2Engine.setCinematicDebugView(
+                if (settings.cinematicDebugEnabled) {
+                    settings.cinematicDebugView
+                } else 0
+            )
             cinematicEngine.start()
         } else {
             cinematicEngine.stop()
@@ -1569,7 +1579,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             camera2Engine.setCinematicSinks(null, null, null)
         }
     }
-    LaunchedEffect(captureMode, settings.cinematicBlurIntensity) {
+    LaunchedEffect(
+        captureMode, settings.cinematicBlurIntensity,
+        settings.cinematicAperture, settings.cinematicDebugEnabled,
+        settings.cinematicDebugView
+    ) {
+        cinematicEngine.aperture = settings.cinematicAperture
+        cinematicEngine.debugEnabled = settings.cinematicDebugEnabled
+        camera2Engine.setCinematicDebugEnabled(
+            settings.cinematicDebugEnabled
+        )
+        camera2Engine.setCinematicDebugView(
+            if (settings.cinematicDebugEnabled) {
+                settings.cinematicDebugView
+            } else 0
+        )
         if (captureMode == CaptureMode.CINEMATIC) {
             camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
         }
@@ -8464,7 +8488,7 @@ AnimatedVisibility(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = tr("Background blur"),
+                            text = tr("Default Aperture"),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -8474,6 +8498,9 @@ AnimatedVisibility(
                             value = settings.cinematicBlurIntensity,
                             onValueChange = {
                                 settings.cinematicBlurIntensity = it
+                                settings.cinematicAperture =
+                                    CinematicRedesign.intensityToAperture(it)
+                                cinematicEngine.aperture = settings.cinematicAperture
                                 camera2Engine.setCinematic(true, it)
                             },
                             onValueChangeFinished = { settings.save() },
@@ -8481,7 +8508,7 @@ AnimatedVisibility(
                             modifier = Modifier.width(170.dp)
                         )
                         Text(
-                            text = "${(settings.cinematicBlurIntensity * 100).toInt()}%",
+                            text = String.format(Locale.US, "f/%.1f", settings.cinematicAperture),
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -8501,6 +8528,14 @@ AnimatedVisibility(
                             tr("Downloading Cinematic model…") +
                                 if (cinematicStats.renderModelDownloadPercent in 0..100) {
                                     " ${cinematicStats.renderModelDownloadPercent}%"
+                                } else {
+                                    ""
+                                }
+                        cinematicStats.depthState ==
+                            CinematicDepth.State.DOWNLOADING ->
+                            tr("Downloading Cinematic model…") +
+                                if (cinematicStats.depthDownloadPercent in 0..100) {
+                                    " ${cinematicStats.depthDownloadPercent}%"
                                 } else {
                                     ""
                                 }
@@ -8527,7 +8562,9 @@ AnimatedVisibility(
                     if (cinematicStats.modelState ==
                         PersonSegmenter.State.FAILED ||
                         cinematicStats.renderModelState ==
-                        PersonSegmenter.State.FAILED
+                        PersonSegmenter.State.FAILED ||
+                        cinematicStats.depthState ==
+                        CinematicDepth.State.FAILED
                     ) {
                         TextButton(
                             onClick = { cinematicEngine.retryModelDownloads() }
@@ -8539,12 +8576,16 @@ AnimatedVisibility(
                             )
                         }
                     }
-                    if (BuildConfig.DEBUG) {
+                    if (BuildConfig.DEBUG ||
+                        settings.cinematicDebugEnabled
+                    ) {
                         Text(
                             text = String.format(
                                 Locale.US,
                                 "mask %.0f/s age %d ms read %.1f pre %.1f " +
-                                    "infer %.1f upload %.1f %s %s",
+                                    "infer %.1f upload %.1f %s %s " +
+                                    "depth %.1fms %s focus %.2f " +
+                                    "subject #%d%s missed %d",
                                 cinematicStats.maskUpdatesPerSec,
                                 cinematicStats.maskAgeMs,
                                 cinematicStats.readbackMs,
@@ -8552,18 +8593,35 @@ AnimatedVisibility(
                                 cinematicStats.inferenceMs,
                                 cinematicStats.uploadMs,
                                 cinematicStats.delegate,
-                                cinematicStats.quality.name
+                                cinematicStats.quality.name,
+                                cinematicStats.depthMs,
+                                cinematicStats.depthProvider,
+                                cinematicStats.focusDisparity,
+                                cinematicStats.subjectIdentity,
+                                if (cinematicStats.subjectLocked) {
+                                    " locked"
+                                } else "",
+                                cinematicStats.subjectMissedFrames
                             ),
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 10.sp,
                             maxLines = 2
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Off", "Mask", "Overlay").forEachIndexed { index, label ->
+                            listOf(
+                                "Off", "Mask", "Overlay", "Depth", "CoC",
+                                "Subject"
+                            ).forEachIndexed { index, label ->
                                 TextButton(
                                     onClick = {
                                         cinematicDebugView = index
-                                        camera2Engine.setCinematicDebugView(index)
+                                        settings.cinematicDebugView = index
+                                        settings.cinematicDebugEnabled = true
+                                        settings.save()
+                                        camera2Engine
+                                            .setCinematicDebugEnabled(true)
+                                        camera2Engine
+                                            .setCinematicDebugView(index)
                                     }
                                 ) {
                                     Text(
