@@ -236,10 +236,13 @@ try {
     loggingManager.addOutputEventListener(listener)
 } catch (Throwable ignored) {
 }
-logging.addStandardErrorListener { message ->
-    if (message != null && message.toString().contains('.kt:')) {
-        diagMessages.add(message.toString())
+try {
+    logging.addStandardErrorListener { message ->
+        if (message != null && message.toString().contains('.kt:')) {
+            diagMessages.add(message.toString())
+        }
     }
+} catch (Throwable ignored) {
 }
 gradle.buildFinished { result ->
     if (result.failure != null) {
