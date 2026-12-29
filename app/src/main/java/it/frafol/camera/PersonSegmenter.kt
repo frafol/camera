@@ -179,15 +179,20 @@ class PersonSegmenter(context: Context) {
     }
 
     private fun createSession(spec: ModelSpec, provider: String): OrtSession {
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(
-                Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            )
+            // XNNPACK runs the Convs on its own pool: give it the cores
+            // and keep the ORT pool at 1 for fallback ops. An empty
+            // XNNPACK map defaults to a single thread, which made the
+            // provider look slow for the wrong reason.
+            setIntraOpNumThreads(if (provider == PROVIDER_XNNPACK) 1 else cores)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             when (provider) {
                 PROVIDER_NNAPI -> addNnapi()
-                PROVIDER_XNNPACK -> addXnnpack(emptyMap())
+                PROVIDER_XNNPACK -> addXnnpack(
+                    mapOf("intra_op_num_threads" to cores.toString())
+                )
             }
         }
         return try {
