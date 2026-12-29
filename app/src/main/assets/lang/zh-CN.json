@@ -1034,7 +1034,6 @@
   "Cinematic effect unavailable": "电影效果不可用",
   "Cinematic effect paused: mask too slow": "电影效果已暂停：蒙版太慢",
   "No subject": "无主体",
-  "Subject found": "已找到主体",
   "Preparing Cinematic render…": "正在准备电影模式渲染…",
   "Cinematic render cancelled": "电影模式渲染已取消",
   "The sharp original is saved in Gallery": "清晰原片已保存在相册中",
@@ -1052,8 +1051,6 @@
   "Downloading preview model...": "正在下载预览模型...",
   "Preview blur unavailable; recording stays sharp": "预览虚化不可用；录制仍保持清晰",
   "Tap a subject to keep it sharp. Blur renders after recording; the sharp original is always saved.": "点按主体可保持其清晰。虚化在录制后渲染；清晰原片始终保存。",
-  "Re-render last Cinematic at this blur": "以此虚化重新渲染上一个电影模式",
-  "Cinematic models ready": "电影模式模型已就绪",
   "Retry model download": "重试模型下载",
   "Retry Cinematic render": "重试电影模式渲染",
   "Cinematic render failed. Tap to retry": "电影模式渲染失败。点按重试"

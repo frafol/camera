@@ -162,7 +162,9 @@ class CinematicTwoStageTest {
         assertEquals(0f, cleaned.mask[82 * w + 10], 0.001f)
         assertEquals(0f, cleaned.mask[82 * w + 82], 0.001f)
         // No-seed selection goes through the same cleanup.
-        val noSeed = CinematicTwoStage.selectSubject(mask, w, h, null, null)
+        val noSeed = CinematicTwoStage.selectSubject(
+            mask, w, h, null, null, previewCleanup = true
+        )
         assertTrue(noSeed.found)
         assertEquals(0f, noSeed.mask[82 * w + 10], 0.001f)
     }
@@ -193,7 +195,45 @@ class CinematicTwoStageTest {
         val mask = floatArrayOf(0.10f, 0.35f, 0.60f, 0.95f)
         val out = CinematicMath.calibratePreviewMask(mask)
         assertEquals(0f, out[0], 0.001f)
-        assertTrue(out[1] < 0.20f)
+        assertTrue(out[1] < 0.30f)
+        // Moving subject mid-probabilities must survive calibration.
+        assertTrue(out[2] > 0.55f)
         assertTrue(out[3] > 0.95f)
+    }
+
+    @Test
+    fun previewCleanupKeepsFragmentedMovingSubject() {
+        val w = 100
+        val h = 100
+        val mask = FloatArray(w * h)
+        // Torso.
+        for (y in 20 until 60) for (x in 40 until 60) mask[y * w + x] = 0.90f
+        // Moving arm: diagonal, lower probability, separated by a
+        // two-texel gap from the torso (motion fragmentation).
+        for (i in 0 until 14) {
+            mask[(30 + i) * w + 62 + i] = 0.55f
+            mask[(30 + i) * w + 63 + i] = 0.55f
+        }
+        // Distant bedding blob must still be removed.
+        for (y in 85 until 91) for (x in 5 until 15) mask[y * w + x] = 0.55f
+        val cleaned = CinematicTwoStage.cleanPreviewMask(mask, w, h)
+        assertTrue(cleaned.found)
+        assertTrue(cleaned.mask[40 * w + 50] > 0.85f)
+        assertTrue(cleaned.mask[36 * w + 68] > 0.4f)
+        assertEquals(0f, cleaned.mask[87 * w + 10], 0.001f)
+    }
+
+    @Test
+    fun offlineNoSeedMaskIsNotPreviewCleaned() {
+        val w = 40
+        val h = 40
+        val mask = FloatArray(w * h)
+        for (y in 10 until 30) for (x in 10 until 30) mask[y * w + x] = 0.9f
+        // Small fused-matte detail far from the torso: offline render
+        // keeps the authoritative matte, preview cleanup would drop it.
+        mask[2 * w + 2] = 0.8f
+        val selected = CinematicTwoStage.selectSubject(mask, w, h, null, null)
+        assertTrue(selected.found)
+        assertEquals(0.8f, selected.mask[2 * w + 2], 0.001f)
     }
 }

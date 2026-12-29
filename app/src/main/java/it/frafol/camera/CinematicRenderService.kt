@@ -26,6 +26,8 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -832,7 +834,7 @@ internal class CinematicOfflineRenderer(
         info: MasterInfo,
         tempVideo: File
     ): RenderStats {
-        val gl = OfflineGl(info.outWidth, info.outHeight)
+        var gl: OfflineGl? = null
         var extractor: MediaExtractor? = null
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -840,6 +842,7 @@ internal class CinematicOfflineRenderer(
         var decoderSurface: Surface? = null
         var encoderSurface: Surface? = null
         var surfaceTexture: SurfaceTexture? = null
+        var frameHandlerThread: HandlerThread? = null
         var muxerStarted = false
         var muxerTrack = -1
         var decoded = 0L
@@ -850,53 +853,9 @@ internal class CinematicOfflineRenderer(
             info.durationUs, info.fps
         )
         try {
-            gl.makeCurrent()
-            gl.createPrograms()
-            val slots = ArrayDeque<CinematicOfflineRendererSlot>()
-            val slotPool = ArrayDeque<CinematicOfflineRendererSlot>()
-            repeat(CinematicTwoStage.POST_LOOKAHEAD_FRAMES * 2 + 1) {
-                slotPool.addLast(gl.createSlot(info.outWidth, info.outHeight))
-            }
-            val blurDivisor = 4
-            val blurW = (info.outWidth / blurDivisor).coerceAtLeast(2)
-            val blurH = (info.outHeight / blurDivisor).coerceAtLeast(2)
-            val blurSlots = listOf(
-                gl.createSlot(blurW, blurH), gl.createSlot(blurW, blurH)
-            )
-            val composed = gl.createSlot(info.outWidth, info.outHeight)
-            val maskTexture = gl.createMaskTexture()
-
-            extractor = MediaExtractor().apply {
-                setDataSource(context, master, null)
-            }
-            var videoTrack = -1
-            var videoFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/")) {
-                    videoTrack = i
-                    videoFormat = format
-                    break
-                }
-            }
-            check(videoTrack >= 0 && videoFormat != null) { "no video track" }
-            extractor.selectTrack(videoTrack)
-            val mime = videoFormat.getString(MediaFormat.KEY_MIME)
-                ?: MediaFormat.MIMETYPE_VIDEO_AVC
-
-            val oesTexture = gl.createOesTexture()
-            val frameLatch = java.util.concurrent.Semaphore(0)
-            surfaceTexture = SurfaceTexture(oesTexture).apply {
-                setDefaultBufferSize(info.width, info.height)
-                setOnFrameAvailableListener { frameLatch.release() }
-            }
-            decoderSurface = Surface(surfaceTexture)
-            decoder = MediaCodec.createDecoderByType(mime).apply {
-                configure(videoFormat, decoderSurface, null, 0)
-                start()
-            }
-
+            // Encoder first: OfflineGl probes EGL configs against this
+            // exact window surface (recordable/native-visual matching
+            // is a config property, see OfflineGl).
             val bitrate = (info.outWidth.toLong() * info.outHeight *
                 info.fps * 0.32f).toInt().coerceIn(8_000_000, 60_000_000)
             val encodeFormat = MediaFormat.createVideoFormat(
@@ -907,7 +866,10 @@ internal class CinematicOfflineRenderer(
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setFloat(MediaFormat.KEY_FRAME_RATE, info.fps)
+                setInteger(
+                    MediaFormat.KEY_FRAME_RATE,
+                    info.fps.toInt().coerceIn(1, 120)
+                )
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     setInteger(
@@ -931,6 +893,71 @@ internal class CinematicOfflineRenderer(
                 encoderSurface = createInputSurface()
                 start()
             }
+            val glRef = OfflineGl(
+                info.outWidth, info.outHeight, encoderSurface
+            )
+            gl = glRef
+            glRef.makeCurrent()
+            glRef.createPrograms()
+            val slots = ArrayDeque<CinematicOfflineRendererSlot>()
+            val slotPool = ArrayDeque<CinematicOfflineRendererSlot>()
+            repeat(CinematicTwoStage.POST_LOOKAHEAD_FRAMES * 2 + 1) {
+                slotPool.addLast(glRef.createSlot(info.outWidth, info.outHeight))
+            }
+            val blurDivisor = 4
+            val blurW = (info.outWidth / blurDivisor).coerceAtLeast(2)
+            val blurH = (info.outHeight / blurDivisor).coerceAtLeast(2)
+            val blurSlots = listOf(
+                glRef.createSlot(blurW, blurH), glRef.createSlot(blurW, blurH)
+            )
+            val composed = glRef.createSlot(info.outWidth, info.outHeight)
+            val maskTexture = glRef.createMaskTexture()
+
+            extractor = MediaExtractor().apply {
+                setDataSource(context, master, null)
+            }
+            var videoTrack = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    videoTrack = i
+                    videoFormat = format
+                    break
+                }
+            }
+            check(videoTrack >= 0 && videoFormat != null) { "no video track" }
+            extractor.selectTrack(videoTrack)
+            val mime = videoFormat.getString(MediaFormat.KEY_MIME)
+                ?: MediaFormat.MIMETYPE_VIDEO_AVC
+
+            val oesTexture = glRef.createOesTexture()
+            val frameLatch = java.util.concurrent.Semaphore(0)
+            // Dedicated callback thread, like every other GL engine
+            // in the app: the render worker itself has no Looper, and
+            // frame-available must never queue behind inference.
+            frameHandlerThread = HandlerThread("CinematicFrameAvailable")
+                .apply { start() }
+            val frameHandler = Handler(frameHandlerThread!!.looper)
+            surfaceTexture = SurfaceTexture(oesTexture).apply {
+                setDefaultBufferSize(info.width, info.height)
+                setOnFrameAvailableListener(
+                    { frameLatch.release() }, frameHandler
+                )
+            }
+            Log.i(
+                TAG,
+                "cinematic render codecs ready decoder=$mime " +
+                    "encoder=${MediaFormat.MIMETYPE_VIDEO_AVC} " +
+                    "${info.outWidth}x${info.outHeight} fps=${info.fps}"
+            )
+            decoderSurface = Surface(surfaceTexture)
+            decoder = MediaCodec.createDecoderByType(mime).apply {
+                configure(videoFormat, decoderSurface, null, 0)
+                start()
+            }
+
             muxer = MediaMuxer(
                 tempVideo.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
@@ -1004,24 +1031,24 @@ internal class CinematicOfflineRenderer(
                 val filtered = CinematicTwoStage.bidirectionalMask(
                     maskFrames, centerIndex
                 )
-                gl.uploadMask(
+                glRef.uploadMask(
                     maskTexture, filtered, center.maskWidth, center.maskHeight
                 )
-                gl.compose(
+                glRef.compose(
                     center.texture, maskTexture, blurSlots, composed,
                     info.outWidth, info.outHeight, blurW, blurH,
                     intensity, center.maskWidth, center.maskHeight
                 )
                 val surface = encoderSurface ?: error("encoder surface missing")
-                gl.makeCurrent(surface)
-                gl.drawTextureToViewport(
+                glRef.makeCurrent(surface)
+                glRef.drawTextureToViewport(
                     composed.texture, info.outWidth, info.outHeight
                 )
                 EGLExt.eglPresentationTimeANDROID(
-                    gl.display, gl.currentSurface(), center.ptsUs * 1000L
+                    glRef.display, glRef.currentSurface(), center.ptsUs * 1000L
                 )
-                gl.swapBuffers(surface)
-                gl.makeCurrent()
+                glRef.swapBuffers(surface)
+                glRef.makeCurrent()
                 center.rendered = true
                 rendered++
                 drainEncoder(false)
@@ -1122,6 +1149,7 @@ internal class CinematicOfflineRenderer(
                         val eos = bufferInfo.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         if (bufferInfo.size > 0) {
+                            frameLatch.drainPermits()
                             decoder.releaseOutputBuffer(outputIndex, true)
                             // Wait for the frame to actually land in the
                             // SurfaceTexture instead of sampling whatever
@@ -1143,11 +1171,11 @@ internal class CinematicOfflineRenderer(
                                 ?: error("render slot pool exhausted")
                             slot.ptsUs = bufferInfo.presentationTimeUs
                             slot.rendered = false
-                            gl.drawOesToSlot(
+                            glRef.drawOesToSlot(
                                 oesTexture, transform, slot,
                                 info.outWidth, info.outHeight, info.rotation
                             )
-                            gl.readAnalysis(
+                            glRef.readAnalysis(
                                 slot, info.outWidth, info.outHeight,
                                 analysisBitmap
                             )
@@ -1246,7 +1274,8 @@ internal class CinematicOfflineRenderer(
             try { decoderSurface?.release() } catch (_: Exception) {}
             try { encoderSurface?.release() } catch (_: Exception) {}
             try { surfaceTexture?.release() } catch (_: Exception) {}
-            gl.release()
+            try { frameHandlerThread?.quitSafely() } catch (_: Exception) {}
+            gl?.release()
         }
     }
 
@@ -1292,7 +1321,22 @@ internal class CinematicOfflineRenderer(
             } else -1
             muxer.start()
 
-            val buffer = ByteBuffer.allocate(1024 * 1024)
+            // A 1080p keyframe at render bitrate can exceed 1 MB;
+            // readSampleData throws if the buffer is smaller than the
+            // sample, which would fail the render in the remux pass.
+            val maxSample = listOf(
+                videoExtractor.getTrackFormat(videoTrack),
+                if (audioTrack >= 0) {
+                    audioExtractor.getTrackFormat(audioTrack)
+                } else null
+            ).filterNotNull().maxOfOrNull { format ->
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                } else 0
+            } ?: 0
+            val buffer = ByteBuffer.allocate(
+                maxOf(4 * 1024 * 1024, maxSample)
+            )
             val info = MediaCodec.BufferInfo()
             var videoSamples = 0L
             var audioSamples = 0L
@@ -1352,7 +1396,11 @@ internal class CinematicOfflineRenderer(
 }
 
 /** Minimal EGL/GLES2 context for the offline renderer. */
-internal class OfflineGl(private val width: Int, private val height: Int) {
+internal class OfflineGl(
+    private val width: Int,
+    private val height: Int,
+    windowSurface: Surface? = null
+) {
     val display: EGLDisplay
     private val config: EGLConfig
     private val context: EGLContext
@@ -1363,6 +1411,7 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
     private var kawaseProgram = 0
     private var composeProgram = 0
     private var copyProgram = 0
+    private val eglSurfaces = mutableMapOf<Surface, EGLSurface>()
 
     private val positions: FloatBuffer = floatBuffer(
         floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
@@ -1378,36 +1427,145 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
         check(EGL14.eglInitialize(display, version, 0, version, 1)) {
             "eglInitialize failed"
         }
-        val configAttribs = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE,
-            EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val count = IntArray(1)
-        check(
-            EGL14.eglChooseConfig(
-                display, configAttribs, 0, configs, 0, 1, count, 0
-            ) && count[0] > 0
-        ) { "no EGL config" }
-        config = configs[0]!!
-        context = EGL14.eglCreateContext(
-            display, config, EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
-        )
-        check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
-        pbuffer = EGL14.eglCreatePbufferSurface(
-            display, config,
-            intArrayOf(EGL14.EGL_WIDTH, 16, EGL14.EGL_HEIGHT, 16, EGL14.EGL_NONE),
-            0
-        )
-        check(pbuffer != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface failed" }
+        // EGL_RECORDABLE_ANDROID (0x3142) is a CONFIG attribute, not a
+        // window-surface attribute. Passing it to
+        // eglCreateWindowSurface fails with EGL_BAD_ATTRIBUTE
+        // (0x3004) on the Edge 60 Pro -- the exact field error that
+        // killed every offline render at the first composed frame.
+        // Choose a recordable config up front, probe each candidate
+        // against the real encoder window surface (native-visual
+        // matching included), and fall back to plain configs only if
+        // no recordable config can create context+pbuffer+window.
+        fun attribs(recordable: Boolean, alpha: Int): IntArray {
+            val list = mutableListOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE,
+                EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, alpha,
+                EGL14.EGL_DEPTH_SIZE, 0,
+                EGL14.EGL_STENCIL_SIZE, 0
+            )
+            if (recordable) {
+                list += EGL_RECORDABLE_ANDROID
+                list += 1
+            }
+            list += EGL14.EGL_NONE
+            return list.toIntArray()
+        }
+        fun configAttrib(cfg: EGLConfig, attribute: Int): Int {
+            val value = IntArray(1)
+            return if (EGL14.eglGetConfigAttrib(
+                    display, cfg, attribute, value, 0
+                )
+            ) value[0] else -1
+        }
+        val candidates = mutableListOf<EGLConfig>()
+        for (set in listOf(
+            attribs(recordable = true, alpha = 8),
+            attribs(recordable = false, alpha = 8),
+            attribs(recordable = true, alpha = 0),
+            attribs(recordable = false, alpha = 0)
+        )) {
+            val found = arrayOfNulls<EGLConfig>(64)
+            val count = IntArray(1)
+            if (EGL14.eglChooseConfig(
+                    display, set, 0, found, 0, found.size, count, 0
+                )
+            ) {
+                for (i in 0 until count[0]) {
+                    found[i]?.let { cfg ->
+                        if (candidates.none { it === cfg }) candidates += cfg
+                    }
+                }
+            }
+        }
+        check(candidates.isNotEmpty()) { "no EGL config" }
+        fun score(cfg: EGLConfig): Int {
+            var score = 0
+            if (configAttrib(cfg, EGL_RECORDABLE_ANDROID) == 1) score += 8
+            if (configAttrib(cfg, EGL14.EGL_ALPHA_SIZE) == 8) score += 4
+            if (configAttrib(cfg, EGL_NATIVE_VISUAL_ID) != 0 &&
+                configAttrib(cfg, EGL_NATIVE_VISUAL_ID) != -1
+            ) score += 2
+            if (configAttrib(cfg, EGL14.EGL_CONFIG_CAVEAT) ==
+                EGL14.EGL_NONE
+            ) score += 1
+            return score
+        }
+        var chosenConfig: EGLConfig? = null
+        var chosenContext: EGLContext? = null
+        var chosenPbuffer: EGLSurface? = null
+        var lastError = 0
+        for (cfg in candidates.sortedByDescending { score(it) }) {
+            val ctx = EGL14.eglCreateContext(
+                display, cfg, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE
+                ), 0
+            )
+            if (ctx == EGL14.EGL_NO_CONTEXT) {
+                lastError = EGL14.eglGetError()
+                continue
+            }
+            val pbuf = EGL14.eglCreatePbufferSurface(
+                display, cfg,
+                intArrayOf(
+                    EGL14.EGL_WIDTH, 16, EGL14.EGL_HEIGHT, 16,
+                    EGL14.EGL_NONE
+                ), 0
+            )
+            if (pbuf == EGL14.EGL_NO_SURFACE) {
+                lastError = EGL14.eglGetError()
+                EGL14.eglDestroyContext(display, ctx)
+                continue
+            }
+            var window: EGLSurface? = null
+            if (windowSurface != null) {
+                // Surface attributes: EGL_NONE only. Recordable lives
+                // on the config (above), never here.
+                window = EGL14.eglCreateWindowSurface(
+                    display, cfg, windowSurface,
+                    intArrayOf(EGL14.EGL_NONE), 0
+                )
+                if (window == EGL14.EGL_NO_SURFACE) {
+                    lastError = EGL14.eglGetError()
+                    EGL14.eglDestroySurface(display, pbuf)
+                    EGL14.eglDestroyContext(display, ctx)
+                    continue
+                }
+            }
+            chosenConfig = cfg
+            chosenContext = ctx
+            chosenPbuffer = pbuf
+            if (windowSurface != null && window != null) {
+                eglSurfaces[windowSurface] = window
+            }
+            break
+        }
+        check(chosenConfig != null && chosenContext != null &&
+            chosenPbuffer != null) {
+            "no usable EGL config candidates=${candidates.size} " +
+                "lastError=0x${Integer.toHexString(lastError)}"
+        }
+        config = chosenConfig
+        context = chosenContext
+        pbuffer = chosenPbuffer
         current = pbuffer
+        Log.i(
+            TAG,
+            "offline EGL config recordable=" +
+                "${configAttrib(config, EGL_RECORDABLE_ANDROID)} " +
+                "nativeVisual=${configAttrib(config, EGL_NATIVE_VISUAL_ID)} " +
+                "rgba=${configAttrib(config, EGL14.EGL_RED_SIZE)}/" +
+                "${configAttrib(config, EGL14.EGL_GREEN_SIZE)}/" +
+                "${configAttrib(config, EGL14.EGL_BLUE_SIZE)}/" +
+                "${configAttrib(config, EGL14.EGL_ALPHA_SIZE)} " +
+                "surfaceType=${configAttrib(config, EGL14.EGL_SURFACE_TYPE)} " +
+                "candidates=${candidates.size}"
+        )
         makeCurrent()
     }
 
@@ -1415,18 +1573,14 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
         val target = if (surface == null) {
             pbuffer
         } else {
-            // Encoder surface wrapper is created once per render call;
-            // cache by surface identity to avoid leaking EGL surfaces.
-            // Reuse the context's own config (a second chooseConfig can
-            // return a config incompatible with the context on Mali)
-            // and mark the surface recordable: MediaCodec input
-            // surfaces require EGL_RECORDABLE_ANDROID on several
-            // drivers, otherwise creation/swap fails and the render
-            // died at the first composed frame, still showing 0%.
+            // Encoder surface wrapper is created once per render call
+            // (usually already probed in init) and cached by identity.
+            // Recordable is a config attribute chosen in init; passing
+            // it as a surface attribute is EGL_BAD_ATTRIBUTE (0x3004).
             eglSurfaces.getOrPut(surface) {
                 val created = EGL14.eglCreateWindowSurface(
                     display, config, surface,
-                    intArrayOf(EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE), 0
+                    intArrayOf(EGL14.EGL_NONE), 0
                 )
                 check(created != EGL14.EGL_NO_SURFACE) {
                     "eglCreateWindowSurface failed " +
@@ -1444,8 +1598,6 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
         current = target
     }
 
-    private val eglSurfaces = mutableMapOf<Surface, EGLSurface>()
-
     fun currentSurface(): EGLSurface = current
 
     fun swapBuffers(surface: Surface) {
@@ -1458,9 +1610,12 @@ internal class OfflineGl(private val width: Int, private val height: Int) {
     }
 
     private companion object {
-        // EGL_ANDROID_recordable: required for MediaCodec input
-        // surfaces on several drivers; not in the EGL14 constants.
+        // EGL_ANDROID_recordable config attribute: required for
+        // MediaCodec input surfaces on several drivers; not in the
+        // EGL14 constants. Never pass it as a surface attribute.
         const val EGL_RECORDABLE_ANDROID = 0x3142
+        const val EGL_NATIVE_VISUAL_ID = 0x302E
+        private const val TAG = "CinematicRender"
     }
 
     fun createPrograms() {
