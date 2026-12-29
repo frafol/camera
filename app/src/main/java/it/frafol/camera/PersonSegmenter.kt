@@ -38,6 +38,45 @@ import java.security.MessageDigest
  * Portrait/Slow Motion. Providers are timed and the fastest kept:
  * NNAPI is not automatically fastest on MediaTek drivers.
  */
+/**
+ * SHA-256 verification cache keyed by file identity (path, length,
+ * last-modified). Verification runs once per downloaded file, not
+ * once per mask: re-hashing 25.9 MB on every inference call cost
+ * hundreds of MB/s of hashing on the inference thread and alone
+ * could keep the mask rate under target. A replaced file (different
+ * length or mtime) is re-verified.
+ */
+internal class ModelVerificationCache(
+    private val hashFile: (File) -> String?
+) {
+    private data class Entry(
+        val length: Long,
+        val lastModified: Long,
+        val sha256: String,
+        val verified: Boolean
+    )
+
+    private val entries = HashMap<String, Entry>()
+
+    @Synchronized
+    fun verified(file: File, expectedBytes: Long, expectedSha256: String): Boolean {
+        if (!file.exists() || file.length() != expectedBytes) return false
+        val key = file.absolutePath
+        val cached = entries[key]
+        if (cached != null && cached.length == file.length() &&
+            cached.lastModified == file.lastModified() &&
+            cached.sha256 == expectedSha256
+        ) {
+            return cached.verified
+        }
+        val ok = hashFile(file) == expectedSha256
+        entries[key] = Entry(
+            file.length(), file.lastModified(), expectedSha256, ok
+        )
+        return ok
+    }
+}
+
 class PersonSegmenter(context: Context) {
     enum class State { NOT_STARTED, DOWNLOADING, READY, FAILED }
 
@@ -73,13 +112,13 @@ class PersonSegmenter(context: Context) {
     private var providerIndex = 0
     private var trialRuns = 0
     private var trialMs = 0f
+    private var warmupDone = false
     private var bestProviderIndex = -1
     private var bestProviderMs = Float.MAX_VALUE
     private var benchmarking = true
     private var downloadThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var nextRetryMs = 0L
-    @Volatile private var modnetFailedUntilMs = 0L
     private var mask = FloatArray(0)
     private var inputData = FloatArray(0)
     private var pixels = IntArray(0)
@@ -87,26 +126,18 @@ class PersonSegmenter(context: Context) {
     private fun modelFile(spec: ModelSpec): File =
         File(File(appContext.filesDir, "cinematic_models").apply { mkdirs() }, spec.fileName)
 
-    private fun verified(spec: ModelSpec, file: File): Boolean {
-        if (!file.exists() || file.length() != spec.bytes) return false
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    digest.update(buf, 0, read)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) } == spec.sha256
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun verified(spec: ModelSpec, file: File): Boolean =
+        verificationCache.verified(file, spec.bytes, spec.sha256)
 
     private fun downloadAsync(spec: ModelSpec) {
-        if (downloadThread?.isAlive == true || closed) return
+        if (closed) return
+        // One download per model file across segmenter instances:
+        // leaving and re-entering Cinematic creates a new segmenter,
+        // and two writers on the same .part file corrupted each
+        // other's download.
+        synchronized(downloadLock) {
+            if (!downloadsInProgress.add(spec.fileName)) return
+        }
         if (state != State.READY) state = State.DOWNLOADING
         downloadThread = Thread({
             var conn: HttpURLConnection? = null
@@ -142,15 +173,21 @@ class PersonSegmenter(context: Context) {
                 Log.w(TAG, "model download failed name=${spec.name}", e)
                 part.delete()
                 if (!closed) {
+                    // Backoff per model, shared across instances, so
+                    // offline re-entry does not retry in a tight loop.
                     if (spec.modnet) {
                         modnetFailedUntilMs =
                             SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                         // Fall back to the small model for this session.
-                        if (!verified(SELFIE, modelFile(SELFIE))) {
-                            downloadThread = null
+                        if (!verified(SELFIE, modelFile(SELFIE)) &&
+                            SystemClock.elapsedRealtime() >= selfieFailedUntilMs
+                        ) {
                             downloadAsync(SELFIE)
                             return@Thread
                         }
+                    } else {
+                        selfieFailedUntilMs =
+                            SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                     }
                     if (activeModel == null) {
                         state = State.FAILED
@@ -159,22 +196,27 @@ class PersonSegmenter(context: Context) {
                 }
             } finally {
                 conn?.disconnect()
+                synchronized(downloadLock) {
+                    downloadsInProgress.remove(spec.fileName)
+                }
             }
         }, "CinematicModelDownload").apply { isDaemon = true; start() }
     }
 
     /**
      * Best model available right now. MODNet when cached; otherwise
-     * starts its download and uses cached Selfie meanwhile (starting
-     * that download too only if MODNet recently failed, to avoid two
-     * competing downloads on first open).
+     * its download starts and the tiny Selfie fallback (462 KB) is
+     * fetched in parallel from the first open, so the effect works
+     * while the 25.9 MB model is still arriving instead of staying
+     * sharp for the whole first download. Both respect the shared
+     * per-model failure backoff.
      */
     private fun desiredModel(): ModelSpec? {
         val now = SystemClock.elapsedRealtime()
         if (verified(MODNET, modelFile(MODNET))) return MODNET
         if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
         if (verified(SELFIE, modelFile(SELFIE))) return SELFIE
-        if (now < modnetFailedUntilMs) downloadAsync(SELFIE)
+        if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
         return null
     }
 
@@ -239,6 +281,7 @@ class PersonSegmenter(context: Context) {
                 state = State.READY
                 trialRuns = 0
                 trialMs = 0f
+                warmupDone = false
                 Log.i(TAG, "segmenter model=${desired.name} provider=$provider")
                 return created
             } catch (e: Throwable) {
@@ -409,6 +452,13 @@ class PersonSegmenter(context: Context) {
      */
     private fun noteProviderTiming(spec: ModelSpec, inferenceMs: Float) {
         if (!benchmarking) return
+        // Discard each provider's first run: graph compilation /
+        // NNAPI partition setup made the first provider (NNAPI) look
+        // slowest for a one-off reason and skewed the choice.
+        if (!warmupDone) {
+            warmupDone = true
+            return
+        }
         trialRuns++
         trialMs += inferenceMs
         if (trialRuns < TRIAL_RUNS) return
@@ -442,6 +492,7 @@ class PersonSegmenter(context: Context) {
         providerIndex = index
         trialRuns = 0
         trialMs = 0f
+        warmupDone = false
         try {
             session = createSession(spec, PROVIDERS[index])
             activeModel = spec
@@ -464,6 +515,26 @@ class PersonSegmenter(context: Context) {
 
     companion object {
         private const val TAG = "PersonSegmenter"
+        private val verificationCache = ModelVerificationCache { file ->
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        digest.update(buf, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        private val downloadLock = Object()
+        private val downloadsInProgress = HashSet<String>()
+        @Volatile private var modnetFailedUntilMs = 0L
+        @Volatile private var selfieFailedUntilMs = 0L
         private const val RETRY_BACKOFF_MS = 30_000L
         private const val TRIAL_RUNS = 5
         private const val FAST_ENOUGH_MS = 30f

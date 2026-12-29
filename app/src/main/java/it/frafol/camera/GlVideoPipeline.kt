@@ -1603,12 +1603,11 @@ class GlVideoPipeline(
                 (maskSubjectPresent || maskEffectStrength > 0.001f) &&
                 cinematicIntensity > 0.001f
             ) {
-                // First mask has no measured rate yet: do not zero the
-                // effect until the second mask. Held masks carry their
-                // own gradual strength and never snap sharp.
-                val rate = if (maskRate <= 0f) 1f
-                    else CinematicMath.rateStrength(maskRate)
-                staleFade * rate * maskEffectStrength.coerceIn(0f, 1f)
+                // The engine's sustained rate gate (below 10 masks/s
+                // pauses with a warning) is already folded into
+                // maskEffectStrength with a ramp; applying an instant
+                // rate factor here too would flicker around the floor.
+                staleFade * maskEffectStrength.coerceIn(0f, 1f)
             } else {
                 0f
             }
@@ -1764,14 +1763,13 @@ class GlVideoPipeline(
                 GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisReadBuffer
             )
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            analysisFlipBuffer.clear()
-            val rowBytes = sizeW * 4
-            for (y in 0 until sizeH) {
-                analysisReadBuffer.position((sizeH - 1 - y) * rowBytes)
-                analysisReadBuffer.get(analysisRow)
-                analysisFlipBuffer.put(analysisRow)
-            }
-            analysisFlipBuffer.position(0)
+            // Only sizeW*4 bytes per row: copying the whole long-side
+            // scratch row underflowed in portrait and no mask was
+            // ever produced there.
+            CinematicMath.flipRgbaRows(
+                analysisReadBuffer, analysisFlipBuffer, analysisRow,
+                sizeW, sizeH
+            )
             bitmap.copyPixelsFromBuffer(analysisFlipBuffer)
             val readbackMs =
                 (SystemClock.elapsedRealtimeNanos() - readbackStart) / 1_000_000f

@@ -173,8 +173,10 @@ the second camera.
   full strength through brief evidence loss, then faded gradually to
   zero by 1.8 s. Per-pixel smoothing is asymmetric (fast acquisition,
   slower release), mask dilation grows with measured motion speed and
-  mask age so a pan does not eat the subject, and a slower mask rate
-  weakens the effect gradually instead of switching it off. The blur
+  mask age so a pan does not eat the subject. If the measured mask
+  rate stays below 10 masks/s the effect pauses with a HUD warning
+  (strength ramped, never snapped) and resumes once the rate
+  recovers; inference keeps probing while paused. The blur
   source excludes a dilated subject mask, so subject-edge colours
   cannot leak back as a halo. AppLog records model/provider, mask
   dimensions, rate, age, timings, subject area/mean, held state,

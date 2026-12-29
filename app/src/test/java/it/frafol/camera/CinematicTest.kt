@@ -112,11 +112,80 @@ class CinematicTest {
     }
 
     @Test
-    fun rateStrengthIsGradual() {
+    fun rateStrengthFollowsTenMaskFloor() {
         assertEquals(0f, CinematicMath.rateStrength(0f), 0.001f)
-        assertTrue(CinematicMath.rateStrength(5f) in 0.62f..0.75f)
-        assertTrue(CinematicMath.rateStrength(8f) in 0.8f..0.95f)
+        assertEquals(0f, CinematicMath.rateStrength(5f), 0.001f)
+        assertEquals(0f, CinematicMath.rateStrength(9.9f), 0.001f)
+        assertEquals(1f, CinematicMath.rateStrength(10f), 0.001f)
         assertEquals(1f, CinematicMath.rateStrength(15f), 0.001f)
+    }
+
+    @Test
+    fun rateGatePausesBelowTenAndResumesWithHysteresis() {
+        val gate = CinematicMath.RateGate()
+        // Startup / brief dip: not paused.
+        assertFalse(gate.update(6f, 1_000L))
+        assertFalse(gate.update(6f, 2_999L))
+        // Sustained below 10 masks/s for 2 s: effect off.
+        assertTrue(gate.update(6f, 3_000L))
+        // Hovering at the floor does not resume it.
+        assertTrue(gate.update(10.5f, 4_000L))
+        assertTrue(gate.update(10.5f, 6_000L))
+        // Sustained recovery past the resume threshold resumes.
+        assertTrue(gate.update(12f, 7_000L))
+        assertFalse(gate.update(12f, 8_000L))
+        // A healthy rate never pauses.
+        assertFalse(gate.update(15f, 20_000L))
+    }
+
+    @Test
+    fun flipRgbaRowsRectangularPortraitAndLandscape() {
+        // Regression: portrait rows are 224*4 bytes while the scratch
+        // row is sized for the 384 long side; copying the whole
+        // scratch underflowed and no mask was ever produced.
+        for ((width, height) in listOf(224 to 384, 384 to 224, 4 to 3)) {
+            val src = java.nio.ByteBuffer.allocate(width * height * 4)
+            for (y in 0 until height) {
+                for (x in 0 until width * 4) {
+                    src.put(((y * 31 + x) and 0xFF).toByte())
+                }
+            }
+            val dst = java.nio.ByteBuffer.allocate(width * height * 4)
+            val scratch = ByteArray(384 * 4)
+            CinematicMath.flipRgbaRows(src, dst, scratch, width, height)
+            for (y in 0 until height) {
+                for (x in 0 until width * 4) {
+                    val expected = (((height - 1 - y) * 31 + x) and 0xFF).toByte()
+                    assertEquals(
+                        "w=$width h=$height y=$y x=$x",
+                        expected, dst.get(y * width * 4 + x)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun modelVerificationIsCachedPerFileIdentity() {
+        val file = java.io.File.createTempFile("modnet", ".onnx")
+        try {
+            file.writeBytes(ByteArray(16) { it.toByte() })
+            var hashes = 0
+            val cache = ModelVerificationCache { hashes++; "abc" }
+            assertTrue(cache.verified(file, 16L, "abc"))
+            // Per-mask calls must not re-hash the 25.9 MB model.
+            repeat(50) { assertTrue(cache.verified(file, 16L, "abc")) }
+            assertEquals(1, hashes)
+            // Wrong size never verifies and does not hash.
+            assertFalse(cache.verified(file, 17L, "abc"))
+            assertEquals(1, hashes)
+            // A replaced file (new mtime) is re-verified.
+            file.setLastModified(file.lastModified() + 10_000L)
+            assertTrue(cache.verified(file, 16L, "abc"))
+            assertEquals(2, hashes)
+        } finally {
+            file.delete()
+        }
     }
 
     @Test
@@ -208,10 +277,10 @@ class CinematicTest {
                 PowerManager.THERMAL_STATUS_NONE, 30f
             )
         )
-        // 9 masks/s stays REDUCED (weakened by rateStrength), it is
-        // not pushed to MINIMAL any more.
+        // Below the 10 masks/s floor REDUCED drops to MINIMAL: the
+        // smaller model input is the real cost that can recover rate.
         assertEquals(
-            CinematicMath.Quality.REDUCED,
+            CinematicMath.Quality.MINIMAL,
             CinematicMath.qualityFor(
                 CinematicMath.Quality.REDUCED, 9f,
                 PowerManager.THERMAL_STATUS_NONE, 30f
@@ -275,12 +344,13 @@ class CinematicTest {
 
     @Test
     fun slowRateMustBeSustainedBeforeDisablingEffect() {
-        assertFalse(CinematicMath.slowRateSustained(4f, 1_000L, 4_999L))
-        assertTrue(CinematicMath.slowRateSustained(4f, 1_000L, 5_000L))
-        // 9 masks/s is degraded, not disabled: rateStrength weakens it.
-        assertFalse(CinematicMath.slowRateSustained(9f, 1_000L, 9_000L))
+        assertFalse(CinematicMath.slowRateSustained(9f, 1_000L, 2_999L))
+        assertTrue(CinematicMath.slowRateSustained(9f, 1_000L, 3_000L))
+        assertTrue(CinematicMath.slowRateSustained(4f, 1_000L, 3_000L))
+        // At/above the 10 masks/s floor the effect stays on.
+        assertFalse(CinematicMath.slowRateSustained(10f, 1_000L, 9_000L))
         assertFalse(CinematicMath.slowRateSustained(0f, 1_000L, 5_000L))
-        assertFalse(CinematicMath.slowRateSustained(4f, 0L, 5_000L))
+        assertFalse(CinematicMath.slowRateSustained(9f, 0L, 5_000L))
     }
 
     @Test

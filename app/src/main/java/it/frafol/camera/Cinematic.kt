@@ -20,7 +20,8 @@ import kotlin.math.exp
  */
 object CinematicMath {
     const val TARGET_MASK_UPDATES_PER_SEC = 15f
-    const val MIN_MASK_UPDATES_PER_SEC = 5f
+    const val MIN_MASK_UPDATES_PER_SEC = 10f
+    const val RESUME_MASK_UPDATES_PER_SEC = 11f
     const val MAX_MASK_AGE_MS = 1_800L
     const val MASK_SHORT_SIDE = 224
     const val MASK_LONG_SIDE = 384
@@ -31,6 +32,82 @@ object CinematicMath {
     fun analysisDimensions(portrait: Boolean): Pair<Int, Int> =
         if (portrait) MASK_SHORT_SIDE to MASK_LONG_SIDE
         else MASK_LONG_SIDE to MASK_SHORT_SIDE
+
+    /**
+     * Vertically flips RGBA rows from [src] into [dst] (GL readback is
+     * bottom-up, Bitmap is top-down). Only [width] * 4 bytes per row are
+     * copied: the scratch row is sized for the long side, and copying
+     * the whole scratch in portrait (224-wide rows, 384-wide scratch)
+     * underflowed the source buffer on every frame, so no mask was
+     * ever produced in the default orientation.
+     */
+    fun flipRgbaRows(
+        src: java.nio.ByteBuffer,
+        dst: java.nio.ByteBuffer,
+        scratch: ByteArray,
+        width: Int,
+        height: Int
+    ) {
+        val rowBytes = width * 4
+        require(scratch.size >= rowBytes) { "scratch row too small" }
+        dst.clear()
+        for (y in 0 until height) {
+            src.position((height - 1 - y) * rowBytes)
+            src.get(scratch, 0, rowBytes)
+            dst.put(scratch, 0, rowBytes)
+        }
+        dst.position(0)
+    }
+
+    /**
+     * Sustained mask-rate gate from the product specification: below
+     * [MIN_MASK_UPDATES_PER_SEC] masks/s sustained, the effect turns
+     * off (with a HUD warning) instead of showing a misregistered
+     * cut-out; inference keeps probing and the effect resumes once the
+     * rate recovers past [RESUME_MASK_UPDATES_PER_SEC] sustained, so a
+     * rate hovering at the floor cannot flicker the effect.
+     */
+    class RateGate(
+        private val pauseAfterMs: Long = 2_000L,
+        private val resumeAfterMs: Long = 1_000L
+    ) {
+        var paused: Boolean = false
+            private set
+        private var slowSinceMs = 0L
+        private var fastSinceMs = 0L
+
+        fun reset() {
+            paused = false
+            slowSinceMs = 0L
+            fastSinceMs = 0L
+        }
+
+        /** Returns the paused state after observing [rate] at [nowMs]. */
+        fun update(rate: Float, nowMs: Long): Boolean {
+            if (!paused) {
+                if (rate in 0.1f..<MIN_MASK_UPDATES_PER_SEC) {
+                    if (slowSinceMs == 0L) slowSinceMs = nowMs
+                    if (nowMs - slowSinceMs >= pauseAfterMs) {
+                        paused = true
+                        fastSinceMs = 0L
+                    }
+                } else {
+                    slowSinceMs = 0L
+                }
+            } else {
+                if (rate >= RESUME_MASK_UPDATES_PER_SEC) {
+                    if (fastSinceMs == 0L) fastSinceMs = nowMs
+                    if (nowMs - fastSinceMs >= resumeAfterMs) {
+                        paused = false
+                        slowSinceMs = 0L
+                    }
+                } else {
+                    fastSinceMs = 0L
+                }
+            }
+            return paused
+        }
+    }
 
     /**
      * Every level reduces a real cost: model input long side first
@@ -73,7 +150,7 @@ object CinematicMath {
             // measured rate at 10/s, so requiring 15/s there could never
             // recover after a transient thermal/slow period.
             !moderate && current == Quality.MINIMAL &&
-                maskUpdatesPerSec >= 9.5f && inferenceMs < 66f -> Quality.REDUCED
+                maskUpdatesPerSec >= 13f && inferenceMs < 66f -> Quality.REDUCED
             !moderate && current == Quality.REDUCED &&
                 maskUpdatesPerSec >= 14.5f && inferenceMs < 50f -> Quality.FULL
             else -> current
@@ -364,15 +441,14 @@ object CinematicMath {
     }
 
     /**
-     * Steady effect strength for measured mask rate. A slow mask is
-     * weakened gradually, never switched off outright.
+     * Steady effect strength for measured mask rate. Below
+     * [MIN_MASK_UPDATES_PER_SEC] the effect is off (the engine's
+     * [RateGate] adds the sustained/hysteresis timing and ramps the
+     * strength so the switch itself never snaps); at or above the
+     * floor it is full.
      */
-    fun rateStrength(maskUpdatesPerSec: Float): Float = when {
-        maskUpdatesPerSec <= 0f -> 0f
-        maskUpdatesPerSec >= 10f -> 1f
-        maskUpdatesPerSec <= 4f -> 0.62f
-        else -> 0.62f + (maskUpdatesPerSec - 4f) / 6f * 0.38f
-    }
+    fun rateStrength(maskUpdatesPerSec: Float): Float =
+        if (maskUpdatesPerSec >= MIN_MASK_UPDATES_PER_SEC) 1f else 0f
 
     /** Canonical composed-frame dimensions for a display rotation. */
     fun outputDimensions(displayRotationDegrees: Int): Pair<Int, Int> =
@@ -396,7 +472,7 @@ object CinematicMath {
         maskUpdatesPerSec: Float,
         slowSinceMs: Long,
         nowMs: Long,
-        requiredMs: Long = 4_000L
+        requiredMs: Long = 2_000L
     ): Boolean =
         maskUpdatesPerSec in 0.1f..<MIN_MASK_UPDATES_PER_SEC &&
             slowSinceMs > 0L && nowMs - slowSinceMs >= requiredMs
@@ -447,7 +523,8 @@ data class CinematicStats(
     val maskHeight: Int = 0,
     val held: Boolean = false,
     val effectStrength: Float = 1f,
-    val motionPxPerSec: Float = 0f
+    val motionPxPerSec: Float = 0f,
+    val maskTooSlow: Boolean = false
 )
 
 /**
@@ -474,7 +551,9 @@ class CinematicMaskEngine(private val context: Context) {
     private var previousLuma: FloatArray? = null
     private var previousLumaTimestampMs = 0L
     @Volatile private var processing = false
-    private var slowSinceMs = 0L
+    private val rateGate = CinematicMath.RateGate()
+    private var rateGateStrength = 1f
+    private var lastGateFrameTimestampMs = 0L
     private var lastStatsLogMs = 0L
     private var maskWidth = 0
     private var maskHeight = 0
@@ -513,7 +592,10 @@ class CinematicMaskEngine(private val context: Context) {
         synchronized(lifecycleLock) {
             if (running) return
             val previous = thread
-            if (previous != null && previous !== Thread.currentThread()) previous.join()
+            if (previous != null && previous !== Thread.currentThread()) {
+                previous.join(STOP_JOIN_TIMEOUT_MS)
+                if (previous.isAlive) AppLog.w("Cinematic", "previous mask thread still stopping")
+            }
             running = true
             generation++
             val gen = generation
@@ -523,7 +605,8 @@ class CinematicMaskEngine(private val context: Context) {
             subjectPresent = false
             previousLuma = null
             previousLumaTimestampMs = 0L
-            slowSinceMs = 0L
+            rateGate.reset(); rateGateStrength = 1f
+            lastGateFrameTimestampMs = 0L
             lastStatsLogMs = 0L
             maskWidth = 0; maskHeight = 0; weakSinceMs = 0L
             lastGoodMaskTimestampMs = 0L; motionPxPerSec = 0f
@@ -550,7 +633,15 @@ class CinematicMaskEngine(private val context: Context) {
             }
             toJoin = thread
         }
-        if (toJoin != null && toJoin !== Thread.currentThread()) toJoin.join()
+        if (toJoin != null && toJoin !== Thread.currentThread()) {
+            // Bounded: a stuck inference/download must not hang mode
+            // teardown. The generation bump above already invalidates
+            // its callbacks; the daemon thread exits on its own.
+            toJoin.join(STOP_JOIN_TIMEOUT_MS)
+            if (toJoin.isAlive) {
+                AppLog.w("Cinematic", "mask thread did not stop in time")
+            }
+        }
         synchronized(lifecycleLock) {
             if (thread === toJoin) thread = null
         }
@@ -613,6 +704,8 @@ class CinematicMaskEngine(private val context: Context) {
                         presence.reset(); subjectPresent = false
                         previousLuma = null; previousLumaTimestampMs = 0L
                         lastMaskFrameTimestampMs = 0L; weakSinceMs = 0L
+                        rateGate.reset(); rateGateStrength = 1f
+                        lastGateFrameTimestampMs = 0L
                         lastGoodMaskTimestampMs = 0L; motionPxPerSec = 0f
                         loggedSubjectPresent = false
                     }
@@ -753,27 +846,41 @@ class CinematicMaskEngine(private val context: Context) {
                     quality = CinematicMath.qualityFor(
                         quality, updatesPerSec, thermal, inferenceMsEma
                     )
-                    if (updatesPerSec in 0.1f..<CinematicMath.MIN_MASK_UPDATES_PER_SEC) {
-                        if (slowSinceMs == 0L) slowSinceMs = now
-                        if (CinematicMath.slowRateSustained(
-                                updatesPerSec, slowSinceMs, now
-                            )
-                        ) {
-                            // Diagnostic only. The effect is weakened by
-                            // rateStrength, never hard-disabled: switching
-                            // it off was another sharp-snap path.
-                            AppLog.w(
-                                "Cinematic",
-                                "mask rate slow sustained mask/s=%.1f quality=%s"
-                                    .format(
-                                        java.util.Locale.US,
-                                        updatesPerSec, quality
-                                    )
-                            )
-                            slowSinceMs = now
-                        }
-                    } else slowSinceMs = 0L
-                    val effectEnabled = effectStrength > 0.001f
+                    // Specification gate: sustained below 10 masks/s
+                    // turns the effect off with a HUD warning. The
+                    // strength ramps over ~400 ms of frame time so
+                    // neither pausing nor resuming snaps, and inference
+                    // keeps probing while paused.
+                    val wasPaused = rateGate.paused
+                    val maskTooSlow = rateGate.update(updatesPerSec, now)
+                    if (maskTooSlow != wasPaused) {
+                        AppLog.w(
+                            "Cinematic",
+                            "mask rate gate paused=%s mask/s=%.1f quality=%s"
+                                .format(
+                                    java.util.Locale.US,
+                                    maskTooSlow, updatesPerSec, quality
+                                )
+                        )
+                    }
+                    val gateDtMs = if (lastGateFrameTimestampMs > 0L) {
+                        (frame.timestampMs - lastGateFrameTimestampMs)
+                            .coerceIn(0L, 250L)
+                    } else {
+                        33L
+                    }
+                    lastGateFrameTimestampMs = frame.timestampMs
+                    val gateTarget = if (maskTooSlow) 0f else 1f
+                    val gateStep = gateDtMs / 400f
+                    rateGateStrength = when {
+                        rateGateStrength < gateTarget ->
+                            minOf(gateTarget, rateGateStrength + gateStep)
+                        rateGateStrength > gateTarget ->
+                            maxOf(gateTarget, rateGateStrength - gateStep)
+                        else -> rateGateStrength
+                    }
+                    effectStrength *= rateGateStrength
+                    val effectEnabled = effectStrength > 0.001f && !maskTooSlow
                     val snapshot = CinematicStats(
                         inferenceMs = inferenceMsEma,
                         preprocessMs = preprocessMsEma,
@@ -799,7 +906,8 @@ class CinematicMaskEngine(private val context: Context) {
                         maskHeight = outHeight,
                         held = held,
                         effectStrength = effectStrength,
-                        motionPxPerSec = motionPxPerSec
+                        motionPxPerSec = motionPxPerSec,
+                        maskTooSlow = maskTooSlow
                     )
                     lastStats = snapshot
                     if (now - lastStatsLogMs >= 5_000L) {
@@ -887,6 +995,7 @@ class CinematicMaskEngine(private val context: Context) {
     }
 
     private companion object {
+        const val STOP_JOIN_TIMEOUT_MS = 1_500L
         const val LUMA_SHORT = 48
         const val LUMA_LONG = 84
     }
