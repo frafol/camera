@@ -951,7 +951,7 @@ internal class CinematicOfflineRenderer(
             }
             val composed = glRef.createSlot(info.outWidth, info.outHeight)
             val maskTexture = glRef.createMaskTexture()
-            val foregroundColourTexture = glRef.createMaskTexture()
+            val backgroundColourTexture = glRef.createMaskTexture()
 
             extractor = MediaExtractor().apply {
                 setDataSource(context, master, null)
@@ -1128,10 +1128,10 @@ internal class CinematicOfflineRenderer(
                     maskTexture, filtered, centerCoc, centerForeground,
                     centerDepth, center.maskWidth, center.maskHeight
                 )
-                if (center.foregroundColourGlBytes != null) {
-                    glRef.uploadForegroundColour(
-                        foregroundColourTexture,
-                        center.foregroundColourGlBytes!!,
+                if (center.backgroundColourGlBytes != null) {
+                    glRef.uploadBackgroundColour(
+                        backgroundColourTexture,
+                        center.backgroundColourGlBytes!!,
                         center.maskWidth, center.maskHeight
                     )
                 }
@@ -1140,7 +1140,13 @@ internal class CinematicOfflineRenderer(
                     info.outWidth, info.outHeight, blurW, blurH,
                     intensity, center.maskWidth, center.maskHeight,
                     center.ptsUs / 1_000_000f,
-                    foregroundColourTexture = foregroundColourTexture
+                    // No B estimate for this frame: pass 0 so the
+                    // compose keeps the subject exactly sharp
+                    // instead of reusing a stale estimate.
+                    backgroundColourTexture =
+                        if (center.backgroundColourGlBytes != null) {
+                            backgroundColourTexture
+                        } else 0
                 )
                 // Encoder backpressure: free finished output buffers
                 // before queueing another input frame. swapBuffers
@@ -1457,16 +1463,15 @@ internal class CinematicOfflineRenderer(
                                         radius = 4, epsilon = 0.0015f
                                     )
                                 } else FloatArray(result.width * result.height)
-                                // Decontaminated foreground colour
-                                // (local background estimate) for
-                                // every frame; GL compose blends it
-                                // in the uncertain alpha band.
-                                val foregroundColourGlBytes =
+                                // Local background estimate B for
+                                // every frame; GL compose solves F
+                                // from the full-res sharp pixel.
+                                val backgroundColourGlBytes =
                                     if (argb != null && tracked.found) {
                                         CinematicRedesign
-                                            .foregroundToGlBytes(
+                                            .backgroundColourToGlBytes(
                                                 CinematicRedesign
-                                                    .decontaminateForeground(
+                                                    .estimateBackgroundColour(
                                                         argb, guidedMask,
                                                         result.width,
                                                         result.height
@@ -1510,8 +1515,8 @@ internal class CinematicOfflineRenderer(
                                 slot.mask = guidedMask
                                 slot.luma = luma
                                 slot.depth = alignedDepth
-                                slot.foregroundColourGlBytes =
-                                    foregroundColourGlBytes
+                                slot.backgroundColourGlBytes =
+                                    backgroundColourGlBytes
                                 slot.focusDisparity = rackFocus.update(
                                     CinematicRedesign.focusDisparity(
                                         alignedDepth, guidedMask
@@ -2071,7 +2076,7 @@ internal class OfflineGl(
 
     fun createMaskTexture(): Int = createTexture(2, 2)
 
-    fun uploadForegroundColour(
+    fun uploadBackgroundColour(
         texture: Int,
         glBytes: ByteArray,
         w: Int,
@@ -2196,7 +2201,7 @@ internal class OfflineGl(
         maskW: Int,
         maskH: Int,
         timeSeconds: Float = 0f,
-        foregroundColourTexture: Int = 0
+        backgroundColourTexture: Int = 0
     ) {
         val effect = intensity.coerceIn(0f, 1f)
         fun downsampleLayer(target: CinematicOfflineRendererSlot, layerMode: Float) {
@@ -2254,10 +2259,14 @@ internal class OfflineGl(
             bindTexture(composeProgram, "uBlurSmallTex", 3, blurSlots[2].texture)
             bindTexture(composeProgram, "uForegroundTex", 4, foreground.texture)
             bindTexture(
-                composeProgram, "uForegroundColourTex", 5,
-                if (foregroundColourTexture != 0) {
-                    foregroundColourTexture
+                composeProgram, "uBackgroundColourTex", 5,
+                if (backgroundColourTexture != 0) {
+                    backgroundColourTexture
                 } else maskTexture
+            )
+            uniform1f(
+                composeProgram, "uHasBackgroundColour",
+                if (backgroundColourTexture != 0) 1f else 0f
             )
             uniform2f(composeProgram, "uSubjectCentroid", 0.5f, 0.5f)
             uniform2f(
@@ -2388,7 +2397,7 @@ internal class CinematicOfflineRendererSlot(
     var maskHeight: Int = 0,
     var luma: FloatArray? = null,
     var depth: FloatArray? = null,
-    var foregroundColourGlBytes: ByteArray? = null,
+    var backgroundColourGlBytes: ByteArray? = null,
     var focusDisparity: Float = 0.65f,
     var rendered: Boolean = false
 )

@@ -343,7 +343,8 @@ internal object GlVideoShaders {
                 uniform sampler2D uBlurTex;
                 uniform sampler2D uBlurSmallTex;
                 uniform sampler2D uForegroundTex;
-                uniform sampler2D uForegroundColourTex;
+                uniform sampler2D uBackgroundColourTex;
+                uniform float uHasBackgroundColour;
                 uniform sampler2D uMaskTex;
                 uniform vec2 uSubjectCentroid;
                 uniform vec2 uMaskTexel;
@@ -414,17 +415,31 @@ internal object GlVideoShaders {
                     // Controlled highlight recovery in blurred areas.
                     float highlight = smoothstep(0.62, 1.0, lum(bgLarge));
                     blurredLinear *= 1.0 + highlight * coc * 0.38;
-                    // Decontaminated foreground colour (local
-                    // background estimate, CPU/native analysis res):
-                    // blended only in the uncertain alpha band so
-                    // hair/ear edges lose the background tint
-                    // without touching confident subject pixels.
-                    vec3 fgDecontaminated = texture2D(
-                        uForegroundColourTex, vUv).rgb;
+                    // Foreground decontamination as a low-frequency
+                    // chromatic correction only: uBackgroundColourTex
+                    // holds the local background estimate B at
+                    // analysis resolution, and F is solved here from
+                    // the full-resolution sharp pixel,
+                    // observed = alpha*F + (1-alpha)*B, in linear
+                    // light. The sharp pixel keeps all hair/finger
+                    // detail (dF/dObserved = 1/alpha); no upscaled
+                    // analysis-resolution foreground colour ever
+                    // replaces it. Blended only in the uncertain
+                    // alpha band; confident subject pixels and the
+                    // no-estimate fallback stay exactly sharp.
+                    vec3 backgroundLinear = toLinear(texture2D(
+                        uBackgroundColourTex, vUv).rgb);
+                    float alphaFloor = max(subject, 0.08);
+                    vec3 fgDecontaminated = clamp(
+                        (sharpLinear -
+                            (1.0 - subject) * backgroundLinear) /
+                            alphaFloor,
+                        0.0, 1.0);
                     float uncertainBand = 4.0 * subject * (1.0 - subject);
                     vec3 subjectLinear = mix(
-                        sharpLinear, toLinear(fgDecontaminated),
-                        clamp(uncertainBand, 0.0, 1.0) * 0.85);
+                        sharpLinear, fgDecontaminated,
+                        clamp(uncertainBand, 0.0, 1.0) * 0.85 *
+                            clamp(uHasBackgroundColour, 0.0, 1.0));
                     vec3 composedLinear = mix(
                         blurredLinear, subjectLinear, subject);
                     // Foreground layer (nearer than focus) blurs over
@@ -703,7 +718,8 @@ class GlVideoPipeline(
     @Volatile var cinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile var cinematicUploadSink: ((Float) -> Unit)? = null
     private var maskTex = 0
-    private var foregroundColourTex = 0
+    private var backgroundColourTex = 0
+    private var backgroundColourValid = false
     @Volatile private var cinematicSubjectCentroidX = 0.5f
     @Volatile private var cinematicSubjectCentroidY = 0.5f
     @Volatile private var cinematicDebugEnabled = false
@@ -1156,16 +1172,21 @@ class GlVideoPipeline(
                         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf
                     )
                 }
-                // Decontaminated foreground colour texture, same
-                // analysis size/rows as the packed mask.
-                val fgBytes = update.foregroundColourGlBytes
-                if (fgBytes != null && fgBytes.size >= width * height * 4) {
-                    if (foregroundColourTex == 0) {
+                // Background-estimate B texture, same analysis
+                // size/rows as the packed mask. A frame without an
+                // estimate must not reuse a stale B from an earlier
+                // frame: the compose then keeps the subject sharp.
+                val bgBytes = update.backgroundColourGlBytes
+                backgroundColourValid =
+                    bgBytes != null && bgBytes.size >= width * height * 4
+                if (backgroundColourValid) {
+                    val fgBytes = bgBytes!!
+                    if (backgroundColourTex == 0) {
                         val t = IntArray(1)
                         GLES20.glGenTextures(1, t, 0)
-                        foregroundColourTex = t[0]
+                        backgroundColourTex = t[0]
                         GLES20.glBindTexture(
-                            GLES20.GL_TEXTURE_2D, foregroundColourTex
+                            GLES20.GL_TEXTURE_2D, backgroundColourTex
                         )
                         GLES20.glTexParameteri(
                             GLES20.GL_TEXTURE_2D,
@@ -1188,7 +1209,7 @@ class GlVideoPipeline(
                         .order(ByteOrder.nativeOrder())
                     fgBuf.put(fgBytes, 0, width * height * 4).position(0)
                     GLES20.glBindTexture(
-                        GLES20.GL_TEXTURE_2D, foregroundColourTex
+                        GLES20.GL_TEXTURE_2D, backgroundColourTex
                     )
                     GLES20.glTexImage2D(
                         GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
@@ -1250,7 +1271,8 @@ class GlVideoPipeline(
                 if (fbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
             }
             deleteTex(maskTex); maskTex = 0; maskW = 0; maskH = 0
-            deleteTex(foregroundColourTex); foregroundColourTex = 0
+            deleteTex(backgroundColourTex); backgroundColourTex = 0
+            backgroundColourValid = false
             deleteTex(sceneTex); sceneTex = 0
             deleteFbo(sceneFbo); sceneFbo = 0
             deleteTex(composedTex); composedTex = 0
@@ -1809,9 +1831,12 @@ class GlVideoPipeline(
         bindCineTexture(4, blurTex[fgIndex], compose, "uForegroundTex")
         bindCineTexture(
             5,
-            if (foregroundColourTex != 0) foregroundColourTex else maskTex,
-            compose, "uForegroundColourTex"
+            if (backgroundColourTex != 0) backgroundColourTex else maskTex,
+            compose, "uBackgroundColourTex"
         )
+        compose.uniform("uHasBackgroundColour").takeIf { it >= 0 }?.let {
+            GLES20.glUniform1f(it, if (backgroundColourValid) 1f else 0f)
+        }
         compose.uniform("uSubjectCentroid").takeIf { it >= 0 }?.let {
             GLES20.glUniform2f(
                 it, cinematicSubjectCentroidX, cinematicSubjectCentroidY

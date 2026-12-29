@@ -307,7 +307,7 @@ class CinematicRedesignTest {
     }
 
     @Test
-    fun decontaminationUsesLocalBackgroundNotGlobalAverage() {
+    fun backgroundEstimateIsLocalNotGlobalAverage() {
         val w = 80; val h = 40
         val argb = IntArray(w * h)
         val mask = FloatArray(w * h)
@@ -331,18 +331,31 @@ class CinematicRedesignTest {
                 argb[i] = (0xFF shl 24) or (200 shl 8)
             }
         }
-        val (r, g, b) = CinematicRedesign.decontaminateForeground(
+        val (r, g, b) = CinematicRedesign.estimateBackgroundColour(
             argb, mask, w, h
         )
         val edge = 20 * w + 56
-        // Local (blue) background removed: green foreground recovered,
-        // no red contamination from the distant left background.
-        assertTrue("red channel contaminated: ${r[edge]}", r[edge] < 0.15f)
-        assertTrue("green not recovered: ${g[edge]}", g[edge] > 0.6f)
-        assertTrue("blue not removed: ${b[edge]}", b[edge] < 0.2f)
-        // Confident foreground unchanged.
+        // B at the subject edge is the LOCAL (blue) background, with
+        // no red contamination from the distant left background. The
+        // shader then solves F = (observed - (1-a)*B) / a from the
+        // full-res sharp pixel; here a=0.5 and observed=(0,100,127),
+        // so F must recover the green foreground (0,200,0).
+        assertTrue("B red contaminated: ${r[edge]}", r[edge] < 0.15f)
+        assertTrue("B green should be ~0: ${g[edge]}", g[edge] < 0.15f)
+        assertTrue("B blue missing: ${b[edge]}", b[edge] > 0.8f)
+        val a = 0.5f
+        val fG = ((100f / 255f) - (1f - a) * g[edge]) / a
+        val fB = ((127f / 255f) - (1f - a) * b[edge]) / a
+        assertTrue("F green not recovered: $fG", fG > 0.6f)
+        assertTrue("F blue not removed: $fB", fB < 0.2f)
+        // B is a low-frequency estimate everywhere, including under
+        // confident foreground: still the local blue, never the
+        // subject colour itself.
         val core = 20 * w + 60
-        assertEquals(200f / 255f, g[core], 0.02f)
+        assertTrue("B under subject not local blue: ${b[core]}",
+            b[core] > 0.8f)
+        assertTrue("B under subject leaked subject green: ${g[core]}",
+            g[core] < 0.15f)
     }
 
     @Test

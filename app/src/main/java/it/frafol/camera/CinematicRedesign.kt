@@ -1033,21 +1033,25 @@ object CinematicRedesign {
         return out
     }
 
-    data class ForegroundColour(val red: Float, val green: Float, val blue: Float)
+    data class BackgroundColour(val red: Float, val green: Float, val blue: Float)
 
     /**
-     * Decontaminated foreground colour with a LOCAL background
-     * estimate. Observed = alpha*F + (1-alpha)*B; B is estimated
-     * per pixel from nearby confident-background pixels (box-filtered
-     * background-weighted colour divided by box-filtered background
-     * weight, two radii so the estimate reaches across the subject
-     * edge), not from one global background average. The returned
-     * RGB planes are uploaded as a texture and the GL compose
-     * blends them in only in the uncertain alpha band, so hair/ear
-     * edges carry foreground colour instead of a background-tinted
-     * halo. Confident foreground (alpha ~ 1) is returned unchanged.
+     * Low-frequency LOCAL background estimate B for foreground
+     * decontamination, at analysis (mask) resolution. B is estimated
+     * per pixel from nearby confident-background pixels
+     * (box-filtered background-weighted colour divided by
+     * box-filtered background weight, two radii so the estimate
+     * reaches across the subject edge), not from one global
+     * background average. Only B is uploaded as a texture: the GL
+     * compose solves observed = alpha*F + (1-alpha)*B for F from
+     * the full-resolution sharp pixel in the shader, so the
+     * correction is a low-frequency chromatic shift and hair/finger
+     * detail from the sharp frame is never replaced by an upscaled
+     * analysis-resolution foreground colour. Where no confident
+     * background exists at all, B falls back to the observed colour,
+     * which makes the shader solve F = observed (no correction).
      */
-    fun decontaminateForeground(
+    fun estimateBackgroundColour(
         argb: IntArray,
         mask: FloatArray,
         width: Int,
@@ -1071,10 +1075,8 @@ object CinematicRedesign {
             val g = ((c shr 8) and 0xFF) / 255f
             val b = (c and 0xFF) / 255f
             red[i] = r; green[i] = g; blue[i] = b
-            val w = (1f - mask[i].coerceIn(0f, 1f)).let {
-                // Only confident background votes for B.
-                if (mask[i] <= 0.05f) 1f else 0f
-            }
+            // Only confident background votes for B.
+            val w = if (mask[i] <= 0.05f) 1f else 0f
             bgWeight[i] = w
             bgR[i] = r * w; bgG[i] = g * w; bgB[i] = b * w
             if (w > 0f) {
@@ -1095,44 +1097,35 @@ object CinematicRedesign {
         val wideG = boxBlur(bgG, width, height, radius * 3)
         val wideB = boxBlur(bgB, width, height, radius * 3)
         for (i in 0 until size) {
-            val a = mask[i].coerceIn(0f, 1f)
-            // Only the uncertain band needs decontamination.
-            if (a <= 0.03f || a >= 0.97f) continue
-            val estR: Float; val estG: Float; val estB: Float
             when {
                 localW[i] > 0.02f -> {
-                    estR = localR[i] / localW[i]
-                    estG = localG[i] / localW[i]
-                    estB = localB[i] / localW[i]
+                    red[i] = localR[i] / localW[i]
+                    green[i] = localG[i] / localW[i]
+                    blue[i] = localB[i] / localW[i]
                 }
                 wideW[i] > 0.01f -> {
-                    estR = wideR[i] / wideW[i]
-                    estG = wideG[i] / wideW[i]
-                    estB = wideB[i] / wideW[i]
+                    red[i] = wideR[i] / wideW[i]
+                    green[i] = wideG[i] / wideW[i]
+                    blue[i] = wideB[i] / wideW[i]
                 }
                 else -> {
-                    estR = globalR.toFloat(); estG = globalG.toFloat()
-                    estB = globalB.toFloat()
+                    red[i] = globalR.toFloat()
+                    green[i] = globalG.toFloat()
+                    blue[i] = globalB.toFloat()
                 }
             }
-            val denom = max(a, 0.08f)
-            red[i] = ((red[i] - (1f - a) * estR) / denom).coerceIn(0f, 1f)
-            green[i] = ((green[i] - (1f - a) * estG) / denom)
-                .coerceIn(0f, 1f)
-            blue[i] = ((blue[i] - (1f - a) * estB) / denom)
-                .coerceIn(0f, 1f)
         }
         return Triple(red, green, blue)
     }
 
-    /** Packs decontaminated foreground RGB into GL bytes (rows flipped). */
-    fun foregroundToGlBytes(
-        foreground: Triple<FloatArray, FloatArray, FloatArray>,
+    /** Packs background-estimate RGB into GL bytes (rows flipped). */
+    fun backgroundColourToGlBytes(
+        background: Triple<FloatArray, FloatArray, FloatArray>,
         width: Int,
         height: Int
     ): ByteArray {
         val out = ByteArray(width * height * 4)
-        val (r, g, b) = foreground
+        val (r, g, b) = background
         for (y in 0 until height) {
             val srcRow = (height - 1 - y) * width
             val dstRow = y * width * 4

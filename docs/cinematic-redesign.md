@@ -84,13 +84,18 @@ Verified in code before changing behaviour:
   not yet measured on the Edge 60 Pro.
 - Guided filter (box form) snaps the matte to luma edges in both
   stages; the GL compose keeps its colour-gated guided taps.
-- Foreground decontamination uses a **local** background estimate
+- Foreground decontamination is a **low-frequency chromatic
+  correction only**: a **local** background estimate B
   (box-filtered confident-background colour at two radii, not a
-  global average) in `observed = alpha*F + (1-alpha)*B`. The
-  decontaminated RGB is uploaded as a texture in both preview and
-  offline render and the GL compose blends it in only in the
-  uncertain alpha band; premultiplied layer exclusion keeps subject
-  colour out of the background.
+  global average) is estimated at analysis resolution and uploaded
+  as a texture in both preview and offline render, and the GL
+  compose solves `observed = alpha*F + (1-alpha)*B` for F from the
+  full-resolution sharp pixel in linear light, blended only in the
+  uncertain alpha band. No upscaled analysis-resolution foreground
+  colour ever replaces the sharp pixel, so hair/finger detail is
+  preserved (`dF/dObserved = 1/alpha`); without a B estimate the
+  subject stays exactly sharp. Premultiplied layer exclusion keeps
+  subject colour out of the background.
 - Model comparison: MODNet fp32 (Apache-2.0, 25.9 MB, pinned) stays
   the offline matte; Selfie (Apache-2.0, 0.46 MB) stays preview and
   fusion partner. BiRefNet lite-matting (MIT weights) was rejected

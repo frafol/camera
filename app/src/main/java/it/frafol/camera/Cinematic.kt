@@ -234,8 +234,8 @@ data class CinematicMaskUpdate(
     val coc: FloatArray? = null,
     val foreground: FloatArray? = null,
     val depth: FloatArray? = null,
-    /** Decontaminated foreground RGB, GL row order, analysis size. */
-    val foregroundColourGlBytes: ByteArray? = null,
+    /** Local background estimate B RGB, GL row order, analysis size. */
+    val backgroundColourGlBytes: ByteArray? = null,
     val stats: CinematicStats
 )
 
@@ -530,7 +530,7 @@ class CinematicMaskEngine(private val context: Context) {
                     var subjectCentroidX = 0.5f
                     var subjectCentroidY = 0.5f
                     var subjectMissedFrames = 0
-                    var foregroundColourGlBytes: ByteArray? = null
+                    var backgroundColourGlBytes: ByteArray? = null
                     // Depth for this exact frame. While the model
                     // downloads this returns null and the labelled
                     // synthetic fallback is used; a stale depth map
@@ -667,9 +667,10 @@ class CinematicMaskEngine(private val context: Context) {
                         } else {
                             FloatArray(maskW * maskH)
                         }
-                        // Decontaminated foreground colour with a
-                        // local background estimate; GL blends it in
-                        // the uncertain band only.
+                        // Local background estimate B only; the GL
+                        // compose solves F from the full-res sharp
+                        // pixel, so no analysis-res colour replaces
+                        // hair/finger detail.
                         if (present) {
                             val pixels = if (argb != null) argb else {
                                 val scaled = Bitmap.createScaledBitmap(
@@ -685,10 +686,10 @@ class CinematicMaskEngine(private val context: Context) {
                                 }
                                 px
                             }
-                            foregroundColourGlBytes =
-                                CinematicRedesign.foregroundToGlBytes(
+                            backgroundColourGlBytes =
+                                CinematicRedesign.backgroundColourToGlBytes(
                                     CinematicRedesign
-                                        .decontaminateForeground(
+                                        .estimateBackgroundColour(
                                             pixels, mask, maskW, maskH
                                         ),
                                     maskW, maskH
@@ -785,8 +786,8 @@ class CinematicMaskEngine(private val context: Context) {
                                 coc = coc,
                                 foreground = foreground,
                                 depth = depthPlane,
-                                foregroundColourGlBytes =
-                                    foregroundColourGlBytes,
+                                backgroundColourGlBytes =
+                                    backgroundColourGlBytes,
                                 stats = stats
                             )
                         )
