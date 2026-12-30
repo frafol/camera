@@ -1674,6 +1674,40 @@ fun FullProSettingsScreen(
                                 )
                             }
                         }
+                        SettingsGroupCard(tr("GCam Import")) {
+                            val gcamPrefs = remember {
+                                it.frafol.camera.config.GCamImportPreferences(context)
+                            }
+                            var preselectApproximate by remember {
+                                mutableStateOf(gcamPrefs.preselectApproximateMappings)
+                            }
+                            var preselectDeviceSpecific by remember {
+                                mutableStateOf(gcamPrefs.preselectDeviceSpecificWhenSourceUnknown)
+                            }
+                            Text(
+                                tr("These preferences only change which GCam import items start selected. Nothing is applied without confirmation."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                            ProSwitchRow(
+                                title = tr("Preselect approximate mappings"),
+                                subtitle = tr("Approximate GCam conversions start selected in the import checklist."),
+                                checked = preselectApproximate,
+                                onCheckedChange = {
+                                    preselectApproximate = it
+                                    gcamPrefs.preselectApproximateMappings = it
+                                }
+                            )
+                            ProSwitchRow(
+                                title = tr("Preselect device-specific mappings when source is unknown"),
+                                subtitle = tr("Device-specific values start selected even when the GCam file does not identify its source phone. Hardware-incompatible values stay disabled."),
+                                checked = preselectDeviceSpecific,
+                                onCheckedChange = {
+                                    preselectDeviceSpecific = it
+                                    gcamPrefs.preselectDeviceSpecificWhenSourceUnknown = it
+                                }
+                            )
+                        }
                         UpdateCheckerCard()
                         LanguageCard()
                         DeviceCheckCard(remember { DeviceChecker.run(context) })

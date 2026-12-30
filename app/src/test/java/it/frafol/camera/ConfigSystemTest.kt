@@ -91,11 +91,16 @@ class ConfigSystemTest {
             </map>"""
         val result = GCamImport.convert(GCamImport.parseXml(xml))
         assertEquals(ConfigValue.IntV(97), result.values["jpegQuality"])
-        assertEquals(ConfigValue.Bool(true), result.values["ultraHdr"])
+        assertFalse("ultraHdr" in result.values)
         assertEquals(ConfigValue.EnumV("UHD_4K"), result.values["lastVideoRes"])
-        assertEquals(0.25f, (result.values["tuning.MAIN.PHOTO.saturation"] as ConfigValue.FloatV).value, 0.001f)
-        assertEquals(MappingQuality.EXACT, result.quality["tuning.MAIN.PHOTO.saturation"])
-        assertEquals(MappingQuality.APPROXIMATE, result.quality["tuning.MAIN.PHOTO.contrast"])
+        assertFalse("tuning.MAIN.PHOTO.saturation" in result.values)
+        assertFalse("tuning.MAIN.PHOTO.contrast" in result.values)
+        assertTrue(result.issues.any {
+            it.key == "pref_camera_hdr_plus_key" && it.kind == GCamIssueKind.RECOGNIZED_UNSUPPORTED
+        })
+        assertTrue(result.issues.any {
+            it.key == "lib_saturation_key_p0_0" && it.kind == GCamIssueKind.RECOGNIZED_UNSUPPORTED
+        })
         assertTrue("pref_lib_saturation_key" in result.ignoredKeys)
         assertTrue("lib_sharpness_key" in result.ignoredKeys)
     }
