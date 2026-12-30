@@ -76,18 +76,68 @@ class ConfigEntry(
 
     /** Hardware support check beyond the static range; null when supported. */
     fun unsupportedReason(t: ConfigTargets, value: ConfigValue): String? {
+        if (validate(value) != null) return "Value out of range"
         val caps = t.caps
+        val enumName = (value as? ConfigValue.EnumV)?.name
+        val bool = (value as? ConfigValue.Bool)?.value
+        val tuningParts = key.split('.')
+        if (tuningParts.size == 4 && tuningParts[0] == "tuning") {
+            val lensReason = when (tuningParts[1]) {
+                "ULTRAWIDE" -> if (!caps.hasUltraWide) "Not supported on this phone" else null
+                "TELE" -> if (!caps.hasTelephoto) "Not supported on this phone" else null
+                "FRONT" -> if (!caps.hasFrontCamera) "Not supported on this phone" else null
+                else -> null
+            }
+            if (lensReason != null) return lensReason
+            return when (tuningParts[3]) {
+                "ispEdge" -> {
+                    val mode = enumName?.let { runCatching { EdgeEnhanceMode.valueOf(it) }.getOrNull() }
+                    if (mode == null || (caps.edgeModes.isNotEmpty() && !caps.supportsEdge(mode))) {
+                        "Not supported on this phone"
+                    } else null
+                }
+                "ispNoise" -> {
+                    val mode = enumName?.let { runCatching { NoiseReductionSetting.valueOf(it) }.getOrNull() }
+                    if (mode == null || (caps.noiseModes.isNotEmpty() && !caps.supportsNoise(mode))) {
+                        "Not supported on this phone"
+                    } else null
+                }
+                else -> null
+            }
+        }
         return when (key) {
-            "edgeMode" -> if (caps.edgeModes.isNotEmpty() && !caps.supportsEdge(EdgeEnhanceMode.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
-            "noiseReduction" -> if (caps.noiseModes.isNotEmpty() && !caps.supportsNoise(NoiseReductionSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
-            "videoCodec" -> if ((value as ConfigValue.EnumV).name == "HEVC" && !caps.hevcEncoder) "Not supported on this phone" else null
-            "awbMode" -> if (!caps.supportsAwb(AwbPreset.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
-            "colorProfile" -> if (!caps.supportsColorProfile(ColorProfileSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
-            "videoStabilization" -> if (!caps.supportsStabilization(StabilizationSetting.valueOf((value as ConfigValue.EnumV).name))) "Not supported on this phone" else null
-            "videoColorProfile" -> if (VideoColorProfile.valueOf((value as ConfigValue.EnumV).name) !in caps.availableVideoColorProfiles()) "Not supported on this phone" else null
-            "audioSource" -> if ((value as ConfigValue.EnumV).name == "UNPROCESSED" && !caps.unprocessedAudio) "Not supported on this phone" else null
-            "liveResolution" -> if (caps.supportedResolutions.none { it.name == (value as ConfigValue.EnumV).name }) "Not supported on this phone" else null
+            "edgeMode" -> if (caps.edgeModes.isNotEmpty() && !caps.supportsEdge(EdgeEnhanceMode.valueOf(enumName!!))) "Not supported on this phone" else null
+            "noiseReduction" -> if (caps.noiseModes.isNotEmpty() && !caps.supportsNoise(NoiseReductionSetting.valueOf(enumName!!))) "Not supported on this phone" else null
+            "videoCodec", "timelapseCodec" -> if (enumName == "HEVC" && !caps.hevcEncoder) "Not supported on this phone" else null
+            "awbMode" -> if (!caps.supportsAwb(AwbPreset.valueOf(enumName!!))) "Not supported on this phone" else null
+            "colorProfile" -> if (!caps.supportsColorProfile(ColorProfileSetting.valueOf(enumName!!))) "Not supported on this phone" else null
+            "videoStabilization" -> if (!caps.supportsStabilization(StabilizationSetting.valueOf(enumName!!))) "Not supported on this phone" else null
+            "videoColorProfile" -> if (VideoColorProfile.valueOf(enumName!!) !in caps.availableVideoColorProfiles()) "Not supported on this phone" else null
+            "audioSource" -> if (enumName == "UNPROCESSED" && !caps.unprocessedAudio) "Not supported on this phone" else null
+            "lastVideoRes", "liveResolution" ->
+                if (caps.supportedResolutions.none { it.name == enumName }) "Not supported on this phone" else null
+            "lastFps" -> when (enumName) {
+                "FPS_60" -> if (!caps.supports60fps) "Not supported on this phone" else null
+                "FPS_30" -> if (!caps.supports30fps) "Not supported on this phone" else null
+                else -> null
+            }
             "liveFps" -> if ((value as ConfigValue.IntV).value >= 60 && !caps.supports60fps) "Not supported on this phone" else null
+            "rawJpeg" -> if (bool == true && !caps.rawJpegSupported) "Not supported on this phone" else null
+            "motionPhoto" -> if (bool == true && !caps.motionPhotoSupported) "Not supported on this phone" else null
+            "distortionCorrection" ->
+                if (bool == true && caps.distortionModes.isNotEmpty() &&
+                    android.hardware.camera2.CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY !in caps.distortionModes
+                ) "Not supported on this phone" else null
+            "shadingCorrection" ->
+                if (bool == true && caps.shadingModes.isNotEmpty() &&
+                    android.hardware.camera2.CaptureRequest.SHADING_MODE_HIGH_QUALITY !in caps.shadingModes
+                ) "Not supported on this phone" else null
+            "evCompensation" -> {
+                val ev = (value as ConfigValue.FloatV).value
+                if (caps.evMax <= caps.evMin || ev !in caps.evMin..caps.evMax) {
+                    "Not supported on this phone"
+                } else null
+            }
             else -> null
         }
     }

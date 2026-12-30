@@ -36,11 +36,15 @@ private class ChecklistState(
     val kind: ChecklistKind,
     val title: String,
     val values: Map<String, ConfigValue>,
-    val otherPhone: Boolean,
+    val sourceDevice: ImportSourceDevice,
     val quality: Map<String, MappingQuality> = emptyMap(),
     val notes: Map<String, String> = emptyMap(),
-    val ignored: List<String> = emptyList()
-)
+    val warnings: Map<String, String> = emptyMap(),
+    val issues: List<GCamImportIssue> = emptyList(),
+    val gcamResult: GCamImportResult? = null
+) {
+    val otherPhone: Boolean get() = sourceDevice != ImportSourceDevice.SAME_DEVICE
+}
 
 @Composable
 fun ConfigScreen(
@@ -77,20 +81,29 @@ fun ConfigScreen(
     fun openImport(text: String, fallbackName: String) {
         scope.launch {
             try {
-                val trimmed = text.trimStart()
+                val trimmed = text.removePrefix("\uFEFF").trimStart()
                 if (trimmed.startsWith("<")) {
-                    val result = withContext(Dispatchers.Default) { GCamImport.convert(GCamImport.parseXml(text)) }
-                    if (result.values.isEmpty()) { toast(tr("No mappable settings found in this GCam config.")); return@launch }
+                    val result = withContext(Dispatchers.Default) {
+                        GCamImport.convert(GCamImport.parseDocument(text), targets)
+                    }
                     checklist = ChecklistState(
                         ChecklistKind.IMPORT, tr("Import GCam config"), result.values,
-                        otherPhone = false, quality = result.quality, notes = result.notes, ignored = result.ignoredKeys
+                        sourceDevice = result.sourceDevice, quality = result.quality,
+                        notes = result.notes, warnings = result.warnings,
+                        issues = result.issues, gcamResult = result
                     )
                 } else {
                     val doc = withContext(Dispatchers.Default) { ConfigFormat.parse(text) }
                     checklist = ChecklistState(
                         ChecklistKind.IMPORT, doc.name.ifBlank { fallbackName }, doc.values,
-                        otherPhone = doc.deviceProfileId.isNotBlank() && doc.deviceProfileId != targets.profile.id,
-                        ignored = doc.ignoredKeys
+                        sourceDevice = when {
+                            doc.deviceProfileId.isBlank() -> ImportSourceDevice.UNKNOWN_DEVICE
+                            doc.deviceProfileId == targets.profile.id -> ImportSourceDevice.SAME_DEVICE
+                            else -> ImportSourceDevice.DIFFERENT_DEVICE
+                        },
+                        issues = doc.ignoredKeys.map {
+                            GCamImportIssue(it, GCamIssueKind.UNKNOWN_KEY, "Unknown or invalid config key; it is not applied.")
+                        }
                     )
                 }
             } catch (e: ConfigFormatException) {
@@ -133,7 +146,7 @@ fun ConfigScreen(
     }
 
     fun currentChecklist(kind: ChecklistKind, title: String) {
-        checklist = ChecklistState(kind, title, ConfigRegistry.snapshot(targets), otherPhone = false)
+        checklist = ChecklistState(kind, title, ConfigRegistry.snapshot(targets), ImportSourceDevice.SAME_DEVICE)
     }
 
     fun finishChecklist(state: ChecklistState, selected: Set<String>) {
@@ -278,8 +291,14 @@ fun ConfigScreen(
                                     TextButton(onClick = {
                                         checklist = ChecklistState(
                                             ChecklistKind.IMPORT, doc.name, doc.values,
-                                            otherPhone = doc.deviceProfileId.isNotBlank() && doc.deviceProfileId != targets.profile.id,
-                                            ignored = doc.ignoredKeys
+                                            sourceDevice = when {
+                                                doc.deviceProfileId.isBlank() -> ImportSourceDevice.UNKNOWN_DEVICE
+                                                doc.deviceProfileId == targets.profile.id -> ImportSourceDevice.SAME_DEVICE
+                                                else -> ImportSourceDevice.DIFFERENT_DEVICE
+                                            },
+                                            issues = doc.ignoredKeys.map {
+                                                GCamImportIssue(it, GCamIssueKind.UNKNOWN_KEY, "Unknown or invalid config key; it is not applied.")
+                                            }
                                         )
                                     }) { Text(tr("Load")) }
                                     TextButton(onClick = { renameTarget = doc.name; presetName = doc.name }) { Text(tr("Rename")) }
@@ -400,25 +419,57 @@ private fun ChecklistView(
             entry?.validate(value) ?: entry?.unsupportedReason(targets, value)
         }.filterValues { it != null }
     }
+    val importPrefs = remember { GCamImportPreferences(targets.context) }
     var selected by remember(state) {
         mutableStateOf(
-            state.values.keys.filter { key ->
-                key !in disabledReasons &&
-                    !(state.otherPhone && ConfigRegistry.find(key)?.deviceSpecific == true)
-            }.toSet()
+            GCamChecklistPolicy.initialSelection(
+                values = state.values,
+                disabledKeys = disabledReasons.keys,
+                quality = state.quality,
+                sourceDevice = state.sourceDevice,
+                preselectApproximate = importPrefs.preselectApproximateMappings,
+                preselectDeviceSpecificWhenSourceUnknown =
+                    importPrefs.preselectDeviceSpecificWhenSourceUnknown,
+                deviceSpecific = { ConfigRegistry.find(it)?.deviceSpecific == true }
+            )
         )
     }
+    var showFullReport by remember(state) { mutableStateOf(state.values.isEmpty()) }
     Column(Modifier.fillMaxSize()) {
         Text(state.title, Modifier.padding(horizontal = 18.dp), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        if (state.otherPhone) {
+        if (state.kind == ChecklistKind.IMPORT && state.sourceDevice != ImportSourceDevice.SAME_DEVICE) {
             Text(
-                tr("This config comes from another phone model. Device-specific values are unchecked."),
+                tr(
+                    if (state.sourceDevice == ImportSourceDevice.UNKNOWN_DEVICE) {
+                        "The source device cannot be verified from this file. Device-specific values follow your GCam import preference."
+                    } else {
+                        "This config comes from another phone model. Device-specific values follow your GCam import preference."
+                    }
+                ),
                 Modifier.padding(horizontal = 18.dp, vertical = 4.dp), fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
         }
+        state.gcamResult?.let { result ->
+            Text(
+                tr(
+                    "Recognized: {0} • Exact: {1} • Approximate: {2} • Unsupported: {3} • Invalid: {4}",
+                    result.converted.size, result.exactCount, result.approximateCount,
+                    result.unsupportedCount, result.invalidCount
+                ),
+                Modifier.padding(horizontal = 18.dp, vertical = 4.dp), fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+            )
+            if (result.values.isEmpty()) {
+                Text(
+                    tr("No mappable settings found in this GCam config."),
+                    Modifier.padding(horizontal = 18.dp, vertical = 4.dp), fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         Row(Modifier.padding(horizontal = 10.dp)) {
-            TextButton(onClick = { selected = state.values.keys - disabledReasons.keys }) { Text(tr("Select all")) }
+            TextButton(onClick = { selected = GCamChecklistPolicy.selectAll(state.values, disabledReasons.keys) }) { Text(tr("Select all")) }
             TextButton(onClick = { selected = emptySet() }) { Text(tr("Deselect all")) }
         }
         Column(
@@ -479,6 +530,9 @@ private fun ChecklistView(
                                 val quality = if (state.quality[entry.key] == MappingQuality.EXACT) tr("Exact mapping") else tr("Approximate mapping")
                                 Text("$quality • ${tr(note)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
                             }
+                            state.warnings[entry.key]?.let { warning ->
+                                Text(tr(warning), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                            }
                             if (entry.deviceSpecific) {
                                 Text(tr("Device-specific"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
                             }
@@ -486,11 +540,26 @@ private fun ChecklistView(
                     }
                 }
             }
-            if (state.ignored.isNotEmpty()) {
-                Text(
-                    tr("Ignored keys") + " (${state.ignored.size}): " + state.ignored.take(40).joinToString(", "),
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                )
+            if (state.issues.isNotEmpty()) {
+                TextButton(onClick = { showFullReport = !showFullReport }) {
+                    Text(
+                        tr(if (showFullReport) "Hide full import report" else "Show full import report") +
+                            " (${state.issues.size})"
+                    )
+                }
+                if (showFullReport) {
+                    for (issue in state.issues) {
+                        Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 4.dp)) {
+                            Text(issue.key, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                tr(issue.reasonKey) +
+                                    (issue.originalValue?.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(12.dp))
         }

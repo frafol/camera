@@ -324,8 +324,9 @@ Before exporting **and** before importing, a checklist grouped by section
 single setting, with section checkboxes (partial state), Select all and
 Deselect all. Import shows current and new values side by side; unsupported
 items are disabled with the reason, and only ticked items are applied,
-atomically and without restarting the app. Values that are specific to another
-phone model start unchecked, and Select all only selects compatible items.
+atomically and without restarting the app. Values that are specific to another or an
+unknown phone model follow the GCam import preselection preferences, and
+Select all only selects compatible items.
 The last import can be undone from the Configs screen.
 
 ### The .camcfg format
@@ -358,36 +359,58 @@ type/range validation, unknown keys ignored and listed.
 
 ### GCam XML import
 
-GCam `.xml` configs (Android SharedPreferences `<map>` format) are accepted in
-the same import flow and checklist. Only keys whose meaning **and** scale are
-verified from real config files or mod documentation are mapped; each mapping
-is labelled exact or approximate in the checklist, and every unmapped key is
-listed as ignored. Referenced `.so` libraries, LUTs or files are never loaded,
-and XML DTDs/external entities are rejected.
+GCam `.xml`/`.agc` configs in Android SharedPreferences `<map>` format are
+accepted in the same import flow and checklist. The file is parsed
+structurally with XmlPullParser, capped at 512 KB and 5,000 elements, with
+DTDs and external entities rejected. Comments are not settings; CDATA,
+numeric entities, typed `string`/`int`/`long`/`float`/`boolean` values,
+duplicate keys and unsupported elements are handled explicitly. Malformed
+or incomplete documents are rejected instead of partially imported.
+
+Only keys whose meaning, value type and scale are verified are mapped, and
+each mapping is labelled exact or approximate. The checklist shows current
+and new values, warnings, hardware compatibility and a complete expandable
+report for unknown, recognized-but-unsupported, invalid, duplicate,
+ambiguous and hardware-incompatible keys. A file with no importable settings
+still opens that report, but cannot be applied. Nothing changes during
+parsing: only selected, hardware-compatible values are applied through the
+same config registry as `.camcfg`, persist in the existing settings/tuning
+stores, and can be undone. Unselected and absent settings are preserved.
+
+GCam XML does not reliably identify its source phone, so its source device
+is treated as unknown. Approximate mappings and device-specific mappings
+start unselected by default. **Settings > Other > GCam Import** has two
+persistent preferences to preselect either group; they only change the
+checklist's initial state and never bypass confirmation or hardware checks.
+Select all selects every hardware-compatible item, including approximate
+and device-specific ones, but never an incompatible item.
 
 | GCam key | Maps to | Quality | Conversion |
 |---|---|---|---|
-| `pref_qjpg_key`, `pref_quality_jpg_key` | JPEG quality | exact | percent, direct |
-| `pref_camera_hdr_plus_key` | Ultra HDR | exact | on/auto -> on, off -> off |
+| `pref_qjpg_key`, `pref_quality_jpg_key` | JPEG quality | exact | percent 70-100, direct |
 | `pref_video_resolution` | Video resolution | exact | `RES_2160P/1080P/720P` |
-| `pref_video_fps_*_key` | Video frame rate | exact | `FPS_30/60` |
+| `pref_video_fps_*_key` | Video frame rate | exact | `FPS_30/60/AUTO` |
 | `pref_video_aspect_ratio` | Video aspect ratio | exact | `SIXTEEN_BY_NINE`, `FOUR_BY_THREE` |
-| `pref_camera_picturesize_back_key` | Photo aspect ratio | exact | derived from `WxH` |
-| `lib_saturation*_key_p<profile>_<lens>` (AGC) | Image tuning saturation (main/photo) | exact | float, 1.0 neutral -> -1..1 |
-| `lib_contrast_2_key_p<profile>_<lens>` (AGC) | Image tuning contrast (main/photo) | approximate | anchored at 0.46 |
-| `lib_sharpness*_key_p<profile>_<lens>` (AGC) | Image tuning sharpness (main/photo) | approximate | float, 1.0 neutral -> -1..2 |
-| `lib_denoise/luma/chroma_key*` | Noise reduction | approximate | float bands -> Minimal/Fast/High |
-| `lib_saturation_key` (legacy integer) | Image tuning saturation (main/photo) | approximate | steps of 125, /1000 |
-| `pref_camera_grid_lines_mode` | Grid | approximate | 0 -> none, >0 -> 3x3 |
-| `pref_exposure_option_available_key` | Exposure compensation | approximate | EV, clamped by validation |
-| `pref_audio_zoom_key` | Record audio | approximate | flag, not a microphone switch |
+| `pref_camera_picturesize_back_key` | Photo aspect ratio | approximate | derived from `WxH`; picture size does not prove the aspect setting |
+| `pref_video_stabilization_key` | Video stabilization | approximate | on -> Auto, off -> Off |
+| `pref_camera_raw_output_key` | RAW + JPEG | approximate | RAW output flag; capture pipelines differ |
+| `pref_camera_sounds_key` | Shutter sound | approximate | camera-sounds flag |
+| `pref_volume_key_action` | Volume keys | exact | `shutter`, `zoom` |
+| `pref_camera_grid_lines_mode` | Grid | approximate | only 0 -> none and 1 -> 3x3; other styles are not guessed |
+| `lib_saturation_key` (legacy integer) | Image tuning saturation (main/photo) | approximate | steps of 125, /1000; no lens/mode index in the key |
 
-Not mapped, on purpose: BSG/MGC `pref_lib_*` patch indices (~3000/60000),
-LMC/Shamim hex ARM patch values and `OFF` sentinels, warmth/CCT gains (no
-verified Kelvin scale), timer (not persisted in GCam XML), and the many
-libgcam tuning indices with no equivalent here. Guessing those scales would
-produce wrong settings, so they are reported as ignored instead. Saturation,
-contrast and sharpness land in Image tuning (main lens, Photo), as the checklist notes say.
+Not mapped, on purpose: HDR+ (`pref_camera_hdr_plus_key`) is computational
+capture, not Ultra HDR JPEG_R; Audio Zoom and IMAX audio are not microphone
+switches; `*_option_available_key` values are availability flags, not EV or
+other setting values. AGC `lib_*_key_p<profile>_<lens>` saturation,
+sharpness, contrast, denoise, luma and chroma values are reported as
+unsupported because the profile/lens indices cannot be identified reliably
+from the file, so they are never silently assigned to main-lens Photo.
+BSG/MGC `pref_lib_*` patch indices, LMC/Shamim hex ARM patch values, `OFF`
+sentinels, referenced `.so` libraries, LUTs and external paths are likewise
+reported and never loaded. Out-of-range values are rejected rather than
+clamped. This is not universal GCam compatibility: most mod-specific
+processing keys have no verified equivalent here.
 
 ## Image tuning
 
