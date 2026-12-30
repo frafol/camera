@@ -215,3 +215,17 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+
+// TEMPORARY CI DIAGNOSTIC: surface the exact Gradle failure as a run annotation.
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def chain = []
+        def cur = result.failure
+        while (cur != null && chain.size() < 8) {
+            chain << "${cur.class.simpleName}: ${cur.message}"
+            cur = cur.cause
+        }
+        def msg = chain.join(' | ').replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
+        println "::error title=Gradle failure::${msg.take(900)}"
+    }
+}
