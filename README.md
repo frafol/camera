@@ -1,5 +1,12 @@
-# Camera
+> [!CAUTION]
+> KEEP ANDROID OPEN. https://keepandroidopen.org/
+>
+> We oppose Google's increasing centralization of Android and restrictions that threaten developer freedom, independent app distribution, and user choice.
+> Android must remain open, customizable, and accessible. Users deserve control over their devices, and developers deserve the freedom to create and distribute their software.
+>
+> Keep Android Open. Keep the freedom to choose.
 
+# Camera
 A feature-rich Android camera app built with **Jetpack Compose (Material 3)**, **CameraX** and **Camera2**.
 It exposes every lens and tuning option your phone really supports (0.5x / 1x / 3x lenses, 60 FPS video with
 seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts itself to your phone's Material You colors.
