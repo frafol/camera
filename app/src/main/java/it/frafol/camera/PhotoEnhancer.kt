@@ -304,8 +304,22 @@ object PhotoEnhancer {
         ExifInterface.TAG_GPS_DATESTAMP
     )
 
-    /** Re-encoding drops EXIF: copy the useful tags back and restore the orientation. */
-    internal fun writeExif(context: Context, uri: Uri, src: ExifInterface?, fallbackRotationDeg: Int, mirror: Boolean) {
+    /**
+     * Re-encoding drops EXIF: copy the useful tags back and restore the
+     * orientation. [overrideExposureSeconds]/[overrideIso] replace the copied
+     * values only when the caller verified the HAL wrote missing/stale ones
+     * (manual Night exposure); [userComment] records composite captures.
+     */
+    internal fun writeExif(
+        context: Context,
+        uri: Uri,
+        src: ExifInterface?,
+        fallbackRotationDeg: Int,
+        mirror: Boolean,
+        overrideExposureSeconds: Double? = null,
+        overrideIso: Int? = null,
+        userComment: String? = null
+    ) {
         try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val dst = ExifInterface(pfd.fileDescriptor)
@@ -326,6 +340,21 @@ object PhotoEnhancer {
                     dst.rotate(fallbackRotationDeg)
                 }
                 if (mirror) dst.flipHorizontally()
+                if (overrideExposureSeconds != null && overrideExposureSeconds > 0.0) {
+                    dst.setAttribute(
+                        ExifInterface.TAG_EXPOSURE_TIME,
+                        overrideExposureSeconds.toString()
+                    )
+                }
+                if (overrideIso != null && overrideIso > 0) {
+                    dst.setAttribute(
+                        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                        overrideIso.toString()
+                    )
+                }
+                if (!userComment.isNullOrBlank()) {
+                    dst.setAttribute(ExifInterface.TAG_USER_COMMENT, userComment)
+                }
                 dst.setAttribute(ExifInterface.TAG_SOFTWARE, "CameraEdge Enhance")
                 dst.saveAttributes()
             }

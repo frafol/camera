@@ -66,10 +66,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 
-/** A photo or video that has just been saved. [id] changes on every capture so the card re-animates. */
-data class CapturedMedia(val uri: Uri?, val isVideo: Boolean, val label: String, val id: Long = System.nanoTime())
+/**
+ * A photo or video that has just been saved. [id] changes on every capture so
+ * the card re-animates; [savedAtMs] lets a MediaStore refresh tell a genuinely
+ * newer gallery item from the one already shown in the dock.
+ */
+data class CapturedMedia(
+    val uri: Uri?,
+    val isVideo: Boolean,
+    val label: String,
+    val id: Long = System.nanoTime(),
+    val savedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Completion bus for work that finishes in a background service (Cinematic
+ * render, slow-motion interpolation). Only published, finished media is ever
+ * emitted here: pending/processing outputs stay out of the gallery dock.
+ * If the Activity is gone when a job finishes, the startup/resume MediaStore
+ * refresh finds the same item instead.
+ */
+object LatestMediaBus {
+    private val _completed = MutableSharedFlow<CapturedMedia>(extraBufferCapacity = 16)
+    val completed = _completed.asSharedFlow()
+
+    fun publish(media: CapturedMedia) {
+        if (media.uri != null) _completed.tryEmit(media)
+    }
+}
 
 /**
  * Quick black "shutter blink" over the viewfinder. [tick] must change on every capture
@@ -128,7 +156,7 @@ fun CapturedMediaCard(media: CapturedMedia?, onExpired: (Long) -> Unit, modifier
         shown = media
         thumbnail = null
         visible = true
-        thumbnail = withContext(Dispatchers.IO) { loadThumbnail(context, media.uri) }
+        thumbnail = withContext(Dispatchers.IO) { loadThumbnail(context, media.uri, media.isVideo) }
         delay(3200)
         visible = false
         delay(450)
@@ -190,12 +218,24 @@ fun CapturedMediaCard(media: CapturedMedia?, onExpired: (Long) -> Unit, modifier
     }
 }
 
-internal fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
+/**
+ * Thumbnail decode always runs on the caller's IO dispatcher: a video frame
+ * extraction must never block the main thread / preview.
+ */
+internal fun loadThumbnail(context: Context, uri: Uri?, isVideo: Boolean = false): Bitmap? {
     if (uri == null) return null
     return try {
         val resolver: ContentResolver = context.contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             resolver.loadThumbnail(uri, Size(256, 256), null)
+        } else if (isVideo) {
+            @Suppress("DEPRECATION")
+            MediaStore.Video.Thumbnails.getThumbnail(
+                resolver,
+                ContentUris.parseId(uri),
+                MediaStore.Video.Thumbnails.MINI_KIND,
+                null
+            )
         } else {
             @Suppress("DEPRECATION")
             MediaStore.Images.Thumbnails.getThumbnail(
@@ -208,20 +248,26 @@ internal fun loadThumbnail(context: Context, uri: Uri?): Bitmap? {
     } catch (_: Exception) { null }
 }
 
-/** Persistent gallery shortcut: keeps the last captured photo visible and adds one-tap sharing. */
+/**
+ * Persistent gallery shortcut: the latest published photo OR video, with its
+ * thumbnail (play badge for video), tap to open and a share button that is
+ * always available for that item, including the one found at startup.
+ */
 @Composable
-fun LatestPhotoDockButton(
-    photo: CapturedMedia?,
+fun LatestMediaDockButton(
+    media: CapturedMedia?,
     description: String,
-    showShare: Boolean,
     rotationDeg: Float = 0f,
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(photo?.uri) {
-        thumbnail = withContext(Dispatchers.IO) { loadThumbnail(context, photo?.uri) }
+    var thumbnail by remember(media?.uri, media?.isVideo) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(media?.uri, media?.isVideo) {
+        thumbnail = null
+        thumbnail = withContext(Dispatchers.IO) {
+            loadThumbnail(context, media?.uri, media?.isVideo == true)
+        }
     }
     Box(modifier = Modifier.size(width = 78.dp, height = 56.dp)) {
         Surface(
@@ -242,15 +288,23 @@ fun LatestPhotoDockButton(
                     )
                 } else {
                     Icon(
-                        Icons.Rounded.PhotoLibrary,
+                        if (media?.isVideo == true) Icons.Rounded.PlayCircle else Icons.Rounded.PhotoLibrary,
                         description,
                         tint = Color(0xFFDCE6F5),
                         modifier = Modifier.size(26.dp).graphicsLayer { rotationZ = rotationDeg }
                     )
                 }
+                if (media?.isVideo == true && bmp != null) {
+                    Icon(
+                        Icons.Rounded.PlayCircle,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = rotationDeg }
+                    )
+                }
             }
         }
-        if (showShare && photo?.uri != null) {
+        if (media?.uri != null) {
             Surface(
                 color = MaterialTheme.colorScheme.primary,
                 shape = CircleShape,

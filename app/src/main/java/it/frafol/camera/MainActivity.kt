@@ -617,35 +617,178 @@ fun CameraScreen(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) 
     }
 }
 
-private fun findLatestCameraPhoto(context: Context): CapturedMedia? {
-    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-    val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME)
-    val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
-    } else {
-        "${MediaStore.Images.Media.DATA} LIKE ?"
+private data class LatestMediaCandidate(
+    val media: CapturedMedia,
+    val policy: LatestMediaPolicy.Candidate
+)
+
+/**
+ * Latest published item this app saved in one MediaStore collection.
+ * Pending rows (still recording/rendering/composing), trashed rows, empty
+ * files and sidecars (DNG) are excluded in SQL and again by policy.
+ */
+private fun queryLatestCameraMedia(
+    context: Context,
+    collection: android.net.Uri,
+    isVideo: Boolean,
+    relativePath: String,
+    mimeType: String,
+    fallbackLabel: String
+): LatestMediaCandidate? {
+    val projection = mutableListOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATE_MODIFIED,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.MIME_TYPE
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        projection += MediaStore.MediaColumns.IS_PENDING
     }
-    val selectionArgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        arrayOf("Pictures/Camera%")
-    } else {
-        arrayOf("%/Pictures/Camera/%")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        projection += MediaStore.MediaColumns.IS_TRASHED
     }
+    val selectionParts = mutableListOf<String>()
+    val args = mutableListOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        selectionParts += "(${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)"
+        args += "$relativePath/"
+        args += "$relativePath/%"
+        selectionParts += "${MediaStore.MediaColumns.IS_PENDING} = 0"
+    } else {
+        selectionParts += "${MediaStore.MediaColumns.DATA} LIKE ?"
+        args += "%/$relativePath/%"
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        selectionParts += "${MediaStore.MediaColumns.IS_TRASHED} = 0"
+    }
+    selectionParts += "${MediaStore.MediaColumns.MIME_TYPE} = ?"
+    args += mimeType
+    selectionParts += "${MediaStore.MediaColumns.SIZE} > 0"
     return try {
         context.contentResolver.query(
             collection,
-            projection,
-            selection,
-            selectionArgs,
-            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            projection.toTypedArray(),
+            selectionParts.joinToString(" AND "),
+            args.toTypedArray(),
+            "${MediaStore.MediaColumns.DATE_ADDED} DESC, " +
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, " +
+                "${MediaStore.MediaColumns._ID} DESC"
         )?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
-            val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
-            val nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-            val name = if (nameColumn >= 0) cursor.getString(nameColumn) else ""
-            CapturedMedia(ContentUris.withAppendedId(collection, id), false, name.ifBlank { tr("Photo saved to Gallery") })
+            fun longColumn(name: String): Long {
+                val index = cursor.getColumnIndex(name)
+                return if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else 0L
+            }
+            fun intColumn(name: String): Int {
+                val index = cursor.getColumnIndex(name)
+                return if (index >= 0 && !cursor.isNull(index)) cursor.getInt(index) else 0
+            }
+            fun stringColumn(name: String): String? {
+                val index = cursor.getColumnIndex(name)
+                return if (index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+            }
+            val id = longColumn(MediaStore.MediaColumns._ID)
+            val policy = LatestMediaPolicy.Candidate(
+                isVideo = isVideo,
+                dateAddedSeconds = longColumn(MediaStore.MediaColumns.DATE_ADDED),
+                dateModifiedSeconds = longColumn(MediaStore.MediaColumns.DATE_MODIFIED),
+                id = id,
+                sizeBytes = longColumn(MediaStore.MediaColumns.SIZE),
+                mimeType = stringColumn(MediaStore.MediaColumns.MIME_TYPE),
+                pending = intColumn(MediaStore.MediaColumns.IS_PENDING) != 0,
+                trashed = intColumn(MediaStore.MediaColumns.IS_TRASHED) != 0
+            )
+            if (!LatestMediaPolicy.eligible(policy)) return@use null
+            val name = stringColumn(MediaStore.MediaColumns.DISPLAY_NAME).orEmpty()
+            LatestMediaCandidate(
+                media = CapturedMedia(
+                    uri = ContentUris.withAppendedId(collection, id),
+                    isVideo = isVideo,
+                    label = name.ifBlank { tr(fallbackLabel) },
+                    savedAtMs = policy.savedAtMs
+                ),
+                policy = policy
+            )
         }
     } catch (_: Exception) {
         null
+    }
+}
+
+/** Startup dock item: newest published app photo or video, whichever is later. */
+private fun findLatestCameraMedia(context: Context): CapturedMedia? {
+    val photo = queryLatestCameraMedia(
+        context,
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        isVideo = false,
+        relativePath = "Pictures/Camera",
+        mimeType = "image/jpeg",
+        fallbackLabel = "Photo saved to Gallery"
+    )
+    val video = queryLatestCameraMedia(
+        context,
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        isVideo = true,
+        relativePath = "Movies/Camera",
+        mimeType = "video/mp4",
+        fallbackLabel = "Video saved to Gallery"
+    )
+    return when {
+        photo == null -> video?.media
+        video == null -> photo.media
+        LatestMediaPolicy.isNewer(video.policy, photo.policy) -> video.media
+        else -> photo.media
+    }
+}
+
+/**
+ * A just-saved item may enter the dock only once it is published and is the
+ * real photo/video (not the DNG half of RAW+JPEG, not a pending render).
+ */
+private fun isPublishedDockMedia(context: Context, media: CapturedMedia): Boolean {
+    val uri = media.uri ?: return false
+    if (uri == android.net.Uri.EMPTY) return false
+    val projection = mutableListOf(
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.MIME_TYPE
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        projection += MediaStore.MediaColumns.IS_PENDING
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        projection += MediaStore.MediaColumns.IS_TRASHED
+    }
+    return try {
+        context.contentResolver.query(uri, projection.toTypedArray(), null, null, null)
+            ?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use false
+                fun longColumn(name: String): Long {
+                    val index = cursor.getColumnIndex(name)
+                    return if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else 0L
+                }
+                fun stringColumn(name: String): String? {
+                    val index = cursor.getColumnIndex(name)
+                    return if (index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+                }
+                LatestMediaPolicy.eligible(
+                    LatestMediaPolicy.Candidate(
+                        isVideo = media.isVideo,
+                        dateAddedSeconds = 0L,
+                        dateModifiedSeconds = 0L,
+                        id = 0L,
+                        sizeBytes = longColumn(MediaStore.MediaColumns.SIZE),
+                        mimeType = stringColumn(MediaStore.MediaColumns.MIME_TYPE)
+                            ?: context.contentResolver.getType(uri),
+                        pending = longColumn(MediaStore.MediaColumns.IS_PENDING) != 0L,
+                        trashed = longColumn(MediaStore.MediaColumns.IS_TRASHED) != 0L
+                    )
+                )
+            } ?: false
+    } catch (_: Exception) {
+        false
     }
 }
 
@@ -728,8 +871,6 @@ private class CameraInterfaceUiState {
     lateinit var flipTurnsState: MutableIntState
     lateinit var capturedMediaState: MutableState<CapturedMedia?>
     lateinit var lastMediaState: MutableState<CapturedMedia?>
-    lateinit var lastPhotoMediaState: MutableState<CapturedMedia?>
-    lateinit var sharePhotoIdState: MutableState<Long?>
     lateinit var qrHitState: MutableState<QrScanner.Hit?>
     lateinit var qrShownState: MutableState<QrScanner.Hit?>
     lateinit var qrDialogTextState: MutableState<String?>
@@ -1025,6 +1166,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var nightShot by nightShotState
     val nightTotalState = remember { mutableIntStateOf(0) }
     var nightTotal by nightTotalState
+    // Active only while a software/scene Night burst is being captured:
+    // manual long exposure (software) or EV boost (scene), from AE probe
+    // light + gyroscope stillness. Cleared/restored in the shutter finally.
+    var nightExposurePlan by remember { mutableStateOf<NightMath.ExposurePlan?>(null) }
     var isProcessingCamera2Photo by remember { mutableStateOf(false) }
     // Registry of still operations actually in flight (grabbing,
     // background stacking, portrait/motion processing, Photosphere),
@@ -1064,10 +1209,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var capturedMedia by capturedMediaState
     val lastMediaState = remember { mutableStateOf<CapturedMedia?>(null) }
     var lastMedia by lastMediaState
-    val lastPhotoMediaState = remember { mutableStateOf<CapturedMedia?>(null) }
-    var lastPhotoMedia by lastPhotoMediaState
-    val sharePhotoIdState = remember { mutableStateOf<Long?>(null) }
-    var sharePhotoId by sharePhotoIdState
     val camera2ViewHolder = remember { arrayOfNulls<TextureView>(1) }
     val qrHitState = remember { mutableStateOf<QrScanner.Hit?>(null) }
     var qrHit by qrHitState
@@ -1077,15 +1218,34 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var qrDialogText by qrDialogTextState
     val lastQrScanAt = remember { AtomicLong(0L) }
     val lastQrFoundAt = remember { AtomicLong(0L) }
+    suspend fun refreshLatestMedia() {
+        val latest = withContext(Dispatchers.IO) { findLatestCameraMedia(context) }
+        val current = lastMedia
+        val currentEligible = current?.let {
+            withContext(Dispatchers.IO) { isPublishedDockMedia(context, it) }
+        } ?: false
+        when {
+            latest != null && (current == null || !currentEligible ||
+                latest.savedAtMs > current.savedAtMs + 1_000L) -> lastMedia = latest
+            latest == null && current != null && !currentEligible -> lastMedia = null
+        }
+    }
     LaunchedEffect(Unit) {
         PhotoProcessingQueue.resumePending(context)
         SlowMotionInterpolationService.resumePending(context)
         CinematicRenderService.resumePending(context)
-        val latestPhoto = withContext(Dispatchers.IO) { findLatestCameraPhoto(context) }
-        if (lastPhotoMedia == null && latestPhoto != null) lastPhotoMedia = latestPhoto
+        refreshLatestMedia()
         launch {
             PhotoProcessingQueue.completed.collect { result ->
                 capturedMedia = CapturedMedia(result.uri, false, tr(result.label))
+            }
+        }
+        launch {
+            // Background-processed videos (Cinematic render, slow-motion
+            // interpolation) replace their original/master in the dock only
+            // after the finished file has been published.
+            LatestMediaBus.completed.collect { media ->
+                capturedMedia = media
             }
         }
         launch {
@@ -1095,20 +1255,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
     LaunchedEffect(capturedMedia) {
-        capturedMedia?.let {
-            lastMedia = it
-            if (!it.isVideo) {
-                lastPhotoMedia = it
-                sharePhotoId = it.id
-            } else {
-                sharePhotoId = null
-            }
-        }
-    }
-    LaunchedEffect(sharePhotoId) {
-        val shownForPhoto = sharePhotoId ?: return@LaunchedEffect
-        delay(4_500)
-        if (sharePhotoId == shownForPhoto) sharePhotoId = null
+        val media = capturedMedia ?: return@LaunchedEffect
+        if (media.uri == null || media.uri == android.net.Uri.EMPTY) return@LaunchedEffect
+        // Every save path funnels through capturedMedia; the dock accepts
+        // only the published photo/video, never pending/processing rows or
+        // the DNG sidecar of a RAW+JPEG pair.
+        val eligible = withContext(Dispatchers.IO) { isPublishedDockMedia(context, media) }
+        if (eligible) lastMedia = media
     }
     val recordingStartTimeState = remember { mutableLongStateOf(0L) }
     var recordingStartTime by recordingStartTimeState
@@ -2289,7 +2442,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- APPLYING PRO & MACRO PARAMETERS (EV, AWB, COLOR, MANUAL FOCUS) ----
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyProParametersToActiveCamera() {
-        camera2Engine.evCompensation = settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv else 0f
+        camera2Engine.evCompensation = settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv + (nightExposurePlan?.evBoost ?: 0f) else 0f
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = settings.colorProfile.effectMode
         camera2Engine.stabilizationSetting = settings.videoStabilization
@@ -2315,7 +2468,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val range = expState.exposureCompensationRange
             val step = expState.exposureCompensationStep.toFloat()
             if (step > 0f && range.upper > range.lower) {
-                val idx = ((settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv else 0f) / step).roundToInt().coerceIn(range.lower, range.upper)
+                val idx = ((settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv + (nightExposurePlan?.evBoost ?: 0f) else 0f) / step).roundToInt().coerceIn(range.lower, range.upper)
                 cam.cameraControl.setExposureCompensationIndex(idx)
             }
         } catch (_: Exception) {}
@@ -2381,6 +2534,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, targetDiopters)
             } else if (captureMode == CaptureMode.MACRO) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
+            }
+            if (captureMode == CaptureMode.NIGHT && NativeNight.sceneModeActive) {
+                // setCaptureRequestOptions replaces dynamic options: keep the
+                // HAL night scene alive while EV compensation lengthens it.
+                opts.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_MODE,
+                    android.hardware.camera2.CameraMetadata.CONTROL_MODE_USE_SCENE_MODE
+                )
+                opts.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_SCENE_MODE,
+                    android.hardware.camera2.CameraMetadata.CONTROL_SCENE_MODE_NIGHT
+                )
+            }
+            val nightPlan = nightExposurePlan
+            if (captureMode == CaptureMode.NIGHT && nightPlan?.manual == true &&
+                proRanges.manualSensor
+            ) {
+                opts.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_MODE,
+                    CaptureRequest.CONTROL_AE_MODE_OFF
+                )
+                opts.setCaptureRequestOption(
+                    CaptureRequest.SENSOR_SENSITIVITY,
+                    nightPlan.iso.coerceIn(proRanges.isoMin, proRanges.isoMax)
+                )
+                opts.setCaptureRequestOption(
+                    CaptureRequest.SENSOR_EXPOSURE_TIME,
+                    nightPlan.exposureNs.coerceIn(
+                        proRanges.exposureMinNs, proRanges.exposureMaxNs
+                    )
+                )
             }
             if (captureMode == CaptureMode.PRO || captureMode == CaptureMode.LIVE) {
                 if (pro.manualExposure && proRanges.manualSensor) {
@@ -5353,32 +5537,117 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
 
         if (captureMode == CaptureMode.NIGHT && nightSource != NightSource.EXTENSION) {
-            // No manufacturer night pipeline: burst of frames, aligned and stacked by NightProcessor
+            // Software/scene Night: AE probe + gyroscope stillness decide a
+            // longer per-frame exposure (manual sensor on software Night,
+            // EV compensation on scene Night), then the burst is aligned,
+            // tile-merged and stacked by NightProcessor.
             isProcessingNight = nightGate.begin()
             val operation = captureOperations.begin(CaptureOperationRegistry.Kind.NIGHT)
             nightProcessing = false
             nightShot = 0
-            nightTotal = tuningNow().nightFrames.takeIf { it > 0 } ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
+            val tuningFrames = tuningNow().nightFrames
+            val requestedFrames = tuningFrames.takeIf { it > 0 }
+                ?: NightProcessor.framesFor(nightSource == NightSource.SCENE_MODE)
+            nightTotal = requestedFrames
+            val sceneMode = nightSource == NightSource.SCENE_MODE
             val mirror = isFrontCamera && settings.mirrorFrontPhoto
             val quality = settings.jpegQuality
             val namePrefix = settings.filePrefix.photoPrefix
             val enhance = if (settings.photoEnhance) settings.photoEnhanceStrength.factor else 0f
             scope.launch {
                 val torchAssist = isFlashOn && !isFrontCamera && activeHasFlash != false
-                if (torchAssist) { setFlashTorch(true); delay(300L) }
+                var plan: NightMath.ExposurePlan? = null
                 try {
+                    if (torchAssist) { setFlashTorch(true); delay(300L) }
+                    val gyroStarted = hyperlapseGyro.start()
+                    if (gyroStarted) delay(250L)
+                    val probe = NightProcessor.grabFrame(context, capture)
+                    val gyroRate = if (gyroStarted) {
+                        val rms = hyperlapseGyro.gyroRateRms()
+                        val p95 = hyperlapseGyro.gyroRateP95()
+                        listOf(rms, p95 * 0.75f)
+                            .filter { it.isFinite() && it > 0f }
+                            .maxOrNull() ?: 0.025f
+                    } else {
+                        0.025f
+                    }
+                    if (gyroStarted) hyperlapseGyro.stop()
                     val frames = ArrayList<NightProcessor.Frame>()
+                    if (probe != null) {
+                        val probeExposure = NightProcessor.exposureOf(probe)
+                        val medianLuma = withContext(Dispatchers.Default) {
+                            NightProcessor.medianLumaOf(probe)
+                        }
+                        val currentPlan = NightMath.exposurePlan(
+                            sceneMode = sceneMode,
+                            manualSupported = proRanges.manualSensor,
+                            aeExposureNs = probeExposure.exposureNs,
+                            aeIso = probeExposure.iso,
+                            medianLuma = medianLuma,
+                            gyroRateRadPerSec = gyroRate,
+                            requestedFrames = requestedFrames,
+                            explicitFrames = tuningFrames > 0,
+                            isoMin = proRanges.isoMin,
+                            isoMax = proRanges.isoMax,
+                            exposureMinNs = proRanges.exposureMinNs,
+                            exposureMaxNs = proRanges.exposureMaxNs,
+                            evMax = caps.evMax
+                        )
+                        nightTotal = currentPlan.frames
+                        AppLog.i(
+                            "Night",
+                            "plan=${currentPlan.reason} scene=$sceneMode manual=${currentPlan.manual} " +
+                                "aeNs=${probeExposure.exposureNs} aeIso=${probeExposure.iso} " +
+                                "median=$medianLuma gyro=$gyroRate " +
+                                "exposureNs=${currentPlan.exposureNs} iso=${currentPlan.iso} " +
+                                "evBoost=${currentPlan.evBoost} frames=${currentPlan.frames}"
+                        )
+                        plan = currentPlan
+                        if (currentPlan.changesCapture) {
+                            nightExposurePlan = currentPlan
+                            applyProParametersToActiveCamera()
+                            // Let the repeating request pick up AE-off/EV
+                            // before the first long frame.
+                            delay(350L)
+                        } else {
+                            frames.add(probe)
+                            nightShot = frames.size
+                        }
+                    }
                     while (frames.size < nightTotal) {
                         val frame = NightProcessor.grabFrame(context, capture) ?: break
                         frames.add(frame)
                         nightShot = frames.size
+                    }
+                    if (frames.isEmpty() && plan?.changesCapture == true) {
+                        // HAL refused the manual/EV capture: fall back to the
+                        // plain AE burst instead of losing the shot.
+                        AppLog.w("Night", "planned capture produced no frames; AE fallback")
+                        nightExposurePlan = null
+                        applyProParametersToActiveCamera()
+                        delay(250L)
+                        nightTotal = requestedFrames
+                        while (frames.size < nightTotal) {
+                            val frame = NightProcessor.grabFrame(context, capture) ?: break
+                            frames.add(frame)
+                            nightShot = frames.size
+                        }
+                        plan = null
+                    }
+                    // Restore AE/scene preview before the (long) stack.
+                    if (nightExposurePlan != null) {
+                        nightExposurePlan = null
+                        applyProParametersToActiveCamera()
                     }
                     if (frames.isEmpty()) {
                         Toast.makeText(context, tr("Night capture error"), Toast.LENGTH_SHORT).show()
                     } else {
                         nightProcessing = true
                         val savedUri = withContext(Dispatchers.Default) {
-                            NightProcessor.stackAndSave(context, frames, mirror, quality, namePrefix, enhance)
+                            NightProcessor.stackAndSave(
+                                context, frames, mirror, quality, namePrefix, enhance,
+                                capturePlan = plan
+                            )
                         }
                         if (savedUri != null) {
                             capturedMedia = CapturedMedia(savedUri, false, tr("Night photo saved to Gallery"))
@@ -5387,6 +5656,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         }
                     }
                 } finally {
+                    hyperlapseGyro.stop()
+                    if (nightExposurePlan != null) {
+                        nightExposurePlan = null
+                        applyProParametersToActiveCamera()
+                    }
                     if (torchAssist) setFlashTorch(false)
                     isProcessingNight = nightGate.end()
                     if (!isProcessingNight) {
@@ -6680,6 +6954,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // alive never re-runs LaunchedEffect(Unit).
                     SlowMotionInterpolationService.resumePending(context)
                     CinematicRenderService.resumePending(context)
+                    scope.launch { refreshLatestMedia() }
                     if (needsCameraRefreshOnResume && cameraProvider != null) {
                         scope.launch {
                             delay(160)
@@ -6748,7 +7023,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- PRO MODE: hardware limits, live look on the preview, manual controls, look baked into saved photos ----
     LaunchedEffect(currentCamera, captureMode, camera2Active, activeCameraId) {
         proRanges = when (captureMode) {
-            CaptureMode.PRO -> ProRanges.from(currentCamera)
+            CaptureMode.PRO, CaptureMode.NIGHT -> ProRanges.from(currentCamera)
             CaptureMode.LIVE -> ProRanges.fromCamera2(context, if (camera2Active) activeCameraId else null)
             else -> ProRanges.DEFAULT
         }
@@ -6832,8 +7107,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.flipTurnsState = flipTurnsState
     ui.capturedMediaState = capturedMediaState
     ui.lastMediaState = lastMediaState
-    ui.lastPhotoMediaState = lastPhotoMediaState
-    ui.sharePhotoIdState = sharePhotoIdState
     ui.qrHitState = qrHitState
     ui.qrShownState = qrShownState
     ui.qrDialogTextState = qrDialogTextState
@@ -8717,8 +8990,6 @@ private fun ColumnScope.CameraDockControls(ui: CameraInterfaceUiState) {
     var shutterPressed by ui.shutterPressedState
     var flipTurns by ui.flipTurnsState
     var lastMedia by ui.lastMediaState
-    var lastPhotoMedia by ui.lastPhotoMediaState
-    var sharePhotoId by ui.sharePhotoIdState
     var captureMode by ui.captureModeState
     var cameraPlan by ui.cameraPlanState
     var selectedLens by ui.selectedLensState
@@ -8861,25 +9132,23 @@ AnimatedVisibility(
                     // Equal-weight side slots keep the shutter exactly centered even
                     // though the gallery slot (78dp with share) is wider than flip (56dp).
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    LatestPhotoDockButton(
-                        photo = lastPhotoMedia,
+                    LatestMediaDockButton(
+                        media = lastMedia,
                         description = tr("Gallery"),
-                        showShare = sharePhotoId == lastPhotoMedia?.id,
                         rotationDeg = uiRotationDegrees,
                         onOpen = {
                             if (recordingActive()) {
                                 Toast.makeText(context, tr("Stop the video before opening the gallery"), Toast.LENGTH_SHORT).show()
                             } else {
                                 vibrate(12)
-                                openGallery(context, lastPhotoMedia ?: lastMedia)
+                                openGallery(context, lastMedia)
                             }
                         },
                         onShare = {
                             if (recordingActive()) {
                                 Toast.makeText(context, tr("Stop the video before sharing"), Toast.LENGTH_SHORT).show()
                             } else {
-                                sharePhotoId = null
-                                shareMedia(context, lastPhotoMedia)
+                                shareMedia(context, lastMedia)
                             }
                         }
                     )

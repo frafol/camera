@@ -257,14 +257,51 @@ class HyperlapseGyroRecorder(context: Context) {
 
     val hasGyroscope: Boolean get() = gyroscope != null
 
+    // Angular-speed statistics since start(), for exposure planning:
+    // Night caps per-frame exposure from how still the phone actually is.
+    @Volatile private var rateSamples = 0L
+    @Volatile private var rateSquareSum = 0.0
+    @Volatile private var rateMax = 0f
+    private val rateHistogram = IntArray(64) // 0..0.64 rad/s in 0.01 bins
+
+    val gyroSampleCount: Long get() = rateSamples
+
+    /** RMS angular speed (rad/s), or NaN before any sample. */
+    fun gyroRateRms(): Float {
+        val count = rateSamples
+        if (count <= 0L) return Float.NaN
+        return sqrt(rateSquareSum / count).toFloat()
+    }
+
+    /** 95th-percentile angular speed (rad/s), or NaN before any sample. */
+    fun gyroRateP95(): Float {
+        val count = rateSamples
+        if (count <= 0L) return Float.NaN
+        val target = (count * 0.95).toLong().coerceAtLeast(1L)
+        var acc = 0L
+        synchronized(rateHistogram) {
+            for (i in rateHistogram.indices) {
+                acc += rateHistogram[i]
+                if (acc >= target) return (i + 1) * 0.01f
+            }
+        }
+        return rateMax
+    }
+
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            stabilizer.onGyro(
-                event.timestamp,
-                event.values[0],
-                event.values[1],
-                event.values[2]
-            )
+            val wx = event.values[0]
+            val wy = event.values[1]
+            val wz = event.values[2]
+            val rate = sqrt((wx * wx + wy * wy + wz * wz).toDouble()).toFloat()
+            rateSamples++
+            rateSquareSum += rate.toDouble() * rate
+            if (rate > rateMax) rateMax = rate
+            synchronized(rateHistogram) {
+                val bin = (rate / 0.01f).toInt().coerceIn(0, rateHistogram.lastIndex)
+                rateHistogram[bin]++
+            }
+            stabilizer.onGyro(event.timestamp, wx, wy, wz)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -274,6 +311,10 @@ class HyperlapseGyroRecorder(context: Context) {
         val sm = sensorManager ?: return false
         val gyro = gyroscope ?: return false
         stabilizer.reset()
+        rateSamples = 0L
+        rateSquareSum = 0.0
+        rateMax = 0f
+        synchronized(rateHistogram) { rateHistogram.fill(0) }
         // ~200 Hz: fine enough to integrate hand shake without aliasing.
         return sm.registerListener(listener, gyro, 5_000)
     }
