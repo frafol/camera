@@ -7,13 +7,15 @@ import kotlin.math.hypot
 /**
  * Pure logic for the two-stage Cinematic architecture.
  *
- * Stage 1 records a sharp master and shows a delayed preview whose frame
- * and mask share the exact same timestamp. Stage 2 renders every master
- * frame offline with MODNet. Nothing here holds, warps or fades an old
- * mask onto a different preview frame.
+ * Stage 1 records a sharp master and shows the current preview frame
+ * at camera rate with the latest Selfie mask, but only while that mask
+ * is fresh (see [PREVIEW_MASK_MAX_AGE_MS]); a stale mask is never held,
+ * warped or faded onto newer frames. Stage 2 renders every master
+ * frame offline with MODNet, depth, tracking and guided refinement.
  */
 object CinematicTwoStage {
-    const val PREVIEW_QUEUE_CAPACITY = 4
+    /** Latest-mask preview freshness limit; older masks show sharp. */
+    const val PREVIEW_MASK_MAX_AGE_MS = 200L
     const val POST_LOOKAHEAD_FRAMES = 3
 
     /**
@@ -22,6 +24,23 @@ object CinematicTwoStage {
      * slot for the decoded frame currently being copied/masked.
      */
     const val POST_SLOT_POOL_SIZE = POST_LOOKAHEAD_FRAMES * 2 + 2
+
+    /** Age of a preview mask in ms, never negative (clock safety). */
+    fun previewMaskAgeMs(nowMs: Long, maskFrameTimestampMs: Long): Long =
+        (nowMs - maskFrameTimestampMs).coerceAtLeast(0L)
+
+    /**
+     * True only when the latest mask may blur the current preview
+     * frame: preview effect on, a subject was found, and the mask is
+     * at most [PREVIEW_MASK_MAX_AGE_MS] old. Otherwise the preview is
+     * the sharp current frame and the effect is left to stage 2.
+     */
+    fun previewMaskUsable(
+        maskAgeMs: Long,
+        subjectPresent: Boolean,
+        previewEffectEnabled: Boolean
+    ): Boolean = previewEffectEnabled && subjectPresent &&
+        maskAgeMs in 0..PREVIEW_MASK_MAX_AGE_MS
 
     /**
      * Which window entry renders next, or null to wait for more
@@ -75,46 +94,6 @@ object CinematicTwoStage {
         } else {
             (firstUnrendered - keep).coerceAtLeast(0)
         }
-    }
-
-    /** Exact timestamp matching for the delayed preview queue. */
-    class PreviewFrameQueue<T>(private val capacity: Int = PREVIEW_QUEUE_CAPACITY) {
-        data class Entry<T>(val timestampMs: Long, val generation: Int, val value: T)
-
-        private val entries = ArrayDeque<Entry<T>>()
-
-        val size: Int get() = entries.size
-
-        /** Adds a frame, returning evicted entries so GL resources can be reused. */
-        fun offer(timestampMs: Long, generation: Int, value: T): List<Entry<T>> {
-            val evicted = mutableListOf<Entry<T>>()
-            entries.removeAll { old ->
-                (old.timestampMs == timestampMs && old.generation == generation)
-                    .also { if (it) evicted += old }
-            }
-            entries.addLast(Entry(timestampMs, generation, value))
-            while (entries.size > capacity.coerceAtLeast(1)) {
-                evicted += entries.removeFirst()
-            }
-            return evicted
-        }
-
-        /** Removes only the frame captured at [timestampMs], never a neighbour. */
-        fun takeExact(timestampMs: Long, generation: Int): Entry<T>? {
-            val index = entries.indexOfFirst {
-                it.timestampMs == timestampMs && it.generation == generation
-            }
-            if (index < 0) return null
-            return entries.removeAt(index)
-        }
-
-        fun clear(): List<Entry<T>> {
-            val old = entries.toList()
-            entries.clear()
-            return old
-        }
-
-        fun timestamps(): List<Long> = entries.map { it.timestampMs }
     }
 
     data class MaskFrame(

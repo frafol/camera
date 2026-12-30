@@ -1057,5 +1057,10 @@
   "Cinematic debug overlay": "시네마틱 디버그 오버레이",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "미리보기에서 마스크, 깊이, CoC, 선택한 피사체를 표시하고 자세한 시네마틱 로그를 기록합니다. 블러 문제 진단용입니다.",
   "Cinematic debug view": "시네마틱 디버그 보기",
-  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: 일반 미리보기. Mask: 피사체는 흰색, 배경은 검은색. Overlay: 이미지 위에 녹색 피사체와 빨간 배경. Depth: 밝을수록 가까움. CoC: 픽셀당 흐림 양(빨간색, 전경 녹색, 피사체 파란색). Subject: 추적 피사체는 녹색, 나머지는 빨간색, 중심에 노란 십자선."
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: 일반 미리보기. Mask: 피사체는 흰색, 배경은 검은색. Overlay: 이미지 위에 녹색 피사체와 빨간 배경. Depth: 밝을수록 가까움. CoC: 픽셀당 흐림 양(빨간색, 전경 녹색, 피사체 파란색). Subject: 추적 피사체는 녹색, 나머지는 빨간색, 중심에 노란 십자선.",
+  "Preview effect": "미리보기 효과",
+  "Blur the preview with the latest subject mask. Off: preview stays sharp and the effect is applied after recording.": "최신 피사체 마스크로 미리보기를 흐리게 합니다. 끄면 미리보기는 선명하게 유지되고 효과는 녹화 후 적용됩니다.",
+  "Effect applied after recording": "효과는 녹화 후 적용됩니다",
+  "Shows the mask and chosen subject in the preview and writes detailed Cinematic logs. Depth and CoC are computed only in the render after recording. For diagnosing blur problems.": "미리보기에 마스크와 선택한 피사체를 표시하고 자세한 Cinematic 로그를 기록합니다. 깊이와 CoC는 녹화 후 렌더링에서만 계산됩니다. 흐림 문제 진단용입니다.",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth and CoC are render-only and stay empty in the preview. Subject: chosen subject green, everything else red, yellow crosshair at its centre.": "Off: 일반 미리보기. Mask: 피사체 흰색, 배경 검은색. Overlay: 이미지 위에 녹색 피사체와 빨간 배경. Depth와 CoC는 렌더링 전용이며 미리보기에서는 비어 있습니다. Subject: 선택한 피사체 녹색, 나머지 빨간색, 중앙에 노란 조준점."
 }

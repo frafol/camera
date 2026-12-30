@@ -210,6 +210,11 @@ class CinematicRenderService : Service() {
                     }
                     result != null -> {
                         CinematicRenderJobs.clearPending(this, job.source)
+                        // Published render replaces the sharp master in the
+                        // gallery dock; the pending render never appeared there.
+                        LatestMediaBus.publish(
+                            CapturedMedia(result, true, tr("Cinematic video ready"))
+                        )
                         notifyTerminal(
                             tr("Cinematic video ready"),
                             tr("Background blur rendered from the sharp original"), result

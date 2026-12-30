@@ -100,10 +100,12 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var glHorizonRollDeg = 0f
     @Volatile private var glCinematicEnabled = false
     @Volatile private var glCinematicIntensity = 0.45f
+    @Volatile private var glCinematicPreviewEffect = true
     @Volatile private var glCinematicQuality = CinematicMath.Quality.FULL
     @Volatile private var glCinematicFrameSink: ((CinematicFrame) -> Boolean)? = null
     @Volatile private var glCinematicStatsSink: ((Long) -> Unit)? = null
     @Volatile private var glCinematicUploadSink: ((Float) -> Unit)? = null
+    @Volatile private var glCinematicComposeSink: ((Float) -> Unit)? = null
     @Volatile private var glCinematicReadySink: (() -> Boolean)? = null
     @Volatile private var glCinematicDebugView = 0
     @Volatile private var glCinematicDebugEnabled = false
@@ -122,11 +124,15 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setDenoise(glDenoiseEnabled, glDenoiseStrength)
         gl.setHorizonLock(glHorizonEnabled, glHorizonMaxRollDeg)
         gl.setHorizonRoll(glHorizonRollDeg)
-        gl.setCinematic(glCinematicEnabled, glCinematicIntensity)
+        gl.setCinematic(
+            glCinematicEnabled, glCinematicIntensity,
+            glCinematicPreviewEffect
+        )
         gl.setCinematicQuality(glCinematicQuality)
         gl.cinematicFrameSink = glCinematicFrameSink
         gl.cinematicStatsSink = glCinematicStatsSink
         gl.cinematicUploadSink = glCinematicUploadSink
+        gl.cinematicComposeSink = glCinematicComposeSink
         gl.cinematicAnalysisReadySink = glCinematicReadySink
         gl.setCinematicDebugView(glCinematicDebugView)
         gl.setCinematicDebugEnabled(glCinematicDebugEnabled)
@@ -581,10 +587,15 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setHorizonRoll(rollDeg)
     }
     /** Cinematic mode: async person mask + output-space GL blur. */
-    fun setCinematic(enabled: Boolean, intensity: Float) {
+    fun setCinematic(
+        enabled: Boolean,
+        intensity: Float,
+        previewEffectEnabled: Boolean = true
+    ) {
         glCinematicEnabled = enabled
         glCinematicIntensity = intensity
-        gl.setCinematic(enabled, intensity)
+        glCinematicPreviewEffect = previewEffectEnabled
+        gl.setCinematic(enabled, intensity, previewEffectEnabled)
     }
     fun setCinematicQuality(quality: CinematicMath.Quality) {
         glCinematicQuality = quality
@@ -604,16 +615,19 @@ class Camera2VideoEngine(private val context: Context) {
         frameSink: ((CinematicFrame) -> Boolean)?,
         statsSink: ((Long) -> Unit)?,
         uploadSink: ((Float) -> Unit)? = null,
-        analysisReadySink: (() -> Boolean)? = null
+        analysisReadySink: (() -> Boolean)? = null,
+        composeSink: ((Float) -> Unit)? = null
     ) {
         glCinematicFrameSink = frameSink
         glCinematicStatsSink = statsSink
         glCinematicUploadSink = uploadSink
         glCinematicReadySink = analysisReadySink
+        glCinematicComposeSink = composeSink
         gl.cinematicFrameSink = frameSink
         gl.cinematicStatsSink = statsSink
         gl.cinematicUploadSink = uploadSink
         gl.cinematicAnalysisReadySink = analysisReadySink
+        gl.cinematicComposeSink = composeSink
     }
     fun setLiveLook(matrix: FloatArray?, vignette: Float, grain: Float) {
         glStreamLookMatrix = matrix?.copyOf()

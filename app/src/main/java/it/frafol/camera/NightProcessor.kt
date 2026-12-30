@@ -22,6 +22,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Software night mode, used when the phone does not expose a night pipeline (CameraX NIGHT extension) to
@@ -39,16 +40,16 @@ import kotlin.math.pow
  *     [PhotoEnhancer] local contrast / vibrance.
  *
  * Memory is bounded: frames are kept as JPEG bytes and decoded one at a time, pixels are read in rows,
- * and the accumulators are 16-bit. Images above ~16.8 MP are decoded at half size.
+ * and the accumulators are unsigned 16-bit channels + an unsigned 8-bit weight (same bytes as before,
+ * but 30 tuning frames no longer overflow; see [NightMath]). Tone mapping reads the accumulators
+ * directly, so shadow values are not rounded to 8 bit before the linear-light gain. Images above
+ * ~16.8 MP are decoded at half size.
  */
 object NightProcessor {
     private const val TAG = "NightProcessor"
     private const val MAX_PIXELS = 16_800_000L
 
-    /** Weight of a perfectly matching pixel. 8 frames x 8 x 255 still fits a Short. */
-    private const val W_FULL = 8
-    private const val GHOST_T1 = 28
-    private const val GHOST_T2 = 72
+    private const val W_FULL = NightMath.W_FULL
 
     /** Median linear luminance the tone mapping aims for (~sRGB 0.33): the shot stays a night shot. */
     private const val TARGET_MEDIAN = 0.09f
@@ -56,6 +57,53 @@ object NightProcessor {
     private const val KNEE = 0.5f
 
     class Frame(val jpeg: ByteArray, val rotationDeg: Int)
+
+    data class FrameExposure(val exposureNs: Long, val iso: Int)
+
+    /** Actual per-frame exposure/ISO the HAL wrote into the JPEG EXIF. */
+    fun exposureOf(frame: Frame): FrameExposure {
+        val exif = try {
+            ExifInterface(ByteArrayInputStream(frame.jpeg))
+        } catch (_: Exception) {
+            return FrameExposure(0L, 0)
+        }
+        val seconds = try {
+            exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+        } catch (_: Throwable) {
+            0.0
+        }
+        val iso = try {
+            exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
+                .takeIf { it > 0 }
+                ?: exif.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0)
+        } catch (_: Throwable) {
+            0
+        }
+        return FrameExposure(
+            exposureNs = if (seconds > 0.0) (seconds * 1_000_000_000.0).toLong() else 0L,
+            iso = iso
+        )
+    }
+
+    /** Median sRGB luma (0..1) of a small decode: the light estimate for the exposure plan. */
+    fun medianLumaOf(frame: Frame): Float {
+        val bmp = decode(frame.jpeg, 8) ?: return Float.NaN
+        try {
+            val plane = lumaPlane(bmp)
+            if (plane.d.isEmpty()) return Float.NaN
+            val hist = IntArray(256)
+            for (value in plane.d) hist[value.toInt() and 0xFF]++
+            val target = plane.d.size / 2
+            var acc = 0
+            for (i in hist.indices) {
+                acc += hist[i]
+                if (acc >= target) return i / 255f
+            }
+            return 1f
+        } finally {
+            bmp.recycle()
+        }
+    }
 
     /** One night photo is processed at a time. */
     private val gate = Semaphore(1)
@@ -99,7 +147,8 @@ object NightProcessor {
         mirrorHorizontal: Boolean,
         jpegQuality: Int,
         filePrefix: String,
-        enhanceStrength: Float
+        enhanceStrength: Float,
+        capturePlan: NightMath.ExposurePlan? = null
     ): Uri? {
         if (frames.isEmpty()) return null
         gate.acquireUninterruptibly()
@@ -113,18 +162,60 @@ object NightProcessor {
             }
             if (stacked == null) return PhotoEnhancer.saveRaw(context, frames[0].jpeg, name)
 
-            val bmp = stacked.bmp
-            try {
-                toneMap(bmp, stacked.hist)
-                chromaDenoise(bmp)
+            // Tone map straight from the accumulators: no 8-bit rounding of
+            // the stacked shadows before the linear-light gain.
+            val (bmp, toneGain) = try {
+                stacked.toneMappedBitmap()
             } catch (t: Throwable) {
                 Log.w(TAG, "tone mapping failed", t)
+                stacked.averageBitmap() to 1f
             }
-            try {
-                PhotoEnhancer.enhanceInPlace(bmp, if (enhanceStrength > 0f) enhanceStrength else 0.5f)
+            val refExposure = exposureOf(frames[stacked.refIndex])
+            val denoiseApplied = try {
+                applyNightDenoise(bmp, refExposure, stacked.effectiveFrames, toneGain)
             } catch (t: Throwable) {
-                Log.w(TAG, "enhance failed", t)
+                Log.w(TAG, "night denoise failed", t)
+                false
             }
+            if (!denoiseApplied) {
+                try {
+                    chromaDenoise(bmp)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "chroma denoise failed", t)
+                }
+            }
+            // No forced 0.5 enhance: Night tone mapping already lifted the
+            // scene, and a second auto-exposure/levels pass on the same
+            // scene washed it toward daylight. Only the user's enhancement,
+            // reduced and without its exposure/levels stages.
+            val nightEnhance = NightMath.nightEnhanceStrength(enhanceStrength)
+            if (nightEnhance > 0f) {
+                try {
+                    PhotoEnhancer.enhanceInPlace(
+                        bmp,
+                        nightEnhance,
+                        PhotoEnhancer.EnhanceLook(
+                            autoExposure = false,
+                            levels = false,
+                            fixedGamma = 1f,
+                            contrastScale = 0.35f,
+                            shadowScale = 0.35f,
+                            clarityScale = 0.5f,
+                            vibranceScale = 0.6f
+                        )
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "enhance failed", t)
+                }
+            }
+            Log.i(
+                TAG,
+                "night stack frames=${frames.size} effective=${stacked.effectiveFrames} " +
+                    "toneGain=$toneGain denoise=$denoiseApplied enhance=$nightEnhance " +
+                    "plan=${capturePlan?.reason} requestedNs=${capturePlan?.exposureNs} " +
+                    "requestedIso=${capturePlan?.iso} exifNs=${refExposure.exposureNs} " +
+                    "exifIso=${refExposure.iso}"
+            )
 
             val ref = frames[stacked.refIndex]
             val uri = PhotoEnhancer.createPendingUri(context, name) ?: run {
@@ -145,7 +236,35 @@ object NightProcessor {
             }
             bmp.recycle()
             val srcExif = try { ExifInterface(ByteArrayInputStream(ref.jpeg)) } catch (_: Exception) { null }
-            PhotoEnhancer.writeExif(context, uri, srcExif, ref.rotationDeg, mirrorHorizontal)
+            // Verify EXIF against the requested manual exposure: keep the
+            // HAL's values when they match, override only when they are
+            // missing or clearly stale (some HALs keep the AE values).
+            val overrideExposure = capturePlan?.takeIf { it.manual }?.let { plan ->
+                val actual = refExposure.exposureNs
+                if (actual <= 0L || actual < plan.exposureNs * 0.75 ||
+                    actual > plan.exposureNs * 1.33
+                ) {
+                    plan.exposureSeconds
+                } else {
+                    null
+                }
+            }
+            val overrideIso = capturePlan?.takeIf { it.manual }?.let { plan ->
+                val actual = refExposure.iso
+                if (actual <= 0 || actual < plan.iso * 0.75 || actual > plan.iso * 1.33) {
+                    plan.iso
+                } else {
+                    null
+                }
+            }
+            val totalSeconds = frames.sumOf { exposureOf(it).exposureNs } / 1_000_000_000.0
+            PhotoEnhancer.writeExif(
+                context, uri, srcExif, ref.rotationDeg, mirrorHorizontal,
+                overrideExposureSeconds = overrideExposure,
+                overrideIso = overrideIso,
+                userComment = "Multi-frame night: ${frames.size} frames, " +
+                    "total exposure ${String.format(Locale.US, "%.2f", totalSeconds)} s"
+            )
             PhotoEnhancer.publish(context, uri)
             return uri
         } finally {
@@ -176,7 +295,7 @@ object NightProcessor {
                 null
             } ?: return null
 
-            val bmp = stacked.bmp
+            val bmp = stacked.averageBitmap()
             val ref = frames[stacked.refIndex]
             val srcExif = try { ExifInterface(ByteArrayInputStream(ref.jpeg)) } catch (_: Exception) { null }
             try {
@@ -224,7 +343,76 @@ object NightProcessor {
 
     private class Plane(val w: Int, val h: Int, val d: ByteArray)
     private class Pyr(val l0: Plane, val l2: Plane, val l1: Plane)
-    private class Stacked(val bmp: Bitmap, val refIndex: Int, val hist: IntArray)
+    /**
+     * Unsigned accumulators, kept unrounded until the final materialisation:
+     * Night tone mapping divides by the weight sum in Float and linearises
+     * the fractional average, instead of rounding shadows to 8 bit first.
+     */
+    private class Stacked(
+        val w: Int,
+        val h: Int,
+        val sumR: ShortArray,
+        val sumG: ShortArray,
+        val sumB: ShortArray,
+        val wsum: ByteArray,
+        val refIndex: Int,
+        val hist: IntArray,
+        val effectiveFrames: Float
+    ) {
+        fun averageBitmap(): Bitmap {
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val row = IntArray(w)
+            for (y in 0 until h) {
+                val b = y * w
+                for (x in 0 until w) {
+                    val idx = b + x
+                    val ws = NightMath.unpackUnsignedByte(wsum[idx]).coerceAtLeast(1)
+                    val half = ws shr 1
+                    val r = (NightMath.unpackUnsignedShort(sumR[idx]) + half) / ws
+                    val g = (NightMath.unpackUnsignedShort(sumG[idx]) + half) / ws
+                    val bl = (NightMath.unpackUnsignedShort(sumB[idx]) + half) / ws
+                    row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+                }
+                out.setPixels(row, 0, w, 0, y, w, 1)
+            }
+            return out
+        }
+
+        /** Linear-light Night tone map directly from the accumulators. */
+        fun toneMappedBitmap(): Pair<Bitmap, Float> {
+            val (blackPoint, gain) = toneParams(hist)
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val row = IntArray(w)
+            for (y in 0 until h) {
+                val b = y * w
+                for (x in 0 until w) {
+                    val idx = b + x
+                    val ws = NightMath.unpackUnsignedByte(wsum[idx]).coerceAtLeast(1).toFloat()
+                    val lr = linearFromSrgb255(NightMath.unpackUnsignedShort(sumR[idx]) / ws)
+                    val lg = linearFromSrgb255(NightMath.unpackUnsignedShort(sumG[idx]) / ws)
+                    val lb = linearFromSrgb255(NightMath.unpackUnsignedShort(sumB[idx]) / ws)
+                    val lum = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb
+                    val boosted = max(lum - blackPoint, 0f) * gain
+                    val mapped = softKnee(boosted)
+                    val scale = if (lum > 1e-6f) mapped / lum else 0f
+                    var nr = lr * scale
+                    var ng = lg * scale
+                    var nb = lb * scale
+                    val peak = max(nr, max(ng, nb))
+                    if (peak > 1f) {
+                        val k = 1f / peak
+                        nr *= k; ng *= k; nb *= k
+                    }
+                    val r = LIN_TO_SRGB[(nr * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
+                    val g = LIN_TO_SRGB[(ng * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
+                    val bl = LIN_TO_SRGB[(nb * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
+                    row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+                }
+                out.setPixels(row, 0, w, 0, y, w, 1)
+            }
+            return out to gain
+        }
+    }
 
     private fun luma(p: Int): Int =
         (77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8
@@ -358,7 +546,12 @@ object NightProcessor {
     // Stacking
     // ---------------------------------------------------------------------------------------------
 
-    private fun stack(frames: List<Frame>): Stacked? {
+    private fun stack(allFrames: List<Frame>): Stacked? {
+        // Unsigned accumulators hold 31 full-weight frames; tuning allows 30.
+        val frames = allFrames.take(NightMath.MAX_STACK_FRAMES)
+        if (frames.size < allFrames.size) {
+            Log.w(TAG, "stack capped ${allFrames.size} -> ${frames.size} frames")
+        }
         val bounds = boundsOf(frames[0].jpeg)
         if (bounds[0] <= 0 || bounds[1] <= 0) return null
         val sample = sampleFor(bounds[0], bounds[1])
@@ -391,15 +584,26 @@ object NightProcessor {
             val b = y * w
             for (x in 0 until w) {
                 val p = row[x]
-                sumR[b + x] = (((p shr 16) and 0xFF) * W_FULL).toShort()
-                sumG[b + x] = (((p shr 8) and 0xFF) * W_FULL).toShort()
-                sumB[b + x] = ((p and 0xFF) * W_FULL).toShort()
-                wsum[b + x] = W_FULL.toByte()
+                sumR[b + x] = NightMath.packUnsignedShort(((p shr 16) and 0xFF) * W_FULL)
+                sumG[b + x] = NightMath.packUnsignedShort(((p shr 8) and 0xFF) * W_FULL)
+                sumB[b + x] = NightMath.packUnsignedShort((p and 0xFF) * W_FULL)
+                wsum[b + x] = NightMath.packUnsignedByte(W_FULL)
             }
         }
         val refLuma = lumaPlane(refBmp)
         refBmp.recycle()
         val refPyr = pyramid(refLuma)
+        val refExposure = exposureOf(frames[refIdx])
+        val noiseSigmaLuma = if (refExposure.iso > 0) {
+            PhotoDenoise.sigmaFor(
+                refExposure.iso,
+                refExposure.exposureNs / 1_000_000_000.0
+            ) * 255f
+        } else {
+            8f
+        }
+        var rejectedTilePixels = 0L
+        var mergedFrames = 0
 
         for (i in frames.indices) {
             if (i == refIdx) continue
@@ -409,66 +613,190 @@ object NightProcessor {
                 continue
             }
             try {
-                val shift = align(refPyr, pyramid(lumaPlane(bmp)))
-                mergeFrame(bmp, shift[0], shift[1], refLuma.d, sumR, sumG, sumB, wsum, row)
+                val curLuma = lumaPlane(bmp)
+                val shift = align(refPyr, pyramid(curLuma))
+                rejectedTilePixels += mergeFrame(
+                    bmp, shift[0], shift[1], refLuma, curLuma,
+                    noiseSigmaLuma, sumR, sumG, sumB, wsum
+                )
+                mergedFrames++
             } finally {
                 bmp.recycle()
             }
         }
-
-        // Average -> output bitmap (+ luma histogram for the tone mapping)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val hist = IntArray(256)
-        for (y in 0 until h) {
-            val b = y * w
-            for (x in 0 until w) {
-                val ws = wsum[b + x].toInt()
-                val half = ws shr 1
-                val r = (sumR[b + x] + half) / ws
-                val g = (sumG[b + x] + half) / ws
-                val bl = (sumB[b + x] + half) / ws
-                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
-                hist[(77 * r + 150 * g + 29 * bl) shr 8]++
-            }
-            out.setPixels(row, 0, w, 0, y, w, 1)
+        if (mergedFrames > 0) {
+            Log.i(
+                TAG,
+                "stack merged=$mergedFrames noiseSigmaLuma=$noiseSigmaLuma " +
+                    "tileRejectedPct=${100.0 * rejectedTilePixels / (n.toLong() * mergedFrames)}"
+            )
         }
-        return Stacked(out, refIdx, hist)
+
+        // Histogram/effective frames from the unrounded averages.
+        val hist = IntArray(256)
+        var weightTotal = 0L
+        for (idx in 0 until n) {
+            val ws = NightMath.unpackUnsignedByte(wsum[idx]).coerceAtLeast(1)
+            weightTotal += ws
+            val r = NightMath.unpackUnsignedShort(sumR[idx]).toFloat() / ws
+            val g = NightMath.unpackUnsignedShort(sumG[idx]).toFloat() / ws
+            val bl = NightMath.unpackUnsignedShort(sumB[idx]).toFloat() / ws
+            val lum = (77f * r + 150f * g + 29f * bl) / 256f
+            hist[lum.roundToInt().coerceIn(0, 255)]++
+        }
+        val effectiveFrames = if (n > 0) {
+            weightTotal.toFloat() / n / W_FULL
+        } else {
+            1f
+        }
+        return Stacked(w, h, sumR, sumG, sumB, wsum, refIdx, hist, effectiveFrames)
     }
 
-    /** Adds [bmp], shifted by (dx, dy), into the accumulators with ghost-rejecting weights. */
+    /**
+     * Adds [bmp] into the accumulators. A global translation is refined per
+     * 192 px tile (local parallax / subject motion): a tile shift is used
+     * only when it clearly beats the global one, and tiles whose residual
+     * stays far above the noise are rejected for this frame instead of
+     * ghosting. Per-pixel ghost weights then handle the remaining edges.
+     * Returns the number of tile-rejected pixels.
+     */
     private fun mergeFrame(
-        bmp: Bitmap, dx: Int, dy: Int, refLuma: ByteArray,
-        sumR: ShortArray, sumG: ShortArray, sumB: ShortArray, wsum: ByteArray, row: IntArray
-    ) {
+        bmp: Bitmap, globalDx: Int, globalDy: Int,
+        refLuma: Plane, curLuma: Plane, noiseSigmaLuma: Float,
+        sumR: ShortArray, sumG: ShortArray, sumB: ShortArray, wsum: ByteArray
+    ): Long {
         val w = bmp.width
         val h = bmp.height
-        val xs = max(0, -dx)
-        val xe = min(w, w - dx)
-        for (y in 0 until h) {
-            val sy = y + dy
-            if (sy < 0 || sy >= h) continue
-            bmp.getPixels(row, 0, w, 0, sy, w, 1)
-            val b = y * w
-            for (x in xs until xe) {
-                val p = row[x + dx]
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val bl = p and 0xFF
-                val idx = b + x
-                val d = abs(((77 * r + 150 * g + 29 * bl) shr 8) - (refLuma[idx].toInt() and 0xFF))
-                val wt = when {
-                    d <= GHOST_T1 -> W_FULL
-                    d >= GHOST_T2 -> 0
-                    else -> W_FULL * (GHOST_T2 - d) / (GHOST_T2 - GHOST_T1)
+        val tile = 192
+        val tilesX = (w + tile - 1) / tile
+        val tilesY = (h + tile - 1) / tile
+        val tileDx = IntArray(tilesX * tilesY) { globalDx }
+        val tileDy = IntArray(tilesX * tilesY) { globalDy }
+        val tileScale = FloatArray(tilesX * tilesY) { 1f }
+
+        // Tile search on the 1/4 luma planes: candidate offsets are full-res
+        // multiples of 4 px around the global shift, sampled every 8 px.
+        val refDown = down(refLuma, 4)
+        val curDown = down(curLuma, 4)
+        fun tileMeanAbsDiff(tx: Int, ty: Int, dxFull: Int, dyFull: Int): Float {
+            val dx = (dxFull / 4f).roundToInt()
+            val dy = (dyFull / 4f).roundToInt()
+            val x0 = tx * tile / 4
+            val x1 = min(refDown.w, (tx + 1) * tile / 4)
+            val y0 = ty * tile / 4
+            val y1 = min(refDown.h, (ty + 1) * tile / 4)
+            var sad = 0L
+            var count = 0
+            var y = y0
+            while (y < y1) {
+                val sy = y + dy
+                if (sy in 0 until curDown.h) {
+                    val rb = y * refDown.w
+                    val cb = sy * curDown.w
+                    var x = x0
+                    while (x < x1) {
+                        val sx = x + dx
+                        if (sx in 0 until curDown.w) {
+                            sad += abs(
+                                (refDown.d[rb + x].toInt() and 0xFF) -
+                                    (curDown.d[cb + sx].toInt() and 0xFF)
+                            )
+                            count++
+                        }
+                        x += 2
+                    }
                 }
-                if (wt > 0) {
-                    sumR[idx] = (sumR[idx] + r * wt).toShort()
-                    sumG[idx] = (sumG[idx] + g * wt).toShort()
-                    sumB[idx] = (sumB[idx] + bl * wt).toShort()
-                    wsum[idx] = (wsum[idx] + wt).toByte()
+                y += 2
+            }
+            return if (count >= 16) sad.toFloat() / count else Float.MAX_VALUE
+        }
+        for (ty in 0 until tilesY) {
+            for (tx in 0 until tilesX) {
+                val globalSad = tileMeanAbsDiff(tx, ty, globalDx, globalDy)
+                var bestDx = globalDx
+                var bestDy = globalDy
+                var bestSad = globalSad
+                for (oy in intArrayOf(-8, -4, 0, 4, 8)) {
+                    for (ox in intArrayOf(-8, -4, 0, 4, 8)) {
+                        if (ox == 0 && oy == 0) continue
+                        val sad = tileMeanAbsDiff(tx, ty, globalDx + ox, globalDy + oy)
+                        if (sad < bestSad) {
+                            bestSad = sad
+                            bestDx = globalDx + ox
+                            bestDy = globalDy + oy
+                        }
+                    }
+                }
+                val decision = NightMath.chooseTileShift(
+                    globalDx, globalDy, globalSad,
+                    bestDx, bestDy, bestSad, noiseSigmaLuma
+                )
+                val ti = ty * tilesX + tx
+                tileDx[ti] = decision.dx
+                tileDy[ti] = decision.dy
+                tileScale[ti] = decision.weightScale
+            }
+        }
+
+        val (ghostT1, ghostT2) = NightMath.ghostThresholds(noiseSigmaLuma)
+        var rejectedPixels = 0L
+        val rowCache = HashMap<Int, IntArray>(4)
+        for (y in 0 until h) {
+            val ty = y / tile
+            rowCache.clear()
+            for (tx in 0 until tilesX) {
+                val ti = ty * tilesX + tx
+                val scale = tileScale[ti]
+                val xStart = tx * tile
+                val xEnd = min(w, xStart + tile)
+                if (scale <= 0f) {
+                    rejectedPixels += (xEnd - xStart).toLong()
+                    continue
+                }
+                val dx = tileDx[ti]
+                val dy = tileDy[ti]
+                val sy = y + dy
+                if (sy < 0 || sy >= h) continue
+                val row = rowCache.getOrPut(sy) {
+                    IntArray(w).also { bmp.getPixels(it, 0, w, 0, sy, w, 1) }
+                }
+                val xs = max(xStart, -dx)
+                val xe = min(xEnd, w - dx)
+                val b = y * w
+                for (x in xs until xe) {
+                    val p = row[x + dx]
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val bl = p and 0xFF
+                    val idx = b + x
+                    val d = abs(
+                        ((77 * r + 150 * g + 29 * bl) shr 8) -
+                            (refLuma.d[idx].toInt() and 0xFF)
+                    )
+                    val baseWeight = when {
+                        d <= ghostT1 -> W_FULL
+                        d >= ghostT2 -> 0
+                        else -> W_FULL * (ghostT2 - d) / (ghostT2 - ghostT1)
+                    }
+                    val wt = (baseWeight * scale).roundToInt()
+                    if (wt > 0) {
+                        sumR[idx] = NightMath.packUnsignedShort(
+                            NightMath.unpackUnsignedShort(sumR[idx]) + r * wt
+                        )
+                        sumG[idx] = NightMath.packUnsignedShort(
+                            NightMath.unpackUnsignedShort(sumG[idx]) + g * wt
+                        )
+                        sumB[idx] = NightMath.packUnsignedShort(
+                            NightMath.unpackUnsignedShort(sumB[idx]) + bl * wt
+                        )
+                        wsum[idx] = NightMath.packUnsignedByte(
+                            NightMath.unpackUnsignedByte(wsum[idx]) + wt
+                        )
+                    }
                 }
             }
         }
+        return rejectedPixels
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -491,9 +819,17 @@ object NightProcessor {
     private fun softKnee(x: Float): Float =
         if (x <= KNEE) x else KNEE + (1f - KNEE) * (1f - exp(-(x - KNEE) / (1f - KNEE)))
 
-    private fun toneMap(bmp: Bitmap, hist: IntArray) {
-        val w = bmp.width
-        val h = bmp.height
+    /** Fractional sRGB value (0..255) to linear light, interpolated. */
+    private fun linearFromSrgb255(value: Float): Float {
+        val v = value.coerceIn(0f, 255f)
+        val lo = v.toInt().coerceIn(0, 255)
+        val hi = min(255, lo + 1)
+        val frac = v - lo
+        return SRGB_TO_LIN[lo] + (SRGB_TO_LIN[hi] - SRGB_TO_LIN[lo]) * frac
+    }
+
+    /** (black point, gain) for the Night tone map, from the stack histogram. */
+    private fun toneParams(hist: IntArray): Pair<Float, Float> {
         var total = 0L
         for (c in hist) total += c
         fun pct(p: Float): Int {
@@ -505,38 +841,49 @@ object NightProcessor {
             }
             return 255
         }
-
         val median = SRGB_TO_LIN[pct(0.5f)]
         val blackPoint = SRGB_TO_LIN[pct(0.01f)] * 0.8f
         val gain = (TARGET_MEDIAN / max(median - blackPoint, 0.0005f)).coerceIn(1f, MAX_GAIN)
+        return blackPoint to gain
+    }
 
-        val row = IntArray(w)
-        for (y in 0 until h) {
-            bmp.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w) {
-                val p = row[x]
-                val lr = SRGB_TO_LIN[(p shr 16) and 0xFF]
-                val lg = SRGB_TO_LIN[(p shr 8) and 0xFF]
-                val lb = SRGB_TO_LIN[p and 0xFF]
-                val lum = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb
-                val boosted = max(lum - blackPoint, 0f) * gain
-                val mapped = softKnee(boosted)
-                val s = if (lum > 1e-6f) mapped / lum else 0f
-                var nr = lr * s
-                var ng = lg * s
-                var nb = lb * s
-                val peak = max(nr, max(ng, nb))
-                if (peak > 1f) {
-                    val k = 1f / peak
-                    nr *= k; ng *= k; nb *= k
-                }
-                val r = LIN_TO_SRGB[(nr * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
-                val g = LIN_TO_SRGB[(ng * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
-                val b = LIN_TO_SRGB[(nb * (LUT_SIZE - 1) + 0.5f).toInt().coerceIn(0, LUT_SIZE - 1)]
-                row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            }
-            bmp.setPixels(row, 0, w, 0, y, w, 1)
-        }
+    /**
+     * Luminance+chroma denoise for the stacked Night result. The sigma is
+     * the per-frame estimate divided by sqrt(effective frames) and scaled by
+     * the tone-map gain, so a clean 30-frame stack is left alone while a
+     * short high-ISO stack still gets help. Respects the user's denoise
+     * level; returns false when nothing was applied (caller then runs the
+     * lighter chroma-only pass).
+     */
+    private fun applyNightDenoise(
+        bmp: Bitmap,
+        exposure: FrameExposure,
+        effectiveFrames: Float,
+        toneGain: Float
+    ): Boolean {
+        val level = PhotoDenoise.level
+        if (level <= 0f || exposure.iso <= 0) return false
+        val baseSigma = PhotoDenoise.sigmaFor(
+            exposure.iso,
+            exposure.exposureNs / 1_000_000_000.0
+        )
+        val sigma = NightMath.effectiveDenoiseSigma(baseSigma, effectiveFrames, toneGain)
+        // Below this the stack is already cleaner than the filter's floor.
+        if (sigma < PhotoDenoise.MIN_SIGMA * 0.75f) return false
+        val strength = level * if (effectiveFrames >= 8f) 0.85f else 1f
+        PhotoDenoise.denoiseRows(
+            bmp.width, bmp.height,
+            sigma.coerceAtLeast(PhotoDenoise.MIN_SIGMA),
+            strength,
+            read = { buf, y0, rows -> bmp.getPixels(buf, 0, bmp.width, 0, y0, bmp.width, rows) },
+            write = { buf, y0, rows -> bmp.setPixels(buf, 0, bmp.width, 0, y0, bmp.width, rows) }
+        )
+        Log.i(
+            TAG,
+            "night denoise iso=${exposure.iso} baseSigma=$baseSigma sigma=$sigma " +
+                "effectiveFrames=$effectiveFrames toneGain=$toneGain strength=$strength"
+        )
+        return true
     }
 
     // ---------------------------------------------------------------------------------------------

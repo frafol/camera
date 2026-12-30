@@ -1108,6 +1108,12 @@ class SlowMotionInterpolationService : Service() {
     }
 
     private fun notifyCompletion(uri: Uri) {
+        // The interpolated file is published at this point: it becomes the
+        // gallery dock's latest item (thumbnail/open/share), replacing the
+        // original that was shown while interpolation was processing.
+        LatestMediaBus.publish(
+            CapturedMedia(uri, true, tr("Slow motion interpolation complete. Video saved to Gallery"))
+        )
         notifyTerminal(
             tr("Slow motion"),
             tr("Slow motion interpolation complete. Video saved to Gallery"),
