@@ -576,7 +576,7 @@ class PersonSegmenter(
         val avg = trialMs / trialRuns
         Log.i(
             TAG,
-            provider model=${spec.name} ${providers[providerIndex]} " +
+            "provider model=${spec.name} ${providers[providerIndex]} " +
                 "avgInferenceMs=%.1f".format(java.util.Locale.US, avg)
         )
         if (avg < bestProviderMs) {
