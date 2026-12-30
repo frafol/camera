@@ -216,31 +216,40 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 }
 
 
-// TEMPORARY CI DIAGNOSTIC: surface exact compiler errors as run annotations.
-def ciDiagMessages = Collections.synchronizedList([])
-gradle.addListener(new org.gradle.api.logging.LoggingOutputListener() {
-    void onOutput(org.gradle.internal.logging.events.OutputEvent event) {
-        try {
-            def msg = event.message?.toString()
-            if (msg != null && (msg.contains('e: file://') || msg.contains('error:') || msg.contains('Unresolved reference'))) {
-                if (ciDiagMessages.size() < 20) ciDiagMessages << msg
-            }
-        } catch (Exception ignored) {}
-    }
-})
+// TEMPORARY CI DIAGNOSTIC: surface Kotlin compiler errors from daemon logs.
 gradle.buildFinished { result ->
-    ciDiagMessages.each { msg ->
-        def clean = msg.replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
-        println "::error title=Kotlin compile::${clean.take(900)}"
-    }
-    if (result.failure != null && ciDiagMessages.isEmpty()) {
-        def chain = []
-        def cur = result.failure
-        while (cur != null && chain.size() < 8) {
-            chain << "${cur.class.simpleName}: ${cur.message}"
-            cur = cur.cause
+    if (result.failure != null) {
+        def roots = [new File(System.getProperty('user.home'), '.gradle/daemon'),
+                     layout.buildDirectory.get().asFile]
+        def hits = []
+        roots.each { root ->
+            if (root.exists()) {
+                root.eachFileRecurse { f ->
+                    if (f.isFile() && f.length() < 20_000_000 &&
+                        (f.name.endsWith('.log') || f.name.endsWith('.txt'))) {
+                        try {
+                            f.eachLine { line ->
+                                if ((line.contains('e: file://') || line.contains('Unresolved reference')) &&
+                                    hits.size() < 20 && !hits.contains(line)) hits << line
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
         }
-        def msg = chain.join(' | ').replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
-        println "::error title=Gradle failure::${msg.take(900)}"
+        hits.each { line ->
+            def clean = line.replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
+            println "::error title=Kotlin compile::${clean.take(900)}"
+        }
+        if (hits.isEmpty()) {
+            def chain = []
+            def cur = result.failure
+            while (cur != null && chain.size() < 8) {
+                chain << "${cur.class.simpleName}: ${cur.message}"
+                cur = cur.cause
+            }
+            def msg = chain.join(' | ').replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
+            println "::error title=Gradle failure no daemon hits::${msg.take(900)}"
+        }
     }
 }
