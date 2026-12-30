@@ -216,9 +216,24 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 }
 
 
-// TEMPORARY CI DIAGNOSTIC: surface the exact Gradle failure as a run annotation.
+// TEMPORARY CI DIAGNOSTIC: surface exact compiler errors as run annotations.
+def ciDiagMessages = Collections.synchronizedList([])
+gradle.addListener(new org.gradle.api.logging.LoggingOutputListener() {
+    void onOutput(org.gradle.internal.logging.events.OutputEvent event) {
+        try {
+            def msg = event.message?.toString()
+            if (msg != null && (msg.contains('e: file://') || msg.contains('error:') || msg.contains('Unresolved reference'))) {
+                if (ciDiagMessages.size() < 20) ciDiagMessages << msg
+            }
+        } catch (Exception ignored) {}
+    }
+})
 gradle.buildFinished { result ->
-    if (result.failure != null) {
+    ciDiagMessages.each { msg ->
+        def clean = msg.replace('%', '%25').replace('\r', ' ').replace('\n', ' ')
+        println "::error title=Kotlin compile::${clean.take(900)}"
+    }
+    if (result.failure != null && ciDiagMessages.isEmpty()) {
         def chain = []
         def cur = result.failure
         while (cur != null && chain.size() < 8) {
