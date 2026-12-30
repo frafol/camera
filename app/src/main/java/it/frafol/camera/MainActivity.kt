@@ -167,6 +167,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -1554,10 +1555,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 frameSink = { frame -> cinematicEngine.offer(frame) },
                 statsSink = { intervalNs -> cinematicEngine.noteRenderedFrame(intervalNs) },
                 uploadSink = { ms -> cinematicEngine.noteUploadMs(ms) },
-                analysisReadySink = { cinematicEngine.canAcceptFrame() }
+                analysisReadySink = { cinematicEngine.canAcceptFrame() },
+                composeSink = { ms -> cinematicEngine.noteComposeMs(ms) }
             )
-            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
-            cinematicEngine.aperture = settings.cinematicAperture
+            cinematicEngine.previewEffectEnabled =
+                settings.cinematicPreviewEffect
+            camera2Engine.setCinematic(
+                true, settings.cinematicBlurIntensity,
+                settings.cinematicPreviewEffect
+            )
             cinematicEngine.debugEnabled = settings.cinematicDebugEnabled
             camera2Engine.setCinematicDebugEnabled(
                 settings.cinematicDebugEnabled
@@ -1583,10 +1589,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     LaunchedEffect(
         captureMode, settings.cinematicBlurIntensity,
-        settings.cinematicAperture, settings.cinematicDebugEnabled,
-        settings.cinematicDebugView
+        settings.cinematicAperture, settings.cinematicPreviewEffect,
+        settings.cinematicDebugEnabled, settings.cinematicDebugView
     ) {
-        cinematicEngine.aperture = settings.cinematicAperture
+        cinematicEngine.previewEffectEnabled =
+            settings.cinematicPreviewEffect
         cinematicEngine.debugEnabled = settings.cinematicDebugEnabled
         camera2Engine.setCinematicDebugEnabled(
             settings.cinematicDebugEnabled
@@ -1597,7 +1604,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             } else 0
         )
         if (captureMode == CaptureMode.CINEMATIC) {
-            camera2Engine.setCinematic(true, settings.cinematicBlurIntensity)
+            camera2Engine.setCinematic(
+                true, settings.cinematicBlurIntensity,
+                settings.cinematicPreviewEffect
+            )
         }
     }
     // Dual PiP layout settings apply live, preview and recording alike.
@@ -8502,8 +8512,9 @@ AnimatedVisibility(
                                 settings.cinematicBlurIntensity = it
                                 settings.cinematicAperture =
                                     CinematicRedesign.intensityToAperture(it)
-                                cinematicEngine.aperture = settings.cinematicAperture
-                                camera2Engine.setCinematic(true, it)
+                                camera2Engine.setCinematic(
+                                    true, it, settings.cinematicPreviewEffect
+                                )
                             },
                             onValueChangeFinished = { settings.save() },
                             valueRange = 0f..1f,
@@ -8514,6 +8525,29 @@ AnimatedVisibility(
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = tr("Preview effect"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Switch(
+                            checked = settings.cinematicPreviewEffect,
+                            onCheckedChange = {
+                                settings.cinematicPreviewEffect = it
+                                settings.save()
+                                cinematicEngine.previewEffectEnabled = it
+                                camera2Engine.setCinematic(
+                                    true, settings.cinematicBlurIntensity, it
+                                )
+                            }
                         )
                     }
                     val cinematicStatus = when {
@@ -8546,10 +8580,14 @@ AnimatedVisibility(
                             cinematicStats.renderModelState ==
                             PersonSegmenter.State.FAILED ->
                             tr("Cinematic model could not be downloaded")
+                        !settings.cinematicPreviewEffect ->
+                            tr("Effect applied after recording")
                         cinematicStats.maskUpdatesPerSec <= 0f ->
                             tr("Finding the subject...")
                         !cinematicStats.subjectPresent ->
                             tr("No subject")
+                        cinematicStats.maskStale ->
+                            tr("Effect applied after recording")
                         else -> null
                     }
                     if (cinematicStatus != null) {
@@ -8584,10 +8622,13 @@ AnimatedVisibility(
                         Text(
                             text = String.format(
                                 Locale.US,
-                                "mask %.0f/s age %d ms read %.1f pre %.1f " +
-                                    "infer %.1f upload %.1f %s %s " +
-                                    "depth %.1fms %s focus %.2f " +
-                                    "subject #%d%s missed %d",
+                                "preview %.1f fps frame %.1fms compose %.1fms " +
+                                    "mask %.0f/s age %d ms read %.1f pre %.1f " +
+                                    "infer %.1f upload %.1f %s discarded %d " +
+                                    "subject %s area %.3f",
+                                cinematicStats.previewFps,
+                                cinematicStats.previewFrameMs,
+                                cinematicStats.composeMs,
                                 cinematicStats.maskUpdatesPerSec,
                                 cinematicStats.maskAgeMs,
                                 cinematicStats.readbackMs,
@@ -8595,15 +8636,11 @@ AnimatedVisibility(
                                 cinematicStats.inferenceMs,
                                 cinematicStats.uploadMs,
                                 cinematicStats.delegate,
-                                cinematicStats.quality.name,
-                                cinematicStats.depthMs,
-                                cinematicStats.depthProvider,
-                                cinematicStats.focusDisparity,
-                                cinematicStats.subjectIdentity,
-                                if (cinematicStats.subjectLocked) {
-                                    " locked"
-                                } else "",
-                                cinematicStats.subjectMissedFrames
+                                cinematicStats.maskDiscarded,
+                                if (cinematicStats.subjectPresent) {
+                                    "found"
+                                } else "none",
+                                cinematicStats.subjectArea
                             ),
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 10.sp,

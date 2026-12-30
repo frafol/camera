@@ -8,28 +8,17 @@ import org.junit.Test
 
 class CinematicTwoStageTest {
     @Test
-    fun previewQueueOnlyReturnsExactTimestamp() {
-        val queue = CinematicTwoStage.PreviewFrameQueue<String>(4)
-        queue.offer(100L, 1, "a")
-        queue.offer(133L, 1, "b")
-        queue.offer(166L, 1, "c")
-        assertNull(queue.takeExact(150L, 1))
-        assertEquals("b", queue.takeExact(133L, 1)?.value)
-        assertNull(queue.takeExact(133L, 1))
-        assertEquals(listOf(100L, 166L), queue.timestamps())
-    }
-
-    @Test
-    fun previewQueueEvictsOldestBeyondFour() {
-        val queue = CinematicTwoStage.PreviewFrameQueue<Int>(4)
-        val evicted = mutableListOf<Int>()
-        for (i in 0 until 6) {
-            evicted += queue.offer(i * 33L, 7, i).map { it.value }
-        }
-        assertEquals(listOf(0, 1), evicted)
-        assertEquals(4, queue.size)
-        assertNull(queue.takeExact(0L, 7))
-        assertEquals(5, queue.takeExact(165L, 7)?.value)
+    fun previewMaskFreshnessGate() {
+        assertEquals(0L, CinematicTwoStage.previewMaskAgeMs(100L, 150L))
+        assertEquals(200L, CinematicTwoStage.previewMaskAgeMs(300L, 100L))
+        // Fresh mask + subject + toggle on: blur current frame.
+        assertTrue(CinematicTwoStage.previewMaskUsable(0L, true, true))
+        assertTrue(CinematicTwoStage.previewMaskUsable(200L, true, true))
+        // Older than 200 ms: sharp preview, effect after recording.
+        assertFalse(CinematicTwoStage.previewMaskUsable(201L, true, true))
+        // No subject or toggle off: always sharp preview.
+        assertFalse(CinematicTwoStage.previewMaskUsable(0L, false, true))
+        assertFalse(CinematicTwoStage.previewMaskUsable(0L, true, false))
     }
 
     @Test

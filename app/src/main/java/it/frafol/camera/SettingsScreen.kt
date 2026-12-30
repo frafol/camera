@@ -1003,8 +1003,17 @@ fun FullProSettingsScreen(
                                 lineHeight = 15.sp
                             )
                             ProSwitchRow(
+                                title = tr("Preview effect"),
+                                subtitle = tr("Blur the preview with the latest subject mask. Off: preview stays sharp and the effect is applied after recording."),
+                                checked = settings.cinematicPreviewEffect,
+                                onCheckedChange = {
+                                    settings.cinematicPreviewEffect = it
+                                    settings.save()
+                                }
+                            )
+                            ProSwitchRow(
                                 title = tr("Cinematic debug overlay"),
-                                subtitle = tr("Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems."),
+                                subtitle = tr("Shows the mask and chosen subject in the preview and writes detailed Cinematic logs. Depth and CoC are computed only in the render after recording. For diagnosing blur problems."),
                                 checked = settings.cinematicDebugEnabled,
                                 onCheckedChange = {
                                     settings.cinematicDebugEnabled = it
@@ -1029,7 +1038,7 @@ fun FullProSettingsScreen(
                                 )
                                 Text(
                                     text = tr(
-                                        "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre."
+                                        "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth and CoC are render-only and stay empty in the preview. Subject: chosen subject green, everything else red, yellow crosshair at its centre."
                                     ),
                                     color = MaterialTheme.colorScheme
                                         .onSurface.copy(alpha = 0.60f),

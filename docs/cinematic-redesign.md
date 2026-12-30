@@ -18,9 +18,19 @@ Verified in code before changing behaviour:
   rectangular (144x256 / 256x144) and both matte models letterbox
   with aspect preserved, cropping the output mask back to the
   content rectangle.
-- **Timestamp contract:** preview frames and masks are matched by
-  exact timestamp/generation in `PreviewFrameQueue`; depth is
-  estimated for that same frame or not at all (no stale depth).
+- **Preview contract (1.10.21):** the preview draws the current
+  camera frame every frame and GPU-blurs it with the latest Selfie
+  mask only while that mask is at most 200 ms old; older, absent or
+  toggled off ("Preview effect" switch) means a sharp preview and
+  the effect is applied after recording. The delayed exact-timestamp
+  frame queue is removed: together with depth, tracking, Kotlin
+  guided filtering, background estimation, provider benchmarking and
+  model downloads on the mask thread it made the preview move at
+  about 1 fps. Preview is Selfie + GPU blur only; depth, tracker,
+  guided refinement, background estimate and foreground layer are
+  offline-render only. Device log lines report preview FPS, frame/
+  compose/readback/preprocess/inference/upload ms, mask age, subject
+  found/area, discarded masks, shader/GL errors and composedReady.
   Offline, every decoded frame is rendered once with its own matte;
   neighbours only contribute through flow-aligned temporal fusion.
 - **Harness:** `tools/cinematic_harness.py` evaluates a clip

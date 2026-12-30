@@ -35,8 +35,10 @@ import java.security.MessageDigest
  * which is the real inference cost. Output is the raw matting alpha,
  * never min-max normalised. Selfie fallback input is 256x256 RGB
  * 0..1. Both run on the ONNX Runtime already shipped for
- * Portrait/Slow Motion. Providers are timed and the fastest kept:
- * NNAPI is not automatically fastest on MediaTek drivers.
+ * Portrait/Slow Motion. The offline stage times providers and keeps
+ * the fastest; the preview stage never benchmarks on the mask thread
+ * (provider trials/session switches stalled the 1 fps preview): it
+ * uses XNNPACK, falling back to CPU only on failure.
  */
 /**
  * SHA-256 verification cache keyed by file identity (path, length,
@@ -84,9 +86,9 @@ class PersonSegmenter(
     enum class State { NOT_STARTED, DOWNLOADING, READY, FAILED }
 
     /**
-     * Two-stage Cinematic model split: the delayed preview only ever
-     * runs the lightweight Selfie model, the offline render only ever
-     * runs MODNet. Neither stage silently substitutes the other model:
+     * Two-stage Cinematic model split: the preview only ever runs the
+     * lightweight Selfie model, the offline render only ever runs
+     * MODNet. Neither stage silently substitutes the other model:
      * preview quality is indicative, render quality is the product.
      */
     enum class Preference { PREVIEW_SELFIE, POST_MODNET }
@@ -140,7 +142,13 @@ class PersonSegmenter(
     private var warmupDone = false
     private var bestProviderIndex = -1
     private var bestProviderMs = Float.MAX_VALUE
-    private var benchmarking = true
+    private var benchmarking = preference == Preference.POST_MODNET
+    private val providers: List<String>
+        get() = if (preference == Preference.PREVIEW_SELFIE) {
+            PREVIEW_PROVIDERS
+        } else {
+            PROVIDERS
+        }
     private var downloadThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var nextRetryMs = 0L
@@ -232,7 +240,7 @@ class PersonSegmenter(
     }
 
     /** Preferred model for this stage, downloading it on first use. */
-    private fun desiredModel(): ModelSpec? {
+    private fun desiredModel(startDownload: Boolean = true): ModelSpec? {
         val now = SystemClock.elapsedRealtime()
         return when (preference) {
             Preference.PREVIEW_SELFIE -> {
@@ -241,7 +249,9 @@ class PersonSegmenter(
                     SELFIE
                 }
                 else {
-                    if (now >= selfieFailedUntilMs) downloadAsync(SELFIE)
+                    if (startDownload && now >= selfieFailedUntilMs) {
+                        downloadAsync(SELFIE)
+                    }
                     null
                 }
             }
@@ -251,7 +261,9 @@ class PersonSegmenter(
                     MODNET
                 }
                 else {
-                    if (now >= modnetFailedUntilMs) downloadAsync(MODNET)
+                    if (startDownload && now >= modnetFailedUntilMs) {
+                        downloadAsync(MODNET)
+                    }
                     null
                 }
             }
@@ -260,12 +272,14 @@ class PersonSegmenter(
 
     /**
      * Starts this stage's model download now (or confirms the cached
-     * file) without creating a session. Entering Cinematic prefetches
-     * both models so the download is visible in the HUD up front and
-     * the offline render never discovers a missing model at 0%.
+     * file) without creating a session. Callers must run this off the
+     * preview mask thread: entering Cinematic prefetches both models
+     * on a dedicated thread so the download is visible in the HUD up
+     * front and the offline render never discovers a missing model
+     * at 0%.
      */
     fun prefetch() {
-        desiredModel()
+        desiredModel(startDownload = true)
     }
 
     private fun setDownloadPercent(spec: ModelSpec, percent: Int) {
@@ -339,8 +353,8 @@ class PersonSegmenter(
         }
     }
 
-    private fun ensureSession(): OrtSession? {
-        val desired = desiredModel()
+    private fun ensureSession(startDownload: Boolean = true): OrtSession? {
+        val desired = desiredModel(startDownload)
         if (desired == null) {
             if (state != State.DOWNLOADING) state = State.DOWNLOADING
             return null
@@ -351,19 +365,19 @@ class PersonSegmenter(
             Log.i(TAG, "upgrading model ${activeModel?.name} -> ${desired.name}")
             resetSession()
             providerIndex = 0
-            benchmarking = true
+            benchmarking = preference == Preference.POST_MODNET
             bestProviderIndex = -1
             bestProviderMs = Float.MAX_VALUE
         }
         if (SystemClock.elapsedRealtime() < nextRetryMs) return null
-        if (providerIndex !in PROVIDERS.indices) {
+        if (providerIndex !in providers.indices) {
             providerIndex = 0
-            benchmarking = true
+            benchmarking = preference == Preference.POST_MODNET
             bestProviderIndex = -1
             bestProviderMs = Float.MAX_VALUE
         }
-        while (providerIndex in PROVIDERS.indices) {
-            val provider = PROVIDERS[providerIndex]
+        while (providerIndex in providers.indices) {
+            val provider = providers[providerIndex]
             try {
                 val created = createSession(desired, provider)
                 session = created
@@ -498,7 +512,12 @@ class PersonSegmenter(
      */
     fun segment(src: Bitmap, longSide: Int = 384): Result? {
         if (closed) return null
-        var sess = ensureSession() ?: return null
+        // Preview inference never starts a model download on the mask
+        // thread; the prefetch thread owns downloads and this call
+        // simply returns null until the cached file is verified.
+        var sess = ensureSession(
+            startDownload = preference == Preference.POST_MODNET
+        ) ?: return null
         var spec = activeModel ?: return null
         while (true) {
             try {
@@ -509,8 +528,8 @@ class PersonSegmenter(
                 val failedProvider = delegateName
                 Log.w(TAG, "inference failed model=${spec.name} provider=$failedProvider", e)
                 resetSession()
-                val nextIndex = PROVIDERS.indexOf(failedProvider) + 1
-                if (nextIndex !in PROVIDERS.indices) {
+                val nextIndex = providers.indexOf(failedProvider) + 1
+                if (nextIndex !in providers.indices) {
                     // No cross-model substitution in the two-stage
                     // architecture: preview stays Selfie, render stays
                     // MODNet, and failure is reported honestly.
@@ -522,12 +541,12 @@ class PersonSegmenter(
                 providerIndex = nextIndex
                 benchmarking = false
                 sess = try {
-                    createSession(spec, PROVIDERS[nextIndex]).also {
+                    createSession(spec, providers[nextIndex]).also {
                         session = it
-                        delegateName = PROVIDERS[nextIndex]
+                        delegateName = providers[nextIndex]
                     }
                 } catch (retryError: Throwable) {
-                    Log.w(TAG, "${spec.name} ${PROVIDERS[nextIndex]} init failed", retryError)
+                    Log.w(TAG, "${spec.name} ${providers[nextIndex]} init failed", retryError)
                     state = State.FAILED
                     nextRetryMs =
                         SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -557,7 +576,7 @@ class PersonSegmenter(
         val avg = trialMs / trialRuns
         Log.i(
             TAG,
-            "provider model=${spec.name} ${PROVIDERS[providerIndex]} " +
+            provider model=${spec.name} ${providers[providerIndex]} " +
                 "avgInferenceMs=%.1f".format(java.util.Locale.US, avg)
         )
         if (avg < bestProviderMs) {
@@ -570,10 +589,10 @@ class PersonSegmenter(
             // GPU/NPU, XNNPACK and plain CPU) and keep the fastest on
             // this device; stopping at the first "fast enough" provider
             // never actually compared GPU against CPU.
-            next in PROVIDERS.indices -> switchProvider(spec, next)
+            next in providers.indices -> switchProvider(spec, next)
             else -> {
                 benchmarking = false
-                if (bestProviderIndex in PROVIDERS.indices &&
+                if (bestProviderIndex in providers.indices &&
                     bestProviderIndex != providerIndex
                 ) {
                     switchProvider(spec, bestProviderIndex)
@@ -589,13 +608,13 @@ class PersonSegmenter(
         trialMs = 0f
         warmupDone = false
         try {
-            session = createSession(spec, PROVIDERS[index])
+            session = createSession(spec, providers[index])
             activeModel = spec
-            delegateName = PROVIDERS[index]
+            delegateName = providers[index]
             modelName = spec.name
-            Log.i(TAG, "segmenter model=${spec.name} provider=${PROVIDERS[index]}")
+            Log.i(TAG, "segmenter model=${spec.name} provider=${providers[index]}")
         } catch (e: Throwable) {
-            Log.w(TAG, "${spec.name} ${PROVIDERS[index]} init failed", e)
+            Log.w(TAG, "${spec.name} ${providers[index]} init failed", e)
             benchmarking = false
             state = State.FAILED
             nextRetryMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
@@ -652,6 +671,9 @@ class PersonSegmenter(
         private const val PROVIDER_CPU = "CPU"
         private val PROVIDERS =
             listOf(PROVIDER_NNAPI, PROVIDER_XNNPACK, PROVIDER_CPU)
+        // Preview: fixed provider, no on-thread benchmark trials.
+        private val PREVIEW_PROVIDERS =
+            listOf(PROVIDER_XNNPACK, PROVIDER_CPU)
 
         const val INPUT_SIZE = 256
         const val MODEL_NAME = "MODNet"

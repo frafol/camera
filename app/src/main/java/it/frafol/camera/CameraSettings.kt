@@ -299,6 +299,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      * 5 chosen subject. Works in release builds so field reports
      * can show mask/depth/CoC/subject without a debug APK.
      */
+    /**
+     * "Preview effect" toggle: on, the preview blurs the current
+     * frame with the latest fresh Selfie mask; off, the preview is
+     * always sharp and the blur is applied only after recording.
+     */
+    var cinematicPreviewEffect by mutableStateOf(
+        prefs.getBoolean("cinematicPreviewEffect", true)
+    )
     var cinematicDebugEnabled by mutableStateOf(
         prefs.getBoolean("cinematicDebugEnabled", false)
     )
@@ -439,6 +447,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putInt("slowMotionRate", slowMotionRate.ordinal)
             .putFloat("cinematicBlurIntensity", cinematicBlurIntensity)
             .putFloat("cinematicAperture", cinematicAperture)
+            .putBoolean("cinematicPreviewEffect", cinematicPreviewEffect)
             .putBoolean("cinematicDebugEnabled", cinematicDebugEnabled)
             .putInt("cinematicDebugView", cinematicDebugView)
             .putInt("hyperlapseSpeed", hyperlapseSpeed.ordinal)
@@ -524,6 +533,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         slowMotionRate = SlowMotionRate.FPS_120
         cinematicBlurIntensity = 0.45f
         cinematicAperture = CinematicRedesign.intensityToAperture(0.45f)
+        cinematicPreviewEffect = true
         cinematicDebugEnabled = false
         cinematicDebugView = 0
         hyperlapseSpeed = HyperlapseSpeed.X2

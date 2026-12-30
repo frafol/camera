@@ -1057,5 +1057,10 @@
   "Cinematic debug overlay": "シネマティック デバッグ表示",
   "Shows mask, depth, CoC and the chosen subject in the preview and writes detailed Cinematic logs. For diagnosing blur problems.": "プレビューにマスク、深度、CoC、選択した被写体を表示し、詳細なシネマティック ログを書き込みます。ぼけの問題の診断用です。",
   "Cinematic debug view": "シネマティック デバッグ表示",
-  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: 通常のプレビュー。Mask: 被写体は白、背景は黒。Overlay: 画像上に緑の被写体と赤の背景。Depth: 明るいほど近い。CoC: ピクセルごとのぼけ量（赤、前景は緑、被写体は青）。Subject: 追跡中の被写体は緑、それ以外は赤、中心に黄色の十字。"
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth: brighter means closer. CoC: blur amount per pixel (red, with foreground green and subject blue). Subject: tracked subject green, everything else red, yellow crosshair at its centre.": "Off: 通常のプレビュー。Mask: 被写体は白、背景は黒。Overlay: 画像上に緑の被写体と赤の背景。Depth: 明るいほど近い。CoC: ピクセルごとのぼけ量（赤、前景は緑、被写体は青）。Subject: 追跡中の被写体は緑、それ以外は赤、中心に黄色の十字。",
+  "Preview effect": "プレビュー効果",
+  "Blur the preview with the latest subject mask. Off: preview stays sharp and the effect is applied after recording.": "最新の被写体マスクでプレビューをぼかします。オフ：プレビューは鮮明なままで、効果は録画後に適用されます。",
+  "Effect applied after recording": "効果は録画後に適用されます",
+  "Shows the mask and chosen subject in the preview and writes detailed Cinematic logs. Depth and CoC are computed only in the render after recording. For diagnosing blur problems.": "プレビューにマスクと選択した被写体を表示し、詳細なCinematicログを記録します。深度とCoCは録画後のレンダリングでのみ計算されます。ぼけの問題の診断用です。",
+  "Off: normal preview. Mask: subject white, background black. Overlay: green subject and red background over the image. Depth and CoC are render-only and stay empty in the preview. Subject: chosen subject green, everything else red, yellow crosshair at its centre.": "Off：通常プレビュー。Mask：被写体は白、背景は黒。Overlay：画像上に緑の被写体と赤い背景。DepthとCoCはレンダリングのみで、プレビューでは空です。Subject：選択した被写体は緑、その他は赤、中央に黄色い照準。"
 }

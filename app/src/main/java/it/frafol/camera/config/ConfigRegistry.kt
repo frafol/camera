@@ -241,6 +241,8 @@ object ConfigRegistry {
                 t.settings.cinematicBlurIntensity =
                     CinematicRedesign.apertureToIntensity(t.settings.cinematicAperture)
             }),
+        entry("video", "cinematicPreviewEffect", "Cinematic preview effect", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
+            get = { t -> ConfigValue.Bool(t.settings.cinematicPreviewEffect) }, set = { t, it -> t.settings.cinematicPreviewEffect = (it as ConfigValue.Bool).value }),
         entry("video", "cinematicDebugEnabled", "Cinematic debug overlay", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.cinematicDebugEnabled) }, set = { t, it -> t.settings.cinematicDebugEnabled = (it as ConfigValue.Bool).value }),
         entry("video", "cinematicDebugView", "Cinematic debug view", ConfigType.IntIn(0..5), ConfigValue.IntV(0), deviceSpecific = false,
