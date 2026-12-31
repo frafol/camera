@@ -6170,6 +6170,33 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return selector
     }
 
+    /**
+     * Early bind routes extracted from bindCameraForLens (JVM method-size
+     * limit): adaptive experiment first when eligible, then special
+     * modes, then hidden/physical route. Returns (bound, logicalMode).
+     * A false bound result continues with the exact original route.
+     */
+    suspend fun tryEarlyBindRoutes(
+        lens: LensType,
+        front: Boolean,
+        startZoom: Float,
+        cameraIdOverride: String?,
+        currentLogicalMode: Boolean
+    ): Pair<Boolean, Boolean> {
+        if (!front && adaptiveEligible() &&
+            bindAdaptive(lens, startZoom, cameraIdOverride)
+        ) {
+            return true to currentLogicalMode
+        }
+        if (bindSpecialMode(lens, front, startZoom, cameraIdOverride)) {
+            return true to currentLogicalMode
+        }
+        val routeResult = bindHiddenOrPhysicalRoute(
+            lens, front, startZoom, cameraIdOverride, currentLogicalMode
+        )
+        return routeResult.first to routeResult.second
+    }
+
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
@@ -6263,20 +6290,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     dualRecording = false
                 }
 
-                if (!front && adaptiveEligible() &&
-                    bindAdaptive(lens, startZoom, cameraIdOverride)
-                ) {
-                    return@withLock
-                }
-                if (bindSpecialMode(lens, front, startZoom, cameraIdOverride)) {
-                    return@withLock
-                }
-
-                val routeResult = bindHiddenOrPhysicalRoute(
-                    lens, front, startZoom, cameraIdOverride, currentLogicalMode
+                val earlyRoute = tryEarlyBindRoutes(
+                    lens, front, startZoom, cameraIdOverride,
+                    currentLogicalMode
                 )
-                currentLogicalMode = routeResult.second
-                if (routeResult.first) {
+                currentLogicalMode = earlyRoute.second
+                if (earlyRoute.first) {
                     return@withLock
                 }
                 if (leavingUwAlternative) {
