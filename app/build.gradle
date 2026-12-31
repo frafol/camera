@@ -220,23 +220,15 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 // TEMP DIAGNOSTIC (remove): surface compiler errors as annotations.
-gradle.buildFinished { result ->
-    if (result.failure != null) {
-        [new File(projectDir, 'build'), new File(System.getProperty('user.home'), '.kotlin')].each { root ->
-            if (root.exists()) {
-                root.eachFileRecurse { f ->
-                    if (f.isFile() && f.length() < 5_000_000 &&
-                        (f.name.endsWith('.log') || f.name.endsWith('.txt'))) {
-                        try {
-                            f.text.readLines().findAll {
-                                it.contains('e: file') || it.contains(': error:')
-                            }.take(30).each {
-                                println "::error::DIAG " + it.replace('\n', ' ')
-                            }
-                        } catch (Exception ignored) {}
-                    }
-                }
+tasks.configureEach { task ->
+    task.doFirst {
+        def listener = { msg ->
+            def text = msg.toString()
+            if (text.contains('e: ') || text.contains('error:')) {
+                println "::error::DIAG " + text.replace('\n', ' | ')
             }
-        }
+        } as org.gradle.api.logging.StandardOutputListener
+        task.logging.addStandardOutputListener(listener)
+        task.logging.addStandardErrorListener(listener)
     }
 }
