@@ -235,22 +235,21 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 // TEMP DIAGNOSTIC (remove)
-System.setProperty('kotlin.compiler.execution.strategy', 'in-process')
 def diagListener = { msg ->
     def text = msg.toString()
-    if (text.contains('e: ') || text.contains('error:') || text.contains('NewApi') || text.contains('InlinedApi')) {
+    if (text.contains('e: ') || text.contains('error:') || text.contains('NewApi') || text.contains('InlinedApi') || text.contains('Lint found')) {
         println "::error::DIAG " + text.replace('\n', ' | ')
     }
 } as org.gradle.api.logging.StandardOutputListener
 logging.addStandardOutputListener(diagListener)
 logging.addStandardErrorListener(diagListener)
 gradle.buildFinished { result ->
-    if (result.failure != null) {
-        def report = new File(projectDir, 'build/reports/lint-results-debug.xml')
+    ['build/reports/lint-results-debug.xml', 'build/reports/lint-results-debug.txt'].each { path ->
+        def report = new File(projectDir, path)
         if (report.exists()) {
-            report.text.readLines().findAll {
-                it.contains('issue id') || it.contains('message=') || it.contains('location file')
-            }.take(60).each { println "::error::DIAG LINT " + it.trim() }
+            report.text.readLines().take(80).each {
+                println "::error::DIAG LINT " + it.trim().take(300)
+            }
         }
     }
 }
