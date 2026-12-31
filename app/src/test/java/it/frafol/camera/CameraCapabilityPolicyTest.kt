@@ -7,16 +7,7 @@ import org.junit.Test
 
 class CameraCapabilityPolicyTest {
     @Test
-    fun nominalHalThresholdsMatchDetectedLensLabels() {
-        assertEquals(0.6f, CameraCapabilityPolicy.inferredHalZoomFactor(0.7f, 0.6f), 0.0001f)
-        assertEquals(3f, CameraCapabilityPolicy.inferredHalZoomFactor(2.8f, 0.6f), 0.0001f)
-        assertEquals(10f, CameraCapabilityPolicy.inferredHalZoomFactor(9.7f, 0.6f), 0.0001f)
-        // A genuinely non-nominal optical factor is not rounded away.
-        assertEquals(3.2f, CameraCapabilityPolicy.inferredHalZoomFactor(3.2f, 0.6f), 0.0001f)
-    }
-
-    @Test
-    fun displayLensFactorsReachHalThresholdsExactlyAndContinuously() {
+    fun explicitAnchorsMapExactlyAndContinuously() {
         val anchors = listOf(
             CameraCapabilityPolicy.ZoomAnchor(0.6f, 0.7f),
             CameraCapabilityPolicy.ZoomAnchor(1f, 1f),

@@ -16,6 +16,7 @@ import androidx.camera.core.CameraSelector
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.atan
 
 enum class LensType(val label: String, val zoomFactor: Float) {
     ULTRAWIDE("Wide angle", 0.5f),
@@ -30,12 +31,7 @@ data class CameraLens(
     val label: String,
     val type: LensType,
     val focalLength: Float,
-    val minFocusDiopters: Float,
-    /**
-     * Value that must be sent to a logical HAL to reach this lens. It can
-     * differ from [zoomFactor] (for example display 2.8x, HAL threshold 3.0x).
-     */
-    val halZoomFactor: Float = zoomFactor
+    val minFocusDiopters: Float
 )
 
 data class BackCameraPlan(
@@ -478,11 +474,7 @@ object MultiCameraHelper {
                 label = formatZoomLabel(finalFactor),
                 type = type,
                 focalLength = s.focal,
-                minFocusDiopters = s.diopters,
-                halZoomFactor = CameraCapabilityPolicy.inferredHalZoomFactor(
-                    displayFactor = finalFactor,
-                    logicalMinZoom = logical?.minZoom ?: 1f
-                )
+                minFocusDiopters = s.diopters
             )
         }
             .sortedWith(compareBy<CameraLens> { it.zoomFactor }
@@ -492,6 +484,45 @@ object MultiCameraHelper {
         val detectedLenses = detectedLensesRaw.map { lens ->
             val peers = detectedLensesRaw.filter { abs(it.zoomFactor - lens.zoomFactor) < 0.08f }
             if (peers.size <= 1) lens else lens.copy(label = "${lens.label} · ${peers.indexOf(lens) + 1}")
+        }
+
+        // Optical diagnostics: explain every label from first principles.
+        // A 2.8x/9.7x label comes from focal length + sensor size (35mm
+        // equivalent ratio vs the wide sensor, or CameraX intrinsic ratio),
+        // NOT from a nominal HAL switch threshold. FOV is computed from the
+        // physical sensor size; the active array shows what the HAL actually
+        // reads out. No threshold is inferred from these numbers.
+        report.append("\nOptical factors (focal/sensor/FOV, no inferred HAL thresholds):\n")
+        detectedLenses.forEach { lens ->
+            val raw = rawSensors.firstOrNull { it.id == lens.id }
+            val c = try { manager.getCameraCharacteristics(lens.id) } catch (_: Exception) { null }
+            val physSize = c?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val active = c?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val pixel = c?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            fun fovDeg(sizeMm: Float?): Double =
+                if (sizeMm != null && sizeMm > 0f && lens.focalLength > 0f) {
+                    Math.toDegrees(2.0 * atan((sizeMm / (2f * lens.focalLength)).toDouble()))
+                } else 0.0
+            val diagMm = physSize?.let { Math.hypot(it.width.toDouble(), it.height.toDouble()).toFloat() }
+            val line = String.format(
+                Locale.US,
+                "• lens %s id=%s factor=%.1fx focal=%.2fmm equiv=%.1fmm intrinsic=%.2f " +
+                    "sensor=%.2fx%.2fmm activeArray=%s pixelArray=%s FOV h=%.1f v=%.1f diag=%.1f deg\n",
+                lens.label, lens.id, lens.zoomFactor, lens.focalLength,
+                raw?.equiv ?: 0f, raw?.intrinsic ?: 0f,
+                physSize?.width ?: 0f, physSize?.height ?: 0f,
+                active?.let { "${it.width()}x${it.height()}@${it.left},${it.top}" } ?: "?",
+                pixel?.let { "${it.width}x${it.height}" } ?: "?",
+                fovDeg(physSize?.width), fovDeg(physSize?.height), fovDeg(diagMm)
+            )
+            report.append(line)
+            Log.i(TAG, line.trim())
+        }
+        logical?.let {
+            val line = "Logical camera ${it.id}: zoomRange=${it.minZoom}-${it.maxZoom} " +
+                "physical=${it.physical} (active physical ID is reported per capture result)"
+            report.append(line).append('\n')
+            Log.i(TAG, line)
         }
 
         val lensIds = mutableMapOf<LensType, String>()

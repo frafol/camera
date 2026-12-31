@@ -9,10 +9,10 @@ import kotlin.math.roundToInt
  * Pure capability and zoom-scale rules shared by the logical-camera and
  * physical-sensor routes.
  *
- * A detected optical factor (for example 2.8x) and the value that must be
- * sent to a logical HAL to cross that lens threshold (for example 3.0x) are
- * different scales on many phones. Keeping both values explicit prevents the
- * UI label from promising a sensor switch that the HAL performs later.
+ * A detected optical factor (for example 2.8x) is derived from focal length
+ * and sensor size; it is not evidence for a nominal HAL switch threshold
+ * (for example 3.0x). Thresholds are never inferred here: the active
+ * physical ID reported by the HAL is the evidence.
  */
 object CameraCapabilityPolicy {
     data class ZoomAnchor(val halRatio: Float, val displayRatio: Float)
@@ -25,31 +25,6 @@ object CameraCapabilityPolicy {
         val previewMinFrameDurationNs: Long? = null,
         val encoderSupportsFormat: Boolean = true
     )
-
-    /**
-     * Nominal logical-HAL threshold inferred only when it is close to the
-     * detected optical factor. This is a fallback for logical cameras whose
-     * physical IDs cannot be opened directly; direct physical routing does
-     * not need the inference and remains the exact path.
-     */
-    fun inferredHalZoomFactor(displayFactor: Float, logicalMinZoom: Float): Float {
-        if (!displayFactor.isFinite() || displayFactor <= 0f) return displayFactor
-        if (displayFactor < 0.9f && logicalMinZoom.isFinite() && logicalMinZoom > 0f) {
-            return logicalMinZoom
-        }
-        if (displayFactor <= 1.35f) return displayFactor
-        // Only round up: a 2.8x sensor behind a nominal 3x HAL threshold
-        // is the observed pattern. A 3.2x sensor is genuinely past 3x and
-        // must not be pulled back to a threshold it has already crossed.
-        val nominal = kotlin.math.ceil(displayFactor.toDouble()).toFloat()
-        return if (nominal >= 2f && nominal > displayFactor &&
-            (nominal - displayFactor) / displayFactor <= 0.08f
-        ) {
-            nominal
-        } else {
-            displayFactor
-        }
-    }
 
     fun normalizedAnchors(anchors: List<ZoomAnchor>): List<ZoomAnchor> =
         anchors

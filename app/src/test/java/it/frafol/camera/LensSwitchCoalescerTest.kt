@@ -44,6 +44,26 @@ class LensSwitchCoalescerTest {
     }
 
     @Test
+    fun hysteresisPreventsThresholdFlapping() {
+        val factors = listOf(0.7f, 1f, 2.8f, 9.7f)
+        // Crossing up switches exactly at the optical factor.
+        assertEquals(2, LensSwitchCoalescer.desiredLensIndex(factors, 2.8f, 1))
+        assertEquals(3, LensSwitchCoalescer.desiredLensIndex(factors, 9.7f, 2))
+        // Hovering just below the active factor stays on the active sensor.
+        assertEquals(2, LensSwitchCoalescer.desiredLensIndex(factors, 2.75f, 2))
+        assertEquals(3, LensSwitchCoalescer.desiredLensIndex(factors, 9.5f, 3))
+        // Dropping clearly below switches down.
+        assertEquals(1, LensSwitchCoalescer.desiredLensIndex(factors, 2.6f, 2))
+        assertEquals(0, LensSwitchCoalescer.desiredLensIndex(factors, 0.7f, 1))
+    }
+
+    @Test
+    fun stalePendingGenerationIsRejected() {
+        assertEquals(true, LensSwitchCoalescer.isCurrentGeneration(7L, 7L))
+        assertEquals(false, LensSwitchCoalescer.isCurrentGeneration(6L, 7L))
+    }
+
+    @Test
     fun knownDestinationChipTapExecutesImmediately() {
         assertEquals(
             LensSwitchCoalescer.Decision.EXECUTE,

@@ -48,6 +48,31 @@ object LensSwitchCoalescer {
     fun targetAfterWindow(activeCameraId: String?, latest: Target?): Target? =
         latest?.takeIf { it.cameraId != activeCameraId }
 
+    /**
+     * Desired lens index for [displayZoom] with switch hysteresis: crossing
+     * up switches exactly at the next sensor's optical factor; crossing back
+     * down requires dropping [HYSTERESIS] below the active sensor's factor,
+     * so a gesture hovering on a threshold cannot flap between sensors.
+     * [factors] must be sorted ascending; [activeIndex] is the sensor the
+     * HAL reports active (or the last confirmed switch target).
+     */
+    const val HYSTERESIS = 0.97f
+
+    fun desiredLensIndex(factors: List<Float>, displayZoom: Float, activeIndex: Int): Int {
+        if (factors.isEmpty()) return -1
+        var index = factors.indexOfLast { displayZoom >= it }.coerceAtLeast(0)
+        if (index < activeIndex && activeIndex in factors.indices &&
+            displayZoom >= factors[activeIndex] * HYSTERESIS
+        ) {
+            index = activeIndex
+        }
+        return index
+    }
+
+    /** A pending request is stale once a newer generation exists. */
+    fun isCurrentGeneration(requestGeneration: Long, latestGeneration: Long): Boolean =
+        requestGeneration == latestGeneration
+
     /** Distinct intermediate lenses skipped between first and final target. */
     fun skippedIntermediates(requestedIds: List<String>, executedId: String): Int =
         requestedIds.distinct().count { it != executedId }
