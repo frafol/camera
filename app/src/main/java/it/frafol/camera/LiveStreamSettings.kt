@@ -65,14 +65,26 @@ data class LiveStreamSettings(
             settings: LiveStreamSettings,
             capabilities: DeviceCapabilities
         ): LiveStreamSettings {
-            val resolutions = capabilities.supportedResolutions.mapNotNull { it.toLiveStreamResolution() }.toSet()
-            return supported(settings, resolutions, capabilities.supports60fps)
+            val resolutions = capabilities.supportedResolutions.map { it.toLiveStreamResolution() }.toSet()
+            val fps60Resolutions = capabilities.video60Resolutions
+                .map { it.toLiveStreamResolution() }.toSet()
+            return supported(settings, resolutions, fps60Resolutions)
         }
 
         fun supported(
             settings: LiveStreamSettings,
             supportedResolutions: Set<LiveStreamResolution>,
             supports60fps: Boolean
+        ): LiveStreamSettings = supported(
+            settings,
+            supportedResolutions,
+            if (supports60fps) supportedResolutions else emptySet()
+        )
+
+        fun supported(
+            settings: LiveStreamSettings,
+            supportedResolutions: Set<LiveStreamResolution>,
+            fps60Resolutions: Set<LiveStreamResolution>
         ): LiveStreamSettings {
             val resolution = if (settings.resolution in supportedResolutions) {
                 settings.resolution
@@ -83,7 +95,7 @@ data class LiveStreamSettings(
                     LiveStreamResolution.UHD_4K
                 ).firstOrNull { it in supportedResolutions } ?: LiveStreamResolution.HD_720
             }
-            val fps = if (settings.fps >= 60 && !supports60fps) 30 else settings.fps
+            val fps = if (settings.fps >= 60 && resolution !in fps60Resolutions) 30 else settings.fps
             // A bitrate chosen for a smaller format starves bigger ones (4K at the old
             // 8 Mbps cap looked worse than 720p). Snap values that are not an option for
             // this resolution/FPS to the recommended bitrate for the format.

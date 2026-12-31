@@ -978,6 +978,7 @@
   "Flat could not start on this phone": "Flat no pudo iniciarse en este teléfono",
   "This lens does not support the selected video color profile": "Este objetivo no admite el perfil de color de vídeo seleccionado",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS no está disponible con LOG 10 bits en esta resolución",
+  "60 FPS is not available at this resolution": "60 FPS no está disponible en esta resolución",
   "This resolution is not available with LOG 10-bit": "Esta resolución no está disponible con LOG 10 bits",
   "LOG preview LUT": "LUT de vista previa LOG",
   "Lock exposure ISO and white balance": "Bloquear exposición ISO y balance de blancos",

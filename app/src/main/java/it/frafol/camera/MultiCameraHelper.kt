@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.MediaRecorder
 import android.os.Build
 import it.frafol.camera.AppLog as Log
 import androidx.annotation.OptIn
@@ -24,11 +25,17 @@ enum class LensType(val label: String, val zoomFactor: Float) {
 
 data class CameraLens(
     val id: String,
+    /** Optical/display factor shown to the user and used by direct physical routing. */
     val zoomFactor: Float,
     val label: String,
     val type: LensType,
     val focalLength: Float,
-    val minFocusDiopters: Float
+    val minFocusDiopters: Float,
+    /**
+     * Value that must be sent to a logical HAL to reach this lens. It can
+     * differ from [zoomFactor] (for example display 2.8x, HAL threshold 3.0x).
+     */
+    val halZoomFactor: Float = zoomFactor
 )
 
 data class BackCameraPlan(
@@ -203,8 +210,48 @@ object MultiCameraHelper {
         return focal * 43.27f / diag
     }
 
-    private fun supports60(c: CameraCharacteristics): Boolean =
-        c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= 60 } == true
+    private fun supports60(c: CameraCharacteristics): Boolean {
+        val aeMax = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.maxOfOrNull { it.upper } ?: 0
+        if (aeMax >= 60) return true
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
+        val highSpeedMax = try {
+            map.highSpeedVideoSizes?.maxOfOrNull { size ->
+                map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
+            } ?: 0
+        } catch (_: Exception) { 0 }
+        if (highSpeedMax >= 60) return true
+
+        // Some HALs advertise only 30 FPS AE ranges while a recorder format
+        // itself has a 1/60 s minimum frame duration. Require the preview
+        // stream used by the app to sustain the same cadence as well.
+        val previewSize = try {
+            map.getOutputSizes(SurfaceTexture::class.java)
+                ?.filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
+                ?.maxByOrNull { it.height }
+        } catch (_: Exception) { null }
+        val previewDuration = previewSize?.let { size ->
+            try { map.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }
+            catch (_: Exception) { 0L }
+        } ?: 0L
+        val recorderDuration = try {
+            map.getOutputSizes(MediaRecorder::class.java)
+                ?.filter { it.width * 9 == it.height * 16 && it.height in setOf(720, 1080, 2160) }
+                ?.minOfOrNull { size ->
+                    try { map.getOutputMinFrameDuration(MediaRecorder::class.java, size) }
+                    catch (_: Exception) { Long.MAX_VALUE }
+                } ?: 0L
+        } catch (_: Exception) { 0L }
+        return CameraCapabilityPolicy.supportsVideoFps(
+            CameraCapabilityPolicy.VideoEvidence(
+                aeMaxFps = aeMax,
+                highSpeedMaxFps = highSpeedMax,
+                recorderMinFrameDurationNs = recorderDuration,
+                previewMinFrameDurationNs = previewDuration
+            ),
+            targetFps = 60
+        )
+    }
 
     /** A still-photo sensor must expose both a JPEG output and a preview SurfaceTexture output. */
     private fun supportsPhoto(c: CameraCharacteristics): Boolean = try {
@@ -431,7 +478,11 @@ object MultiCameraHelper {
                 label = formatZoomLabel(finalFactor),
                 type = type,
                 focalLength = s.focal,
-                minFocusDiopters = s.diopters
+                minFocusDiopters = s.diopters,
+                halZoomFactor = CameraCapabilityPolicy.inferredHalZoomFactor(
+                    displayFactor = finalFactor,
+                    logicalMinZoom = logical?.minZoom ?: 1f
+                )
             )
         }
             .sortedWith(compareBy<CameraLens> { it.zoomFactor }
@@ -460,19 +511,41 @@ object MultiCameraHelper {
         // Photo and high-frame-rate video have different hardware requirements.
         // A sensor can be directly openable (enough for a JPEG capture) without exposing a 60 fps range.
         val listedIds = try { manager.cameraIdList.toSet() } catch (_: Exception) { emptySet() }
-        val distinctLensIds = lensIds.values.distinct()
+        // lensIds keeps only the first sensor per LensType for legacy callers;
+        // readiness must include every detected sensor (for example both a
+        // 3x and a 10x telephoto), otherwise the second telephoto is ignored.
+        val distinctLensIds = detectedLenses.map { it.id }.distinct()
+            .ifEmpty { lensIds.values.distinct() }
         val usedHiddenIds = hiddenBacks.map { it.id }.filter { hidden -> detectedLenses.any { it.id == hidden } }.toSet()
         // With hidden lenses Camera2 must drive every lens, including unlisted physical children.
         // If one cannot be opened, the existing CameraX fallback takes over.
-        val openableIds = if (usedHiddenIds.isEmpty()) listedIds
-            else listedIds + usedHiddenIds + logical?.physical.orEmpty()
+        // Physical children of a logical camera are the normal multi-sensor
+        // layout and are deliberately absent from cameraIdList/backs. They
+        // are still direct-open candidates; if a HAL refuses one, the
+        // existing CameraX/logical fallback takes over. Looking readiness up
+        // only in backs made ids60 empty on exactly those phones.
+        val openableIds = listedIds + usedHiddenIds + logical?.physical.orEmpty()
         val listedLensIds = distinctLensIds.filter { it in openableIds }
-        val photoIds = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supportsPhoto == true }
+        fun characteristics(id: String) = try {
+            manager.getCameraCharacteristics(id)
+        } catch (_: Exception) { null }
+        val photoIds = listedLensIds.filter { id ->
+            backs.firstOrNull { it.id == id }?.supportsPhoto
+                ?: characteristics(id)?.let { supportsPhoto(it) } == true
+        }
         val photoEngineReady = distinctLensIds.size >= 2 && photoIds.size == distinctLensIds.size
-        val ids60 = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supports60 == true }
-        // Preserve the existing Video-engine eligibility rule; still-photo capability is independent.
+        val ids60 = listedLensIds.filter { id ->
+            backs.firstOrNull { it.id == id }?.supports60
+                ?: characteristics(id)?.let { supports60(it) } == true
+        }
+        val wideSupports60 = detectedLenses.firstOrNull { it.type == LensType.WIDE }
+            ?.id?.let { it in ids60 } ?: false
+        // Only the wide sensor must sustain 60 for the direct engine to be
+        // useful; zoom switching already downgrades honestly per lens when
+        // an ultra-wide/telephoto cannot. Requiring two 60 FPS sensors hid
+        // the mode on phones whose main camera records 4K60.
         val physicalEngineReady = distinctLensIds.size >= 2 &&
-            listedLensIds.size == distinctLensIds.size && ids60.size >= 2
+            listedLensIds.size == distinctLensIds.size && wideSupports60
         report.append("\nCamera2 direct photo: ")
             .append(if (photoEngineReady) "OK (JPEG + preview IDs ${photoIds.joinToString()})" else
                 "not available (lenses ${distinctLensIds.joinToString()}, JPEG + preview ${photoIds.joinToString()})")

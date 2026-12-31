@@ -978,6 +978,7 @@
   "Flat could not start on this phone": "이 휴대폰에서 Flat을 시작할 수 없습니다",
   "This lens does not support the selected video color profile": "이 렌즈는 선택한 비디오 컬러 프로필을 지원하지 않습니다",
   "60 FPS is not available with LOG 10-bit at this resolution": "이 해상도에서는 LOG 10비트로 60 FPS를 사용할 수 없습니다",
+  "60 FPS is not available at this resolution": "이 해상도에서는 60 FPS를 사용할 수 없습니다",
   "This resolution is not available with LOG 10-bit": "이 해상도는 LOG 10비트에서 사용할 수 없습니다",
   "LOG preview LUT": "LOG 미리보기 LUT",
   "Lock exposure ISO and white balance": "노출 ISO 및 화이트 밸런스 잠금",

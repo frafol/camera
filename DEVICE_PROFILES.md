@@ -18,7 +18,7 @@ The manufacturer, model and codename of your phone are shown in the first-run Se
 - `defaults`: default values of the settings on first install and after "Restore all default settings" (keys = names in `CameraSettings.kt`, enums by name, e.g. `"edgeMode": "HIGH_QUALITY"`).
 - `ui.disabledModes`: modes to hide (`PHOTO`, `PORTRAIT`, `MACRO`, `VIDEO`).
 
-Buttons and settings only appear when the hardware really exposes them (flash, front camera, 60 FPS, resolutions, ISP modes, stabilization, AWB, HEVC, etc.).
+Buttons and settings only appear when the hardware really exposes them (flash, front camera, resolutions, ISP modes, stabilization, AWB, HEVC, etc.). The 60 FPS chip stays visible and is enabled per resolution from a generic capability matrix (AE/high-speed ranges, stream minimum frame durations, CamcorderProfiles and encoder limits across logical and physical sensors); no per-device 60 FPS whitelist is needed. Lens switching prefers directly openable physical sensors so it happens at the detected optical factor, with calibrated logical-camera zoom as fallback.
 
 ## Package name per phone (Motorola)
 

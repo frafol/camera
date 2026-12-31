@@ -697,18 +697,21 @@ fun FullProSettingsScreen(
 
                             SettingsGroupLabel(tr("Frame Rate (FPS)"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf(TargetFps.FPS_30, TargetFps.FPS_60).filter {
-                                    (it != TargetFps.FPS_60 ||
-                                        (camera2Active && onSupportsFps(60)) ||
-                                        (!camera2Active && (caps.supports60fps || onSupportsFps(60)))) &&
-                                        (it != TargetFps.FPS_30 || caps.supports30fps || onSupportsFps(30))
-                                }.forEach { fps ->
+                                // Always show both rates. 60 FPS is a
+                                // resolution-specific capability: enabled
+                                // exactly where the capability matrix (or
+                                // the live engine) proves it, disabled
+                                // with the chip visible elsewhere instead
+                                // of vanishing at every resolution.
+                                listOf(TargetFps.FPS_30, TargetFps.FPS_60).forEach { fps ->
                                     // 30 and 60 are always selectable: the supported ranges shown are those of the CURRENT session
                                     // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.
                                     val logFpsOk = fps != TargetFps.FPS_60 ||
                                         settings.videoColorProfile != VideoColorProfile.LOG10 ||
                                         LogVideoSupport.encoderSizeForResolution(selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, 60) }
-                                    val enabled = !recordingActive && logFpsOk
+                                    val fpsOk = fps != TargetFps.FPS_60 ||
+                                        caps.supports60(selectedRes) || onSupportsFps(60)
+                                    val enabled = !recordingActive && logFpsOk && fpsOk
                                     ProChoiceChip(
                                         label = fps.label,
                                         selected = selectedFps == fps,
