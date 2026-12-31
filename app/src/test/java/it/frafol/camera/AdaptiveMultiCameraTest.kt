@@ -610,4 +610,61 @@ class AdaptiveMultiCameraTest {
         )
     }
 
+    @Test
+    fun switchGenerationAdvancesOnlyOnLensChange() {
+        // Repeated same destination inside the coalesce window keeps
+        // the generation, so the scheduled job binds exactly once.
+        var generation = 7L
+        repeat(5) {
+            generation = AdaptiveMultiCamera.nextSwitchGeneration(
+                generation, pendingLensId = "tele", requestedLensId = "tele"
+            )
+        }
+        assertEquals(7L, generation)
+        // A different lens advances it; no pending lens also advances.
+        assertEquals(
+            8L,
+            AdaptiveMultiCamera.nextSwitchGeneration(7L, "tele", "wide")
+        )
+        assertEquals(
+            8L,
+            AdaptiveMultiCamera.nextSwitchGeneration(7L, null, "tele")
+        )
+    }
+
+    @Test
+    fun hiddenLogicalAndHiddenPairsOnlyAsExperiments() {
+        val candidates = listOf(
+            AdaptiveLensCandidate(
+                id = "9", listed = false, openable = false,
+                facing = AdaptiveFacing.BACK,
+                isLogicalMultiCamera = true,
+                physicalCameraIds = listOf("2", "3")
+            ),
+            lens("2", 0.6f, physicalChild = true, parent = "9"),
+            lens("3", 1f, physicalChild = true, parent = "9"),
+            lens("0", 1f, listed = true)
+        )
+        val off = AdaptiveMultiCamera.plan(
+            candidates = candidates, originalCameraId = "0"
+        )
+        assertTrue(off.attempts.none { "hidden" in it.notes })
+        val on = AdaptiveMultiCamera.plan(
+            candidates = candidates, originalCameraId = "0",
+            allowUndeclaredConcurrentExperiment = true
+        )
+        val hiddenLogical = on.attempts.filter {
+            "hidden" in it.notes &&
+                it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
+        }
+        assertTrue(hiddenLogical.isNotEmpty())
+        assertEquals(listOf("9"), hiddenLogical.first().openCameraIds)
+        val hiddenPairs = on.attempts.filter {
+            "hidden" in it.notes &&
+                it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT
+        }
+        assertTrue(hiddenPairs.isNotEmpty())
+        assertTrue(hiddenPairs.all { it.lensIds.size == 2 })
+    }
+
 }

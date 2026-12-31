@@ -934,6 +934,78 @@ object AdaptiveMultiCamera {
             }
         }
 
+        // 2b. Hidden experiments (adaptive opt-in only): a hidden logical
+        // camera that actually opens can serve physical outputs; hidden
+        // rear lens pairs may run as isolated concurrent experiments.
+        // Both require real-frame proof and fall back to the original
+        // route; neither is ever the default behaviour.
+        if (allowUndeclaredConcurrentExperiment) {
+            val hiddenLogical = candidates.filter {
+                it.isLogicalMultiCamera && !it.listed
+            }.distinctBy { it.id }
+            for (parent in hiddenLogical) {
+                val children = candidates.filter {
+                    it.physicalChild && it.logicalParentId == parent.id &&
+                        it.isRear && it.hasKnownFactor &&
+                        !it.isLogicalMultiCamera
+                }.distinctBy { it.id }
+                    .sortedWith(
+                        compareBy<AdaptiveLensCandidate> { it.factor }
+                            .thenBy { it.id }
+                    )
+                if (children.size < 2) continue
+                for (group in adjacentGroups(children)) {
+                    attempts += AdaptiveAttempt(
+                        strategy = AdaptiveStrategy.LOGICAL_PHYSICAL,
+                        openCameraIds = listOf(parent.id),
+                        lensIds = group.map { it.id },
+                        logicalParentId = parent.id,
+                        reason = "hidden logical camera ${parent.id} " +
+                            "experiment: physical outputs if it opens, " +
+                            "real-frame proof required",
+                        notes = listOf("hidden", commonOutputNote(group))
+                    )
+                }
+            }
+            val hiddenRear = rearLenses.filter { !it.listed }
+            val listedRear = rearLenses.filter { it.listed && it.openable }
+            val hiddenPairs = mutableListOf<List<AdaptiveLensCandidate>>()
+            // Hidden+hidden adjacent and hidden+listed adjacent pairs.
+            val mixed = (hiddenRear + listedRear)
+                .sortedWith(
+                    compareBy<AdaptiveLensCandidate> { it.factor }
+                        .thenBy { it.id }
+                )
+            for (i in 0 until mixed.size - 1) {
+                val pair = listOf(mixed[i], mixed[i + 1])
+                if (pair.any { !it.listed }) hiddenPairs += pair
+            }
+            for (group in hiddenPairs.distinctBy { g -> g.map { it.id } }) {
+                val ids = group.map { it.id }
+                if (attempts.any {
+                        it.strategy ==
+                            AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
+                            it.lensIds == ids
+                    }
+                ) continue
+                attempts += AdaptiveAttempt(
+                    strategy = AdaptiveStrategy.CONCURRENT_INDEPENDENT,
+                    openCameraIds = ids,
+                    lensIds = ids,
+                    reason = "hidden lens pair isolated concurrent " +
+                        "experiment: real-frame proof required, " +
+                        "original fallback on failure",
+                    notes = listOf(
+                        "undeclared", "hidden", commonOutputNote(group)
+                    )
+                )
+            }
+            if (hiddenLogical.isNotEmpty() || hiddenPairs.isNotEmpty()) {
+                notes += "hidden logical/lens experiments appended " +
+                    "after declared strategies"
+            }
+        }
+
         // 3. Original fallback: always last, always available to degrade to.
         if (!originalCameraId.isNullOrBlank()) {
             attempts += AdaptiveAttempt(
@@ -975,6 +1047,23 @@ object AdaptiveMultiCamera {
 
     fun isObsolete(generation: Long, latestGeneration: Long): Boolean =
         generation < latestGeneration
+
+    /**
+     * Switch generation advances only when the requested lens changes.
+     * Repeated requests for the same pending lens keep the generation
+     * (and the already-scheduled coalesce job), so a burst of identical
+     * destinations inside the window produces exactly one bind.
+     */
+    fun nextSwitchGeneration(
+        currentGeneration: Long,
+        pendingLensId: String?,
+        requestedLensId: String?
+    ): Long =
+        if (pendingLensId != null && pendingLensId == requestedLensId) {
+            currentGeneration
+        } else {
+            currentGeneration + 1L
+        }
 
     fun isCurrentGeneration(generation: Long, latestGeneration: Long): Boolean =
         generation == latestGeneration

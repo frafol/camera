@@ -1663,28 +1663,50 @@ class Camera2VideoEngine(private val context: Context) {
     } catch (_: Exception) { 90 }
 
     @Volatile private var adaptiveFailureNotified = false
+    @Volatile private var adaptiveCaptureFailureCount = 0
+    @Volatile private var adaptiveCaptureFailureWindowStartMs = 0L
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureFailed(
             session: CameraCaptureSession,
             request: CaptureRequest,
             failure: android.hardware.camera2.CaptureFailure
         ) {
-            // Runtime adaptive session failure: notify once so Main
-            // falls back to the original route instead of freezing on
-            // a dead simultaneous group.
-            if (adaptiveActive && !adaptiveFailureNotified) {
-                adaptiveFailureNotified = true
-                val reason = "adaptive capture failed reason=" +
-                    failure.reason
-                Log.w(tag, reason)
-                publishAdaptiveStatus(
-                    adaptiveStatus.copy(
-                        active = false, fallbackReason = reason
-                    )
-                )
-                try { onAdaptiveFailure?.invoke(reason) }
-                catch (_: Exception) {}
+            if (!adaptiveActive || adaptiveFailureNotified) return
+            // FLUSHED is a normal consequence of session teardown/flush
+            // and isolated failures happen on healthy HALs: ignore both.
+            if (failure.reason ==
+                android.hardware.camera2.CaptureFailure.REASON_FLUSHED
+            ) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - adaptiveCaptureFailureWindowStartMs > 2_000L) {
+                adaptiveCaptureFailureWindowStartMs = now
+                adaptiveCaptureFailureCount = 0
             }
+            adaptiveCaptureFailureCount++
+            // Only repeated failures with no recent displayed frame mean
+            // the simultaneous group is actually dead.
+            val displayedAgeMs = try {
+                gl.adaptiveStatus().sources
+                    .firstOrNull { it.displayed }?.frameAgeMs ?: Long.MAX_VALUE
+            } catch (_: Exception) { Long.MAX_VALUE }
+            if (adaptiveCaptureFailureCount < 5 || displayedAgeMs < 500L) {
+                Log.w(
+                    tag,
+                    "Adaptive capture failure ignored count=" +
+                        "$adaptiveCaptureFailureCount reason=" +
+                        "${failure.reason} displayedAgeMs=$displayedAgeMs"
+                )
+                return
+            }
+            adaptiveFailureNotified = true
+            val reason = "adaptive capture failed repeatedly reason=" +
+                "${failure.reason} count=$adaptiveCaptureFailureCount " +
+                "displayedAgeMs=$displayedAgeMs"
+            Log.w(tag, reason)
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(active = false, fallbackReason = reason)
+            )
+            try { onAdaptiveFailure?.invoke(reason) } catch (_: Exception) {}
         }
 
         override fun onCaptureStarted(
@@ -1710,6 +1732,7 @@ class Camera2VideoEngine(private val context: Context) {
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
         ) {
+            if (adaptiveActive) adaptiveCaptureFailureCount = 0
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 }?.let {
                 latestSensorIso = it
                 gl.setSensorIso(it)
@@ -3576,11 +3599,15 @@ class Camera2VideoEngine(private val context: Context) {
             }
         }
 
+    @Volatile private var lastAdaptiveConfigureTimedOut = false
     private suspend fun createAdaptiveSession(
         dev: CameraDevice,
         sessionConfig: SessionConfiguration,
         timeoutMs: Long
-    ): CameraCaptureSession? = withTimeoutOrNull(timeoutMs) {
+    ): CameraCaptureSession? {
+        lastAdaptiveConfigureTimedOut = false
+        var callbackSeen = false
+        val session = withTimeoutOrNull(timeoutMs) {
         suspendCancellableCoroutine { cont ->
             try {
                 dev.createCaptureSession(
@@ -3590,9 +3617,11 @@ class Camera2VideoEngine(private val context: Context) {
                         { command -> handler.post(command) },
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(s: CameraCaptureSession) {
+                                callbackSeen = true
                                 if (cont.isActive) cont.resume(s) else s.close()
                             }
                             override fun onConfigureFailed(s: CameraCaptureSession) {
+                                callbackSeen = true
                                 try { s.close() } catch (_: Exception) {}
                                 if (cont.isActive) cont.resume(null)
                             }
@@ -3608,10 +3637,21 @@ class Camera2VideoEngine(private val context: Context) {
                     }
                 )
             } catch (e: Exception) {
+                callbackSeen = true
                 Log.w(tag, "Adaptive createCaptureSession failed", e)
                 if (cont.isActive) cont.resume(null)
             }
         }
+        }
+        if (session == null) {
+            // Distinguish a configure callback failure (deterministic)
+            // from no callback at all within the timeout (temporary):
+            // the caller records them in different cache classes.
+            // withTimeoutOrNull returning null with the coroutine still
+            // incomplete is the timeout case; a resumed null is not.
+            lastAdaptiveConfigureTimedOut = !callbackSeen
+        }
+        return session
     }
 
     private fun adaptiveRequestBuilder(
@@ -3778,7 +3818,6 @@ class Camera2VideoEngine(private val context: Context) {
             return false
         }
         val recordingMode = !enableStillCapture
-        val minRecordingGroup = minOf(3, effectiveLenses.size)
         val attempts = plan.attempts
             .filter { it.strategy != AdaptiveStrategy.ORIGINAL_FALLBACK }
             .filter { attempt ->
@@ -3786,13 +3825,12 @@ class Camera2VideoEngine(private val context: Context) {
                     attempt.lensIds.all { it in effectiveById }
             }
             .filter { attempt ->
-                // Video/Live: the simultaneous group must cover all
-                // lenses or at least an adjacent triple, so a switch
-                // during the file stays inside the group. A pair-only
-                // device keeps the original declared route for
-                // recording instead of cropping mid-file.
-                !recordingMode || effectiveLenses.size <= 2 ||
-                    attempt.lensIds.size >= minRecordingGroup
+                // Video/Live: only an all-lenses simultaneous group is
+                // used for recording, so every switch during the file
+                // stays inside the group. Anything smaller keeps the
+                // original declared route instead of cropping mid-file.
+                !recordingMode ||
+                    attempt.lensIds.size >= effectiveLenses.size
             }
             .sortedWith(
                 compareByDescending<AdaptiveAttempt> { it.lensIds.size }
@@ -3813,9 +3851,9 @@ class Camera2VideoEngine(private val context: Context) {
                 "attempts=${attempts.map { it.identity }} notes=${plan.notes}"
         )
         if (attempts.isEmpty()) {
-            val reason = if (recordingMode && effectiveLenses.size > 2) {
-                "no all-lenses or triple simultaneous group for " +
-                    "recording; original route keeps the file continuous"
+            val reason = if (recordingMode) {
+                "no all-lenses simultaneous group for recording; " +
+                    "original route keeps the file continuous"
             } else {
                 plan.notes.lastOrNull()
                     ?: "no logical-physical or declared concurrent rear group"
@@ -3929,14 +3967,18 @@ class Camera2VideoEngine(private val context: Context) {
                     IllegalStateException(outcome.second)
                 )
                 val failureReason = when {
+                    // Timeout is temporary and distinct from a configure
+                    // callback failure, which is deterministic/permanent
+                    // for this build+combination until explicit retry.
+                    outcome.second.contains("timeout", true) ->
+                        AdaptiveFailureReason.TIMEOUT
+                    outcome.second.contains("configure failed", true) ->
+                        AdaptiveFailureReason.SESSION_CONFIGURATION_FAILED
                     outcome.second.contains("not supported", true) ||
-                        outcome.second.contains("configure failed", true) ||
                         outcome.second.contains("unsupported", true) ->
                         AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
                     outcome.second.contains("no frame", true) ->
                         AdaptiveFailureReason.NO_FRAME
-                    outcome.second.contains("timeout", true) ->
-                        AdaptiveFailureReason.TIMEOUT
                     outcome.second.contains("busy", true) ||
                         outcome.second.contains("in use", true) ->
                         AdaptiveFailureReason.CAMERA_IN_USE
@@ -4078,7 +4120,8 @@ class Camera2VideoEngine(private val context: Context) {
         // Preflight: session-supported checks are fast and must not be
         // used to explore the whole combination space; candidates above
         // are already restricted to exact sizes and declared groups.
-        val undeclaredExperiment = "undeclared" in attempt.notes
+        val undeclaredExperiment = "undeclared" in attempt.notes ||
+            "hidden" in attempt.notes
         if (attempt.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             !undeclaredExperiment
@@ -4120,7 +4163,11 @@ class Camera2VideoEngine(private val context: Context) {
             )
             if (session == null) {
                 closeAdaptiveAttempt(devices, sessions, readers)
-                return false to "session configure failed on $deviceId"
+                return false to if (lastAdaptiveConfigureTimedOut) {
+                    "session configure timeout on $deviceId"
+                } else {
+                    "session configure failed on $deviceId"
+                }
             }
             sessions[deviceId] = session
         }

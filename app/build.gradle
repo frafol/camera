@@ -85,9 +85,12 @@ android {
     }
 }
 
-// Run the API lint gate in CI (which builds assembleDebug) without
-// needing a workflow change.
-tasks.matching { it.name == 'assembleDebug' }.configureEach {
+// Run the API lint gate in CI without needing a workflow change:
+// the PR workflow builds assembleRelease (not assembleDebug), so both
+// assemble tasks depend on lintDebug (NewApi/InlinedApi, minSdk 28).
+tasks.matching {
+    it.name == 'assembleDebug' || it.name == 'assembleRelease'
+}.configureEach {
     dependsOn 'lintDebug'
 }
 

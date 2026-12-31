@@ -1377,6 +1377,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val adaptiveSettingSeenRef = remember {
         booleanArrayOf(settings.experimentalAdaptiveMultiCamera)
     }
+    // Runtime adaptive failure: suspend the session and retry adaptive
+    // once; a second failure disables adaptive for this app session
+    // (preference kept) and the original route takes over.
+    val adaptiveRuntimeRetryRef = remember { intArrayOf(0) }
+    val adaptiveSessionDisabledRef = remember { booleanArrayOf(false) }
     // True while an alternative<->native crossing rebind is in flight:
     // spring/gesture frames must not launch a second competing bind.
     var uwTransitionInFlight by remember { mutableStateOf(false) }
@@ -1449,7 +1454,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      * silently losing the feature.
      */
     fun adaptiveEligible(): Boolean =
-        settings.experimentalAdaptiveMultiCamera && !isFrontCamera &&
+        settings.experimentalAdaptiveMultiCamera &&
+            !adaptiveSessionDisabledRef[0] && !isFrontCamera &&
             captureMode != CaptureMode.STARS &&
             cameraPlan.lenses.size >= 2 &&
             when (captureMode) {
@@ -2233,8 +2239,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     camera2Engine.onAdaptiveFailure = { reason ->
         runOnMain {
             adaptiveActive = false
-            adaptiveStatusText = "original method; fallback: $reason"
-            AppLog.w("AdaptiveMultiCamera", "failure, original route: $reason")
+            val retry = adaptiveRuntimeRetryRef[0] < 1 &&
+                !recordingActive()
+            if (retry) {
+                adaptiveRuntimeRetryRef[0] += 1
+                adaptiveStatusText =
+                    "adaptive session suspended; retrying once: $reason"
+            } else {
+                adaptiveSessionDisabledRef[0] = true
+                adaptiveStatusText =
+                    "original method; adaptive suspended for this " +
+                        "session after runtime failure: $reason"
+            }
+            AppLog.w(
+                "AdaptiveMultiCamera",
+                "runtime failure retry=$retry reason=$reason"
+            )
             scope.launch {
                 if (recordingActive()) {
                     try { stopRecordingRef[0]?.invoke()?.join() } catch (_: Exception) {}
@@ -2242,6 +2262,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try { camera2Engine.closeAll() } catch (_: Exception) {}
                 camera2Active = false
                 camera2Recording = false
+                if (retry) delay(500L)
                 bindRef[0]?.invoke(
                     selectedLens, isFrontCamera, zoomTargetRef[0],
                     selectedLensId
@@ -2845,8 +2866,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // cancels the pending bind (see pushZoom/switchLens
                 // in-group branch). Uses the pure coalescing policy so
                 // obsolete generations never bind.
-                switchGenerationRef[0] += 1L
+                val pendingId = pendingSwitchTargetRef[0]?.third
+                switchGenerationRef[0] =
+                    AdaptiveMultiCamera.nextSwitchGeneration(
+                        switchGenerationRef[0], pendingId, id
+                    )
                 val generation = switchGenerationRef[0]
+                if (pendingId == id && switchCoalesceJobRef[0] != null &&
+                    !immediate
+                ) {
+                    // Repeated same destination inside the window: keep
+                    // generation and scheduled job, update zoom only.
+                    // Exactly one bind fires after 180 ms.
+                    pendingSwitchTargetRef[0] =
+                        Triple(targetLens, startDisplayZoom, id)
+                    pendingZoomRef[0] = startDisplayZoom
+                    return
+                }
                 val request = AdaptiveDestination(
                     lensId = id,
                     displayZoom = startDisplayZoom,
@@ -5569,6 +5605,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return false
         }
         adaptiveActive = true
+        adaptiveRuntimeRetryRef[0] = 0
         uwAlternativeActive = false
         selectedLens = desired.type
         selectedLensId = desired.id
@@ -12003,6 +12040,8 @@ micChooserOptions?.let { options ->
                     // Explicit retry clears cached timeout/busy/configure
                     // failures so it actually re-attempts the groups.
                     camera2Engine.clearAdaptiveCache()
+                    adaptiveSessionDisabledRef[0] = false
+                    adaptiveRuntimeRetryRef[0] = 0
                     rebindIfNotRecording()
                 },
                 onExportAdaptiveDiagnostics = {
