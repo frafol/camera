@@ -775,9 +775,9 @@ class Camera2VideoEngine(private val context: Context) {
         return logical.filter { (it.width to it.height) in physicalSet }
     }
 
-    private fun streamSizes(
+    private fun <T> streamSizes(
         id: String?,
-        klass: Class<*>? = null,
+        klass: Class<T>? = null,
         format: Int? = null
     ): List<Size> {
         if (id == null) return emptyList()
