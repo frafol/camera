@@ -1117,5 +1117,8 @@
   "Hide full import report": "إخفاء تقرير الاستيراد الكامل",
   "Show full import report": "إظهار تقرير الاستيراد الكامل",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "فشل بديل الزاوية فائقة الاتساع في هذه الجلسة ({0})؛ يتم استخدام التكبير الأصلي. تم الاحتفاظ بإعدادك: أوقفه ثم شغّله للمحاولة مجددًا.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "يتطلب التسجيل المزدوج Android 11 أو أحدث للكاميرات المتزامنة"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "يتطلب التسجيل المزدوج Android 11 أو أحدث للكاميرات المتزامنة",
+  "INTERFACE SIZE": "حجم الواجهة",
+  "App interface size": "حجم واجهة التطبيق",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100٪ هو الحجم القياسي ويتجاهل خط الهاتف وحجم العرض. كبّره هنا عند الحاجة."
 }

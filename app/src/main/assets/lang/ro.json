@@ -1117,5 +1117,8 @@
   "Hide full import report": "Ascunde raportul complet de import",
   "Show full import report": "Arată raportul complet de import",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternativa ultra-wide a eșuat în această sesiune ({0}); se folosește zoomul nativ. Setarea este păstrată: oprește-o și pornește-o pentru a reîncerca.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Înregistrarea duală necesită Android 11 sau mai nou pentru camere simultane"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Înregistrarea duală necesită Android 11 sau mai nou pentru camere simultane",
+  "INTERFACE SIZE": "DIMENSIUNEA INTERFEȚEI",
+  "App interface size": "Dimensiunea interfeței aplicației",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% este dimensiunea standard și ignoră fontul și dimensiunea afișajului telefonului. Mărește aici dacă este necesar."
 }

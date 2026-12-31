@@ -349,6 +349,8 @@ object ConfigRegistry {
             get = { t -> ConfigValue.EnumV(t.settings.volumeKeyAction.name) }, set = { t, it -> t.settings.volumeKeyAction = VolumeKeyAction.valueOf((it as ConfigValue.EnumV).name) }),
         entry("interface", "filePrefix", "File name prefix", ConfigType.EnumNames(FilePrefixSetting.entries.map { it.name }), ConfigValue.EnumV("CAMERA"), deviceSpecific = false,
             get = { t -> ConfigValue.EnumV(t.settings.filePrefix.name) }, set = { t, it -> t.settings.filePrefix = FilePrefixSetting.valueOf((it as ConfigValue.EnumV).name) }),
+        entry("interface", "uiScale", "Interface size", ConfigType.FloatIn(UiScalePolicy.STANDARD..UiScalePolicy.MAX), ConfigValue.FloatV(UiScalePolicy.STANDARD), deviceSpecific = false,
+            get = { t -> ConfigValue.FloatV(UiScalePolicy.normalize(t.settings.uiScale)) }, set = { t, it -> t.settings.uiScale = UiScalePolicy.normalize((it as ConfigValue.FloatV).value) }),
         entry("interface", "horizonLevelEnabled", "Horizon level", ConfigType.Bool, ConfigValue.Bool(true), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.horizonLevelEnabled) }, set = { t, it -> t.settings.horizonLevelEnabled = (it as ConfigValue.Bool).value }),
         entry("interface", "maxScreenBrightness", "Maximum screen brightness", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,

@@ -517,6 +517,7 @@ class MainActivity : ComponentActivity() {
         }
 
         I18n.init(this)
+        UiScaleState.ensureLoaded(this)
         captureConfigIntent(intent)
         requestHighRefreshRate()
 
@@ -1084,7 +1085,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
-    val compactUiWidth = configuration.screenWidthDp.dp
+    // Configuration reports width in system-density dp. Convert through
+    // physical pixels into the fixed root density, otherwise enlarged
+    // Android display size would shrink/widen every widthIn(max=...) panel
+    // even though the controls themselves now keep the standard size.
+    val compactUiWidth = UiScalePolicy.widthDp(
+        systemWidthDp = configuration.screenWidthDp,
+        systemDensity = context.resources.displayMetrics.density,
+        fixedDensity = LocalDensity.current.density
+    ).dp
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
         Surface.ROTATION_90 -> 90f
@@ -1098,6 +1107,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Phone profile (assets/device_profiles/NAME.json) + settings with defaults for that phone
     val profile = remember { DeviceProfiles.resolve(context) }
     val settings = remember { CameraSettingsState(context, profile) }
+    // Mirror the persisted owner into the root-theme state. This covers the
+    // Advanced selector, config import/undo and reset-all alike.
+    LaunchedEffect(settings.uiScale) { UiScaleState.set(settings.uiScale) }
     remember {
         TransitionTuning.applyProfile(profile)
         TransitionTuning.load(context)
@@ -1352,6 +1364,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val uwAlternativeFailureReasonState = remember { mutableStateOf<String?>(null) }
     var uwAlternativeFailureReason by uwAlternativeFailureReasonState
     var uwAlternativeActive by remember { mutableStateOf(false) }
+    // True while an alternative<->native crossing rebind is in flight:
+    // spring/gesture frames must not launch a second competing bind.
+    var uwTransitionInFlight by remember { mutableStateOf(false) }
     val uwZoomRef = remember { floatArrayOf(1f) }
 
     // Declared before the camera-route helpers: in LIVE they must know the selected frame
@@ -2500,8 +2515,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxZoomRatio = cfg.zoomMax
                         activeCameraId = deviceId
                         uwAlternativeActive = uwAlternative
-                        activeVideoRes = cfg.res
-                        activeFpsLabel = "${cfg.targetFps} FPS"
+                        // UW candidate fallback may have configured a
+                        // smaller exact combination: show what is real.
+                        val actualCfg = camera2Engine.currentConfig ?: cfg
+                        activeVideoRes = actualCfg.res
+                        activeFpsLabel = "${actualCfg.targetFps} FPS"
                         if (captureMode == CaptureMode.SLOW_MOTION) {
                             slowNativeForActiveLens =
                                 camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
@@ -2791,7 +2809,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         uwZoomRef[0] = displayZoom
         if (camera2Active) camera2Engine.setDisplayMag(displayZoom)
         if (!isFrontCamera && experimentalUltraWideSupported() &&
-            supportsNativeLensSwitching() && !isSwitchingLens
+            supportsNativeLensSwitching() && !isSwitchingLens &&
+            !uwTransitionInFlight
         ) {
             // Only the 1x crossing transitions between alternative and
             // native. Direct 0.6 -> 3/10 goes to native logical zoom; the
@@ -2805,8 +2824,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     zoomTargetRef[0] = displayZoom
                     if (publishToUi) zoomDisplayState.floatValue = displayZoom
                     uwAlternativeActive = true
-                    if (camera2Active) switchLens(uw.type, displayZoom, uw.id)
-                    else scope.launch { bindRef[0]?.invoke(uw.type, isFrontCamera, displayZoom, uw.id) }
+                    uwTransitionInFlight = true
+                    if (camera2Active) {
+                        switchLens(uw.type, displayZoom, uw.id)
+                        uwTransitionInFlight = false
+                    } else scope.launch {
+                        try {
+                            bindRef[0]?.invoke(uw.type, isFrontCamera, displayZoom, uw.id)
+                        } finally { uwTransitionInFlight = false }
+                    }
                     return
                 }
             }
@@ -2817,11 +2843,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     zoomTargetRef[0] = displayZoom
                     if (publishToUi) zoomDisplayState.floatValue = displayZoom
                     uwAlternativeActive = false
+                    uwTransitionInFlight = true
                     // Rebind the original native route (CameraX where it
                     // was CameraX); never open the logical camera inside
                     // Camera2 just because the UW alternative used it.
                     scope.launch {
-                        bindRef[0]?.invoke(dest.type, isFrontCamera, displayZoom, null)
+                        try {
+                            bindRef[0]?.invoke(dest.type, isFrontCamera, displayZoom, null)
+                        } finally { uwTransitionInFlight = false }
                     }
                     return
                 }
@@ -2920,22 +2949,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         uwZoomRef[0] = targetValue
         if (camera2Active && !isFrontCamera && experimentalUltraWideSupported() &&
-            supportsNativeLensSwitching()
+            supportsNativeLensSwitching() && !uwTransitionInFlight
         ) {
             val destObj = desiredCameraLens(targetValue)
             if (targetValue >= UltraWideZoomPolicy.EXIT_ABOVE && uwAlternativeActive &&
                 destObj != null && cameraPlan.logicalId != null
             ) {
                 uwAlternativeActive = false
+                uwTransitionInFlight = true
                 // Original native route rebind, not logical-in-Camera2.
                 scope.launch {
-                    bindRef[0]?.invoke(destObj.type, isFrontCamera, targetValue, null)
+                    try {
+                        bindRef[0]?.invoke(destObj.type, isFrontCamera, targetValue, null)
+                    } finally { uwTransitionInFlight = false }
                 }
             } else if (targetValue < UltraWideZoomPolicy.ENTER_BELOW &&
                 !uwAlternativeActive && destObj?.type == LensType.ULTRAWIDE
             ) {
                 uwAlternativeActive = true
+                uwTransitionInFlight = true
                 switchLens(destObj.type, targetValue, destObj.id, immediate = true)
+                uwTransitionInFlight = false
             }
         } else if (camera2Active && !isFrontCamera && !isLogicalCameraMode()) {
             // Known destination: open the final sensor directly instead of
@@ -4755,6 +4789,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         activeCameraId = id
         activeHasFlash = camera2Engine.hasFlashUnit(id) || caps.hasFlashFor(id)
         if (photoSession) selectedLensId = id
+        // UW candidate fallback may have configured a smaller exact
+        // combination than negotiated: labels follow the real session.
+        cfg = camera2Engine.currentConfig ?: cfg
         if (!photoSession) {
             activeVideoRes = cfg.res
             negotiatedVideoRes = cfg.res
@@ -5293,7 +5330,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             fps60SelectionResolved = false
             fps60FeatureActive = false
             negotiatedVideoRes = null
-            var currentLogicalMode = isLogicalCameraMode()
+            // Leaving the experimental UW session: the Camera2 engine
+            // holds the logical device with a forced physical output.
+            // Native rebind must close that device and wait for the HAL
+            // to report it available before CameraX opens the logical
+            // camera; opening the main physical child in that window is
+            // the S22 "opening sensor 5 / camera restarts" failure.
+            val leavingUwAlternative = !front && camera2Active &&
+                camera2Engine.forcedPhysicalCameraId != null
+            val leavingLogicalId = if (leavingUwAlternative) {
+                camera2Engine.logicalParentId ?: cameraPlan.logicalId
+            } else null
+            if (leavingUwAlternative) {
+                android.util.Log.i(
+                    "CameraRoute",
+                    "UW crossing to native: logical=$leavingLogicalId " +
+                        "physical=${camera2Engine.forcedPhysicalCameraId} " +
+                        "destLens=$lens startZoom=$startZoom " +
+                        "selectedLensId=$selectedLensId"
+                )
+            }
+            var currentLogicalMode = isLogicalCameraMode() || leavingUwAlternative
             isSwitchingLens = true
             try {
                 cameraError = null
@@ -5387,14 +5444,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // requested physical lens, or the native logical camera if it truly supports it.
                     if (!uwAlternativeFailed) currentLogicalMode = isLogicalCameraMode()
                 }
-                camera2Engine.closeAll()
-                camera2Active = false
-                camera2Recording = false
+                if (leavingUwAlternative) {
+                    val available = camera2Engine.closeAllAndAwaitAvailable(
+                        leavingLogicalId, timeoutMs = 2_500L
+                    )
+                    camera2Active = false
+                    camera2Recording = false
+                    uwAlternativeActive = false
+                    currentLogicalMode = true
+                    // Stale UW selection must not steer the native bind or
+                    // its fallback to a physical child id.
+                    selectedLens = LensType.WIDE
+                    selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+                    android.util.Log.i(
+                        "CameraRoute",
+                        "UW crossing native bind: logical=$leavingLogicalId " +
+                            "available=$available selector=logical"
+                    )
+                    delay(120)
+                } else {
+                    camera2Engine.closeAll()
+                    camera2Active = false
+                    camera2Recording = false
+                }
 
                 val effectiveLens = if (!front && !currentLogicalMode && !cameraPlan.lensIds.containsKey(lens)) {
                     LensType.WIDE
                 } else lens
-                val baseSelector = makeCameraSelector(effectiveLens, front, cameraIdOverride)
+                val baseSelector = if (leavingUwAlternative &&
+                    cameraPlan.logicalId != null
+                ) {
+                    MultiCameraHelper.buildSelectorForLens(cameraPlan.logicalId)
+                } else {
+                    makeCameraSelector(effectiveLens, front, cameraIdOverride)
+                }
                 var selector = baseSelector
                 val selectedInfo = try {
                     provider.getCameraInfo(selector)
@@ -5745,6 +5828,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             }
                             val fallbackSelector = if (front) {
                                 CameraSelector.DEFAULT_FRONT_CAMERA
+                            } else if ((leavingUwAlternative || currentLogicalMode) &&
+                                cameraPlan.logicalId != null
+                            ) {
+                                // Native logical camera, never its main
+                                // physical child: opening that child while
+                                // the logical device is still releasing is
+                                // what restarted the camera on S22.
+                                if (leavingUwAlternative) {
+                                    camera2Engine.closeAllAndAwaitAvailable(
+                                        leavingLogicalId, timeoutMs = 2_500L
+                                    )
+                                    delay(120)
+                                }
+                                MultiCameraHelper.buildSelectorForLens(
+                                    cameraPlan.logicalId
+                                )
                             } else {
                                 val targetId = selectedLensId ?: cameraPlan.lensIds[effectiveLens] ?: cameraPlan.lensIds[LensType.WIDE]
                                 MultiCameraHelper.buildSelectorForLens(targetId)
@@ -5754,9 +5853,38 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             val fallbackSession = makeSessionConfig(fallbackUseCases)
                             boundCamera = bindAndVerifyPreview(fallbackSelector, fallbackInfo, fallbackSession, fallbackUseCases)
                             boundFpsRange = null
-                            usedFallbackLens = !front && currentLogicalMode
+                            usedFallbackLens = !front && currentLogicalMode &&
+                                !leavingUwAlternative
                         } catch (fallbackError: Exception) {
                             try { provider.unbindAll() } catch (_: Exception) {}
+                            if (leavingUwAlternative &&
+                                experimentalUltraWideSupported()
+                            ) {
+                                // Preserve a live preview: re-enter the UW
+                                // alternative just below 1x instead of a
+                                // dead camera that keeps restarting. The
+                                // user can cross again; no loop is started.
+                                val uwId = cameraPlan.lensIds[LensType.ULTRAWIDE]
+                                android.util.Log.w(
+                                    "CameraRoute",
+                                    "UW crossing native bind failed " +
+                                        "(${fallbackError.message}); " +
+                                        "restoring UW preview uw=$uwId"
+                                )
+                                camera2Engine.closeAllAndAwaitAvailable(
+                                    leavingLogicalId, timeoutMs = 2_500L
+                                )
+                                if (uwId != null && startCamera2(
+                                        LensType.ULTRAWIDE, 0.99f, uwId
+                                    )
+                                ) {
+                                    uwAlternativeActive = true
+                                    selectedLens = LensType.ULTRAWIDE
+                                    selectedLensId = uwId
+                                    cameraError = null
+                                    return@withLock
+                                }
+                            }
                             cameraError = fallbackError.localizedMessage ?: tr("Unable to start the camera")
                         }
                     }

@@ -1117,5 +1117,8 @@
   "Hide full import report": "Ẩn báo cáo nhập đầy đủ",
   "Show full import report": "Hiển thị báo cáo nhập đầy đủ",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Phương án góc siêu rộng đã thất bại trong phiên này ({0}); zoom gốc được sử dụng. Cài đặt của bạn được giữ nguyên: tắt rồi bật lại để thử lại.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Ghi hình kép cần Android 11 trở lên cho camera đồng thời"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Ghi hình kép cần Android 11 trở lên cho camera đồng thời",
+  "INTERFACE SIZE": "KÍCH THƯỚC GIAO DIỆN",
+  "App interface size": "Kích thước giao diện ứng dụng",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% là kích thước tiêu chuẩn và bỏ qua phông chữ cùng kích thước hiển thị của điện thoại. Tăng tại đây nếu cần."
 }

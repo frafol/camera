@@ -1356,6 +1356,28 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.ADVANCED -> {
+                        SettingsGroupCard(tr("INTERFACE SIZE")) {
+                            SettingsGroupLabel(tr("App interface size"))
+                            SegmentedOptionsRow(
+                                options = UiScalePolicy.OPTIONS.map { "${UiScalePolicy.percent(it)}%" },
+                                selectedIndex = UiScalePolicy.OPTIONS.indexOf(
+                                    UiScalePolicy.normalize(settings.uiScale)
+                                ).coerceAtLeast(0),
+                                enabled = true,
+                                onSelect = {
+                                    settings.uiScale = UiScalePolicy.OPTIONS[it]
+                                    UiScaleState.set(settings.uiScale)
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                tr("100% is the standard size and ignores the phone's font and display size. Increase it here if needed."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f),
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("ZOOM AND PREVIEW PERFORMANCE")) {
                             ProSwitchRow(
                                 title = tr("Performance mode"),
