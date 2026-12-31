@@ -218,3 +218,13 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+
+// TEMP DIAGNOSTIC (remove): surface compiler/test errors as annotations.
+def diagListener = { msg ->
+    def text = msg.toString()
+    if (text.contains('e: file') || text.contains('error:') || text.contains('FAILED') || text.contains('> Task :app:test')) {
+        println "::error::" + text.replace('\n', ' ')
+    }
+} as org.gradle.api.logging.StandardOutputListener
+logging.addStandardOutputListener(diagListener)
+logging.addStandardErrorListener(diagListener)
