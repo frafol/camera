@@ -5349,6 +5349,125 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return false
     }
 
+    /**
+     * Hidden-logical and direct physical-sensor routes, extracted from
+     * bindCameraForLens (JVM 64 KB method limit). Returns handled=true
+     * when the bind is complete here, plus the logical-mode flag the
+     * generic CameraX route must continue with otherwise.
+     */
+    suspend fun bindHiddenOrPhysicalRoute(
+        lens: LensType,
+        front: Boolean,
+        startZoom: Float,
+        cameraIdOverride: String?,
+        initialLogicalMode: Boolean
+    ): Pair<Boolean, Boolean> {
+        var currentLogicalMode = initialLogicalMode
+        if (!front && usesHiddenLogical()) {
+            val hiddenId = cameraPlan.hiddenLogicalId
+            if (startCamera2(LensType.WIDE, startZoom, hiddenId)) {
+                selectedLens = LensType.WIDE
+                selectedLensId = hiddenId
+                return true to currentLogicalMode
+            }
+            AppLog.w("CameraRoute", "Hidden logical camera $hiddenId failed; using single sensors")
+            hiddenLogicalFailed = true
+            camera2Engine.closeAll()
+            camera2Active = false
+            selectedLensId = null
+            scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
+            return true to currentLogicalMode
+        }
+
+        if (!front && (usesPhysicalSensorsVideo() || usesPhysicalSensorsPhoto())) {
+            val directPhotoRoute = usesPhysicalSensorsPhoto()
+            val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
+            if (startCamera2(c2Lens, startZoom, cameraIdOverride)) {
+                selectedLens = c2Lens
+                uwAlternativeActive = experimentalUltraWideSupported() &&
+                    supportsNativeLensSwitching() && startZoom < 1f &&
+                    c2Lens == LensType.ULTRAWIDE
+                if (directPhotoRoute) selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[c2Lens]
+                return true to currentLogicalMode
+            }
+            if (experimentalUltraWideSupported() && supportsNativeLensSwitching() &&
+                startZoom < 1f
+            ) {
+                // Alternative failed: back to native, disable the
+                // experiment, and do NOT poison the physical engine.
+                android.util.Log.w(
+                    "CameraRoute",
+                    "Ultra-wide alternative failed; disabling experiment, native zoom"
+                )
+                // Session-only: saved setting is preserved.
+                uwAlternativeFailed = true
+                uwAlternativeFailureReason =
+                    camera2Engine.lastSessionFailureReason
+                        ?: "logical session with physical ultra-wide failed"
+                uwAlternativeActive = false
+                currentLogicalMode = true
+            } else if (captureMode == CaptureMode.VIDEO) {
+                physicalEngineFailed = true
+            }
+            if (directPhotoRoute) {
+                android.util.Log.w("CameraRoute", "Direct Camera2 photo open failed; retrying with CameraX lens selection")
+            }
+            // Camera2 could not open this sensor. Let the CameraX route below retry the
+            // requested physical lens, or the native logical camera if it truly supports it.
+            if (!uwAlternativeFailed) currentLogicalMode = isLogicalCameraMode()
+        }
+        return false to currentLogicalMode
+    }
+
+    /**
+     * Portrait/Night manufacturer pipeline selection, extracted from
+     * bindCameraForLens (JVM 64 KB method limit). Returns the selector
+     * to bind; sets portraitNative/nightSource as a side effect.
+     */
+    fun portraitNightSelector(
+        provider: ProcessCameraProvider,
+        baseSelector: CameraSelector,
+        selectedInfo: CameraInfo?
+    ): CameraSelector {
+        var selector = baseSelector
+        // Portrait: prefer the phone's own pipeline (CameraX BOKEH extension, then Camera2 scene mode)
+        NativePortrait.sceneModeActive = false
+        if (captureMode == CaptureMode.PORTRAIT) {
+            NativePortrait.ensureInit(context, provider)
+            val extSelector = NativePortrait.extensionSelector(baseSelector)
+            if (extSelector != null) {
+                selector = extSelector
+                portraitNative = true
+            } else if (NativePortrait.sceneModeSupported(context, selectedInfo)) {
+                NativePortrait.sceneModeActive = true
+                portraitNative = true
+            } else {
+                portraitNative = false
+            }
+        } else {
+            portraitNative = null
+        }
+
+        // Night: manufacturer NIGHT extension, then Camera2 night scene mode, then our own multi-frame algorithm
+        NativeNight.sceneModeActive = false
+        if (captureMode == CaptureMode.NIGHT) {
+            NativePortrait.ensureInit(context, provider)
+            val nightSelector = NativeNight.extensionSelector(baseSelector)
+            if (nightSelector != null) {
+                selector = nightSelector
+                nightSource = NightSource.EXTENSION
+            } else if (NativeNight.sceneModeSupported(context, selectedInfo)) {
+                NativeNight.sceneModeActive = true
+                nightSource = NightSource.SCENE_MODE
+            } else {
+                nightSource = NightSource.SOFTWARE
+            }
+        } else {
+            nightSource = null
+        }
+        return selector
+    }
+
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
@@ -5446,58 +5565,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     return@withLock
                 }
 
-                if (!front && usesHiddenLogical()) {
-                    val hiddenId = cameraPlan.hiddenLogicalId
-                    if (startCamera2(LensType.WIDE, startZoom, hiddenId)) {
-                        selectedLens = LensType.WIDE
-                        selectedLensId = hiddenId
-                        return@withLock
-                    }
-                    AppLog.w("CameraRoute", "Hidden logical camera $hiddenId failed; using single sensors")
-                    hiddenLogicalFailed = true
-                    camera2Engine.closeAll()
-                    camera2Active = false
-                    selectedLensId = null
-                    scope.launch { bindRef[0]?.invoke(lens, front, startZoom, null) }
+                val routeResult = bindHiddenOrPhysicalRoute(
+                    lens, front, startZoom, cameraIdOverride, currentLogicalMode
+                )
+                currentLogicalMode = routeResult.second
+                if (routeResult.first) {
                     return@withLock
-                }
-
-                if (!front && (usesPhysicalSensorsVideo() || usesPhysicalSensorsPhoto())) {
-                    val directPhotoRoute = usesPhysicalSensorsPhoto()
-                    val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
-                    if (startCamera2(c2Lens, startZoom, cameraIdOverride)) {
-                        selectedLens = c2Lens
-                        uwAlternativeActive = experimentalUltraWideSupported() &&
-                            supportsNativeLensSwitching() && startZoom < 1f &&
-                            c2Lens == LensType.ULTRAWIDE
-                        if (directPhotoRoute) selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[c2Lens]
-                        return@withLock
-                    }
-                    if (experimentalUltraWideSupported() && supportsNativeLensSwitching() &&
-                        startZoom < 1f
-                    ) {
-                        // Alternative failed: back to native, disable the
-                        // experiment, and do NOT poison the physical engine.
-                        android.util.Log.w(
-                            "CameraRoute",
-                            "Ultra-wide alternative failed; disabling experiment, native zoom"
-                        )
-                        // Session-only: saved setting is preserved.
-                        uwAlternativeFailed = true
-                        uwAlternativeFailureReason =
-                            camera2Engine.lastSessionFailureReason
-                                ?: "logical session with physical ultra-wide failed"
-                        uwAlternativeActive = false
-                        currentLogicalMode = true
-                    } else if (captureMode == CaptureMode.VIDEO) {
-                        physicalEngineFailed = true
-                    }
-                    if (directPhotoRoute) {
-                        android.util.Log.w("CameraRoute", "Direct Camera2 photo open failed; retrying with CameraX lens selection")
-                    }
-                    // Camera2 could not open this sensor. Let the CameraX route below retry the
-                    // requested physical lens, or the native logical camera if it truly supports it.
-                    if (!uwAlternativeFailed) currentLogicalMode = isLogicalCameraMode()
                 }
                 if (leavingUwAlternative) {
                     closeLeavingUwAlternative(leavingLogicalId)
@@ -5526,41 +5599,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     catch (_: Exception) { null }
                 }
 
-                // Portrait: prefer the phone's own pipeline (CameraX BOKEH extension, then Camera2 scene mode)
-                NativePortrait.sceneModeActive = false
-                if (captureMode == CaptureMode.PORTRAIT) {
-                    NativePortrait.ensureInit(context, provider)
-                    val extSelector = NativePortrait.extensionSelector(baseSelector)
-                    if (extSelector != null) {
-                        selector = extSelector
-                        portraitNative = true
-                    } else if (NativePortrait.sceneModeSupported(context, selectedInfo)) {
-                        NativePortrait.sceneModeActive = true
-                        portraitNative = true
-                    } else {
-                        portraitNative = false
-                    }
-                } else {
-                    portraitNative = null
-                }
-
-                // Night: manufacturer NIGHT extension, then Camera2 night scene mode, then our own multi-frame algorithm
-                NativeNight.sceneModeActive = false
-                if (captureMode == CaptureMode.NIGHT) {
-                    NativePortrait.ensureInit(context, provider)
-                    val nightSelector = NativeNight.extensionSelector(baseSelector)
-                    if (nightSelector != null) {
-                        selector = nightSelector
-                        nightSource = NightSource.EXTENSION
-                    } else if (NativeNight.sceneModeSupported(context, selectedInfo)) {
-                        NativeNight.sceneModeActive = true
-                        nightSource = NightSource.SCENE_MODE
-                    } else {
-                        nightSource = NightSource.SOFTWARE
-                    }
-                } else {
-                    nightSource = null
-                }
+                selector = portraitNightSelector(provider, baseSelector, selectedInfo)
 
                 var useCases = makeUseCases(selectedInfo)
                 var baseSession = makeSessionConfig(useCases)
