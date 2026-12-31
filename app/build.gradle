@@ -235,20 +235,21 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 // TEMP DIAGNOSTIC (remove)
-def diagListener = { msg ->
-    def text = msg.toString()
-    if (text.contains('e: ') || text.contains('error:') || text.contains('NewApi') || text.contains('InlinedApi') || text.contains('Lint found')) {
-        println "::error::DIAG " + text.replace('\n', ' | ')
-    }
-} as org.gradle.api.logging.StandardOutputListener
-logging.addStandardOutputListener(diagListener)
-logging.addStandardErrorListener(diagListener)
 gradle.buildFinished { result ->
-    ['build/reports/lint-results-debug.xml', 'build/reports/lint-results-debug.txt'].each { path ->
-        def report = new File(projectDir, path)
-        if (report.exists()) {
-            report.text.readLines().take(80).each {
-                println "::error::DIAG LINT " + it.trim().take(300)
+    println "::error::DIAG buildFinished failure=" + result.failure
+    def cause = result.failure
+    while (cause != null) {
+        println "::error::DIAG cause " + cause.toString().replace('\n', ' | ')
+        cause = cause.cause
+    }
+    def reports = new File(projectDir, 'build/reports')
+    println "::error::DIAG reports=" + (reports.exists() ? reports.list().toList() : 'none')
+    if (reports.exists()) {
+        reports.eachFileRecurse { f ->
+            if (f.isFile() && f.length() < 2000000) {
+                f.text.readLines().findAll {
+                    it.contains('error') || it.contains('Error') || it.contains('NewApi')
+                }.take(40).each { println "::error::DIAG " + f.name + " " + it.trim().take(300) }
             }
         }
     }
