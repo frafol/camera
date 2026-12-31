@@ -429,7 +429,8 @@ private fun ChecklistView(
                 sourceDevice = state.sourceDevice,
                 preselectApproximate = importPrefs.preselectApproximateMappings,
                 preselectDeviceSpecificWhenSourceUnknown =
-                    importPrefs.preselectDeviceSpecificWhenSourceUnknown,
+                    state.gcamResult != null &&
+                        importPrefs.preselectDeviceSpecificWhenSourceUnknown,
                 deviceSpecific = { ConfigRegistry.find(it)?.deviceSpecific == true }
             )
         )
@@ -437,13 +438,15 @@ private fun ChecklistView(
     var showFullReport by remember(state) { mutableStateOf(state.values.isEmpty()) }
     Column(Modifier.fillMaxSize()) {
         Text(state.title, Modifier.padding(horizontal = 18.dp), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        if (state.kind == ChecklistKind.IMPORT && state.sourceDevice != ImportSourceDevice.SAME_DEVICE) {
+        if (state.kind == ChecklistKind.IMPORT &&
+            (state.sourceDevice == ImportSourceDevice.DIFFERENT_DEVICE || state.gcamResult != null)
+        ) {
             Text(
                 tr(
-                    if (state.sourceDevice == ImportSourceDevice.UNKNOWN_DEVICE) {
-                        "The source device cannot be verified from this file. Device-specific values follow your GCam import preference."
+                    if (state.sourceDevice == ImportSourceDevice.DIFFERENT_DEVICE) {
+                        "This config comes from another phone model. Device-specific values are unchecked."
                     } else {
-                        "This config comes from another phone model. Device-specific values follow your GCam import preference."
+                        "The source device cannot be verified from this file. Device-specific values follow your GCam import preference."
                     }
                 ),
                 Modifier.padding(horizontal = 18.dp, vertical = 4.dp), fontSize = 12.sp,

@@ -40,7 +40,8 @@ object GCamChecklistPolicy {
         key !in disabledKeys &&
             (quality[key] != MappingQuality.APPROXIMATE || preselectApproximate) &&
             (!deviceSpecific(key) || sourceDevice == ImportSourceDevice.SAME_DEVICE ||
-                preselectDeviceSpecificWhenSourceUnknown)
+                (sourceDevice == ImportSourceDevice.UNKNOWN_DEVICE &&
+                    preselectDeviceSpecificWhenSourceUnknown))
     }.toSet()
 
     /** Explicit Select all may include approximate/device-specific items, never disabled ones. */
