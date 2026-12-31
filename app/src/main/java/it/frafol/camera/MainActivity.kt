@@ -1448,7 +1448,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      */
     fun adaptiveEligible(): Boolean =
         settings.experimentalAdaptiveMultiCamera && !isFrontCamera &&
-            !starsMode && cameraPlan.lenses.size >= 2 &&
+            captureMode != CaptureMode.STARS &&
+            cameraPlan.lenses.size >= 2 &&
             when (captureMode) {
                 CaptureMode.PHOTO -> !settings.rawJpeg
                 CaptureMode.VIDEO ->
@@ -1910,6 +1911,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val isActivelyZoomingState = remember { mutableStateOf(false) }
     var isActivelyZooming by isActivelyZoomingState
 
+    // Forward reference to bindCameraForLens (declared later): local
+    // functions cannot be called before their declaration point.
+    val bindRef = remember {
+        arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1)
+    }
     val zoomTargetRef = remember { floatArrayOf(1f) }
     val appliedZoomRef = remember { floatArrayOf(1f) }
     val pendingZoomRef = remember { floatArrayOf(0f) }
@@ -2234,9 +2240,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 try { camera2Engine.closeAll() } catch (_: Exception) {}
                 camera2Active = false
                 camera2Recording = false
-                bindCameraForLens(
+                bindRef[0]?.invoke(
                     selectedLens, isFrontCamera, zoomTargetRef[0],
-                    selectedLensId, force = true
+                    selectedLensId
                 )
             }
         }
@@ -2508,8 +2514,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         )
         return list.getOrNull(index) ?: list.first()
     }
-
-    val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
 
     fun fallBackToCameraX(targetLens: LensType, targetId: String?, startDisplayZoom: Float) {
         // Horizon Lock and Dual exist only on the Camera2/GL pipelines: never
@@ -2821,7 +2825,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // Destination pair/group attempt, with original fallback
                 // for that pair only (other pairs keep their cache).
                 scope.launch {
-                    bindCameraForLens(
+                    bindRef[0]?.invoke(
                         targetLens, isFrontCamera, startDisplayZoom, id
                     )
                 }
@@ -3865,9 +3869,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             adaptiveSettingSeenRef[0] =
                 settings.experimentalAdaptiveMultiCamera
             // Toggling the experiment rebinds through the new route (or
-            // back to the exact original route when turned off). Deferred
-            // automatically while recording/acquiring by rebind logic.
-            rebindIfNotRecording()
+            // back to the exact original route when turned off), with
+            // the same deferral as rebindIfNotRecording (declared later,
+            // so inlined through bindRef).
+            if (!recordingActive() && !liveStatus.isRunning &&
+                !liveStatus.isStarting
+            ) {
+                if (captureAcquisitionActive()) {
+                    pendingRebindAfterAcquisition = true
+                } else {
+                    scope.launch {
+                        bindRef[0]?.invoke(
+                            selectedLens, isFrontCamera,
+                            zoomTargetRef[0], selectedLensId
+                        )
+                    }
+                }
+            }
         }
         camera2Engine.evCompensation = settings.evCompensation + if (captureMode == CaptureMode.NIGHT) tuningNow().nightExposureEv + (nightExposurePlan?.evBoost ?: 0f) else 0f
         camera2Engine.awbMode = settings.awbMode.mode

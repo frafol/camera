@@ -3685,7 +3685,7 @@ class Camera2VideoEngine(private val context: Context) {
         if (!gl.ensureStarted()) return false
         if (preview != null && !preview.isValid) return false
         gl.setPreview(preview)
-        gl.setNativeZoom(false)
+        setNativeZoom(false)
         gl.setDisplayMag(displayZoom)
 
         val discovery = AdaptiveMultiCamera.discover(manager)
