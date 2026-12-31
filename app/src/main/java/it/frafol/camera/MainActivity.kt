@@ -2457,7 +2457,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     } ?: desiredCameraLens(latestZoom)
                     val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
                     if (nextObj != null && nextObj.id != activeId) {
-                        switchLens(nextObj.type, latestZoom, nextObj.id, immediate = true)
+                        executeSwitchLens(nextObj.type, latestZoom, nextObj.id)
                     } else if (latestZoom > 0f) {
                         applyDisplayZoom(latestZoom, true)
                     }
