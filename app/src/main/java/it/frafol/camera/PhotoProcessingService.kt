@@ -336,7 +336,13 @@ class PhotoProcessingService : Service() {
                     buildNotification(PhotoProcessingSnapshot()),
                     type
                 )
-            } catch (error: android.app.InvalidForegroundServiceTypeException) {
+            } catch (error: Exception) {
+                // InvalidForegroundServiceTypeException exists only on
+                // API 34+; match by name so minSdk 28 lint/runtime stay
+                // safe and other failures still propagate.
+                if (error.javaClass.simpleName !=
+                    "InvalidForegroundServiceTypeException"
+                ) throw error
                 // Some vendor Android builds reject the newer mediaProcessing type even
                 // when it is declared in the manifest. Fall back to the already-declared
                 // dataSync type so queued photos are not stranded.

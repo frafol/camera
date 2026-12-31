@@ -967,7 +967,13 @@ class SlowMotionInterpolationService : Service() {
                 }
                 try {
                     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
-                } catch (error: android.app.InvalidForegroundServiceTypeException) {
+                } catch (error: Exception) {
+                // InvalidForegroundServiceTypeException exists only on
+                // API 34+; match by name so minSdk 28 lint/runtime stay
+                // safe and other failures still propagate.
+                if (error.javaClass.simpleName !=
+                    "InvalidForegroundServiceTypeException"
+                ) throw error
                     if (type != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING) throw error
                     AppLog.w("SlowMotion", "mediaProcessing foreground type rejected; retrying with dataSync", error)
                     ServiceCompat.startForeground(
