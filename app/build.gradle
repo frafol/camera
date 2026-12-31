@@ -219,25 +219,21 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 }
 
 
-// TEMP DIAGNOSTIC (remove): surface build failure details as annotations.
+// TEMP DIAGNOSTIC (remove): surface compiler errors as annotations.
 gradle.buildFinished { result ->
     if (result.failure != null) {
-        def cause = result.failure
-        while (cause != null) {
-            println "::error::DIAG " + cause.toString().replace('\n', ' | ')
-            cause = cause.cause
-        }
-        ['build/test-results', 'build/reports/tests'].each { dir ->
-            def root = new File(projectDir, dir)
+        [new File(projectDir, 'build'), new File(System.getProperty('user.home'), '.kotlin')].each { root ->
             if (root.exists()) {
                 root.eachFileRecurse { f ->
-                    if (f.name.endsWith('.txt') || f.name.endsWith('.xml')) {
-                        f.text.readLines().findAll {
-                            it.contains('failure') || it.contains('error') ||
-                            it.contains('AssertionError') || it.contains('expected')
-                        }.take(20).each {
-                            println "::error::DIAG " + f.name + " " + it.replace('\n', ' ')
-                        }
+                    if (f.isFile() && f.length() < 5_000_000 &&
+                        (f.name.endsWith('.log') || f.name.endsWith('.txt'))) {
+                        try {
+                            f.text.readLines().findAll {
+                                it.contains('e: file') || it.contains(': error:')
+                            }.take(30).each {
+                                println "::error::DIAG " + it.replace('\n', ' ')
+                            }
+                        } catch (Exception ignored) {}
                     }
                 }
             }
