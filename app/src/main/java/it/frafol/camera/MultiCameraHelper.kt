@@ -60,6 +60,14 @@ data class BackCameraPlan(
     /** Unlisted logical camera covering every lens: native switching, reachable only through Camera2. */
     val hiddenLogicalId: String? = null,
     val hiddenLogicalSupports60: Boolean = false,
+    /**
+     * Experimental UW alternative criterion (its own, not photoEngineReady):
+     * logical camera is openable (in cameraIdList), the ultra-wide lens is
+     * a physical child of it, and a wide lens exists. Session support is
+     * verified with isSessionConfigurationSupported when the session is
+     * created; failure is session-only with a Settings reason.
+     */
+    val ultraWideAlternativeReady: Boolean = false,
     val report: String
 ) {
     val continuousZoom: Boolean get() = logicalId != null
@@ -618,6 +626,14 @@ object MultiCameraHelper {
         }
         camera2Logical?.let { report.append("Camera2 engine on logical ID ${it.id}\n") }
 
+        val ultraWideLens = detectedLenses.firstOrNull {
+            it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
+        }
+        val ultraWideAlternativeReady = logical != null &&
+            logical.id in listedIds &&
+            ultraWideLens != null &&
+            ultraWideLens.id in logical.physical &&
+            detectedLenses.any { it.type == LensType.WIDE }
         return BackCameraPlan(
             hiddenLogicalId = hiddenLogical?.first ?: camera2Logical?.id,
             hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(hiddenLogical.first, it) }
@@ -635,6 +651,7 @@ object MultiCameraHelper {
             physicalEngineReady = physicalEngineReady,
             photoEngineReady = photoEngineReady,
             hiddenIds = usedHiddenIds,
+            ultraWideAlternativeReady = ultraWideAlternativeReady,
             report = report.toString().trimEnd()
         )
     }

@@ -330,9 +330,8 @@ fun FullProSettingsScreen(
                             val ultraWideLens = cameraPlan.lenses.firstOrNull {
                                 it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
                             }
-                            val ultraWideSupported = ultraWideLens != null &&
-                                cameraPlan.lenses.any { it.type == LensType.WIDE } &&
-                                cameraPlan.logicalId != null
+                            val ultraWideSupported =
+                                cameraPlan.ultraWideAlternativeReady
                             ProSwitchRow(
                                 title = tr("Experimental ultra-wide GL crop"),
                                 subtitle = if (ultraWideFailureReason != null) {

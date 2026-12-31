@@ -109,6 +109,24 @@ class LensSwitchCoalescerTest {
     }
 
     @Test
+    fun wideTeleWideDuringDebounceOpensNothing() {
+        // Real flow: wide active, pinch to tele (coalesce starts), back to
+        // wide inside the window. Desired lens changed, debounce restarts
+        // through switchLens, decision is ALREADY_ACTIVE and the pending
+        // tele target is cancelled: no sensor is opened.
+        assertEquals(
+            LensSwitchCoalescer.Decision.COALESCE,
+            LensSwitchCoalescer.decide("wide", target("tele", 2.8f), false, false)
+        )
+        assertTrue(LensSwitchCoalescer.shouldRestartDebounce(true, "tele", "wide"))
+        assertEquals(
+            LensSwitchCoalescer.Decision.ALREADY_ACTIVE,
+            LensSwitchCoalescer.decide("wide", target("wide", 1f), false, false)
+        )
+        assertNull(LensSwitchCoalescer.targetAfterWindow("wide", target("wide", 1f)))
+    }
+
+    @Test
     fun knownDestinationChipTapExecutesImmediately() {
         assertEquals(
             LensSwitchCoalescer.Decision.EXECUTE,

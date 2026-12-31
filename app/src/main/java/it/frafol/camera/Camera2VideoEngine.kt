@@ -1066,8 +1066,7 @@ class Camera2VideoEngine(private val context: Context) {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ) {
                         val supported = try {
-                            manager.getCameraCharacteristics(dev.id)
-                                .isSessionConfigurationSupported(sessionConfig)
+                            dev.isSessionConfigurationSupported(sessionConfig)
                         } catch (e: Exception) {
                             Log.w(tag, "isSessionConfigurationSupported failed", e)
                             false
