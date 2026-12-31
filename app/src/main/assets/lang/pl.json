@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Urządzenia źródłowego nie można zweryfikować na podstawie tego pliku. Wartości specyficzne dla urządzenia zależą od Twojej preferencji importu GCam.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Ta konfiguracja pochodzi z innego modelu telefonu. Wartości specyficzne dla urządzenia zależą od Twojej preferencji importu GCam.",
   "Hide full import report": "Ukryj pełny raport importu",
-  "Show full import report": "Pokaż pełny raport importu"
+  "Show full import report": "Pokaż pełny raport importu",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternatywa ultraszerokokątna nie powiodła się w tej sesji ({0}); używany jest natywny zoom. Ustawienie jest zachowane: wyłącz i włącz, aby spróbować ponownie."
 }

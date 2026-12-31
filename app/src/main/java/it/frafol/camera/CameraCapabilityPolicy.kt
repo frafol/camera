@@ -81,12 +81,18 @@ object CameraCapabilityPolicy {
      */
     fun supportsVideoFps(evidence: VideoEvidence, targetFps: Int): Boolean {
         if (targetFps <= 0 || !evidence.encoderSupportsFormat) return false
+        val maxFrameDurationNs = 1_000_000_000L / targetFps + 500_000L
+        // A known minimum frame duration for this exact size is a hard
+        // cadence limit: an AE range (or profile) advertising 60 cannot
+        // make a 33 ms stream run at 60 FPS.
+        if ((evidence.recorderMinFrameDurationNs ?: 0L) > maxFrameDurationNs ||
+            (evidence.previewMinFrameDurationNs ?: 0L) > maxFrameDurationNs
+        ) return false
         if (evidence.aeMaxFps >= targetFps ||
             evidence.highSpeedMaxFps >= targetFps ||
             evidence.camcorderProfileMaxFps >= targetFps
         ) return true
 
-        val maxFrameDurationNs = 1_000_000_000L / targetFps + 500_000L
         val recorderCanSustain = evidence.recorderMinFrameDurationNs?.let { it in 1..maxFrameDurationNs } == true
         val previewCanSustain = evidence.previewMinFrameDurationNs?.let { it in 1..maxFrameDurationNs } == true
         return recorderCanSustain && previewCanSustain

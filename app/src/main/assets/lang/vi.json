@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Không thể xác minh thiết bị nguồn từ tệp này. Các giá trị dành riêng cho thiết bị tuân theo tùy chọn nhập GCam của bạn.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Cấu hình này đến từ mẫu điện thoại khác. Các giá trị dành riêng cho thiết bị tuân theo tùy chọn nhập GCam của bạn.",
   "Hide full import report": "Ẩn báo cáo nhập đầy đủ",
-  "Show full import report": "Hiển thị báo cáo nhập đầy đủ"
+  "Show full import report": "Hiển thị báo cáo nhập đầy đủ",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Phương án góc siêu rộng đã thất bại trong phiên này ({0}); zoom gốc được sử dụng. Cài đặt của bạn được giữ nguyên: tắt rồi bật lại để thử lại."
 }

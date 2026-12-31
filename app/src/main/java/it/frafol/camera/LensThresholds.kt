@@ -61,6 +61,13 @@ object LensThresholdPolicy {
         return sample.zoomRatio to Discard.NONE
     }
 
+    /** Chip calibration steps: small increments, at most +15% total. */
+    val CALIBRATION_STEP_FACTORS = listOf(1.025f, 1.05f, 1.075f, 1.10f, 1.125f, 1.15f)
+
+    fun calibrationSteps(requestedZoom: Float): List<Float> =
+        if (requestedZoom <= 0f) emptyList()
+        else CALIBRATION_STEP_FACTORS.map { requestedZoom * it }
+
     /** Only upward transitions define a lens chip factor. */
     fun isUpward(previousZoomRatio: Float, zoomRatio: Float): Boolean =
         zoomRatio >= previousZoomRatio

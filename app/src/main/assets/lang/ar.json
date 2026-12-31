@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "لا يمكن التحقق من جهاز المصدر من هذا الملف. تتبع القيم الخاصة بالجهاز تفضيل استيراد GCam لديك.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "يأتي هذا الإعداد من طراز هاتف آخر. تتبع القيم الخاصة بالجهاز تفضيل استيراد GCam لديك.",
   "Hide full import report": "إخفاء تقرير الاستيراد الكامل",
-  "Show full import report": "إظهار تقرير الاستيراد الكامل"
+  "Show full import report": "إظهار تقرير الاستيراد الكامل",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "فشل بديل الزاوية فائقة الاتساع في هذه الجلسة ({0})؛ يتم استخدام التكبير الأصلي. تم الاحتفاظ بإعدادك: أوقفه ثم شغّله للمحاولة مجددًا."
 }

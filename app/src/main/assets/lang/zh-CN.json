@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "无法从此文件验证来源设备。设备专用值遵循您的 GCam 导入偏好。",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "此配置来自其他手机型号。设备专用值遵循您的 GCam 导入偏好。",
   "Hide full import report": "隐藏完整导入报告",
-  "Show full import report": "显示完整导入报告"
+  "Show full import report": "显示完整导入报告",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "本次会话中超广角替代方案失败（{0}）；正在使用原生变焦。您的设置已保留：关闭后重新开启即可重试。"
 }

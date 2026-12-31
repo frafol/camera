@@ -69,6 +69,31 @@ object LensSwitchCoalescer {
         return index
     }
 
+    /**
+     * Lens decision for one spring-animation frame. Intermediate spring
+     * values must never decide the lens: only the animation destination
+     * ([springTargetZoom]) does, so a 0.7 -> 9.7 animation crossing 1x and
+     * 2.8x keeps the 9.7x lens as its pending target on every frame.
+     */
+    fun springDesiredLensIndex(
+        factors: List<Float>,
+        springTargetZoom: Float,
+        activeIndex: Int
+    ): Int = desiredLensIndex(factors, springTargetZoom, activeIndex)
+
+    /**
+     * Pinch/slider debounce restarts only when the desired lens changes.
+     * Zoom movement inside the same desired lens updates the pending zoom
+     * without extending the window; crossing into another lens restarts it,
+     * so a fast four-sensor gesture opens only the final sensor.
+     */
+    fun shouldRestartDebounce(
+        coalescing: Boolean,
+        pendingCameraId: String?,
+        desiredCameraId: String?
+    ): Boolean = coalescing && desiredCameraId != null &&
+        desiredCameraId != pendingCameraId
+
     /** A pending request is stale once a newer generation exists. */
     fun isCurrentGeneration(requestGeneration: Long, latestGeneration: Long): Boolean =
         requestGeneration == latestGeneration

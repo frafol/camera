@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "इस फ़ाइल से स्रोत डिवाइस सत्यापित नहीं किया जा सकता। डिवाइस-विशिष्ट मान आपकी GCam आयात प्राथमिकता का पालन करते हैं।",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "यह कॉन्फ़िग किसी अन्य फ़ोन मॉडल से है। डिवाइस-विशिष्ट मान आपकी GCam आयात प्राथमिकता का पालन करते हैं।",
   "Hide full import report": "पूरी आयात रिपोर्ट छिपाएँ",
-  "Show full import report": "पूरी आयात रिपोर्ट दिखाएँ"
+  "Show full import report": "पूरी आयात रिपोर्ट दिखाएँ",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "इस सत्र में अल्ट्रा-वाइड विकल्प विफल रहा ({0}); नेटिव ज़ूम का उपयोग हो रहा है। आपकी सेटिंग सुरक्षित है: पुनः प्रयास के लिए बंद करके फिर चालू करें।"
 }

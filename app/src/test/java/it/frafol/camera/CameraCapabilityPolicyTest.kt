@@ -69,4 +69,32 @@ class CameraCapabilityPolicyTest {
             )
         )
     }
+
+    @Test
+    fun ae60DoesNotOverride33msMinFrameDurationAt4k() {
+        // 4K size capped at 33 ms: AE/profile advertising 60 cannot make
+        // that exact size sustain 60 FPS.
+        assertFalse(
+            CameraCapabilityPolicy.supportsVideoFps(
+                CameraCapabilityPolicy.VideoEvidence(
+                    aeMaxFps = 60,
+                    highSpeedMaxFps = 60,
+                    camcorderProfileMaxFps = 60,
+                    recorderMinFrameDurationNs = 33_333_333L,
+                    previewMinFrameDurationNs = 16_666_667L
+                ),
+                60
+            )
+        )
+        assertFalse(
+            CameraCapabilityPolicy.supportsVideoFps(
+                CameraCapabilityPolicy.VideoEvidence(
+                    aeMaxFps = 60,
+                    recorderMinFrameDurationNs = 16_666_667L,
+                    previewMinFrameDurationNs = 33_333_333L
+                ),
+                60
+            )
+        )
+    }
 }

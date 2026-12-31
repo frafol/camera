@@ -110,6 +110,8 @@ fun FullProSettingsScreen(
     onSelectResolution: (VideoRes) -> Unit,
     onSelectFps: (TargetFps) -> Unit,
     onSupportsFps: (Int) -> Boolean,
+    ultraWideFailureReason: String? = null,
+    onUltraWideRetry: () -> Unit = {},
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
@@ -329,10 +331,16 @@ fun FullProSettingsScreen(
                                 it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
                             }
                             val ultraWideSupported = ultraWideLens != null &&
-                                cameraPlan.lenses.any { it.type == LensType.WIDE }
+                                cameraPlan.lenses.any { it.type == LensType.WIDE } &&
+                                cameraPlan.logicalId != null
                             ProSwitchRow(
                                 title = tr("Experimental ultra-wide GL crop"),
-                                subtitle = if (ultraWideSupported) {
+                                subtitle = if (ultraWideFailureReason != null) {
+                                    tr(
+                                        "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
+                                        ultraWideFailureReason
+                                    )
+                                } else if (ultraWideSupported) {
                                     tr("Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.")
                                 } else {
                                     tr("Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.")
@@ -342,6 +350,7 @@ fun FullProSettingsScreen(
                                     if (ultraWideSupported) {
                                         settings.experimentalUltraWideGlCrop = it
                                         settings.save()
+                                        if (it) onUltraWideRetry()
                                         onProParametersChanged()
                                     }
                                 }
@@ -734,7 +743,7 @@ fun FullProSettingsScreen(
                                         settings.videoColorProfile != VideoColorProfile.LOG10 ||
                                         LogVideoSupport.encoderSizeForResolution(selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, 60) }
                                     val fpsOk = fps != TargetFps.FPS_60 ||
-                                        caps.supports60(selectedRes) || onSupportsFps(60)
+                                        onSupportsFps(60)
                                     val enabled = !recordingActive && logFpsOk && fpsOk
                                     ProChoiceChip(
                                         label = fps.label,

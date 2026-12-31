@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Исходное устройство нельзя проверить по этому файлу. Значения для устройства следуют вашему параметру импорта GCam.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Эта конфигурация от другой модели телефона. Значения для устройства следуют вашему параметру импорта GCam.",
   "Hide full import report": "Скрыть полный отчёт об импорте",
-  "Show full import report": "Показать полный отчёт об импорте"
+  "Show full import report": "Показать полный отчёт об импорте",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Альтернатива сверхширокоугольной камеры не сработала в этом сеансе ({0}); используется родной зум. Настройка сохранена: выключите и включите, чтобы повторить."
 }

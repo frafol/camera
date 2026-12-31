@@ -2,6 +2,7 @@ package it.frafol.camera
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LensThresholdPolicyTest {
@@ -24,6 +25,19 @@ class LensThresholdPolicyTest {
         )
         assertNull(threshold)
         assertEquals(LensThresholdPolicy.Discard.JUMP, discard)
+    }
+
+    @Test
+    fun chipCalibrationStepsAreSmallAndCappedAtPlus15Percent() {
+        val steps = LensThresholdPolicy.calibrationSteps(2.8f)
+        assertEquals(6, steps.size)
+        assertTrue(steps.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(steps.first() > 2.8f)
+        assertEquals(2.8f * 1.15f, steps.last(), 0.0001f)
+        // 2.8 estimate reaches the ~3.0 HAL threshold within the steps.
+        assertTrue(steps.any { it >= 3.0f })
+        assertTrue(LensThresholdPolicy.calibrationSteps(0f).isEmpty())
+        assertTrue(LensThresholdPolicy.calibrationSteps(-1f).isEmpty())
     }
 
     @Test

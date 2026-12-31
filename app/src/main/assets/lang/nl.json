@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Het bronapparaat kan niet uit dit bestand worden geverifieerd. Apparaatspecifieke waarden volgen je GCam-importvoorkeur.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Deze configuratie komt van een ander telefoonmodel. Apparaatspecifieke waarden volgen je GCam-importvoorkeur.",
   "Hide full import report": "Volledig importrapport verbergen",
-  "Show full import report": "Volledig importrapport tonen"
+  "Show full import report": "Volledig importrapport tonen",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Het ultragroothoekalternatief is deze sessie mislukt ({0}); native zoom wordt gebruikt. Je instelling blijft behouden: zet uit en weer aan om opnieuw te proberen."
 }

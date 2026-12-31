@@ -1116,5 +1116,6 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "This config comes from another phone model. Device-specific values follow your GCam import preference.",
   "Hide full import report": "Hide full import report",
-  "Show full import report": "Show full import report"
+  "Show full import report": "Show full import report",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry."
 }

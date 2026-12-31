@@ -206,21 +206,17 @@ object MultiCameraHelper {
         return focal * 43.27f / diag
     }
 
-    private fun supports60(c: CameraCharacteristics): Boolean {
+    /**
+     * 60 FPS evidence for this exact camera, evaluated per recorder size.
+     * An AE range advertising 60 is not enough when that size's minimum
+     * frame duration exceeds 16.7 ms (CameraCapabilityPolicy vetoes it);
+     * a 4K size capped at 33 ms therefore does not count, while a 1080p
+     * size at 16.7 ms on the same camera does.
+     */
+    private fun supports60(id: String, c: CameraCharacteristics): Boolean {
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
         val aeMax = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.maxOfOrNull { it.upper } ?: 0
-        if (aeMax >= 60) return true
-        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
-        val highSpeedMax = try {
-            map.highSpeedVideoSizes?.maxOfOrNull { size ->
-                map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
-            } ?: 0
-        } catch (_: Exception) { 0 }
-        if (highSpeedMax >= 60) return true
-
-        // Some HALs advertise only 30 FPS AE ranges while a recorder format
-        // itself has a 1/60 s minimum frame duration. Require the preview
-        // stream used by the app to sustain the same cadence as well.
         val previewSize = try {
             map.getOutputSizes(SurfaceTexture::class.java)
                 ?.filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
@@ -230,23 +226,32 @@ object MultiCameraHelper {
             try { map.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }
             catch (_: Exception) { 0L }
         } ?: 0L
-        val recorderDuration = try {
+        val recorderSizes = try {
             map.getOutputSizes(MediaRecorder::class.java)
                 ?.filter { it.width * 9 == it.height * 16 && it.height in setOf(720, 1080, 2160) }
-                ?.minOfOrNull { size ->
-                    try { map.getOutputMinFrameDuration(MediaRecorder::class.java, size) }
-                    catch (_: Exception) { Long.MAX_VALUE }
-                } ?: 0L
-        } catch (_: Exception) { 0L }
-        return CameraCapabilityPolicy.supportsVideoFps(
-            CameraCapabilityPolicy.VideoEvidence(
-                aeMaxFps = aeMax,
-                highSpeedMaxFps = highSpeedMax,
-                recorderMinFrameDurationNs = recorderDuration,
-                previewMinFrameDurationNs = previewDuration
-            ),
-            targetFps = 60
-        )
+                .orEmpty()
+        } catch (_: Exception) { emptyList() }
+        return recorderSizes.any { size ->
+            val recorderDuration = try {
+                map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+            } catch (_: Exception) { 0L }
+            val highSpeedMax = try {
+                if (map.highSpeedVideoSizes?.contains(size) == true) {
+                    map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
+                } else 0
+            } catch (_: Exception) { 0 }
+            CameraCapabilityPolicy.supportsVideoFps(
+                CameraCapabilityPolicy.VideoEvidence(
+                    aeMaxFps = aeMax,
+                    highSpeedMaxFps = highSpeedMax,
+                    camcorderProfileMaxFps = VideoCapabilityProbe.profileMaxFps(id, size),
+                    recorderMinFrameDurationNs = recorderDuration,
+                    previewMinFrameDurationNs = previewDuration,
+                    encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(size, 60)
+                ),
+                targetFps = 60
+            )
+        }
     }
 
     /** A still-photo sensor must expose both a JPEG output and a preview SurfaceTexture output. */
@@ -307,7 +312,7 @@ object MultiCameraHelper {
                     val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
 
                     val equiv = equivalentFocal(c)
-                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(c), supportsPhoto(c))
+                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(id, c), supportsPhoto(c))
                     val minDistCm = if (minFocus > 0.01f) String.format(Locale.US, "%.1f cm", 100f / minFocus) else tr("fixed focus")
                     report.append(
                         String.format(
@@ -334,7 +339,7 @@ object MultiCameraHelper {
             val (zMin, zMax) = zoomRange(c)
             val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
             report.append(String.format(Locale.US, "• ID %s (hidden): %.1f MP, focal %.2f mm (eq. %.1f mm)\n", id, mp, focal, equivalentFocal(c)))
-            BackInfo(id, focal, zMin, zMax, minFocus, emptySet(), mp, false, equivalentFocal(c), supports60(c), true)
+            BackInfo(id, focal, zMin, zMax, minFocus, emptySet(), mp, false, equivalentFocal(c), supports60(id, c), true)
         }
 
         val logical = backs.filter { info ->
@@ -548,14 +553,14 @@ object MultiCameraHelper {
         val distinctLensIds = detectedLenses.map { it.id }.distinct()
             .ifEmpty { lensIds.values.distinct() }
         val usedHiddenIds = hiddenBacks.map { it.id }.filter { hidden -> detectedLenses.any { it.id == hidden } }.toSet()
-        // With hidden lenses Camera2 must drive every lens, including unlisted physical children.
-        // If one cannot be opened, the existing CameraX fallback takes over.
-        // Physical children of a logical camera are the normal multi-sensor
-        // layout and are deliberately absent from cameraIdList/backs. They
-        // are still direct-open candidates; if a HAL refuses one, the
-        // existing CameraX/logical fallback takes over. Looking readiness up
-        // only in backs made ids60 empty on exactly those phones.
-        val openableIds = listedIds + usedHiddenIds + logical?.physical.orEmpty()
+        // Only IDs in cameraIdList can be opened with openCamera().
+        // Physical children of a logical camera that are absent from
+        // cameraIdList are NOT direct-open candidates: they are reached
+        // through the logical camera (native HAL switching, or an
+        // OutputConfiguration physical ID on the logical session).
+        // Hidden-scan IDs are kept: that scan exists to find unlisted
+        // standalone lenses Camera2 can open, with CameraX fallback.
+        val openableIds = listedIds + usedHiddenIds
         val listedLensIds = distinctLensIds.filter { it in openableIds }
         fun characteristics(id: String) = try {
             manager.getCameraCharacteristics(id)
@@ -567,7 +572,7 @@ object MultiCameraHelper {
         val photoEngineReady = distinctLensIds.size >= 2 && photoIds.size == distinctLensIds.size
         val ids60 = listedLensIds.filter { id ->
             backs.firstOrNull { it.id == id }?.supports60
-                ?: characteristics(id)?.let { supports60(it) } == true
+                ?: characteristics(id)?.let { supports60(id, it) } == true
         }
         val wideSupports60 = detectedLenses.firstOrNull { it.type == LensType.WIDE }
             ?.id?.let { it in ids60 } ?: false
@@ -615,7 +620,7 @@ object MultiCameraHelper {
 
         return BackCameraPlan(
             hiddenLogicalId = hiddenLogical?.first ?: camera2Logical?.id,
-            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(it) }
+            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(hiddenLogical.first, it) }
                 ?: (camera2Logical?.supports60 == true),
             logicalId = logical?.id,
             logicalMinZoom = logical?.minZoom ?: 1f,

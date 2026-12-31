@@ -76,6 +76,12 @@ class Camera2VideoEngine(private val context: Context) {
     /** Logical device currently open, when its outputs force a physical sensor. */
     @Volatile var logicalParentId: String? = null
         private set
+    /** Physical sensor forced via OutputConfiguration on [logicalParentId]. */
+    @Volatile var forcedPhysicalCameraId: String? = null
+        private set
+    /** Last session/open failure, for the experimental UW settings reason. */
+    @Volatile var lastSessionFailureReason: String? = null
+        private set
     /** Active physical ID reported by the HAL in capture results. */
     @Volatile var activePhysicalId: String? = null
         private set
@@ -749,10 +755,13 @@ class Camera2VideoEngine(private val context: Context) {
     fun negotiateForPhoto(
         id: String,
         preferredAspectRatio: Float = 16f / 9f,
-        performanceMode: Boolean = false
+        performanceMode: Boolean = false,
+        logicalParentId: String? = null
     ): VideoConfig? {
         return try {
-            val characteristics = manager.getCameraCharacteristics(id)
+            // Forced-physical-inside-logical: stream sizes come from the
+            // logical device that owns the session, not the physical child.
+            val characteristics = manager.getCameraCharacteristics(logicalParentId ?: id)
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
                 ?.toList().orEmpty()
@@ -987,7 +996,11 @@ class Camera2VideoEngine(private val context: Context) {
         // legacy creation instead of losing the camera (LOG10 keeps its
         // dynamic-range session, which has no legacy equivalent).
         val parameterized = createSessionRaw(dev, surfaces, highSpeed, useSessionParameters = true)
-        parameterized ?: if (!highSpeed && videoColorProfile != VideoColorProfile.LOG10) {
+        // A forced-physical session must never fall back to a legacy
+        // session without setPhysicalCameraId: that would silently
+        // return to HAL zoom/warping instead of failing honestly.
+        parameterized ?: if (!highSpeed && forcedPhysicalCameraId == null &&
+            videoColorProfile != VideoColorProfile.LOG10) {
             Log.w(tag, "Session-parameter creation failed; retrying legacy session")
             createSessionRaw(dev, surfaces, highSpeed, useSessionParameters = false)
         } else null
@@ -1004,9 +1017,14 @@ class Camera2VideoEngine(private val context: Context) {
             try {
                 val callback = object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) { if (cont.isActive) cont.resume(s) else s.close() }
-                    override fun onConfigureFailed(s: CameraCaptureSession) { if (cont.isActive) cont.resume(null) }
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        lastSessionFailureReason =
+                            "session configure failed logical=$logicalParentId " +
+                                "physical=$forcedPhysicalCameraId"
+                        if (cont.isActive) cont.resume(null)
+                    }
                 }
-                if (!highSpeed && (useSessionParameters ||
+                if (!highSpeed && (useSessionParameters || forcedPhysicalCameraId != null ||
                         (videoColorProfile == VideoColorProfile.LOG10 &&
                             Build.VERSION.SDK_INT >= 33))
                 ) {
@@ -1014,6 +1032,11 @@ class Camera2VideoEngine(private val context: Context) {
                     // stays standard (LOG is a Video-mode profile).
                     val outputs = surfaces.map { surface ->
                         OutputConfiguration(surface).apply {
+                            if (forcedPhysicalCameraId != null &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                            ) {
+                                setPhysicalCameraId(forcedPhysicalCameraId)
+                            }
                             if (videoColorProfile == VideoColorProfile.LOG10 &&
                                 Build.VERSION.SDK_INT >= 33 && surface === camSurface
                             ) {
@@ -1037,6 +1060,25 @@ class Camera2VideoEngine(private val context: Context) {
                             sessionConfig.setSessionParameters(params.build())
                         } catch (e: Exception) {
                             Log.w(tag, "Session parameters rejected", e)
+                        }
+                    }
+                    if (forcedPhysicalCameraId != null &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ) {
+                        val supported = try {
+                            manager.getCameraCharacteristics(dev.id)
+                                .isSessionConfigurationSupported(sessionConfig)
+                        } catch (e: Exception) {
+                            Log.w(tag, "isSessionConfigurationSupported failed", e)
+                            false
+                        }
+                        if (!supported) {
+                            lastSessionFailureReason =
+                                "logical $logicalParentId session with physical " +
+                                    "$forcedPhysicalCameraId is not supported"
+                            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+                            if (cont.isActive) cont.resume(null)
+                            return@suspendCancellableCoroutine
                         }
                     }
                     dev.createCaptureSession(sessionConfig)
@@ -1372,7 +1414,11 @@ class Camera2VideoEngine(private val context: Context) {
 
     private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface, stillReader?.surface)
 
-    private fun createStillReader(id: String, preferredAspect: Float = stillAspectRatio): ImageReader? {
+    private fun createStillReader(
+        id: String,
+        preferredAspect: Float = stillAspectRatio,
+        capId: String = id
+    ): ImageReader? {
         return try {
             val map = manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
@@ -1388,7 +1434,7 @@ class Camera2VideoEngine(private val context: Context) {
             var size = pool.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
             // Device profile: some lenses look worse at their full-resolution (remosaic) stream than at the
             // binned one, so the JPEG size can be capped per lens.
-            val capMp = lensStill[id]?.maxMegapixels ?: 0f
+            val capMp = lensStill[capId]?.maxMegapixels ?: 0f
             if (capMp > 0f) {
                 val limit = (capMp * 1_000_000f * 1.04f).toLong()
                 val capped = pool.filter { it.width.toLong() * it.height.toLong() <= limit }
@@ -1569,21 +1615,33 @@ class Camera2VideoEngine(private val context: Context) {
         startZoom: Float,
         torch: Boolean,
         enableStillCapture: Boolean = false,
-        stillAspectRatio: Float = 4f / 3f
+        stillAspectRatio: Float = 4f / 3f,
+        forcedPhysicalCameraId: String? = null
     ): Boolean {
         if (destroyed.get()) return false
+        if (forcedPhysicalCameraId != null && id !in manager.cameraIdList) {
+            lastSessionFailureReason =
+                "logical camera $id is not in cameraIdList and cannot be opened"
+            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+            return false
+        }
         closeCamera()
+        this.forcedPhysicalCameraId = forcedPhysicalCameraId
+        lastSessionFailureReason = null
         stillCaptureEnabled = enableStillCapture
         this.stillAspectRatio = stillAspectRatio.coerceIn(1f, 2.2f)
         if (stillCaptureEnabled) {
-            stillReader = createStillReader(id, this.stillAspectRatio) ?: return false
+            stillReader = createStillReader(
+                id, this.stillAspectRatio, forcedPhysicalCameraId ?: id
+            ) ?: return false
         }
         cameraId = id
-        logicalParentId = try {
+        logicalParentId = if (forcedPhysicalCameraId != null) id else try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                     manager.getCameraCharacteristics(id).physicalCameraIds.isNotEmpty()
                 ) id else null
         } catch (_: Exception) { null }
+        if (forcedPhysicalCameraId != null) activePhysicalId = forcedPhysicalCameraId
         config = cfg
         previewSurface = preview
         zoomRatio = startZoom.coerceIn(cfg.zoomMin, cfg.zoomMax)
@@ -1592,7 +1650,7 @@ class Camera2VideoEngine(private val context: Context) {
         if (!gl.ensureStarted()) return false
         if (preview != null && !preview.isValid) return false
         gl.setPreview(preview)
-        gl.setSensorOrientation(sensorOrientationOf(id))
+        gl.setSensorOrientation(sensorOrientationOf(forcedPhysicalCameraId ?: id))
         camSurface = gl.cameraSurface(cfg.recordSize.width, cfg.recordSize.height) ?: return false
         var dev: CameraDevice? = null
         for (attempt in 1..5) {
@@ -1607,7 +1665,16 @@ class Camera2VideoEngine(private val context: Context) {
         return ok.also { if (!it) closeCamera() }
     }
 
-    suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float, camMagHw: Float = magNew): Boolean {
+    suspend fun switchCamera(
+        id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float,
+        camMagHw: Float = magNew, forcedPhysicalCameraId: String? = null
+    ): Boolean {
+        if (forcedPhysicalCameraId != null && id !in manager.cameraIdList) {
+            lastSessionFailureReason =
+                "logical camera $id is not in cameraIdList and cannot be opened"
+            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+            return false
+        }
         val switchStartMs = android.os.SystemClock.elapsedRealtime()
         switchStartedAtMs = switchStartMs
         switchTargetId = id
@@ -1625,6 +1692,14 @@ class Camera2VideoEngine(private val context: Context) {
         gl.beginSwitch(magOld, magNew)
         gl.setCameraMag(camMagHw)
         closeCamera()
+        this.forcedPhysicalCameraId = forcedPhysicalCameraId
+        lastSessionFailureReason = null
+        logicalParentId = if (forcedPhysicalCameraId != null) id else try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                manager.getCameraCharacteristics(id).physicalCameraIds.isNotEmpty()
+            ) id else null
+        } catch (_: Exception) { null }
+        if (forcedPhysicalCameraId != null) activePhysicalId = forcedPhysicalCameraId
         Log.i(
             tag,
             "Lens switch phases: id=$id closeMs=" +
@@ -1632,7 +1707,7 @@ class Camera2VideoEngine(private val context: Context) {
         )
         stillCaptureEnabled = keepStillCapture
         if (stillCaptureEnabled) {
-            stillReader = createStillReader(id, stillAspectRatio)
+            stillReader = createStillReader(id, stillAspectRatio, forcedPhysicalCameraId ?: id)
             if (stillReader == null) {
                 gl.abortSwitch()
                 return false
@@ -1642,7 +1717,7 @@ class Camera2VideoEngine(private val context: Context) {
         config = cfg
         zoomRatio = startZoom.coerceIn(cfg.zoomMin, cfg.zoomMax)
         latestPendingZoom.set(zoomRatio)
-        gl.setSensorOrientation(sensorOrientationOf(id))
+        gl.setSensorOrientation(sensorOrientationOf(forcedPhysicalCameraId ?: id))
         camSurface = gl.cameraSurface(cfg.recordSize.width, cfg.recordSize.height)
         var dev: CameraDevice? = null
         for (attempt in 1..4) {
@@ -2477,6 +2552,7 @@ class Camera2VideoEngine(private val context: Context) {
         previewSurface = null
         cameraId = null
         logicalParentId = null
+        forcedPhysicalCameraId = null
         activePhysicalId = null
     }
 

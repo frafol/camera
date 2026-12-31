@@ -30,6 +30,8 @@ data class DeviceCapabilities(
     val video60Resolutions: Set<VideoRes> = emptySet(),
     /** Rear camera IDs with credible 60 FPS evidence at any supported resolution. */
     val video60CameraIds: Set<String> = emptySet(),
+    /** Exact camera x resolution pairs with credible 60 FPS evidence. */
+    val video60Formats: Set<Pair<String, VideoRes>> = emptySet(),
     val supports30fps: Boolean,
     val supportedResolutions: Set<VideoRes>,
     val edgeModes: Set<Int>,
@@ -69,8 +71,13 @@ data class DeviceCapabilities(
     /** Recordable RGB10_A2 EGL config exists. */
     val egl10Supported: Boolean = false
 ) {
+    /** Any-camera evidence at this resolution; prefer the exact overload. */
     fun supports60(resolution: VideoRes): Boolean =
         if (video60Resolutions.isEmpty()) supports60fps else resolution in video60Resolutions
+
+    /** Exact lens/path evidence: this camera at this resolution. */
+    fun supports60(resolution: VideoRes, cameraId: String?): Boolean =
+        cameraId != null && (cameraId to resolution) in video60Formats
 
     fun nativeSlowMotion(rate: SlowMotionRate): Boolean =
         slowMotionFormats.any { it.fps == rate.fps }
@@ -189,6 +196,7 @@ data class DeviceCapabilities(
             }
             val video60Resolutions = mutableSetOf<VideoRes>()
             val video60CameraIds = mutableSetOf<String>()
+            val video60Formats = mutableSetOf<Pair<String, VideoRes>>()
             val resolutions = mutableSetOf<VideoRes>()
             val matrixLog = mutableListOf<String>()
             for (id in videoIds) {
@@ -259,6 +267,7 @@ data class DeviceCapabilities(
                     if (supports && facing == CameraCharacteristics.LENS_FACING_BACK) {
                         video60Resolutions += res
                         video60CameraIds += id
+                        video60Formats += id to res
                     }
                 }
             }
@@ -400,6 +409,7 @@ data class DeviceCapabilities(
                 supports60fps = fps60,
                 video60Resolutions = video60Resolutions,
                 video60CameraIds = video60CameraIds,
+                video60Formats = video60Formats,
                 supports30fps = fps30,
                 supportedResolutions = resolutions,
                 edgeModes = main?.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES).asIntSet(),
