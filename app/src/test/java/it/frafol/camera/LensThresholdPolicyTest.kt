@@ -41,6 +41,72 @@ class LensThresholdPolicyTest {
     }
 
     @Test
+    fun fineConfirmationNarrowsCoarseBracket() {
+        // Generic bracket shape, not a device value: a coarse activation
+        // step overshoots the switch, fine steps re-cross it tightly.
+        val steps = LensThresholdPolicy.fineCalibrationSteps(9.94f, 10.185f)
+        assertTrue(steps.isNotEmpty())
+        assertTrue(steps.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(steps.zipWithNext().all { (a, b) -> b / a <= 1.0051f })
+        assertEquals(10.185f, steps.last(), 0.0001f)
+        assertTrue(LensThresholdPolicy.needsFineConfirmation(9.94f, 10.185f))
+        assertTrue(!LensThresholdPolicy.needsFineConfirmation(9.99f, 10.04f))
+        assertTrue(LensThresholdPolicy.fineCalibrationSteps(10f, 10f).isEmpty())
+    }
+
+    @Test
+    fun resetZoomClearsHysteresisWithoutReachingPreviousLens() {
+        val reset = LensThresholdPolicy.calibrationResetZoom(
+            requestedZoom = 9.7f,
+            previousInactiveZoom = 9.94f,
+            activationZoom = 10.185f,
+            previousLensFactor = 3.0f
+        )
+        assertTrue(reset < 9.94f)
+        assertTrue(reset < 10.185f / 1.05f)
+        assertTrue(reset > 3.0f * 1.03f)
+        // A previous lens close below bounds the reset from underneath.
+        val bounded = LensThresholdPolicy.calibrationResetZoom(
+            requestedZoom = 2.8f,
+            previousInactiveZoom = 2.94f,
+            activationZoom = 3.01f,
+            previousLensFactor = 2.7f
+        )
+        assertTrue(bounded >= 2.7f * 1.03f)
+        assertTrue(bounded < 3.01f)
+    }
+
+    @Test
+    fun dwellWaitsForFreshResultsAndReturnedZoom() {
+        fun obs(seq: Long, zoom: Float, active: String = "tele3", run: Int = 1) =
+            LensThresholdPolicy.Observation(active, zoom, 100, 8_000_000L, 0.5f, seq, run)
+        // Wall-clock alone is not enough while results lag the request.
+        assertTrue(!LensThresholdPolicy.dwellSatisfied(10, obs(12, 10.18f), 400, 10.18f))
+        assertTrue(!LensThresholdPolicy.dwellSatisfied(10, obs(20, 9.7f), 400, 10.18f))
+        assertTrue(LensThresholdPolicy.dwellSatisfied(10, obs(20, 10.18f), 400, 10.18f))
+        // A HAL that never reports a matching returned zoom cannot stall forever.
+        assertTrue(LensThresholdPolicy.dwellSatisfied(10, obs(11, 9.7f), 1_000, 10.18f))
+        assertTrue(!LensThresholdPolicy.dwellSatisfied(10, null, 400, 10.18f))
+        // Activation needs a stable run, not a single flapping result.
+        assertTrue(!LensThresholdPolicy.activationConfirmed(obs(20, 10f, "tele10", 1), "tele10"))
+        assertTrue(LensThresholdPolicy.activationConfirmed(obs(22, 10f, "tele10", 3), "tele10"))
+    }
+
+    @Test
+    fun filteredActivationSamplesRetryButImplausibleOnesDoNot() {
+        assertTrue(LensThresholdPolicy.shouldRetryAfterDiscard(LensThresholdPolicy.Discard.JUMP))
+        assertTrue(LensThresholdPolicy.shouldRetryAfterDiscard(LensThresholdPolicy.Discard.LOW_LIGHT))
+        assertTrue(LensThresholdPolicy.shouldRetryAfterDiscard(LensThresholdPolicy.Discard.CLOSE_FOCUS))
+        assertTrue(
+            LensThresholdPolicy.shouldRetryAfterDiscard(
+                LensThresholdPolicy.Discard.UNKNOWN_CONDITIONS
+            )
+        )
+        assertTrue(!LensThresholdPolicy.shouldRetryAfterDiscard(LensThresholdPolicy.Discard.IMPLAUSIBLE))
+        assertTrue(!LensThresholdPolicy.shouldRetryAfterDiscard(null))
+    }
+
+    @Test
     fun lowLightAndCloseFocusAreDiscarded() {
         assertEquals(
             LensThresholdPolicy.Discard.LOW_LIGHT,

@@ -87,6 +87,12 @@ class Camera2VideoEngine(private val context: Context) {
         private set
     /** Transparent threshold measurement sample on active-ID change. */
     var onActivePhysicalSample: ((LensThresholdPolicy.Sample) -> Unit)? = null
+    /** Every fresh logical-route capture result, for calibration dwell. */
+    var onCaptureObservation: ((LensThresholdPolicy.Observation) -> Unit)? = null
+    /** Cadence measured from sensor timestamps, every ~2 s window. */
+    var onMeasuredFps: ((Float) -> Unit)? = null
+    @Volatile private var fpsWindowStartNs = 0L
+    @Volatile private var fpsWindowFrames = 0
     /** Experimental UW GL crop: stills crop by the same ratio as preview/video. */
     @Volatile var stillCropRatio = 1f
     @Volatile private var lastCaptureZoomRatio = 0f
@@ -232,6 +238,8 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var manualFocusRatio: Float = 0.3f
     /** Record 4:3 (portrait 3:4) instead of 16:9; the GL pipeline crops the frame to the surface. */
     @Volatile var videoAspect43: Boolean = false
+    /** Selected recording codec: 60 evidence must match this exact codec. */
+    @Volatile var preferredVideoMime: String = "video/avc"
     @Volatile var lockAe: Boolean = false
 
     // Video colour profile (Settings > Video, normal Video mode only).
@@ -717,9 +725,17 @@ class Camera2VideoEngine(private val context: Context) {
         targetFps: Int = 60,
         allowFpsFallback: Boolean = false,
         preferFpsOverResolution: Boolean = false,
-        logicalParentId: String? = null
+        logicalParentId: String? = null,
+        exactResolution: Boolean = false
     ): VideoConfig? {
         val strict = negotiate(id, preferred, targetFps, true, logicalParentId)
+        if (exactResolution && strict?.res != preferred) {
+            // Exact format or nothing: a lower resolution sustaining the
+            // rate is a different format than the user selected.
+            if (!allowFpsFallback) return null
+            return negotiate(id, preferred, 30, true, logicalParentId)
+                ?.takeIf { it.res == preferred }
+        }
         if (strict != null && (targetFps <= 30 || strict.res == preferred)) return strict
         if (targetFps > 30) {
             // Slow motion cares about frame rate more than resolution:
@@ -830,7 +846,7 @@ class Camera2VideoEngine(private val context: Context) {
         logicalParentId: String? = null
     ): VideoConfig? {
         val path = if (logicalParentId != null) "logical:$logicalParentId>physical:$id" else "direct:$id"
-        val cacheKey = "$path|$preferred|$targetFps|$strict|$videoColorProfile|$videoAspect43"
+        val cacheKey = "$path|$preferred|$targetFps|$strict|$videoColorProfile|$videoAspect43|$preferredVideoMime"
         negotiateCache[cacheKey]?.let { return it }
         if (cacheKey in negotiateMisses) return null
         val result = try {
@@ -915,7 +931,15 @@ class Camera2VideoEngine(private val context: Context) {
                     camcorderProfileMaxFps = profileMax,
                     recorderMinFrameDurationNs = recorderDuration,
                     previewMinFrameDurationNs = previewDuration,
-                    encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(size, targetFps)
+                    encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(
+                        // The recorder surface is portrait; 4:3 records
+                        // height x height*4/3, a different encoder size
+                        // than the 16:9 stream size.
+                        if (videoAspect43) Size(size.height, size.height * 4 / 3) else size,
+                        targetFps,
+                        if (videoColorProfile == VideoColorProfile.LOG10) "video/hevc"
+                        else preferredVideoMime
+                    )
                 )
                 val proven = CameraCapabilityPolicy.supportsVideoFps(evidence, targetFps)
                 Log.i(
@@ -923,7 +947,8 @@ class Camera2VideoEngine(private val context: Context) {
                     "negotiate($path) $res@${targetFps} strict=$strict proven=$proven " +
                         "aeMax=$aeMax hsMax=$highSpeedMax profileMax=$profileMax " +
                         "recDur=$recorderDuration prevDur=$previewDuration " +
-                        "encoder=${evidence.encoderSupportsFormat}"
+                        "encoder=${evidence.encoderSupportsFormat} mime=$preferredVideoMime " +
+                        "aspect43=$videoAspect43 aeRange=$regularFpsRange"
                 )
                 if (strict && !proven) continue
                 if (!strict && targetFps > 30 && !proven) continue
@@ -1491,6 +1516,15 @@ class Camera2VideoEngine(private val context: Context) {
                     result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 } catch (_: Exception) { null }
                 val zoomRatioResult = result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 0f
+                onCaptureObservation?.invoke(
+                    LensThresholdPolicy.Observation(
+                        activeId = activePhysical,
+                        zoomRatio = zoomRatioResult,
+                        iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
+                        exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+                        focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+                    )
+                )
                 if (activePhysical != null && activePhysical != activePhysicalId) {
                     val previous = activePhysicalId
                     activePhysicalId = activePhysical
@@ -1521,7 +1555,28 @@ class Camera2VideoEngine(private val context: Context) {
                 if (zoomRatioResult > 0f) lastCaptureZoomRatio = zoomRatioResult
             }
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
-            if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
+            if (sensorTimestamp > 0L) {
+                gl.noteSensorTimestamp(sensorTimestamp)
+                if (fpsWindowStartNs == 0L) {
+                    fpsWindowStartNs = sensorTimestamp
+                    fpsWindowFrames = 1
+                } else {
+                    fpsWindowFrames += 1
+                    val windowNs = sensorTimestamp - fpsWindowStartNs
+                    if (windowNs >= 2_000_000_000L) {
+                        val measured = VideoTuning.actualFps(fpsWindowFrames, windowNs)
+                        onMeasuredFps?.invoke(measured)
+                        Log.i(
+                            tag,
+                            "measured session fps=$measured target=${config?.targetFps} " +
+                                "res=${config?.res} aeRange=${config?.fpsRange} " +
+                                "aeAdvertised=${config?.aeFpsRangeAdvertised} recording=$recording"
+                        )
+                        fpsWindowStartNs = sensorTimestamp
+                        fpsWindowFrames = 1
+                    }
+                }
+            }
             if (slowMotionActive && sensorTimestamp > 0L) {
                 slowMotionTimestampsNs.add(sensorTimestamp)
                 val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
@@ -2224,6 +2279,12 @@ class Camera2VideoEngine(private val context: Context) {
             r.setOutputFile(pfd.fileDescriptor)
             r.setVideoEncodingBitRate(effectiveBitrate)
             r.setVideoFrameRate(cfg.targetFps)
+            Log.i(
+                tag,
+                "MediaRecorder frameRate=${cfg.targetFps} aeRange=${cfg.fpsRange} " +
+                    "aeAdvertised=${cfg.aeFpsRangeAdvertised} res=${cfg.res} " +
+                    "codec=${settings?.videoCodec} mime=$preferredVideoMime"
+            )
             // Cinematic composes in display-oriented output space, so a
             // landscape phone records 1920x1080 instead of a portrait
             // file containing a rotated scene. Other modes keep the

@@ -109,9 +109,9 @@ enum class PeakingColor(private val labelKey: String, val argb: Long) {
     val label: String get() = tr(labelKey)
 }
 
-enum class VideoCodecSetting(private val labelKey: String, val encoder: Int) {
-    H264("H.264", MediaRecorder.VideoEncoder.H264),
-    HEVC("H.265 HEVC", MediaRecorder.VideoEncoder.HEVC);
+enum class VideoCodecSetting(private val labelKey: String, val encoder: Int, val mime: String) {
+    H264("H.264", MediaRecorder.VideoEncoder.H264, "video/avc"),
+    HEVC("H.265 HEVC", MediaRecorder.VideoEncoder.HEVC, "video/hevc");
     val label: String get() = tr(labelKey)
 }
 
