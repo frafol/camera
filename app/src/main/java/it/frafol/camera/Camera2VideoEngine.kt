@@ -1662,7 +1662,31 @@ class Camera2VideoEngine(private val context: Context) {
         id?.let { manager.getCameraCharacteristics(it).get(CameraCharacteristics.SENSOR_ORIENTATION) } ?: 90
     } catch (_: Exception) { 90 }
 
+    @Volatile private var adaptiveFailureNotified = false
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: android.hardware.camera2.CaptureFailure
+        ) {
+            // Runtime adaptive session failure: notify once so Main
+            // falls back to the original route instead of freezing on
+            // a dead simultaneous group.
+            if (adaptiveActive && !adaptiveFailureNotified) {
+                adaptiveFailureNotified = true
+                val reason = "adaptive capture failed reason=" +
+                    failure.reason
+                Log.w(tag, reason)
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(
+                        active = false, fallbackReason = reason
+                    )
+                )
+                try { onAdaptiveFailure?.invoke(reason) }
+                catch (_: Exception) {}
+            }
+        }
+
         override fun onCaptureStarted(
             session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
         ) {
@@ -3272,6 +3296,18 @@ class Camera2VideoEngine(private val context: Context) {
         try { onAdaptiveStatus?.invoke(status) } catch (_: Exception) {}
     }
 
+    /**
+     * Explicit user retry: clear every cached adaptive outcome
+     * (timeout/busy/configure/unsupported) so the next bind really
+     * re-attempts the groups instead of replaying cached failures.
+     */
+    fun clearAdaptiveCache() {
+        loadAdaptiveCache()
+        adaptiveCache.clear()
+        saveAdaptiveCache()
+        Log.i(tag, "Adaptive cache cleared by explicit retry")
+    }
+
     fun adaptiveDiagnosticsJson(): String {
         val discovery = adaptiveDiscovery ?: AdaptiveMultiCamera.discover(manager)
         val plan = adaptivePlan
@@ -3373,9 +3409,13 @@ class Camera2VideoEngine(private val context: Context) {
             }
             for (sizes in sizeMaps.take(2)) {
                 if (enableStillCapture) {
+                    // Photo requires JPEG still readers on every lens:
+                    // a preview-only group would silently lose capture,
+                    // so it is not an adaptive Photo candidate at all.
                     variants += AdaptiveStreamVariant(outputType, sizes, true)
+                } else {
+                    variants += AdaptiveStreamVariant(outputType, sizes, false)
                 }
-                variants += AdaptiveStreamVariant(outputType, sizes, false)
             }
         }
         // Reorder so still-capable variants of both formats precede
@@ -3670,6 +3710,7 @@ class Camera2VideoEngine(private val context: Context) {
         stillAspect: Float
     ): Boolean {
         if (destroyed.get()) return false
+        adaptiveFailureNotified = false
         loadAdaptiveCache()
         val generation = ++adaptiveGeneration
         closeCamera()
@@ -3688,7 +3729,11 @@ class Camera2VideoEngine(private val context: Context) {
         setNativeZoom(false)
         gl.setDisplayMag(displayZoom)
 
-        val discovery = AdaptiveMultiCamera.discover(manager)
+        val discovery = AdaptiveMultiCamera.discover(
+            manager,
+            supplementalIds = effectiveLenses.map { it.id }.toSet() +
+                setOfNotNull(originalCameraId)
+        )
         // Effective factors (measured thresholds / aligned ultra-wide) win
         // over discovery estimates so chips, slider and source selection
         // agree. This also gives API 28 physical children a factor without
@@ -3704,7 +3749,12 @@ class Camera2VideoEngine(private val context: Context) {
             candidates = candidates,
             concurrentSets = discovery.concurrentSets,
             originalCameraId = originalCameraId,
-            displayZoom = displayZoom
+            displayZoom = displayZoom,
+            // Adaptive is opt-in experimental: when neither a logical
+            // group nor a declared rear+rear set exists, an isolated
+            // undeclared concurrent pair may be tried with real-frame
+            // proof, bounded timeouts and original fallback.
+            allowUndeclaredConcurrentExperiment = true
         )
         adaptivePlan = plan
         val candidatesById = candidates.associateBy { it.id }
@@ -3727,11 +3777,22 @@ class Camera2VideoEngine(private val context: Context) {
             )
             return false
         }
+        val recordingMode = !enableStillCapture
+        val minRecordingGroup = minOf(3, effectiveLenses.size)
         val attempts = plan.attempts
             .filter { it.strategy != AdaptiveStrategy.ORIGINAL_FALLBACK }
             .filter { attempt ->
                 desired.id in attempt.lensIds &&
                     attempt.lensIds.all { it in effectiveById }
+            }
+            .filter { attempt ->
+                // Video/Live: the simultaneous group must cover all
+                // lenses or at least an adjacent triple, so a switch
+                // during the file stays inside the group. A pair-only
+                // device keeps the original declared route for
+                // recording instead of cropping mid-file.
+                !recordingMode || effectiveLenses.size <= 2 ||
+                    attempt.lensIds.size >= minRecordingGroup
             }
             .sortedWith(
                 compareByDescending<AdaptiveAttempt> { it.lensIds.size }
@@ -3752,8 +3813,13 @@ class Camera2VideoEngine(private val context: Context) {
                 "attempts=${attempts.map { it.identity }} notes=${plan.notes}"
         )
         if (attempts.isEmpty()) {
-            val reason = plan.notes.lastOrNull()
-                ?: "no logical-physical or declared concurrent rear group"
+            val reason = if (recordingMode && effectiveLenses.size > 2) {
+                "no all-lenses or triple simultaneous group for " +
+                    "recording; original route keeps the file continuous"
+            } else {
+                plan.notes.lastOrNull()
+                    ?: "no logical-physical or declared concurrent rear group"
+            }
             adaptiveAttemptResults = listOf(reason)
             publishAdaptiveStatus(
                 AdaptiveEngineStatus(
@@ -4012,8 +4078,10 @@ class Camera2VideoEngine(private val context: Context) {
         // Preflight: session-supported checks are fast and must not be
         // used to explore the whole combination space; candidates above
         // are already restricted to exact sizes and declared groups.
+        val undeclaredExperiment = "undeclared" in attempt.notes
         if (attempt.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !undeclaredExperiment
         ) {
             val supported = try {
                 manager.isConcurrentSessionConfigurationSupported(sessionConfigs)
@@ -4025,7 +4093,12 @@ class Camera2VideoEngine(private val context: Context) {
                 closeAdaptiveAttempt(devices, emptyMap(), readers)
                 return false to "concurrent session configuration not supported"
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !undeclaredExperiment
+        ) {
+            // Undeclared experiment skips preflight (it would always
+            // answer false for an undeclared set): session configure
+            // with timeout + real-frame proof decides, then fallback.
             for ((deviceId, sessionConfig) in sessionConfigs) {
                 val supported = try {
                     devices[deviceId]!!.isSessionConfigurationSupported(sessionConfig)

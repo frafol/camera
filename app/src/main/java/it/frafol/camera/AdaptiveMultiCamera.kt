@@ -653,9 +653,11 @@ object AdaptiveMultiCamera {
 
     /**
      * Groups to attempt for factor-sorted [lenses]: the all-lenses group
-     * first (when there are more than two), then every adjacent pair in
-     * factor order. A two-lens list yields just that pair; fewer than two
-     * yields nothing.
+     * first (when there are more than two), then adjacent triples, then
+     * every adjacent pair in factor order. Recording prefers all lenses
+     * or a triple so a switch during the file stays inside the group;
+     * pairs are the last simultaneous resort. A two-lens list yields
+     * just that pair; fewer than two yields nothing.
      */
     fun adjacentGroups(
         lenses: List<AdaptiveLensCandidate>
@@ -666,6 +668,11 @@ object AdaptiveMultiCamera {
         if (sorted.size < 2) return emptyList()
         val groups = mutableListOf<List<AdaptiveLensCandidate>>()
         if (sorted.size > 2) groups += sorted
+        if (sorted.size > 3) {
+            for (i in 0 until sorted.size - 2) {
+                groups += listOf(sorted[i], sorted[i + 1], sorted[i + 2])
+            }
+        }
         for (i in 0 until sorted.size - 1) {
             groups += listOf(sorted[i], sorted[i + 1])
         }
@@ -817,7 +824,8 @@ object AdaptiveMultiCamera {
         concurrentSets: List<Set<String>> = emptyList(),
         originalCameraId: String? = null,
         displayZoom: Float? = null,
-        activeLensId: String? = null
+        activeLensId: String? = null,
+        allowUndeclaredConcurrentExperiment: Boolean = false
     ): AdaptivePlan {
         val notes = mutableListOf<String>()
         val rearLenses = sortedRearLenses(candidates)
@@ -891,6 +899,39 @@ object AdaptiveMultiCamera {
                     "lens group; front+rear sets are not used for rear zoom"
             }
             attempts += concurrentAttempts.distinctBy { it.identity }
+            if (concurrentAttempts.isEmpty() &&
+                allowUndeclaredConcurrentExperiment &&
+                logicalAttempts.isEmpty()
+            ) {
+                // Isolated experiment (adaptive opt-in only): no logical
+                // group and no declared rear+rear set. Try adjacent
+                // listed rear pairs concurrently anyway, with real-frame
+                // proof, bounded timeouts and original fallback. A
+                // failure is cached; success is only claimed from frames.
+                val undeclared = adjacentGroups(openableRear)
+                    .filter { it.size == 2 }
+                    .map { group ->
+                        AdaptiveAttempt(
+                            strategy =
+                                AdaptiveStrategy.CONCURRENT_INDEPENDENT,
+                            openCameraIds = group.map { it.id },
+                            lensIds = group.map { it.id },
+                            reason = "undeclared concurrent experiment: " +
+                                "adjacent rear pair, real-frame proof " +
+                                "required, original fallback on failure",
+                            notes = listOf(
+                                "undeclared",
+                                commonOutputNote(group)
+                            )
+                        )
+                    }
+                if (undeclared.isNotEmpty()) {
+                    notes += "no declared rear+rear concurrent set; " +
+                        "trying undeclared concurrent pairs as an " +
+                        "isolated experiment with frame proof"
+                    attempts += undeclared.distinctBy { it.identity }
+                }
+            }
         }
 
         // 3. Original fallback: always last, always available to degrade to.
@@ -1211,7 +1252,8 @@ object AdaptiveMultiCamera {
     fun discover(
         manager: CameraManager,
         buildFingerprint: String = Build.FINGERPRINT ?: "",
-        sdkInt: Int = Build.VERSION.SDK_INT
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        supplementalIds: Set<String> = emptySet()
     ): AdaptiveDiscovery {
         val effectiveSdk = minOf(sdkInt, Build.VERSION.SDK_INT)
         val notes = mutableListOf<String>()
@@ -1293,6 +1335,46 @@ object AdaptiveMultiCamera {
                             "factor unknown"
                     )
                 }
+            }
+        }
+
+        // Hidden lenses / hidden logical cameras known to the app's own
+        // scan but absent from cameraIdList: query characteristics so
+        // they appear in discovery/diagnostics and can serve as physical
+        // children of a listed logical parent. They are never opened
+        // directly (openable=false unless listed).
+        val knownIds = candidates.map { it.id }.toSet()
+        for (id in supplementalIds) {
+            if (id in knownIds || id in listedSet) continue
+            try {
+                val chars = manager.getCameraCharacteristics(id)
+                val candidate = buildCandidate(
+                    id = id,
+                    characteristics = chars,
+                    listed = false,
+                    physicalChild = false,
+                    logicalParentId = null,
+                    effectiveSdk = effectiveSdk
+                )
+                candidates += candidate.copy(
+                    notes = candidate.notes +
+                        "hidden id not in cameraIdList; characteristics " +
+                        "only, never opened directly"
+                )
+                // A hidden logical camera's physical children are
+                // recorded for diagnostics; the parent itself is not
+                // openable, so no logical attempt is built on it.
+                for (physicalId in candidate.physicalCameraIds) {
+                    if (physicalId in knownIds) continue
+                    candidates += stubPhysicalChild(
+                        physicalId, candidate,
+                        "physical child of hidden logical camera $id; " +
+                            "parent not openable"
+                    )
+                }
+            } catch (e: Exception) {
+                notes += "hidden camera $id characteristics failed: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
             }
         }
 

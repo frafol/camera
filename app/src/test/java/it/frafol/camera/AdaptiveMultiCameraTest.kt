@@ -172,6 +172,8 @@ class AdaptiveMultiCameraTest {
         assertEquals(
             listOf(
                 listOf("u", "w", "t", "t2"),
+                listOf("u", "w", "t"),
+                listOf("w", "t", "t2"),
                 listOf("u", "w"),
                 listOf("w", "t"),
                 listOf("t", "t2")
@@ -563,4 +565,49 @@ class AdaptiveMultiCameraTest {
         assertTrue(plan.notes.any { it.contains("no original camera") })
         assertTrue(plan.notes.any { it.contains("no declared concurrent") })
     }
+    @Test
+    fun undeclaredConcurrentOnlyAsIsolatedExperiment() {
+        val candidates = listOf(
+            lens("0", 1f, listed = true),
+            lens("2", 3f, listed = true),
+            lens("1", 1f, listed = true, facing = AdaptiveFacing.FRONT)
+        )
+        // Default: no undeclared attempts.
+        val declaredOnly = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("0", "1")),
+            originalCameraId = "0"
+        )
+        assertTrue(
+            declaredOnly.attempts.none {
+                it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT
+            }
+        )
+        // Opt-in experiment: adjacent rear pair, marked undeclared.
+        val experiment = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("0", "1")),
+            originalCameraId = "0",
+            allowUndeclaredConcurrentExperiment = true
+        )
+        val undeclared = experiment.attempts.filter {
+            "undeclared" in it.notes
+        }
+        assertEquals(1, undeclared.size)
+        assertEquals(listOf("0", "2"), undeclared.first().lensIds)
+        // A declared rear+rear set suppresses the experiment.
+        val declared = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("0", "2")),
+            originalCameraId = "0",
+            allowUndeclaredConcurrentExperiment = true
+        )
+        assertTrue(declared.attempts.none { "undeclared" in it.notes })
+        assertTrue(
+            declared.attempts.any {
+                it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT
+            }
+        )
+    }
+
 }

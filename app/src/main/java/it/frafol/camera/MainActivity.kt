@@ -1434,8 +1434,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // (profile/auto-detected), while LIVE used to stay on the logical camera and never reach 60.
     // [liveTargetFps] is the LIVE frame rate being configured (30 when not in LIVE).
     fun experimentalUltraWideSupported(): Boolean =
-        // The adaptive switch replaces the UW experiment: never run both.
-        !settings.experimentalAdaptiveMultiCamera &&
+        // Adaptive active replaces the UW experiment, but an adaptive
+        // fallback to the original route preserves the UW alternative
+        // the user had enabled (legacy setting migrated into adaptive).
+        !adaptiveActive &&
             settings.experimentalUltraWideGlCrop && !uwAlternativeFailed &&
             cameraPlan.ultraWideAlternativeReady
 
@@ -2333,11 +2335,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun lensFactor(): Float = if (isFrontCamera || isLogicalCameraMode()) 1f else activePhysicalFactor()
 
     /**
-     * Display-zoom ceiling from hardware capability: logical HAL range
-     * and the most zoomed sensor's proportional digital allowance. Not
-     * the active sensor's session range — a telephoto physical ID with
-     * a 1x..1x range must not collapse the ceiling to its factor (~10x)
-     * once switched to, in any mode (slider, pinch, chips).
+     * Proportional ceiling beyond the most zoomed sensor, derived from
+     * HAL capability. Used only where the actual session range would
+     * collapse the ceiling to the telephoto factor (physical tele ID
+     * with a 1x..1x range) or in adaptive mode; everywhere else the
+     * default ceiling is the actual logical/active-sensor session max,
+     * identical to the original behaviour. Nothing is invented from
+     * another sensor's range on the default logical route.
      */
     fun derivedDisplayMaxZoom(): Float {
         val lenses = effectiveLenses()
@@ -2356,6 +2360,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         )
     }
 
+    /** True when the most zoomed physical sensor reports no digital range. */
+    fun mostZoomedRangeIsOne(): Boolean {
+        val top = effectiveLenses().maxByOrNull { it.zoomFactor }
+            ?: return false
+        return top.zoomFactor > 1.05f && top.halMaxZoomRatio <= 1.01f
+    }
+
     fun zoomBounds(): Pair<Float, Float> {
         if (captureMode == CaptureMode.DUAL_RECORDING) {
             // Dual is main 1x only: no ultra-wide/tele lens switching, so
@@ -2363,14 +2374,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return 1f to 1f
         }
         if (isFrontCamera) return minZoomRatio to maxZoomRatio
+        if (isLogicalCameraMode() && !adaptiveActive) {
+            // Default logical route: actual CameraX/Camera2 session max,
+            // exactly as before. No invented proportional ceiling.
+            return halToDisplay(minZoomRatio) to halToDisplay(maxZoomRatio)
+        }
         val allLenses = effectiveLenses()
         val low = when {
-            isLogicalCameraMode() -> halToDisplay(minZoomRatio)
             allLenses.isNotEmpty() -> allLenses.minOf { it.zoomFactor }
             hasUltraWide -> sensorZoomFactor(LensType.ULTRAWIDE)
             else -> sensorZoomFactor(LensType.WIDE)
         }.coerceAtLeast(0.1f)
-        val high = derivedDisplayMaxZoom().coerceAtLeast(low)
+        val high = when {
+            adaptiveActive -> derivedDisplayMaxZoom()
+            allLenses.isNotEmpty() && mostZoomedRangeIsOne() ->
+                derivedDisplayMaxZoom()
+            allLenses.isNotEmpty() ->
+                allLenses.maxOf { it.zoomFactor } *
+                    maxZoomRatio.coerceAtLeast(1f)
+            hasTelephoto ->
+                sensorZoomFactor(LensType.TELEPHOTO) * maxZoomRatio
+            else -> maxZoomRatio * lensFactor()
+        }.coerceAtLeast(low)
         return low to high
     }
 
@@ -2383,12 +2408,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (hwRatio <= 0f || wantedRatio <= hwRatio * 1.001f) return 1f
         val next = effectiveLenses().firstOrNull { it.zoomFactor > factor + 0.01f }
         // Intermediate lens: crop only until the next sensor takes over.
-        // Most zoomed lens: crop proportionally up to the derived
-        // hardware ceiling when its HAL range stops short.
-        val cap = if (next != null) {
-            next.zoomFactor / factor
-        } else {
-            (derivedDisplayMaxZoom() / factor).coerceAtLeast(1f)
+        // Most zoomed lens: original behaviour (no crop beyond its HAL
+        // range), except a physical tele ID reporting 1x..1x, where the
+        // proportional derived ceiling applies instead of collapsing
+        // max zoom to the telephoto factor.
+        val cap = when {
+            next != null -> next.zoomFactor / factor
+            adaptiveActive || mostZoomedRangeIsOne() ->
+                (derivedDisplayMaxZoom() / factor).coerceAtLeast(1f)
+            else -> return 1f
         }
         return ZoomRangePolicy.softwareCropBeyondHal(
             wantedRatio.coerceAtMost(cap), hwRatio, cap
@@ -2436,18 +2464,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val wantedRatio = if (logical) displayToHal(displayZoom) else displayZoom / factor
         if (logical && !isFrontCamera) subOneWantedRef[0] = wantedRatio
         var ratio = wantedRatio.coerceIn(minZoomRatio, maxZoomRatio)
-        var swZoom = if (camera2Active && !isFrontCamera) {
-            // Physical route: crop until next lens / derived ceiling.
-            // Logical Camera2 route: HAL ratio is absolute display zoom,
-            // so crop beyond the session range up to the derived ceiling.
-            if (logical) {
-                ZoomRangePolicy.softwareCropBeyondHal(
-                    wantedRatio, ratio,
-                    (derivedDisplayMaxZoom() / ratio).coerceAtLeast(1f)
-                )
-            } else {
-                softwareZoomFor(factor, wantedRatio, ratio)
-            }
+        var swZoom = if (camera2Active && !isFrontCamera && !logical) {
+            softwareZoomFor(factor, wantedRatio, ratio)
         } else 1f
         if (experimentalUltraWideSupported() && !isFrontCamera && displayZoom < 1f &&
             activePhysicalLens()?.type == LensType.ULTRAWIDE
@@ -2466,9 +2484,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         } else {
             camera2Engine.stillCropRatio = 1f
         }
-        val shown = if (logical) {
-            halToDisplay(ratio) * swZoom
-        } else ratio * swZoom * factor
+        val shown = if (logical) halToDisplay(ratio)
+            else ratio * swZoom * factor
         zoomTargetRef[0] = shown
         appliedZoomRef[0] = shown
         if (publishToUi) zoomDisplayState.floatValue = shown
@@ -2817,17 +2834,64 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // simultaneous group: keep the current source cropped.
                 // The next bind (after recording) tries a group that
                 // contains the destination, else the original route.
+                cancelPendingLensSwitch()
                 applyDisplayZoom(startDisplayZoom, true)
                 adaptiveStatusText = camera2Engine.adaptiveStatus.describe() +
                     "; lens $id is outside the simultaneous group, " +
                     "keeping current source while recording"
             } else {
-                // Destination pair/group attempt, with original fallback
-                // for that pair only (other pairs keep their cache).
-                scope.launch {
-                    bindRef[0]?.invoke(
-                        targetLens, isFrontCamera, startDisplayZoom, id
-                    )
+                // Coalesce rapid destinations: only the final lens
+                // binds a new group; returning inside the active group
+                // cancels the pending bind (see pushZoom/switchLens
+                // in-group branch). Uses the pure coalescing policy so
+                // obsolete generations never bind.
+                switchGenerationRef[0] += 1L
+                val generation = switchGenerationRef[0]
+                val request = AdaptiveDestination(
+                    lensId = id,
+                    displayZoom = startDisplayZoom,
+                    generation = generation
+                )
+                val decision = AdaptiveMultiCamera.coalesceDecision(
+                    activeLensId = activePhysicalId,
+                    request = request,
+                    latestGeneration = switchGenerationRef[0],
+                    switchInFlight = switchCoalesceJobRef[0] != null,
+                    immediate = immediate
+                )
+                if (decision == AdaptiveCoalesceDecision.OBSOLETE) return
+                val restart = AdaptiveMultiCamera.shouldRestartCoalesceWindow(
+                    pendingSwitchTargetRef[0] != null,
+                    pendingSwitchTargetRef[0]?.third,
+                    id
+                )
+                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
+                pendingZoomRef[0] = startDisplayZoom
+                if (immediate || restart || switchCoalesceJobRef[0] == null) {
+                    switchCoalesceJobRef[0]?.cancel()
+                    switchCoalesceJobRef[0] = scope.launch {
+                        if (!immediate) delay(180L)
+                        val latest = AdaptiveMultiCamera.destinationAfterWindow(
+                            activePhysicalId,
+                            AdaptiveMultiCamera.latestDestination(
+                                listOf(request)
+                            )
+                        )
+                        if (latest == null ||
+                            AdaptiveMultiCamera.isObsolete(
+                                generation, switchGenerationRef[0]
+                            )
+                        ) return@launch
+                        val pending = pendingSwitchTargetRef[0]
+                            ?: return@launch
+                        pendingSwitchTargetRef[0] = null
+                        pendingZoomRef[0] = 0f
+                        switchCoalesceJobRef[0] = null
+                        bindRef[0]?.invoke(
+                            pending.first, isFrontCamera,
+                            pending.second, pending.third
+                        )
+                    }
                 }
             }
             return
@@ -3009,6 +3073,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 return
             }
             if (dest != null) {
+                // Returning inside the active group cancels any pending
+                // outside-group bind: the final destination wins.
+                if (pendingSwitchTargetRef[0] != null) {
+                    cancelPendingLensSwitch()
+                }
                 selectedLens = dest.type
                 selectedLensId = dest.id
             }
@@ -3354,13 +3423,28 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         )
                 ) ?: return false
                 measuredThresholds = measuredThresholds + (lens.id to threshold)
-                lensThresholdStore.save(cameraPlan.logicalId, lens.id, threshold)
+                // Poor passive sample (low light / close focus / missing
+                // metadata / wide bracket): the controlled bracket still
+                // latches the chip for this session, but the threshold
+                // is not persisted — conditions may have moved the real
+                // switch, so the next session re-measures in better
+                // conditions instead of inheriting a poor-sample value.
+                val discard = lastThresholdDiscardRef.get()
+                    ?.takeIf { it.first == lens.id }?.second
+                val poorSample = discard != null &&
+                    discard != LensThresholdPolicy.Discard.NONE
+                if (!poorSample) {
+                    lensThresholdStore.save(
+                        cameraPlan.logicalId, lens.id, threshold
+                    )
+                }
                 lastThresholdDiscardRef.set(null)
                 android.util.Log.i(
                     "LensSwitch",
                     "chip calibration lens=${lens.id} latched=$threshold " +
                         "via=$how bracket=$previousInactiveZoom-$activationZoom " +
-                        "inactiveProven=$inactiveProven ${discardReason()} " +
+                        "inactiveProven=$inactiveProven " +
+                        "sessionOnly=$poorSample discard=$discard " +
                         observationLog(activationObservation)
                 )
                 finishMeasured(threshold, how)
@@ -5451,12 +5535,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val stillAspect = if (
             settings.photoAspectRatio == PhotoAspectRatio.RATIO_16_9
         ) 16f / 9f else 4f / 3f
+        // GL crop denominators are optical factors, not measured HAL
+        // switch thresholds (9.7x sensor vs 10x threshold): passing the
+        // threshold would jump framing at the switch. The ultra-wide
+        // keeps its effective HAL-minimum factor (0.6x), which is the
+        // field of view the slider/chip already promise.
+        val opticalLenses = lenses.map { lens ->
+            if (lens.type == LensType.ULTRAWIDE) lens
+            else lens.copy(zoomFactor = lens.opticalZoomFactor)
+        }
         val ok = camera2Engine.openAdaptive(
             preview = surface,
             cfg = cfg,
             displayZoom = startZoom,
             modeName = captureMode.name,
-            effectiveLenses = lenses,
+            effectiveLenses = opticalLenses,
             originalCameraId = cameraPlan.logicalId
                 ?: cameraPlan.lensIds[LensType.WIDE],
             torch = isFlashOn &&
@@ -9169,6 +9262,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 dualEngine.stopAndAwait()
                                 dualActive = false
                                 dualRecording = false
+                                if (adaptiveActive) {
+                                    adaptiveActive = false
+                                    adaptiveStatusText =
+                                        "original method; adaptive session " +
+                                            "paused, will re-attempt on resume"
+                                    AppLog.i(
+                                        "AdaptiveMultiCamera",
+                                        "session paused; status notified, " +
+                                            "original route on resume"
+                                    )
+                                }
                                 camera2Engine.closeAll()
                                 camera2Recording = false
                                 isRecording = false
@@ -11896,6 +12000,9 @@ micChooserOptions?.let { options ->
                 onAdaptiveRetry = {
                     ui.uwAlternativeFailedState.value = false
                     ui.uwAlternativeFailureReasonState.value = null
+                    // Explicit retry clears cached timeout/busy/configure
+                    // failures so it actually re-attempts the groups.
+                    camera2Engine.clearAdaptiveCache()
                     rebindIfNotRecording()
                 },
                 onExportAdaptiveDiagnostics = {

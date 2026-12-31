@@ -33,7 +33,14 @@ data class CameraLens(
     val focalLength: Float,
     val minFocusDiopters: Float,
     /** HAL max zoom ratio advertised for this lens ID (1 = no digital range). */
-    val halMaxZoomRatio: Float = 1f
+    val halMaxZoomRatio: Float = 1f,
+    /**
+     * Optical factor of the sensor itself. zoomFactor may later become
+     * the measured HAL switch threshold (e.g. 10x for a 9.7x sensor);
+     * GL crop denominators must use the optical factor, or framing
+     * jumps at the switch.
+     */
+    val opticalZoomFactor: Float = zoomFactor
 )
 
 data class BackCameraPlan(
@@ -512,7 +519,8 @@ object MultiCameraHelper {
                 type = type,
                 focalLength = s.focal,
                 minFocusDiopters = s.diopters,
-                halMaxZoomRatio = s.halMaxZoom.coerceAtLeast(1f)
+                halMaxZoomRatio = s.halMaxZoom.coerceAtLeast(1f),
+                opticalZoomFactor = finalFactor
             )
         }
             .sortedWith(compareBy<CameraLens> { it.zoomFactor }
