@@ -5294,6 +5294,61 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         return false
     }
 
+    /**
+     * Close the experimental UW logical device and wait for the HAL to
+     * report it available before CameraX opens the native logical camera.
+     * Extracted from bindCameraForLens, which exceeded the JVM 64 KB
+     * method limit with the UW crossing code inline.
+     */
+    suspend fun closeLeavingUwAlternative(leavingLogicalId: String?) {
+        val available = camera2Engine.closeAllAndAwaitAvailable(
+            leavingLogicalId, timeoutMs = 2_500L
+        )
+        camera2Active = false
+        camera2Recording = false
+        uwAlternativeActive = false
+        // Stale UW selection must not steer the native bind or
+        // its fallback to a physical child id.
+        selectedLens = LensType.WIDE
+        selectedLensId = cameraPlan.lensIds[LensType.WIDE]
+        android.util.Log.i(
+            "CameraRoute",
+            "UW crossing native bind: logical=$leavingLogicalId " +
+                "available=$available selector=logical"
+        )
+        delay(120)
+    }
+
+    /**
+     * Native bind after leaving UW failed: re-enter the UW alternative
+     * just below 1x to preserve a live preview instead of a dead camera
+     * that keeps restarting. The user can cross again; no loop is started.
+     * Returns true when the UW preview was restored.
+     */
+    suspend fun restoreUwPreviewAfterNativeFailure(
+        leavingLogicalId: String?,
+        failureMessage: String?
+    ): Boolean {
+        if (!experimentalUltraWideSupported()) return false
+        val uwId = cameraPlan.lensIds[LensType.ULTRAWIDE]
+        android.util.Log.w(
+            "CameraRoute",
+            "UW crossing native bind failed ($failureMessage); " +
+                "restoring UW preview uw=$uwId"
+        )
+        camera2Engine.closeAllAndAwaitAvailable(
+            leavingLogicalId, timeoutMs = 2_500L
+        )
+        if (uwId != null && startCamera2(LensType.ULTRAWIDE, 0.99f, uwId)) {
+            uwAlternativeActive = true
+            selectedLens = LensType.ULTRAWIDE
+            selectedLensId = uwId
+            cameraError = null
+            return true
+        }
+        return false
+    }
+
     suspend fun bindCameraForLens(
         lens: LensType,
         front: Boolean = isFrontCamera,
@@ -5445,23 +5500,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     if (!uwAlternativeFailed) currentLogicalMode = isLogicalCameraMode()
                 }
                 if (leavingUwAlternative) {
-                    val available = camera2Engine.closeAllAndAwaitAvailable(
-                        leavingLogicalId, timeoutMs = 2_500L
-                    )
-                    camera2Active = false
-                    camera2Recording = false
-                    uwAlternativeActive = false
+                    closeLeavingUwAlternative(leavingLogicalId)
                     currentLogicalMode = true
-                    // Stale UW selection must not steer the native bind or
-                    // its fallback to a physical child id.
-                    selectedLens = LensType.WIDE
-                    selectedLensId = cameraPlan.lensIds[LensType.WIDE]
-                    android.util.Log.i(
-                        "CameraRoute",
-                        "UW crossing native bind: logical=$leavingLogicalId " +
-                            "available=$available selector=logical"
-                    )
-                    delay(120)
                 } else {
                     camera2Engine.closeAll()
                     camera2Active = false
@@ -5858,32 +5898,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         } catch (fallbackError: Exception) {
                             try { provider.unbindAll() } catch (_: Exception) {}
                             if (leavingUwAlternative &&
-                                experimentalUltraWideSupported()
+                                restoreUwPreviewAfterNativeFailure(
+                                    leavingLogicalId, fallbackError.message
+                                )
                             ) {
-                                // Preserve a live preview: re-enter the UW
-                                // alternative just below 1x instead of a
-                                // dead camera that keeps restarting. The
-                                // user can cross again; no loop is started.
-                                val uwId = cameraPlan.lensIds[LensType.ULTRAWIDE]
-                                android.util.Log.w(
-                                    "CameraRoute",
-                                    "UW crossing native bind failed " +
-                                        "(${fallbackError.message}); " +
-                                        "restoring UW preview uw=$uwId"
-                                )
-                                camera2Engine.closeAllAndAwaitAvailable(
-                                    leavingLogicalId, timeoutMs = 2_500L
-                                )
-                                if (uwId != null && startCamera2(
-                                        LensType.ULTRAWIDE, 0.99f, uwId
-                                    )
-                                ) {
-                                    uwAlternativeActive = true
-                                    selectedLens = LensType.ULTRAWIDE
-                                    selectedLensId = uwId
-                                    cameraError = null
-                                    return@withLock
-                                }
+                                return@withLock
                             }
                             cameraError = fallbackError.localizedMessage ?: tr("Unable to start the camera")
                         }
