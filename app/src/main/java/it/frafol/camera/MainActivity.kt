@@ -991,6 +991,8 @@ private class CameraInterfaceUiState {
     lateinit var adaptiveActiveState: MutableState<Boolean>
     lateinit var adaptiveStatusState: MutableState<String?>
     lateinit var adaptiveFallbackStatusForMode: () -> String?
+    lateinit var adaptiveRuntimeRetryRef: IntArray
+    lateinit var adaptiveSessionDisabledRef: BooleanArray
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
     lateinit var applyEvOnly: () -> Unit
@@ -9591,6 +9593,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.adaptiveActiveState = adaptiveActiveState
     ui.adaptiveStatusState = adaptiveStatusState
     ui.adaptiveFallbackStatusForMode = ::adaptiveFallbackStatusForMode
+    ui.adaptiveRuntimeRetryRef = adaptiveRuntimeRetryRef
+    ui.adaptiveSessionDisabledRef = adaptiveSessionDisabledRef
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
     ui.applyEvOnly = ::applyEvOnly
@@ -12040,8 +12044,8 @@ micChooserOptions?.let { options ->
                     // Explicit retry clears cached timeout/busy/configure
                     // failures so it actually re-attempts the groups.
                     camera2Engine.clearAdaptiveCache()
-                    adaptiveSessionDisabledRef[0] = false
-                    adaptiveRuntimeRetryRef[0] = 0
+                    ui.adaptiveSessionDisabledRef[0] = false
+                    ui.adaptiveRuntimeRetryRef[0] = 0
                     rebindIfNotRecording()
                 },
                 onExportAdaptiveDiagnostics = {
