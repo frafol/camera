@@ -262,6 +262,14 @@ try {
 } catch (ignored) {}
 gradle.buildFinished { result ->
     if (result.failure != null) {
+        try {
+            def report = new File(rootDir, 'app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt')
+            if (report.exists()) {
+                report.readLines().findAll { it.contains('Error:') }.take(30).each {
+                    println "::error title=CI lint::${it.replace('\n',' | ').take(900)}"
+                }
+            }
+        } catch (ignored) {}
         diagLines.each { println "::error title=CI diagnostic line::${it}" }
         def c = result.failure
         while (c != null) {

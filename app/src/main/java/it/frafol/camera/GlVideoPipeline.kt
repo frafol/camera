@@ -2030,6 +2030,10 @@ class GlVideoPipeline(
 
     /** True only when the camera really delivered a BT.2020 HLG stream. */
     fun dataSpaceIsHlg(): Boolean {
+        // DataSpace accessors require API 33; LOG10/HLG is API 33+ only.
+        if (android.os.Build.VERSION.SDK_INT <
+            android.os.Build.VERSION_CODES.TIRAMISU
+        ) return false
         val ds = lastDataSpace
         return DataSpace.getStandard(ds) == DataSpace.STANDARD_BT2020 &&
             DataSpace.getTransfer(ds) == DataSpace.TRANSFER_HLG
