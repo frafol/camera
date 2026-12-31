@@ -372,7 +372,7 @@ fun FullProSettingsScreen(
                                     },
                                 checked = settings.experimentalAdaptiveMultiCamera,
                                 onCheckedChange = {
-                                    settings.setExperimentalAdaptiveMultiCamera(it)
+                                    settings.updateExperimentalAdaptiveMultiCamera(it)
                                     settings.save()
                                     if (it) {
                                         onAdaptiveRetry?.invoke()

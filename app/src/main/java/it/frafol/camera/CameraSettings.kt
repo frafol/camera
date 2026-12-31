@@ -231,7 +231,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      * this property back unchanged, so downgrading to 1.11.1 restores the
      * ultra-wide experiment exactly as the user had it. It is only ever
      * cleared here when the user turns the multi-camera switch off (see
-     * [setExperimentalAdaptiveMultiCamera]) or resets all settings; turning
+     * [updateExperimentalAdaptiveMultiCamera]) or resets all settings; turning
      * the multi-camera switch on deliberately does NOT mirror true into
      * this key, so a rollback never enables an experiment the user had
      * not already opted into on the old version.
@@ -270,7 +270,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      * user just turned off), while turning it on leaves the legacy key
      * as it was (see [experimentalUltraWideGlCrop]).
      */
-    fun setExperimentalAdaptiveMultiCamera(enabled: Boolean) {
+    fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
         experimentalAdaptiveMultiCamera = enabled
         if (!enabled) experimentalUltraWideGlCrop = false
     }
@@ -450,7 +450,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("ultraHdr", ultraHdr)
             .putBoolean("motionPhoto", motionPhoto)
             // Legacy key written back unchanged (rollback, see property doc);
-            // only cleared by setExperimentalAdaptiveMultiCamera(false)/reset.
+            // only cleared by updateExperimentalAdaptiveMultiCamera(false)/reset.
             .putBoolean("experimentalUltraWideGlCrop", experimentalUltraWideGlCrop)
             .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
             .putBoolean("rawJpeg", rawJpeg)
