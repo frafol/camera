@@ -5103,6 +5103,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
 
                 var boundCamera: Camera? = null
+                var restoredUwPreview = false
                 var lastAttemptCamera: Camera? = null
                 var boundFpsRange: Range<Int>? = selectedRange
                 var usedFallbackLens = false
@@ -5323,7 +5324,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     selectedLens = LensType.ULTRAWIDE
                                     selectedLensId = uwId
                                     cameraError = null
-                                    return@withLock
+                                    restoredUwPreview = true
                                 }
                             }
                             cameraError = fallbackError.localizedMessage ?: tr("Unable to start the camera")
@@ -5351,7 +5352,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[effectiveLens]
                     }
                     onCameraBound(camera, zoomTargetRef[0], boundFpsRange)
-                } else if (cameraError == null) {
+                } else if (cameraError == null && !restoredUwPreview) {
                     cameraError = tr("The selected camera is not available")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {

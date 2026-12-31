@@ -255,7 +255,7 @@ try {
     loggingOutput.addOutputEventListener { event ->
         try {
             def text = event.message?.toString() ?: ''
-            if (text.contains('e: file://') || text.contains('error:')) {
+            if (text.contains('e: file://') || text.contains('error:') || text.contains('Internal compiler') || text.contains('Caused by') || text.contains('exception:')) {
                 println "::error title=Kotlin diagnostic::${text.replace('\n', ' | ').take(3000)}"
             }
         } catch (ignored) {}
