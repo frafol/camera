@@ -230,3 +230,17 @@ gradle.buildFinished { result ->
         }
     }
 }
+// TEMP-DIAGNOSTIC-2
+try {
+    def loggingManager = gradle.services.get(org.gradle.internal.logging.LoggingManagerInternal)
+    loggingManager.addOutputEventListener { event ->
+        try {
+            def msg = event.message?.toString()
+            if (msg != null && (msg.contains('e: ') || msg.contains('error:'))) {
+                println "::error::KOTLIN ${msg.replace('\n',' | ').take(900)}"
+            }
+        } catch (Exception ignored) {}
+    }
+} catch (Exception e) {
+    println "::error::DIAG2 listener failed ${e.message}"
+}
