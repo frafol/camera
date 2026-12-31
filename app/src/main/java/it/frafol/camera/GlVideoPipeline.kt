@@ -4,7 +4,10 @@ import android.graphics.Matrix as AndroidMatrix
 import android.hardware.DataSpace
 import android.opengl.GLES30
 import android.os.Build
+import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
+import android.media.Image
+import android.media.ImageReader
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -34,6 +37,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.EglBase
 import org.webrtc.EglBase14
 import org.webrtc.TextureBufferImpl
@@ -167,17 +172,17 @@ internal object GlVideoShaders {
                     vec3 acc = vec3(0.0);
                     for (int i = 0; i < 8; i++) {
                         float k = 1.0 - uBlur * float(i) / 7.0;
-                        acc += texture2D(uTex, vCenter + d * k).rgb;
+                        acc += sampleCamera(vCenter + d * k);
                     }
                     gl_FragColor = vec4(applyColorTransform(applyStreamLook(acc / 8.0) * uGain), uAlpha);
                     return;
                 }
-                vec3 c = texture2D(uTex, vTex).rgb;
+                vec3 c = sampleCamera(vTex);
                 if (uSharpen > 0.01) {
-                    vec3 n = texture2D(uTex, vTex + vec2(0.0, uTexelStep.y)).rgb;
-                    vec3 s = texture2D(uTex, vTex - vec2(0.0, uTexelStep.y)).rgb;
-                    vec3 e = texture2D(uTex, vTex + vec2(uTexelStep.x, 0.0)).rgb;
-                    vec3 w = texture2D(uTex, vTex - vec2(uTexelStep.x, 0.0)).rgb;
+                    vec3 n = sampleCamera(vTex + vec2(0.0, uTexelStep.y));
+                    vec3 s = sampleCamera(vTex - vec2(0.0, uTexelStep.y));
+                    vec3 e = sampleCamera(vTex + vec2(uTexelStep.x, 0.0));
+                    vec3 w = sampleCamera(vTex - vec2(uTexelStep.x, 0.0));
                     vec3 detail = c * 4.0 - (n + s + e + w);
                     c = clamp(c + detail * (uSharpen * 0.22), 0.0, 1.0);
                 }
@@ -198,14 +203,42 @@ internal object GlVideoShaders {
             val colorUniform = "uniform float uColorTransform; "
             return "#extension GL_OES_EGL_image_external : require\n" +
                 precision + "uniform samplerExternalOES uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
-                "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
+                "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" +
+                "vec3 sampleCamera(vec2 uv) { return texture2D(uTex, uv).rgb; }\n" + blurBody
         }
 
         fun fragment2d(tenBit: Boolean): String {
             val precision = if (tenBit) "precision highp float; " else "precision mediump float; "
             val colorUniform = "uniform float uColorTransform; "
             return precision + "uniform sampler2D uTex; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
-                "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" + blurBody
+                "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" +
+                "vec3 sampleCamera(vec2 uv) { return texture2D(uTex, uv).rgb; }\n" + blurBody
+        }
+
+        /**
+         * Adaptive YUV_420_888 source: Y in a LUMINANCE texture, U/V
+         * deinterleaved into a LUMINANCE_ALPHA texture (r=U, a=V), both
+         * sampled with the same coordinates (chroma is half resolution,
+         * LINEAR filtering upsamples it). Conversion is BT.601 limited
+         * range, the Camera2 default for YUV_420_888 streams. Limitation:
+         * the ImageReader path carries no DataSpace, so a stream the HAL
+         * actually produced as BT.709/BT.2020/HLG would be converted with
+         * the wrong matrix/range here; do not combine YUV adaptive
+         * sources with the LOG10/HLG colour profile. Everything else
+         * (zoom crop, sharpening, stream look, colour transform) is the
+         * shared blurBody, so YUV framing/effects match OES exactly.
+         */
+        fun fragmentYuv(tenBit: Boolean): String {
+            val precision = if (tenBit) "precision highp float; " else "precision mediump float; "
+            val colorUniform = "uniform float uColorTransform; "
+            return precision + "uniform sampler2D uTexY; uniform sampler2D uTexUv; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
+                "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" +
+                "vec3 sampleCamera(vec2 uv) {" +
+                " float y = 1.16438356 * (texture2D(uTexY, uv).r - 0.0625);" +
+                " vec2 chroma = texture2D(uTexUv, uv).ra - vec2(0.5);" +
+                " return clamp(vec3(y + 1.59602679 * chroma.y," +
+                " y - 0.39176229 * chroma.x - 0.81296765 * chroma.y," +
+                " y + 2.01723214 * chroma.x), 0.0, 1.0); }\n" + blurBody
         }
 
         // Last-resort passthrough programs. If a future edit or a strict
@@ -247,6 +280,25 @@ internal object GlVideoShaders {
             varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
             void main() {
                 vec3 c = texture2D(uTex, vTex).rgb;
+                gl_FragColor = vec4(c * uGain, uAlpha);
+            }
+        """.trimIndent()
+
+        // BT.601 limited-range passthrough; see fragmentYuv for the
+        // colour-space limitation of the YUV adaptive path.
+        val fallbackFragmentYuv = """
+            precision mediump float;
+            uniform sampler2D uTexY;
+            uniform sampler2D uTexUv;
+            uniform float uAlpha;
+            uniform vec3 uGain;
+            varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
+            void main() {
+                float y = 1.16438356 * (texture2D(uTexY, vTex).r - 0.0625);
+                vec2 chroma = texture2D(uTexUv, vTex).ra - vec2(0.5);
+                vec3 c = clamp(vec3(y + 1.59602679 * chroma.y,
+                    y - 0.39176229 * chroma.x - 0.81296765 * chroma.y,
+                    y + 2.01723214 * chroma.x), 0.0, 1.0);
                 gl_FragColor = vec4(c * uGain, uAlpha);
             }
         """.trimIndent()
@@ -535,6 +587,112 @@ internal object GlVideoShaders {
 }
 
 /**
+ * Transport of one adaptive source. [OES] is a SurfaceTexture
+ * (PRIVATE/HAL buffers); [YUV_420_888] is an ImageReader surface whose
+ * planes are uploaded to GL textures and converted in the shader.
+ * YUV exists because the logical multi-camera guarantee is an
+ * equal-size YUV_420_888 stream on every physical lens, while a
+ * SurfaceTexture stream is PRIVATE and not part of that guarantee.
+ * Sources of both kinds may be mixed in one configuration.
+ */
+enum class GlAdaptiveSourceKind { OES, YUV_420_888 }
+
+/**
+ * One physical-lens input of the adaptive multi-source mode.
+ *
+ * [lensFactor] is the source's native magnification relative to the 1x
+ * reference (0.6 ultra-wide, 1.0 main, 3.0 tele, ...), with no extra
+ * Camera2 zoom crop applied to the stream. While adaptive sources are
+ * configured, [GlVideoPipeline.setDisplayMag] is the desired total
+ * magnification for every output and the GL pass crops the displayed
+ * source by `desiredMag / lensFactor` (clamped to at least 1, so a
+ * source narrower than the desired framing is shown uncropped and the
+ * effective magnification is its lens factor). [width]/[height] are the
+ * stream size handed to Camera2 for this source;
+ * [sensorOrientationDegrees] is that sensor's orientation.
+ *
+ * [kind] selects the transport (default [GlAdaptiveSourceKind.OES],
+ * the pre-YUV behaviour). For [GlAdaptiveSourceKind.YUV_420_888] the
+ * returned surface is an ImageReader surface of exactly
+ * [width]x[height] YUV_420_888 and [yuvMaxImages] (2 or 3) is its
+ * queue depth: 3 absorbs a busy GL thread, 2 minimises latency/memory;
+ * frames beyond the queue are dropped by the HAL, never queued by us.
+ * [yuvMaxImages] is ignored for OES sources. YUV conversion is BT.601
+ * limited range in the GPU shader (see GlVideoShaders.fragmentYuv for
+ * the colour-space limitation); there is no CPU RGB conversion.
+ */
+data class GlAdaptiveSourceConfig(
+    val id: String,
+    val lensFactor: Float,
+    val sensorOrientationDegrees: Int,
+    val width: Int,
+    val height: Int,
+    val kind: GlAdaptiveSourceKind = GlAdaptiveSourceKind.OES,
+    val yuvMaxImages: Int = 3
+)
+
+/**
+ * Per-source adaptive metrics. [frameCount] counts frames latched with
+ * updateTexImage (a producer running ahead of the GL thread coalesces,
+ * so this can be lower than the sensor frame count). [fps] is an EMA of
+ * latched-frame arrival intervals, reported as 0 once the source has
+ * been silent for over a second. [frameAgeMs] is -1 before the first
+ * frame; [recent] means a frame arrived within the last 250 ms.
+ * [lastFrameTimestampNs] is the sensor timestamp (SurfaceTexture
+ * timestamp for OES, Image timestamp for YUV; same Camera2 clock),
+ * [lastFrameArrivalElapsedNs] is elapsedRealtimeNanos at latch/upload
+ * time. For YUV, [frameCount] counts frames actually uploaded (the
+ * listener acquires only the latest image, so HAL-dropped frames are
+ * not counted), exactly like OES latch coalescing.
+ */
+data class GlAdaptiveSourceStatus(
+    val id: String,
+    val lensFactor: Float,
+    val sensorOrientationDegrees: Int,
+    val width: Int,
+    val height: Int,
+    val frameCount: Long,
+    val fps: Float,
+    val lastFrameTimestampNs: Long,
+    val lastFrameArrivalElapsedNs: Long,
+    val frameAgeMs: Long,
+    val recent: Boolean,
+    val displayed: Boolean,
+    val requested: Boolean,
+    val kind: GlAdaptiveSourceKind
+)
+
+/**
+ * Adaptive multi-source snapshot. [displayedSourceId] is the source
+ * actually feeding preview/recorder/live; it only changes to a source
+ * with a recent frame. [pendingSourceId] is a requested source still
+ * waiting for its first recent frame while the previous valid source
+ * keeps rendering. [displayedStale] means the displayed source has had
+ * no frame for over 250 ms and no other recent source could take over
+ * (the last frame stays on screen; nothing is fabricated).
+ * [lastSwitchLatencyMs] is request-to-activation time of the last
+ * requested switch, -1 if none completed yet.
+ */
+data class GlAdaptivePipelineStatus(
+    val configured: Boolean,
+    val requestedSourceId: String?,
+    val displayedSourceId: String?,
+    val pendingSourceId: String?,
+    val displayedFrameAgeMs: Long,
+    val displayedStale: Boolean,
+    val desiredMag: Float,
+    val displayedLensFactor: Float?,
+    val cropScale: Float,
+    val effectiveMag: Float?,
+    val switchCount: Long,
+    val lastSwitchLatencyMs: Long,
+    val lastSwitchFromId: String?,
+    val lastSwitchToId: String?,
+    val pendingAgeMs: Long,
+    val sources: List<GlAdaptiveSourceStatus>
+)
+
+/**
  * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
  *
  * What's new in v25:
@@ -586,6 +744,9 @@ class GlVideoPipeline(
         val uUvRotSin = GLES20.glGetUniformLocation(id, "uUvRotSin")
         val uColorTransform = GLES20.glGetUniformLocation(id, "uColorTransform")
         val uMaskTexel = GLES20.glGetUniformLocation(id, "uMaskTexel")
+        // YUV adaptive program only; -1 on the OES/2D programs.
+        val uTexY = GLES20.glGetUniformLocation(id, "uTexY")
+        val uTexUv = GLES20.glGetUniformLocation(id, "uTexUv")
     }
 
     private data class StreamLook(val matrix: FloatArray, val vignette: Float, val grain: Float)
@@ -610,6 +771,141 @@ class GlVideoPipeline(
     private var camSurface: Surface? = null
     private var camW = 1920
     private var camH = 1080
+
+    // ---- Adaptive multi-source inputs (up to 4 physical lenses) ----
+    // Empty unless configureAdaptiveSources() was called: every adaptive
+    // branch below is gated on adaptiveConfigured, so the single-source
+    // path above (oesTex/st/camSurface) is behaviorally unchanged.
+    // All AdaptiveSource state is confined to the GL handler thread;
+    // only the @Volatile snapshots are read from caller threads.
+    private class AdaptiveSource(
+        val config: GlAdaptiveSourceConfig,
+        /** OES texture, or the Y-plane texture for YUV sources. */
+        val texture: Int,
+        /** UV-plane texture for YUV sources, 0 for OES. */
+        val uvTexture: Int,
+        val surfaceTexture: SurfaceTexture?,
+        val imageReader: ImageReader?,
+        val surface: Surface
+    ) {
+        val orientationDegrees: Int =
+            ((config.sensorOrientationDegrees % 360) + 360) % 360
+        val isYuv: Boolean get() =
+            config.kind == GlAdaptiveSourceKind.YUV_420_888
+        // OES: SurfaceTexture transform. YUV: crop-rect + vertical flip
+        // mapping built per frame in uploadYuvImage (image rows are
+        // top-first, GL v=0 is the first uploaded row).
+        val matrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        var pendingFrame = false
+        var frameCount = 0L
+        var lastFrameTimestampNs = 0L
+        var lastFrameArrivalElapsedNs = 0L
+        var fpsEma = 0f
+        // YUV upload scratch, reused across frames (GL thread only).
+        // Texture storage is allocated once per size and updated with
+        // glTexSubImage2D; the byte arrays are only for stride repacking.
+        var yTexW = 0
+        var yTexH = 0
+        var uvTexW = 0
+        var uvTexH = 0
+        var yBytes = ByteArray(0)
+        var uvBytes = ByteArray(0)
+        var rowScratchA = ByteArray(0)
+        var yUploadBuffer: ByteBuffer? = null
+        var uvUploadBuffer: ByteBuffer? = null
+    }
+
+    private val adaptiveSources = mutableListOf<AdaptiveSource>()
+    @Volatile private var adaptiveConfigured = false
+    @Volatile private var adaptiveSourceIds: Set<String> = emptySet()
+    @Volatile private var adaptiveRequestedId: String? = null
+    @Volatile private var adaptiveDisplayedId: String? = null
+    @Volatile private var adaptiveDisplayedWidth = 0
+    @Volatile private var adaptiveDisplayedHeight = 0
+    @Volatile private var adaptiveDisplayedOrientation = 90
+    @Volatile private var cachedAdaptiveStatus: GlAdaptivePipelineStatus? = null
+    // Bumped on every configure/clear/teardown so a frame-available
+    // callback queued by a released source can never latch (or be
+    // mistaken for) a same-id source of the next configuration.
+    private var adaptiveGeneration = 0
+    private var adaptivePendingSinceNs = 0L
+    private var adaptiveSwitchCount = 0L
+    private var adaptiveLastSwitchLatencyMs = -1L
+    private var adaptiveLastSwitchFromId: String? = null
+    private var adaptiveLastSwitchToId: String? = null
+    private var adaptiveStaleReported = false
+    private var adaptiveLastStatusEmitNs = 0L
+
+    /**
+     * Adaptive status callback, invoked on the GL thread on configure,
+     * request, activation/fallback, stale/recovery, clear, and every
+     * 500 ms while configured. Must be non-blocking and must not call
+     * the blocking configure/clear/status APIs; post to another thread
+     * for real work. [requestAdaptiveSource] is safe to call from it.
+     */
+    @Volatile var adaptiveStatusSink: ((GlAdaptivePipelineStatus) -> Unit)? = null
+
+    val isAdaptiveConfigured: Boolean get() = adaptiveConfigured
+    val adaptiveDisplayedSourceId: String? get() = adaptiveDisplayedId
+    val adaptiveRequestedSourceId: String? get() = adaptiveRequestedId
+
+    /**
+     * Never-freeze watchdog: if the displayed source goes stale
+     * (>250 ms without a frame) while another source is recent, that
+     * source takes over and renders immediately; if nothing is recent
+     * the stale state is reported once via [adaptiveStatusSink] and the
+     * last frame stays up until any source delivers again.
+     */
+    private val adaptiveWatchdog = object : Runnable {
+        override fun run() {
+            if (!started || !adaptiveConfigured) return
+            val nowNs = SystemClock.elapsedRealtimeNanos()
+            val displayed = displayedAdaptiveSource()
+            if (displayed != null &&
+                adaptiveFrameAgeMs(displayed, nowNs) > ADAPTIVE_RECENT_FRAME_MS
+            ) {
+                val requested = adaptiveSources.firstOrNull {
+                    it.config.id == adaptiveRequestedId
+                }
+                val fallback = if (requested != null && requested != displayed &&
+                    isAdaptiveSourceRecent(requested, nowNs)
+                ) {
+                    requested
+                } else {
+                    bestAdaptiveSource(
+                        adaptiveSources.filter { it != displayed }, nowNs
+                    )
+                }
+                if (fallback != null) {
+                    activateAdaptiveSource(
+                        fallback, nowNs,
+                        requestedSwitch = fallback.config.id == adaptiveRequestedId
+                    )
+                    renderCurrentAdaptiveFrame()
+                } else if (!adaptiveStaleReported) {
+                    adaptiveStaleReported = true
+                    Log.w(
+                        tag,
+                        "adaptive displayed source ${displayed.config.id} stale " +
+                            "ageMs=${adaptiveFrameAgeMs(displayed, nowNs)} " +
+                            "requested=$adaptiveRequestedId"
+                    )
+                    emitAdaptiveStatus(nowNs)
+                }
+            } else if (displayed != null && adaptiveStaleReported) {
+                adaptiveStaleReported = false
+                emitAdaptiveStatus(nowNs)
+            }
+            if (adaptiveStatusSink != null &&
+                nowNs - adaptiveLastStatusEmitNs >= ADAPTIVE_STATUS_PERIOD_MS * 1_000_000L
+            ) {
+                emitAdaptiveStatus(nowNs)
+            }
+            if (started && adaptiveConfigured) {
+                handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
+            }
+        }
+    }
     /**
      * Pool of WebRTC frame targets. A single shared texture forced every frame to wait until the
      * encoder released the previous one, so an encode taking longer than one frame interval
@@ -633,6 +929,7 @@ class GlVideoPipeline(
     private var lastLiveEncoderPtsNs = 0L
     private var oesProg: Prog? = null
     private var texProg: Prog? = null
+    private var yuvProg: Prog? = null
     private var fbo = 0
     private var holdTex = 0
     private var holdW = 0
@@ -878,10 +1175,668 @@ class GlVideoPipeline(
     }
 
     fun cameraSurface(width: Int, height: Int): Surface? = sync {
+        // Adaptive mode owns the inputs; feeding the single-source
+        // surface then would render nothing, so fail loudly with null.
+        if (adaptiveConfigured) return@sync null
         camW = width
         camH = height
         st?.setDefaultBufferSize(width, height)
         camSurface
+    }
+
+    // -----------------------------------------------------------------
+    // Adaptive multi-source API
+    //
+    // Contract while adaptive sources are configured:
+    // - setDisplayMag(desired total magnification) drives the GL crop
+    //   of the displayed source for preview, recorder and live alike;
+    //   setCameraMag/setSoftwareZoom/beginSwitch are ignored (the
+    //   pipeline owns camera magnification and switching is frame-gated,
+    //   with no hold/REVEAL transition).
+    // - Each OES source's SurfaceTexture is latched on the GL handler
+    //   for every frame, displayed or not, so producer queues never
+    //   stall; each YUV source's ImageReader listener (also on the GL
+    //   handler) acquires the latest image, uploads its planes and
+    //   closes it immediately, displayed or not, so a switch can
+    //   activate on the already-uploaded frame exactly like OES. Only
+    //   the displayed source (or a source being activated) renders to
+    //   the outputs; other frames are discarded after latch/upload.
+    //   Uploading every YUV source costs one plane upload per source
+    //   per frame (plus a chroma deinterleave); that is the price of
+    //   OES-identical switch gating, keep YUV sizes preview-sized.
+    // - Cinematic scene, Horizon Lock, stream look and the live passes
+    //   all consume the displayed source through the normal draw path,
+    //   YUV included. Denoise is the one bypass: its shader samples
+    //   samplerExternalOES, so a displayed YUV source renders without
+    //   denoise (dnValid stays false) instead of breaking. A source
+    //   switch invalidates the cinematic mask and the denoise temporal
+    //   history.
+    // - Surfaces are owned by the pipeline: never release them (the
+    //   YUV surface belongs to its ImageReader). Stop the Camera2
+    //   session using them before reconfiguring, clearing or releasing
+    //   the pipeline; teardown then closes the ImageReaders and deletes
+    //   their textures on the GL thread.
+    // -----------------------------------------------------------------
+
+    private fun validateAdaptiveConfigs(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String?
+    ) {
+        require(configs.isNotEmpty()) { "At least one adaptive source is required" }
+        require(configs.size <= MAX_ADAPTIVE_SOURCES) {
+            "At most $MAX_ADAPTIVE_SOURCES adaptive sources are supported"
+        }
+        require(configs.map { it.id }.distinct().size == configs.size) {
+            "Adaptive source ids must be distinct"
+        }
+        for (config in configs) {
+            require(config.id.isNotBlank()) { "Adaptive source id must not be blank" }
+            require(config.lensFactor.isFinite() &&
+                config.lensFactor in 0.05f..100f
+            ) { "Adaptive lens factor out of range: ${config.lensFactor}" }
+            require(config.width > 0 && config.height > 0) {
+                "Adaptive source size must be positive: ${config.width}x${config.height}"
+            }
+            require(config.kind != GlAdaptiveSourceKind.YUV_420_888 ||
+                config.yuvMaxImages in 2..3
+            ) {
+                "Adaptive YUV maxImages must be 2 or 3: ${config.yuvMaxImages}"
+            }
+        }
+        require(initialSourceId == null || configs.any { it.id == initialSourceId }) {
+            "Initial adaptive source not in configs: $initialSourceId"
+        }
+    }
+
+    /**
+     * Creates one input per config on the GL thread (OES:
+     * SurfaceTexture+Surface; YUV_420_888: ImageReader+its surface,
+     * starting the pipeline first if needed) and returns them
+     * by source id, in config order. Blocks the caller on a latch
+     * until the GL thread has created them; do not call from a thread
+     * the GL thread waits on. Replaces any previous adaptive
+     * configuration (old surfaces are released). Returns an empty map
+     * if the pipeline is released or EGL/source creation fails, in
+     * which case no adaptive sources remain configured. The initial
+     * source (default: first config) is requested immediately but only
+     * displayed once a recent frame from it arrives; until then the
+     * first source to deliver a frame is displayed as fallback.
+     */
+    fun configureAdaptiveSources(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String? = null
+    ): Map<String, Surface> {
+        validateAdaptiveConfigs(configs, initialSourceId)
+        if (!thread.isAlive) return emptyMap()
+        if (!ensureStarted()) return emptyMap()
+        return sync { configureAdaptiveSourcesOnGl(configs, initialSourceId) }
+            ?: emptyMap()
+    }
+
+    /**
+     * Non-blocking [configureAdaptiveSources]; [onReady] runs on the
+     * GL thread (on the caller thread only if the pipeline was already
+     * released), so hand the surfaces to the Camera2 thread from there.
+     */
+    fun configureAdaptiveSourcesAsync(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String? = null,
+        onReady: (Map<String, Surface>) -> Unit
+    ) {
+        validateAdaptiveConfigs(configs, initialSourceId)
+        configureAdaptiveSourcesAsyncInternal(configs, initialSourceId, { true }, onReady)
+    }
+
+    /** Suspend variant of [configureAdaptiveSourcesAsync] for the Camera2 engine. */
+    suspend fun awaitAdaptiveSources(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String? = null
+    ): Map<String, Surface> {
+        validateAdaptiveConfigs(configs, initialSourceId)
+        return suspendCancellableCoroutine { cont ->
+            configureAdaptiveSourcesAsyncInternal(
+                configs, initialSourceId, { cont.isActive }
+            ) { surfaces ->
+                if (cont.isActive) cont.resume(surfaces)
+            }
+        }
+    }
+
+    private fun configureAdaptiveSourcesAsyncInternal(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String?,
+        shouldProceed: () -> Boolean,
+        onReady: (Map<String, Surface>) -> Unit
+    ) {
+        if (!thread.isAlive) {
+            onReady(emptyMap())
+            return
+        }
+        handler.post {
+            val result = try {
+                if (!shouldProceed()) {
+                    emptyMap()
+                } else {
+                    if (!started) {
+                        initGl()
+                        started = true
+                    }
+                    configureAdaptiveSourcesOnGl(configs, initialSourceId)
+                }
+            } catch (e: Throwable) {
+                Log.e(tag, "adaptive configure failed", e)
+                emptyMap()
+            }
+            try {
+                onReady(result)
+            } catch (e: Throwable) {
+                Log.e(tag, "adaptive configure callback failed", e)
+            }
+        }
+    }
+
+    /** Surface for one configured adaptive source, or null if unknown/cleared. */
+    fun adaptiveSourceSurface(sourceId: String): Surface? {
+        if (!thread.isAlive) return null
+        return sync {
+            adaptiveSources.firstOrNull { it.config.id == sourceId }?.surface
+        }
+    }
+
+    /** Snapshot of all configured adaptive surfaces by source id. */
+    fun adaptiveSourceSurfaces(): Map<String, Surface> {
+        if (!thread.isAlive) return emptyMap()
+        return sync {
+            adaptiveSources.associate { it.config.id to it.surface }
+        } ?: emptyMap()
+    }
+
+    /**
+     * Requests [sourceId] as the displayed source. Non-blocking: the
+     * request is processed on the GL thread and returns true if the id
+     * is currently configured. Activation is frame-gated: if the
+     * source delivered a frame within the last 250 ms it becomes
+     * displayed immediately (and renders once); otherwise the previous
+     * valid source keeps rendering until the requested source's next
+     * frame arrives, however long that takes. Progress and switch
+     * latency are reported via [adaptiveStatusSink]/[adaptiveStatus].
+     */
+    fun requestAdaptiveSource(sourceId: String): Boolean {
+        if (!adaptiveConfigured || sourceId !in adaptiveSourceIds ||
+            !thread.isAlive
+        ) {
+            return false
+        }
+        handler.post { requestAdaptiveSourceOnGl(sourceId) }
+        return true
+    }
+
+    /**
+     * Releases all adaptive sources and returns to single-source mode
+     * (YUV ImageReaders are closed and their textures deleted).
+     * Blocks on the GL thread like [configureAdaptiveSources]. The
+     * caller must have stopped the Camera2 session feeding the
+     * adaptive surfaces first, and must re-obtain [cameraSurface] and
+     * rebuild its session before single-source frames render again
+     * (the previous single-source frame is not redisplayed).
+     */
+    fun clearAdaptiveSources() {
+        if (!thread.isAlive) return
+        sync { clearAdaptiveSourcesOnGl(); Unit }
+    }
+
+    /** Non-blocking [clearAdaptiveSources]; [onCleared] runs on the GL thread. */
+    fun clearAdaptiveSourcesAsync(onCleared: () -> Unit = {}) {
+        if (!thread.isAlive) {
+            onCleared()
+            return
+        }
+        handler.post {
+            try {
+                clearAdaptiveSourcesOnGl()
+            } catch (e: Throwable) {
+                Log.e(tag, "adaptive clear failed", e)
+            }
+            try {
+                onCleared()
+            } catch (e: Throwable) {
+                Log.e(tag, "adaptive clear callback failed", e)
+            }
+        }
+    }
+
+    /** Suspend variant of [clearAdaptiveSourcesAsync]. */
+    suspend fun awaitClearAdaptiveSources() {
+        suspendCancellableCoroutine { cont ->
+            clearAdaptiveSourcesAsync {
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
+    }
+
+    /**
+     * Fresh adaptive snapshot, computed on the GL thread (blocking
+     * latch, like the other sync APIs). After release, or if the GL
+     * thread stays busy past the sync timeout, returns the last
+     * emitted snapshot instead of blocking forever.
+     */
+    fun adaptiveStatus(): GlAdaptivePipelineStatus {
+        if (!thread.isAlive) return emptyAdaptiveStatus()
+        return sync { adaptiveStatusSnapshot() }
+            ?: cachedAdaptiveStatus
+            ?: emptyAdaptiveStatus()
+    }
+
+    private fun emptyAdaptiveStatus(): GlAdaptivePipelineStatus =
+        GlAdaptivePipelineStatus(
+            configured = false,
+            requestedSourceId = null,
+            displayedSourceId = null,
+            pendingSourceId = null,
+            displayedFrameAgeMs = -1L,
+            displayedStale = false,
+            desiredMag = trackMag,
+            displayedLensFactor = null,
+            cropScale = 1f,
+            effectiveMag = null,
+            switchCount = 0L,
+            lastSwitchLatencyMs = -1L,
+            lastSwitchFromId = null,
+            lastSwitchToId = null,
+            pendingAgeMs = 0L,
+            sources = emptyList()
+        )
+
+    private fun configureAdaptiveSourcesOnGl(
+        configs: List<GlAdaptiveSourceConfig>,
+        initialSourceId: String?
+    ): Map<String, Surface> {
+        if (display == EGL14.EGL_NO_DISPLAY ||
+            context == EGL14.EGL_NO_CONTEXT ||
+            pbuffer == EGL14.EGL_NO_SURFACE ||
+            !EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+        ) {
+            Log.w(tag, "adaptive configure: no current EGL context")
+            return emptyMap()
+        }
+        releaseAdaptiveSourcesOnGl()
+        adaptiveConfigured = false
+        adaptiveSourceIds = emptySet()
+        adaptiveRequestedId = null
+        adaptiveDisplayedId = null
+        adaptiveDisplayedWidth = 0
+        adaptiveDisplayedHeight = 0
+        adaptivePendingSinceNs = 0L
+        adaptiveSwitchCount = 0L
+        adaptiveLastSwitchLatencyMs = -1L
+        adaptiveLastSwitchFromId = null
+        adaptiveLastSwitchToId = null
+        adaptiveStaleReported = false
+        mode = Mode.NORMAL
+        awaitingStream = false
+        gotFirstFrame = false
+        dnValid = false
+        dnHavePrev = false
+        invalidateCinematicMask()
+        // Adaptive mode owns magnification: crop comes from
+        // trackMag/lensFactor, never from a leftover software zoom.
+        swZoom = 1f
+        camMag = trackMag
+
+        val generation = adaptiveGeneration
+        val created = mutableListOf<AdaptiveSource>()
+        val pendingTextures = mutableListOf<Int>()
+        var pendingSurfaceTexture: SurfaceTexture? = null
+        var pendingImageReader: ImageReader? = null
+        var pendingSurface: Surface? = null
+        try {
+            for (config in configs) {
+                val sourceId = config.id
+                if (config.kind == GlAdaptiveSourceKind.YUV_420_888) {
+                    val yTexture = createAdaptiveTexture(GLES20.GL_TEXTURE_2D)
+                    pendingTextures += yTexture
+                    val uvTexture = createAdaptiveTexture(GLES20.GL_TEXTURE_2D)
+                    pendingTextures += uvTexture
+                    val reader = ImageReader.newInstance(
+                        config.width, config.height,
+                        ImageFormat.YUV_420_888, config.yuvMaxImages
+                    )
+                    pendingImageReader = reader
+                    reader.setOnImageAvailableListener(
+                        { onAdaptiveYuvImageAvailable(generation, sourceId) },
+                        handler
+                    )
+                    // Surface belongs to the reader: never release it
+                    // separately, close() owns it.
+                    created += AdaptiveSource(
+                        config, yTexture, uvTexture, null, reader,
+                        reader.surface
+                    )
+                } else {
+                    val texture =
+                        createAdaptiveTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+                    pendingTextures += texture
+                    val surfaceTexture = SurfaceTexture(texture)
+                    pendingSurfaceTexture = surfaceTexture
+                    surfaceTexture.setDefaultBufferSize(
+                        config.width, config.height
+                    )
+                    surfaceTexture.setOnFrameAvailableListener(
+                        { onAdaptiveFrameAvailable(generation, sourceId) },
+                        handler
+                    )
+                    val surface = Surface(surfaceTexture)
+                    pendingSurface = surface
+                    created += AdaptiveSource(
+                        config, texture, 0, surfaceTexture, null, surface
+                    )
+                }
+                pendingTextures.clear()
+                pendingSurfaceTexture = null
+                pendingImageReader = null
+                pendingSurface = null
+            }
+        } catch (e: Throwable) {
+            Log.e(tag, "adaptive source creation failed; rolled back", e)
+            try { pendingSurface?.release() } catch (_: Exception) {}
+            try { pendingSurfaceTexture?.release() } catch (_: Exception) {}
+            try {
+                pendingImageReader?.setOnImageAvailableListener(null, handler)
+            } catch (_: Exception) {}
+            try { pendingImageReader?.close() } catch (_: Exception) {}
+            val textures = created.flatMap {
+                listOf(it.texture, it.uvTexture)
+            }.filter { it != 0 } + pendingTextures
+            releaseAdaptiveSourceObjects(created)
+            if (textures.isNotEmpty()) {
+                GLES20.glDeleteTextures(
+                    textures.size, textures.toIntArray(), 0
+                )
+            }
+            adaptiveGeneration++
+            emitAdaptiveStatus()
+            return emptyMap()
+        }
+
+        adaptiveSources.clear()
+        adaptiveSources.addAll(created)
+        adaptiveSourceIds = configs.map { it.id }.toSet()
+        adaptiveRequestedId = initialSourceId ?: configs.first().id
+        adaptivePendingSinceNs = SystemClock.elapsedRealtimeNanos()
+        adaptiveConfigured = true
+        handler.removeCallbacks(adaptiveWatchdog)
+        handler.postDelayed(adaptiveWatchdog, ADAPTIVE_WATCHDOG_MS)
+        Log.i(
+            tag,
+            "adaptive sources configured: " +
+                configs.joinToString {
+                    "${it.id}@${it.lensFactor}x ${it.width}x${it.height} ${it.kind}"
+                } +
+                " initial=$adaptiveRequestedId"
+        )
+        emitAdaptiveStatus()
+        return created.associate { it.config.id to it.surface }
+    }
+
+    /** One LINEAR/CLAMP texture of [target]; GL thread, EGL current. */
+    private fun createAdaptiveTexture(target: Int): Int {
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        check(t[0] != 0) { "glGenTextures returned 0" }
+        GLES20.glBindTexture(target, t[0])
+        GLES20.glTexParameteri(
+            target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR
+        )
+        GLES20.glTexParameteri(
+            target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR
+        )
+        GLES20.glTexParameteri(
+            target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE
+        )
+        GLES20.glTexParameteri(
+            target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
+        )
+        return t[0]
+    }
+
+    private fun clearAdaptiveSourcesOnGl() {
+        if (!adaptiveConfigured && adaptiveSources.isEmpty()) return
+        releaseAdaptiveSourcesOnGl()
+        adaptiveConfigured = false
+        adaptiveSourceIds = emptySet()
+        adaptiveRequestedId = null
+        adaptiveDisplayedId = null
+        adaptiveDisplayedWidth = 0
+        adaptiveDisplayedHeight = 0
+        adaptivePendingSinceNs = 0L
+        adaptiveStaleReported = false
+        mode = Mode.NORMAL
+        awaitingStream = false
+        gotFirstFrame = false
+        dnValid = false
+        dnHavePrev = false
+        invalidateCinematicMask()
+        emitAdaptiveStatus()
+    }
+
+    /**
+     * Releases every adaptive source (SurfaceTexture/Surface or
+     * ImageReader, plus textures). GL thread only; the caller must
+     * have stopped the Camera2 session feeding the surfaces first.
+     * Listeners are detached and the generation bumped before closing,
+     * so a queued callback can never acquire from a closed reader.
+     */
+    private fun releaseAdaptiveSourcesOnGl() {
+        handler.removeCallbacks(adaptiveWatchdog)
+        adaptiveGeneration++
+        if (adaptiveSources.isEmpty()) return
+        val sources = adaptiveSources.toList()
+        adaptiveSources.clear()
+        releaseAdaptiveSourceObjects(sources)
+        if (display != EGL14.EGL_NO_DISPLAY &&
+            context != EGL14.EGL_NO_CONTEXT &&
+            pbuffer != EGL14.EGL_NO_SURFACE &&
+            EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+        ) {
+            val textures = sources.flatMap {
+                listOf(it.texture, it.uvTexture)
+            }.filter { it != 0 }
+            if (textures.isNotEmpty()) {
+                GLES20.glDeleteTextures(textures.size, textures.toIntArray(), 0)
+            }
+        }
+    }
+
+    private fun releaseAdaptiveSourceObjects(sources: List<AdaptiveSource>) {
+        for (source in sources) {
+            if (source.isYuv) {
+                // Detach first, then close: queued images are discarded
+                // by close(), the surface dies with the reader.
+                try {
+                    source.imageReader?.setOnImageAvailableListener(
+                        null, handler
+                    )
+                } catch (_: Exception) {}
+                try { source.imageReader?.close() } catch (_: Exception) {}
+            } else {
+                try {
+                    source.surfaceTexture?.setOnFrameAvailableListener(
+                        null, handler
+                    )
+                } catch (_: Exception) {}
+                try { source.surfaceTexture?.release() } catch (_: Exception) {}
+                try { source.surface.release() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun requestAdaptiveSourceOnGl(sourceId: String) {
+        if (!adaptiveConfigured || !started) return
+        val source = adaptiveSources.firstOrNull { it.config.id == sourceId }
+            ?: return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        if (adaptiveDisplayedId == sourceId) {
+            adaptiveRequestedId = sourceId
+            adaptivePendingSinceNs = 0L
+            emitAdaptiveStatus(nowNs)
+            return
+        }
+        if (adaptiveRequestedId != sourceId) {
+            adaptiveRequestedId = sourceId
+            adaptivePendingSinceNs = nowNs
+        }
+        if (isAdaptiveSourceRecent(source, nowNs)) {
+            activateAdaptiveSource(source, nowNs, requestedSwitch = true)
+            renderCurrentAdaptiveFrame()
+        } else {
+            // Keep rendering the previous valid source; activation
+            // happens on this source's next frame (see frame handler).
+            emitAdaptiveStatus(nowNs)
+        }
+    }
+
+    private fun displayedAdaptiveSource(): AdaptiveSource? =
+        if (!adaptiveConfigured) null
+        else adaptiveSources.firstOrNull { it.config.id == adaptiveDisplayedId }
+
+    private fun adaptiveFrameAgeMs(source: AdaptiveSource, nowNs: Long): Long =
+        if (source.lastFrameArrivalElapsedNs <= 0L) -1L
+        else (nowNs - source.lastFrameArrivalElapsedNs) / 1_000_000L
+
+    private fun isAdaptiveSourceRecent(source: AdaptiveSource, nowNs: Long): Boolean {
+        val ageMs = adaptiveFrameAgeMs(source, nowNs)
+        return ageMs in 0..ADAPTIVE_RECENT_FRAME_MS
+    }
+
+    /**
+     * Fallback choice among recent sources: the largest lens factor at
+     * or below the desired magnification (least GL crop), otherwise
+     * the smallest factor above it (shown uncropped).
+     */
+    private fun bestAdaptiveSource(
+        candidates: List<AdaptiveSource>,
+        nowNs: Long
+    ): AdaptiveSource? {
+        val recent = candidates.filter { isAdaptiveSourceRecent(it, nowNs) }
+        if (recent.isEmpty()) return null
+        return recent.filter { it.config.lensFactor <= trackMag }
+            .maxByOrNull { it.config.lensFactor }
+            ?: recent.minByOrNull { it.config.lensFactor }
+    }
+
+    private fun activateAdaptiveSource(
+        source: AdaptiveSource,
+        nowNs: Long,
+        requestedSwitch: Boolean
+    ): Boolean {
+        if (adaptiveDisplayedId == source.config.id) return false
+        val previousId = adaptiveDisplayedId
+        adaptiveDisplayedId = source.config.id
+        adaptiveDisplayedWidth = source.config.width
+        adaptiveDisplayedHeight = source.config.height
+        adaptiveDisplayedOrientation = source.orientationDegrees
+        gotFirstFrame = source.frameCount > 0L
+        // Temporal denoise history and the cinematic mask belong to the
+        // previous source's framing; never apply them to the new one.
+        dnHavePrev = false
+        dnValid = false
+        invalidateCinematicMask()
+        camMag = trackMag
+        adaptiveSwitchCount++
+        adaptiveLastSwitchFromId = previousId
+        adaptiveLastSwitchToId = source.config.id
+        if (requestedSwitch) {
+            if (adaptivePendingSinceNs > 0L) {
+                adaptiveLastSwitchLatencyMs =
+                    (nowNs - adaptivePendingSinceNs) / 1_000_000L
+            }
+            adaptivePendingSinceNs = 0L
+        }
+        adaptiveStaleReported = false
+        Log.i(
+            tag,
+            "adaptive source displayed: $previousId -> ${source.config.id} " +
+                "factor=${source.config.lensFactor} desiredMag=$trackMag " +
+                "requested=$requestedSwitch " +
+                "latencyMs=$adaptiveLastSwitchLatencyMs"
+        )
+        emitAdaptiveStatus(nowNs)
+        return true
+    }
+
+    /** Renders the displayed source's latest latched frame to all outputs once. */
+    private fun renderCurrentAdaptiveFrame() {
+        val active = displayedAdaptiveSource() ?: return
+        if (!gotFirstFrame || active.frameCount == 0L) return
+        frameSensorTimestampNs = active.lastFrameTimestampNs
+        renderCurrentFrame(frameSensorTimestampNs)
+    }
+
+    private fun adaptiveStatusSnapshot(
+        nowNs: Long = SystemClock.elapsedRealtimeNanos()
+    ): GlAdaptivePipelineStatus {
+        val displayed = displayedAdaptiveSource()
+        val displayedAgeMs = displayed?.let { adaptiveFrameAgeMs(it, nowNs) } ?: -1L
+        val cropScale = displayed?.let {
+            (trackMag / it.config.lensFactor).coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+        } ?: 1f
+        val pendingId = adaptiveRequestedId?.takeIf { it != adaptiveDisplayedId }
+        val status = GlAdaptivePipelineStatus(
+            configured = adaptiveConfigured,
+            requestedSourceId = adaptiveRequestedId,
+            displayedSourceId = adaptiveDisplayedId,
+            pendingSourceId = pendingId,
+            displayedFrameAgeMs = displayedAgeMs,
+            displayedStale = displayed != null &&
+                displayedAgeMs > ADAPTIVE_RECENT_FRAME_MS,
+            desiredMag = trackMag,
+            displayedLensFactor = displayed?.config?.lensFactor,
+            cropScale = cropScale,
+            effectiveMag = displayed?.let { it.config.lensFactor * cropScale },
+            switchCount = adaptiveSwitchCount,
+            lastSwitchLatencyMs = adaptiveLastSwitchLatencyMs,
+            lastSwitchFromId = adaptiveLastSwitchFromId,
+            lastSwitchToId = adaptiveLastSwitchToId,
+            pendingAgeMs = if (pendingId != null && adaptivePendingSinceNs > 0L) {
+                (nowNs - adaptivePendingSinceNs) / 1_000_000L
+            } else {
+                0L
+            },
+            sources = adaptiveSources.map { source ->
+                val ageMs = adaptiveFrameAgeMs(source, nowNs)
+                GlAdaptiveSourceStatus(
+                    id = source.config.id,
+                    lensFactor = source.config.lensFactor,
+                    sensorOrientationDegrees = source.orientationDegrees,
+                    width = source.config.width,
+                    height = source.config.height,
+                    frameCount = source.frameCount,
+                    fps = if (ageMs in 0..1_000L) source.fpsEma else 0f,
+                    lastFrameTimestampNs = source.lastFrameTimestampNs,
+                    lastFrameArrivalElapsedNs = source.lastFrameArrivalElapsedNs,
+                    frameAgeMs = ageMs,
+                    recent = ageMs in 0..ADAPTIVE_RECENT_FRAME_MS,
+                    displayed = source.config.id == adaptiveDisplayedId,
+                    requested = source.config.id == adaptiveRequestedId,
+                    kind = source.config.kind
+                )
+            }
+        )
+        cachedAdaptiveStatus = status
+        return status
+    }
+
+    private fun emitAdaptiveStatus(
+        nowNs: Long = SystemClock.elapsedRealtimeNanos()
+    ) {
+        adaptiveLastStatusEmitNs = nowNs
+        val status = adaptiveStatusSnapshot(nowNs)
+        val sink = adaptiveStatusSink ?: return
+        try {
+            sink(status)
+        } catch (e: Throwable) {
+            Log.w(tag, "adaptive status sink failed", e)
+        }
     }
 
     fun setStreamFrameSink(sink: ((VideoFrame) -> Unit)?) {
@@ -890,7 +1845,14 @@ class GlVideoPipeline(
 
     /** Upright dimensions of the frame the LIVE pipeline currently produces. */
     fun liveOutputDimensions(): Pair<Int, Int> =
-        streamBufferDimensions(camW, camH, streamRotationDegrees())
+        if (adaptiveConfigured && adaptiveDisplayedWidth > 0) {
+            streamBufferDimensions(
+                adaptiveDisplayedWidth, adaptiveDisplayedHeight,
+                streamRotationDegrees()
+            )
+        } else {
+            streamBufferDimensions(camW, camH, streamRotationDegrees())
+        }
 
     /**
      * Surface of the H.264 encoder used by the USB (ADB) LIVE transport. Every camera frame is
@@ -914,6 +1876,16 @@ class GlVideoPipeline(
 
     fun setDisplayMag(m: Float) {
         val safe = m.coerceAtLeast(0.05f)
+        if (adaptiveConfigured) {
+            // Desired total magnification; the displayed source is
+            // cropped by safe/lensFactor in drawLive. Keep camMag in
+            // sync so sharpening and the no-interpolation path (which
+            // derives smoothRenderMag from camMag) see the same total.
+            if (abs(safe - trackMag) > trackMag * 0.03f) {
+                invalidateCinematicMask()
+            }
+            camMag = safe
+        }
         trackMag = safe
         if (!TransitionTuning.zoomInterpolationEnabled) {
             smoothRenderMag = safe
@@ -979,7 +1951,12 @@ class GlVideoPipeline(
     val horizonRollDeg: Float get() = horizonSmoothedRollDeg
 
     fun setSoftwareZoom(z: Float) {
-        val next = z.coerceIn(1f, 4f)
+        // Adaptive crop already reaches the desired magnification;
+        // an extra software zoom would double-crop every output.
+        if (adaptiveConfigured) return
+        // Proportional crop beyond the most zoomed sensor can exceed
+        // the old 4x cap (derived HAL ceiling / lens factor).
+        val next = z.coerceIn(1f, 16f)
         if (kotlin.math.abs(next - swZoom) > swZoom * 0.03f) {
             invalidateCinematicMask()
         }
@@ -988,6 +1965,10 @@ class GlVideoPipeline(
     val softwareZoom: Float get() = swZoom
 
     fun setCameraMag(m: Float) {
+        // In adaptive mode camMag mirrors the desired total
+        // magnification (see setDisplayMag); per-source lens factors
+        // come from GlAdaptiveSourceConfig, not from here.
+        if (adaptiveConfigured) return
         val next = m.coerceAtLeast(0.05f)
         if (kotlin.math.abs(next - camMag) > camMag * 0.03f) {
             invalidateCinematicMask()
@@ -999,6 +1980,9 @@ class GlVideoPipeline(
     }
 
     fun setSensorOrientation(degrees: Int) {
+        // Adaptive sources carry their own sensor orientation in
+        // GlAdaptiveSourceConfig; the global value is single-source only.
+        if (adaptiveConfigured) return
         sync {
             if (sensorOrientation != degrees) invalidateCinematicMask()
             sensorOrientation = degrees
@@ -1326,7 +2310,11 @@ class GlVideoPipeline(
     }
 
     fun beginSwitch(magOld: Float, magNew: Float) {
+        // Adaptive switching is frame-gated (requestAdaptiveSource);
+        // the hold/GAP/REVEAL transition must not run on top of it.
+        if (adaptiveConfigured) return
         sync {
+            if (adaptiveConfigured) return@sync Unit
             if (!started || st == null || !gotFirstFrame) return@sync Unit
             zoomSubFrameRunning = false
             handler.removeCallbacks(zoomSubFrameTicker)
@@ -1428,6 +2416,12 @@ class GlVideoPipeline(
                 GlVideoShaders.fallbackVertex, GlVideoShaders.fallbackFragment2d
             )
         )
+        yuvProg = Prog(
+            buildProgramWithFallback(
+                "yuv", vs, GlVideoShaders.fragmentYuv(tenBit),
+                GlVideoShaders.fallbackVertex, GlVideoShaders.fallbackFragmentYuv
+            )
+        )
         // Assign sampler units once, at program creation. Leaving mask/blur
         // on unit 0 while cinematic is off puts sampler2D and
         // samplerExternalOES on the same unit, which is GL_INVALID_OPERATION
@@ -1438,6 +2432,12 @@ class GlVideoPipeline(
             if (prog.uTex >= 0) GLES20.glUniform1i(prog.uTex, 0)
             if (prog.uMaskTex >= 0) GLES20.glUniform1i(prog.uMaskTex, 1)
             if (prog.uBlurTex >= 0) GLES20.glUniform1i(prog.uBlurTex, 2)
+        }
+        // Y on unit 0, UV on unit 1 (draw() rebinds both per draw).
+        yuvProg?.let { prog ->
+            GLES20.glUseProgram(prog.id)
+            if (prog.uTexY >= 0) GLES20.glUniform1i(prog.uTexY, 0)
+            if (prog.uTexUv >= 0) GLES20.glUniform1i(prog.uTexUv, 1)
         }
 
         val t = IntArray(1)
@@ -1547,6 +2547,18 @@ class GlVideoPipeline(
         previewEgl = EGL14.EGL_NO_SURFACE
         recorderEgl = EGL14.EGL_NO_SURFACE
         liveEncoderEgl = EGL14.EGL_NO_SURFACE
+        // Adaptive sources go before the EGL context is destroyed
+        // below so their textures are deleted while it is still valid.
+        try { releaseAdaptiveSourcesOnGl() } catch (_: Exception) {}
+        adaptiveConfigured = false
+        adaptiveSourceIds = emptySet()
+        adaptiveRequestedId = null
+        adaptiveDisplayedId = null
+        adaptiveDisplayedWidth = 0
+        adaptiveDisplayedHeight = 0
+        adaptivePendingSinceNs = 0L
+        adaptiveStaleReported = false
+        gotFirstFrame = false
         try { st?.release() } catch (_: Exception) {}
         try { camSurface?.release() } catch (_: Exception) {}
         st = null
@@ -1577,6 +2589,8 @@ class GlVideoPipeline(
         cinematicUploadSink = null
         cinematicComposeSink = null
         cinematicAnalysisReadySink = null
+        adaptiveStatusSink = null
+        cachedAdaptiveStatus = null
         composedReady = false
         sensorTimestamps.clear()
         display = EGL14.EGL_NO_DISPLAY
@@ -1586,6 +2600,18 @@ class GlVideoPipeline(
     private fun onFrameAvailable() {
         val s = st ?: return
         if (!started) return
+        if (adaptiveConfigured) {
+            // Adaptive sources own the outputs. Still latch the
+            // single-source texture so a producer mistakenly left
+            // feeding it cannot stall its queue, but never render it.
+            try {
+                EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+                s.updateTexImage()
+            } catch (e: Exception) {
+                Log.w(tag, "updateTexImage (adaptive, single-source drain)", e)
+            }
+            return
+        }
         try {
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             s.updateTexImage()
@@ -1599,6 +2625,450 @@ class GlVideoPipeline(
             return
         }
         gotFirstFrame = true
+        renderCurrentFrame(frameSensorTimestampNs)
+    }
+
+    /**
+     * Adaptive OES frame-available, on the GL handler. Every OES source
+     * with a pending frame is latched (updateTexImage) so no producer
+     * queue stalls; selection/rendering is shared with YUV in
+     * [handleAdaptiveLatchedFrames].
+     */
+    private fun onAdaptiveFrameAvailable(generation: Int, sourceId: String) {
+        if (generation != adaptiveGeneration || !adaptiveConfigured ||
+            !started
+        ) {
+            return
+        }
+        val signalled = adaptiveSources.firstOrNull { it.config.id == sourceId }
+            ?: return
+        signalled.pendingFrame = true
+        if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+            Log.w(tag, "adaptive frame: eglMakeCurrent failed")
+            return
+        }
+        val updated = mutableListOf<AdaptiveSource>()
+        for (source in adaptiveSources) {
+            if (source.isYuv || !source.pendingFrame) continue
+            source.pendingFrame = false
+            val surfaceTexture = source.surfaceTexture ?: continue
+            try {
+                surfaceTexture.updateTexImage()
+                surfaceTexture.getTransformMatrix(source.matrix)
+                if (noteAdaptiveFrame(
+                        source, surfaceTexture.timestamp,
+                        SystemClock.elapsedRealtimeNanos()
+                    )
+                ) {
+                    updated += source
+                }
+            } catch (e: Exception) {
+                Log.w(tag, "adaptive updateTexImage ${source.config.id}", e)
+            }
+        }
+        handleAdaptiveLatchedFrames(updated)
+    }
+
+    /**
+     * Adaptive YUV image-available, on the GL handler. Acquires only
+     * the latest image (older queued frames are dropped by
+     * acquireLatestImage, mirroring OES latch coalescing), uploads its
+     * planes and closes it promptly in all paths; selection/rendering
+     * is shared with OES in [handleAdaptiveLatchedFrames], so age/FPS/
+     * status/switch gating are identical for both kinds.
+     */
+    private fun onAdaptiveYuvImageAvailable(generation: Int, sourceId: String) {
+        if (generation != adaptiveGeneration || !adaptiveConfigured ||
+            !started
+        ) {
+            return
+        }
+        val source = adaptiveSources.firstOrNull { it.config.id == sourceId }
+            ?: return
+        val reader = source.imageReader ?: return
+        var image: Image? = null
+        try {
+            image = reader.acquireLatestImage() ?: return
+            val timestampNs = image.timestamp
+            if (timestampNs > 0L &&
+                timestampNs == source.lastFrameTimestampNs &&
+                source.frameCount > 0L
+            ) {
+                return // Duplicate sensor frame; finally closes it.
+            }
+            if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+                Log.w(tag, "adaptive YUV frame: eglMakeCurrent failed")
+                return
+            }
+            if (!uploadYuvImage(source, image)) return
+            if (noteAdaptiveFrame(
+                    source, timestampNs,
+                    SystemClock.elapsedRealtimeNanos()
+                )
+            ) {
+                handleAdaptiveLatchedFrames(listOf(source))
+            }
+        } catch (e: Exception) {
+            // Includes acquireLatestImage on a reader closed by a racing
+            // clear/reconfigure; the generation check above makes that
+            // a no-op in practice, this is the belt to its braces.
+            Log.w(tag, "adaptive YUV acquire/upload ${source.config.id}", e)
+        } finally {
+            try { image?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Counts one latched/uploaded frame: duplicate sensor timestamps
+     * are rejected, FPS is the arrival-interval EMA. Returns true for
+     * a genuinely new frame. GL thread only.
+     */
+    private fun noteAdaptiveFrame(
+        source: AdaptiveSource,
+        timestampNs: Long,
+        nowNs: Long
+    ): Boolean {
+        if (timestampNs > 0L &&
+            timestampNs == source.lastFrameTimestampNs &&
+            source.frameCount > 0L
+        ) {
+            return false
+        }
+        val previousArrivalNs = source.lastFrameArrivalElapsedNs
+        if (previousArrivalNs > 0L) {
+            val intervalMs = (nowNs - previousArrivalNs) / 1_000_000f
+            when {
+                intervalMs in 1f..1_000f -> {
+                    val instantFps = 1_000f / intervalMs
+                    source.fpsEma = if (source.fpsEma <= 0f) {
+                        instantFps
+                    } else {
+                        source.fpsEma * 0.8f + instantFps * 0.2f
+                    }
+                }
+                intervalMs > 1_000f -> source.fpsEma = 0f
+            }
+        }
+        source.frameCount++
+        source.lastFrameTimestampNs = timestampNs
+        source.lastFrameArrivalElapsedNs = nowNs
+        return true
+    }
+
+    /**
+     * Shared adaptive selection: only a frame that is displayed,
+     * activates the requested source, or rescues a stale displayed
+     * source renders to preview/recorder/live; other sources' frames
+     * are discarded after latch/upload. The previous valid source
+     * therefore keeps rendering at its own rate until the requested
+     * source delivers. GL thread only.
+     */
+    private fun handleAdaptiveLatchedFrames(updated: List<AdaptiveSource>) {
+        if (updated.isEmpty()) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val displayed = displayedAdaptiveSource()
+        val requested = adaptiveSources.firstOrNull {
+            it.config.id == adaptiveRequestedId
+        }
+        var shouldRender = false
+        when {
+            requested != null && adaptiveDisplayedId != requested.config.id &&
+                requested in updated -> {
+                activateAdaptiveSource(requested, nowNs, requestedSwitch = true)
+                shouldRender = true
+            }
+            displayed == null -> {
+                // Nothing on screen yet: show the best source that has
+                // actually delivered instead of waiting black for the
+                // requested one. The pending request stays in force.
+                val first = bestAdaptiveSource(updated, nowNs) ?: updated.first()
+                activateAdaptiveSource(first, nowNs, requestedSwitch = false)
+                shouldRender = true
+            }
+            adaptiveFrameAgeMs(displayed, nowNs) > ADAPTIVE_RECENT_FRAME_MS &&
+                updated.any { it != displayed } -> {
+                val fallback = bestAdaptiveSource(
+                    updated.filter { it != displayed }, nowNs
+                )
+                if (fallback != null) {
+                    activateAdaptiveSource(
+                        fallback, nowNs, requestedSwitch = false
+                    )
+                    shouldRender = true
+                }
+            }
+            displayed in updated -> {
+                if (adaptiveStaleReported) {
+                    adaptiveStaleReported = false
+                    emitAdaptiveStatus(nowNs)
+                }
+                shouldRender = true
+            }
+            else -> Unit // Non-displayed frame: latched/uploaded, discarded.
+        }
+        if (!shouldRender) return
+        val active = displayedAdaptiveSource() ?: return
+        if (active in updated) {
+            if (active.isYuv) {
+                // ImageReader carries no DataSpace; never let a stale
+                // OES HLG reading survive onto a YUV source.
+                lastDataSpace = 0
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    active.surfaceTexture?.let { lastDataSpace = it.dataSpace }
+                } catch (_: Exception) {}
+            }
+        }
+        frameSensorTimestampNs =
+            sensorTimestampForFrame(active.lastFrameTimestampNs)
+        gotFirstFrame = true
+        renderCurrentFrame(frameSensorTimestampNs)
+    }
+
+    /**
+     * Uploads one YUV_420_888 image to the source's Y (LUMINANCE) and
+     * UV (LUMINANCE_ALPHA, r=U a=V) textures. Full planes are uploaded
+     * and the crop rect is applied once, in [AdaptiveSource.matrix],
+     * so the displayMag/lensFactor crop in drawLive is the only other
+     * crop (no double crop). Row/pixel strides are honoured: a tight
+     * Y plane uploads straight from the plane buffer, anything else is
+     * repacked row by row; chroma is always deinterleaved per plane
+     * (U and V read through their own strides, so NV12/NV21/planar
+     * layouts all land correctly) into a reused buffer. That is a
+     * byte repack, never a CPU RGB conversion; YUV->RGB is the shader.
+     * The caller closes the image. GL thread, EGL current.
+     */
+    private fun uploadYuvImage(source: AdaptiveSource, image: Image): Boolean {
+        if (image.format != ImageFormat.YUV_420_888 ||
+            image.width <= 0 || image.height <= 0
+        ) {
+            Log.w(
+                tag,
+                "adaptive YUV ${source.config.id}: bad image " +
+                    "format=${image.format} ${image.width}x${image.height}"
+            )
+            return false
+        }
+        val planes = image.planes
+        if (planes.size < 3) {
+            Log.w(tag, "adaptive YUV ${source.config.id}: ${planes.size} planes")
+            return false
+        }
+        if ((image.width != source.config.width ||
+                image.height != source.config.height) &&
+            source.frameCount == 0L
+        ) {
+            // Aspect/status keep using the configured size; the upload
+            // and crop matrix use the real image size.
+            Log.w(
+                tag,
+                "adaptive YUV ${source.config.id}: image " +
+                    "${image.width}x${image.height} != config " +
+                    "${source.config.width}x${source.config.height}"
+            )
+        }
+        val width = image.width
+        val height = image.height
+        val chromaW = (width + 1) / 2
+        val chromaH = (height + 1) / 2
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        if (!planeFits(yPlane, width, height) ||
+            !planeFits(uPlane, chromaW, chromaH) ||
+            !planeFits(vPlane, chromaW, chromaH)
+        ) {
+            Log.w(tag, "adaptive YUV ${source.config.id}: plane too small")
+            return false
+        }
+
+        // Plane rows are tightly packed bytes; the default unpack
+        // alignment of 4 would skew any width not divisible by 4.
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+
+        // Y plane.
+        ensurePlaneTexture(
+            source.texture, source.yTexW, source.yTexH,
+            width, height, GLES20.GL_LUMINANCE
+        )
+        source.yTexW = width
+        source.yTexH = height
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.texture)
+        if (yPlane.pixelStride == 1 && yPlane.rowStride == width) {
+            val buffer = yPlane.buffer.duplicate()
+            buffer.position(0)
+            buffer.limit(width * height)
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer
+            )
+        } else {
+            if (source.yBytes.size != width * height) {
+                source.yBytes = ByteArray(width * height)
+            }
+            repackPlaneRows(
+                yPlane, width, height, source, source.yBytes, 1, 0
+            )
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE,
+                directBuffer(source.yBytes, source.yUploadBuffer).also {
+                    source.yUploadBuffer = it
+                }
+            )
+        }
+
+        // UV plane, deinterleaved from the U/V planes.
+        ensurePlaneTexture(
+            source.uvTexture, source.uvTexW, source.uvTexH,
+            chromaW, chromaH, GLES20.GL_LUMINANCE_ALPHA
+        )
+        source.uvTexW = chromaW
+        source.uvTexH = chromaH
+        if (source.uvBytes.size != chromaW * chromaH * 2) {
+            source.uvBytes = ByteArray(chromaW * chromaH * 2)
+        }
+        repackPlaneRows(uPlane, chromaW, chromaH, source, source.uvBytes, 2, 0)
+        repackPlaneRows(vPlane, chromaW, chromaH, source, source.uvBytes, 2, 1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.uvTexture)
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D, 0, 0, 0, chromaW, chromaH,
+            GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE,
+            directBuffer(source.uvBytes, source.uvUploadBuffer).also {
+                source.uvUploadBuffer = it
+            }
+        )
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+
+        val glError = GLES20.glGetError()
+        if (glError != GLES20.GL_NO_ERROR) {
+            Log.w(
+                tag,
+                "adaptive YUV ${source.config.id}: upload glError=0x" +
+                    glError.toString(16)
+            )
+            return false
+        }
+
+        // Crop rect (clamped; empty means full frame; an odd crop
+        // origin shifts chroma by under one sample, as with any
+        // normalized-coordinate YUV sampling) + vertical flip:
+        // t=(0,0) is the bottom-left of the upright frame and must
+        // sample the crop's bottom row, t=(1,1) its top row, matching
+        // the OES transform-matrix convention the draw path expects.
+        val crop = image.cropRect
+        val hasCrop = crop.width() > 0 && crop.height() > 0
+        val cropLeft = if (hasCrop) crop.left.coerceIn(0, width - 1) else 0
+        val cropTop = if (hasCrop) crop.top.coerceIn(0, height - 1) else 0
+        val cropWidth = if (hasCrop) {
+            (crop.right - crop.left).coerceIn(1, width - cropLeft)
+        } else {
+            width
+        }
+        val cropHeight = if (hasCrop) {
+            (crop.bottom - crop.top).coerceIn(1, height - cropTop)
+        } else {
+            height
+        }
+        val matrix = source.matrix
+        Matrix.setIdentityM(matrix, 0)
+        matrix[0] = cropWidth.toFloat() / width
+        matrix[5] = -cropHeight.toFloat() / height
+        matrix[12] = cropLeft.toFloat() / width
+        matrix[13] = (cropTop + cropHeight).toFloat() / height
+        return true
+    }
+
+    /** True when [plane] really holds [width]x[height] samples. */
+    private fun planeFits(plane: Image.Plane, width: Int, height: Int): Boolean {
+        if (plane.rowStride <= 0 || plane.pixelStride <= 0) return false
+        if (plane.rowStride < (width - 1) * plane.pixelStride + 1) return false
+        val needed = (height - 1).toLong() * plane.rowStride +
+            (width - 1).toLong() * plane.pixelStride + 1L
+        // Capacity, not remaining: plane buffers are slices whose
+        // position is not ours to trust.
+        return needed <= plane.buffer.capacity().toLong()
+    }
+
+    /** Allocates plane texture storage once per size (null upload). */
+    private fun ensurePlaneTexture(
+        texture: Int,
+        currentW: Int,
+        currentH: Int,
+        width: Int,
+        height: Int,
+        format: Int
+    ) {
+        if (currentW == width && currentH == height) return
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, format, width, height, 0,
+            format, GLES20.GL_UNSIGNED_BYTE, null
+        )
+    }
+
+    /**
+     * Copies [width]x[height] samples of [plane] into [out] at byte
+     * [offset] of every [strideOut]-byte group, honouring the plane's
+     * row/pixel strides. Bulk row reads; the inner loop only strides.
+     */
+    private fun repackPlaneRows(
+        plane: Image.Plane,
+        width: Int,
+        height: Int,
+        source: AdaptiveSource,
+        out: ByteArray,
+        strideOut: Int,
+        offset: Int
+    ) {
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        if (source.rowScratchA.size < rowStride) {
+            source.rowScratchA = ByteArray(rowStride)
+        }
+        val scratch = source.rowScratchA
+        val buffer = plane.buffer.duplicate()
+        buffer.position(0)
+        val rowBytes = min(rowStride, buffer.remaining())
+        for (row in 0 until height) {
+            buffer.position(row * rowStride)
+            buffer.get(scratch, 0, min(rowBytes, buffer.remaining()))
+            var outIndex = (row * width) * strideOut + offset
+            if (pixelStride == 1 && strideOut == 1) {
+                System.arraycopy(scratch, 0, out, outIndex, width)
+            } else {
+                var inIndex = 0
+                for (x in 0 until width) {
+                    out[outIndex] = scratch[inIndex]
+                    inIndex += pixelStride
+                    outIndex += strideOut
+                }
+            }
+        }
+    }
+
+    /** Reused direct buffer holding [bytes], ready for glTexSubImage2D. */
+    private fun directBuffer(bytes: ByteArray, existing: ByteBuffer?): ByteBuffer {
+        val buffer = if (existing != null && existing.capacity() == bytes.size) {
+            existing
+        } else {
+            ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+        }
+        buffer.clear()
+        buffer.put(bytes)
+        buffer.position(0)
+        return buffer
+    }
+
+    /**
+     * Shared per-frame tail for single-source and adaptive frames:
+     * denoise/cinematic passes, live stream/encoder, preview/recorder.
+     * In adaptive mode mode is always NORMAL and drawLive reads the
+     * displayed source, so every output shows the selected lens.
+     */
+    private fun renderCurrentFrame(sensorTimestampNs: Long) {
         if (videoColorProfile == VideoColorProfile.OFF) {
             runDenoisePass()
             runCinematicPasses()
@@ -1610,7 +3080,7 @@ class GlVideoPipeline(
         deliverStreamFrame()
         renderLiveEncoderFrame()
         when (mode) {
-            Mode.NORMAL -> renderFrameAll(previewOnly = false, sensorTimestampNs = frameSensorTimestampNs)
+            Mode.NORMAL -> renderFrameAll(previewOnly = false, sensorTimestampNs = sensorTimestampNs)
             Mode.GAP -> {
                 val streamOk = !awaitingStream || (SystemClock.elapsedRealtimeNanos() - gapStartNs) > 700_000_000L
                 if (streamOk) {
@@ -2089,7 +3559,9 @@ class GlVideoPipeline(
         try {
             val outputRotation = streamRotationDegrees()
             val textureRotation = liveRotation()
-            val (outWidth, outHeight) = streamBufferDimensions(camW, camH, outputRotation)
+            val (outWidth, outHeight) = streamBufferDimensions(
+                activeFrameWidth(), activeFrameHeight(), outputRotation
+            )
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             val target = acquireStreamTarget(outWidth, outHeight) ?: return
             try {
@@ -2216,17 +3688,51 @@ class GlVideoPipeline(
         }
     }
 
-    private fun stmIncludesRotation(): Boolean =
-        (abs(stm[0]) + abs(stm[5])) < (abs(stm[1]) + abs(stm[4]))
+    private fun stmIncludesRotation(matrix: FloatArray): Boolean =
+        (abs(matrix[0]) + abs(matrix[5])) < (abs(matrix[1]) + abs(matrix[4]))
+
+    // Active input accessors: the displayed adaptive source when
+    // configured, otherwise the single-source texture/matrix/size.
+    // GL thread only (liveOutputDimensions uses the volatile snapshot).
+    private fun activeOesTexture(): Int =
+        displayedAdaptiveSource()?.texture ?: oesTex
+
+    private fun activeStm(): FloatArray =
+        displayedAdaptiveSource()?.matrix ?: stm
+
+    private fun activeFrameWidth(): Int =
+        displayedAdaptiveSource()?.config?.width ?: camW
+
+    private fun activeFrameHeight(): Int =
+        displayedAdaptiveSource()?.config?.height ?: camH
+
+    private fun activeSensorOrientation(): Int =
+        if (adaptiveConfigured && adaptiveDisplayedWidth > 0) {
+            adaptiveDisplayedOrientation
+        } else {
+            sensorOrientation
+        }
 
     private fun streamRotationDegrees(): Int =
-        (sensorOrientation - displayRotationDegrees + 360) % 360
+        (activeSensorOrientation() - displayRotationDegrees + 360) % 360
 
-    private fun liveRotation(): Int = cameraTextureRotationDegrees(
-        sensorOrientation,
-        displayRotationDegrees,
-        stmIncludesRotation()
-    )
+    private fun liveRotation(): Int {
+        val source = displayedAdaptiveSource()
+        return if (source != null) {
+            cameraTextureRotationDegrees(
+                source.orientationDegrees,
+                displayRotationDegrees,
+                // YUV matrix is crop+flip only, never a baked rotation.
+                !source.isYuv && stmIncludesRotation(source.matrix)
+            )
+        } else {
+            cameraTextureRotationDegrees(
+                sensorOrientation,
+                displayRotationDegrees,
+                stmIncludesRotation(stm)
+            )
+        }
+    }
 
     fun setStreamLook(matrix: FloatArray?, vignette: Float, grain: Float) {
         require(matrix == null || matrix.size == 20) { "Color matrix must contain 20 values" }
@@ -2422,7 +3928,8 @@ class GlVideoPipeline(
         val frameAspect = if (cinematicFinal) {
             composedW.toFloat() / composedH.toFloat()
         } else {
-            (min(camW, camH).toFloat() / max(camW, camH).coerceAtLeast(1).toFloat())
+            (min(activeFrameWidth(), activeFrameHeight()).toFloat() /
+                max(activeFrameWidth(), activeFrameHeight()).coerceAtLeast(1).toFloat())
                 .coerceAtLeast(0.1f)
         }
         val surfAspect = w.toFloat() / h.toFloat()
@@ -2502,7 +4009,8 @@ class GlVideoPipeline(
 
     private fun draw(
         p: Prog, target: Int, tex: Int, matrix: FloatArray, rotDeg: Int, scale: Float, alpha: Float,
-        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f,
+        uvTex: Int = 0
     ) {
         val blur = if (mode == Mode.NORMAL || statPass || cinematicFinalPass) 0f else curBlur
         val profileActive = videoColorProfile != VideoColorProfile.OFF &&
@@ -2517,6 +4025,15 @@ class GlVideoPipeline(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(target, tex)
         GLES20.glUniform1i(p.uTex, 0)
+        if (uvTex != 0) {
+            // Adaptive YUV: Y on unit 0 (uTexY), UV on unit 1 (uTexUv).
+            // The YUV fragment declares no uMaskTex, so unit 1 is free.
+            if (p.uTexY >= 0) GLES20.glUniform1i(p.uTexY, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, uvTex)
+            if (p.uTexUv >= 0) GLES20.glUniform1i(p.uTexUv, 1)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
         GLES20.glUniformMatrix4fv(p.uStm, 1, false, matrix, 0)
         GLES20.glUniform1f(p.uScale, scale.coerceAtLeast(0.01f))
         // Horizon Lock is preview+recorder only: never the statistics pass
@@ -2572,7 +4089,7 @@ class GlVideoPipeline(
         GLES20.glUniform1f(p.uBlur, blur)
         GLES20.glUniform3f(p.uGain, g[0], g[1], g[2])
         if (p.uSharpen >= 0) GLES20.glUniform1f(p.uSharpen, sharpen)
-        if (p.uTexelStep >= 0) GLES20.glUniform2f(p.uTexelStep, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
+        if (p.uTexelStep >= 0) GLES20.glUniform2f(p.uTexelStep, 1f / activeFrameWidth().coerceAtLeast(1), 1f / activeFrameHeight().coerceAtLeast(1))
         val look = if (streamRenderPass && !profileActive) streamLook else null
         if (p.uLookEnabled >= 0) GLES20.glUniform1f(p.uLookEnabled, if (look == null) 0f else 1f)
         if (look != null) {
@@ -2619,8 +4136,49 @@ class GlVideoPipeline(
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
     ) {
         val p = oesProg ?: return
-        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex, stm, rot, scale, alpha,
-            applyHorizon, horizonAspect, horizonCrop)
+        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, activeOesTexture(), activeStm(),
+            rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop)
+    }
+
+    /**
+     * Adaptive crop for a live draw: desired total magnification over
+     * the displayed source's lens factor, so switching lenses keeps
+     * the same framing and only the digital crop changes. Preview
+     * follows the interpolated magnification (smooth zoom), recorder,
+     * cinematic scene and live use the settled target. Statistics and
+     * hold-capture passes keep their caller-provided scale.
+     */
+    private fun adaptiveCropScale(baseScale: Float): Float {
+        if (!adaptiveConfigured || statPass || internalColorPass) {
+            return baseScale
+        }
+        val source = displayedAdaptiveSource() ?: return baseScale
+        val desiredMag =
+            if (currentRenderPreview && !streamRenderPass && !cinematicInternalPass) {
+                smoothRenderMag
+            } else {
+                trackMag
+            }
+        return (desiredMag / source.config.lensFactor)
+            .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+    }
+
+    /**
+     * Displayed adaptive YUV source through the YUV->RGB program.
+     * Same vertex transform (rotation quad, cover aspect from the
+     * caller, horizon/hyperlapse), same adaptive crop scale and same
+     * fragment effects as OES; only sampling/conversion differs.
+     */
+    private fun drawYuv(
+        source: AdaptiveSource,
+        rot: Int, scale: Float, alpha: Float,
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+    ) {
+        val p = yuvProg ?: return
+        if (source.frameCount == 0L || source.uvTexture == 0) return
+        draw(p, GLES20.GL_TEXTURE_2D, source.texture, source.matrix,
+            rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop,
+            uvTex = source.uvTexture)
     }
 
     /** Live camera frame: the denoised copy when available, otherwise the raw OES texture. */
@@ -2628,13 +4186,21 @@ class GlVideoPipeline(
         rot: Int, scale: Float, alpha: Float,
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
     ) {
-        if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
+        val effectiveScale = adaptiveCropScale(scale)
+        val adaptive = displayedAdaptiveSource()
+        if (adaptive != null && adaptive.isYuv) {
+            // Denoise bypassed for YUV (OES-only shader, see
+            // runDenoisePass); everything downstream of drawLive
+            // (preview/recorder/live/cinematic scene/hold) is shared.
+            drawYuv(adaptive, rot, effectiveScale, alpha,
+                applyHorizon, horizonAspect, horizonCrop)
+        } else if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
             val p = texProg ?: return
             // dnTex is already upright (rotation baked in by the denoise pass), like holdTex.
-            draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, scale, alpha,
+            draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, effectiveScale, alpha,
                 applyHorizon, horizonAspect, horizonCrop)
         } else {
-            drawOes(rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop)
+            drawOes(rot, effectiveScale, alpha, applyHorizon, horizonAspect, horizonCrop)
         }
     }
 
@@ -2692,11 +4258,22 @@ class GlVideoPipeline(
      */
     private fun runDenoisePass() {
         if (!dnEnabled) { dnValid = false; dnWasEnabled = false; return }
+        if (displayedAdaptiveSource()?.isYuv == true) {
+            // Denoise shader samples samplerExternalOES; a YUV source
+            // bypasses it (dnValid false, drawLive draws YUV directly)
+            // rather than feeding it a LUMINANCE texture as OES.
+            dnValid = false
+            dnHavePrev = false
+            return
+        }
         if (!dnWasEnabled) { dnHavePrev = false; dnWasEnabled = true }
         val prog = buildDenoiseProgram() ?: run { dnValid = false; return }
         try {
-            val w = min(camW, camH)
-            val h = max(camW, camH)
+            // Displayed adaptive source size when configured (targets
+            // reallocates on a size-changing switch; temporal history
+            // was already invalidated by the activation).
+            val w = min(activeFrameWidth(), activeFrameHeight())
+            val h = max(activeFrameWidth(), activeFrameHeight())
             ensureDenoiseTargets(w, h)
             val target = 1 - dnCur
             val st = dnStrength
@@ -2710,13 +4287,13 @@ class GlVideoPipeline(
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glUseProgram(prog.id)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, activeOesTexture())
             GLES20.glUniform1i(prog.uTex, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dnTex[dnCur])
             GLES20.glUniform1i(prog.uPrev, 1)
-            GLES20.glUniformMatrix4fv(prog.uStm, 1, false, stm, 0)
-            GLES20.glUniform2f(prog.uStep, 1f / camW.coerceAtLeast(1), 1f / camH.coerceAtLeast(1))
+            GLES20.glUniformMatrix4fv(prog.uStm, 1, false, activeStm(), 0)
+            GLES20.glUniform2f(prog.uStep, 1f / activeFrameWidth().coerceAtLeast(1), 1f / activeFrameHeight().coerceAtLeast(1))
             GLES20.glUniform1f(prog.uSpatial, spatial)
             GLES20.glUniform1f(prog.uTemporal, temporal)
             GLES20.glUniform1f(prog.uSigma, sigma)
@@ -2754,8 +4331,8 @@ class GlVideoPipeline(
     }
 
     private fun captureHold() {
-        val w = min(camW, camH)
-        val h = max(camW, camH)
+        val w = min(activeFrameWidth(), activeFrameHeight())
+        val h = max(activeFrameWidth(), activeFrameHeight())
         if (holdTex == 0 || holdW != w || holdH != h) {
             val t = IntArray(1)
             if (holdTex != 0) { t[0] = holdTex; GLES20.glDeleteTextures(1, t, 0) }
@@ -2806,5 +4383,10 @@ class GlVideoPipeline(
         private const val STAT = 24
         private const val MAX_STREAM_TARGETS = 4
         private const val PREVIEW_BLUR_PASSES = 3
+        private const val MAX_ADAPTIVE_SOURCES = 4
+        private const val ADAPTIVE_RECENT_FRAME_MS = 250L
+        private const val ADAPTIVE_WATCHDOG_MS = 50L
+        private const val ADAPTIVE_STATUS_PERIOD_MS = 500L
+        private const val MAX_ADAPTIVE_CROP_SCALE = 64f
     }
 }

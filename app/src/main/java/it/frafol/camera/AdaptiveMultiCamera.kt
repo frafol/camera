@@ -1,0 +1,1592 @@
+package it.frafol.camera
+
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import kotlin.math.abs
+
+/**
+ * Experimental Adaptive Multi-Camera: pure policy plus Android discovery.
+ *
+ * Goal: keep several rear lenses streaming (or ready to stream) so zooming
+ * across optical factors does not pay a close/open/session-configure cycle
+ * for every lens. This file only *decides and discovers*; it never opens a
+ * camera. The engine that consumes a plan is responsible for opening,
+ * session configuration, and falling back when an attempt fails at runtime.
+ *
+ * Strategy order is fixed and generic (no vendor/model hardcoding, no
+ * hidden APIs, no reflection):
+ *
+ * 1. [AdaptiveStrategy.LOGICAL_PHYSICAL] — one listed logical multi-camera
+ *    opened once, with physical-child output streams for adjacent lenses.
+ *    This is preferred because the HAL owns sensor synchronisation and the
+ *    logical device is guaranteed to be openable when it is listed.
+ * 2. [AdaptiveStrategy.CONCURRENT_INDEPENDENT] — several listed cameras
+ *    opened independently, but only for combinations the platform declares
+ *    through `CameraManager.getConcurrentCameraIds()` (API 30+). Undeclared
+ *    combinations are never attempted.
+ * 3. [AdaptiveStrategy.ORIGINAL_FALLBACK] — the camera the app would have
+ *    used anyway. Always present (when an original id is known) so a failed
+ *    experiment degrades to today's behaviour instead of no preview.
+ *
+ * Within a strategy the all-lenses group is attempted first, then adjacent
+ * pairs ordered by optical factor (ultra-wide+wide, wide+tele, ...), so a
+ * device that cannot sustain every lens at once still gets the pair that
+ * covers the most common zoom crossing.
+ *
+ * API-level safety (minSdk 28): every API 29/30 surface is behind a literal
+ * `Build.VERSION.SDK_INT` guard, so the newer method/field is never even
+ * resolved on older runtimes and no `NoSuchMethodError`/`NoSuchFieldError`
+ * can occur. Runtime failures from the HAL are caught as [Exception] per
+ * camera and recorded as diagnostics notes instead of aborting discovery.
+ */
+
+/** How a group of lenses would be driven. Declaration order is attempt order. */
+enum class AdaptiveStrategy {
+    /** One listed logical camera, physical-child streams per lens. */
+    LOGICAL_PHYSICAL,
+
+    /** Independent listed cameras, only in platform-declared concurrent sets. */
+    CONCURRENT_INDEPENDENT,
+
+    /** The single original camera; the pre-experiment behaviour. */
+    ORIGINAL_FALLBACK
+}
+
+enum class AdaptiveFacing { BACK, FRONT, EXTERNAL, UNKNOWN }
+
+/** Stream output kinds considered for adaptive sessions, in preference order. */
+enum class AdaptiveOutputType(val formatCode: Int) {
+    /** Preferred: equal-size YUV on every lens is the strongest common denominator. */
+    YUV_420_888(ImageFormat.YUV_420_888),
+
+    /** HAL-private buffers (preview/recorder style surfaces). */
+    PRIVATE(ImageFormat.PRIVATE),
+
+    /** Still capture; last resort for a streaming group. */
+    JPEG(ImageFormat.JPEG);
+
+    companion object {
+        fun fromFormatCode(code: Int): AdaptiveOutputType? =
+            entries.firstOrNull { it.formatCode == code }
+    }
+}
+
+/** What a declared concurrent set contains, by lens facing. */
+enum class AdaptiveConcurrentKind {
+    REAR_REAR,
+    FRONT_REAR,
+    FRONT_FRONT,
+    OTHER
+}
+
+data class AdaptiveStreamSize(val width: Int, val height: Int) {
+    val pixels: Long get() = width.toLong() * height.toLong()
+    override fun toString(): String = "${width}x$height"
+}
+
+data class AdaptiveRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+/** Advertised output sizes for one format on one camera. Pure data. */
+data class AdaptiveStreamCapability(
+    val outputType: AdaptiveOutputType,
+    val formatCode: Int = outputType.formatCode,
+    val sizes: List<AdaptiveStreamSize> = emptyList()
+)
+
+/** One stream inside a mandatory concurrent stream combination. */
+data class AdaptiveMandatoryStream(
+    val formatCode: Int,
+    val outputType: AdaptiveOutputType?,
+    val isInput: Boolean,
+    val sizes: List<AdaptiveStreamSize> = emptyList()
+)
+
+/**
+ * Decoded `SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS` entry (API 30+):
+ * a stream combination the HAL guarantees while operating concurrently.
+ */
+data class AdaptiveMandatoryCombination(
+    val description: String,
+    val isReprocessable: Boolean,
+    val streams: List<AdaptiveMandatoryStream> = emptyList()
+)
+
+/**
+ * One lens (or logical camera) candidate.
+ *
+ * [listed] means the id appears in `CameraManager.cameraIdList`; only listed
+ * ids may be passed to `openCamera`, so [openable] is exactly [listed] for
+ * discovery results. A physical child of a logical camera is usually not
+ * listed: it is reached through its [logicalParentId] session, never opened
+ * directly. [factor] is the optical factor relative to the reference wide
+ * lens (1.0); 0 means unknown (for example a physical child whose
+ * characteristics must not be queried on API 28).
+ */
+data class AdaptiveLensCandidate(
+    val id: String,
+    val factor: Float = 0f,
+    val logicalParentId: String? = null,
+    val listed: Boolean = false,
+    val openable: Boolean = false,
+    val physicalChild: Boolean = false,
+    val facing: AdaptiveFacing = AdaptiveFacing.UNKNOWN,
+    val isLogicalMultiCamera: Boolean = false,
+    val physicalCameraIds: List<String> = emptyList(),
+    val focalLengthMm: Float? = null,
+    val equivalentFocalMm: Float? = null,
+    val sensorPhysicalWidthMm: Float? = null,
+    val sensorPhysicalHeightMm: Float? = null,
+    val activeArray: AdaptiveRect? = null,
+    val pixelArraySize: AdaptiveStreamSize? = null,
+    val sensorOrientationDegrees: Int? = null,
+    val zoomRatioMin: Float? = null,
+    val zoomRatioMax: Float? = null,
+    val capabilities: List<Int> = emptyList(),
+    /** Names of request keys overridable per physical child (logical cameras). */
+    val physicalRequestKeys: List<String> = emptyList(),
+    val streamCapabilities: List<AdaptiveStreamCapability> = emptyList(),
+    val mandatoryConcurrentCombinations: List<AdaptiveMandatoryCombination> = emptyList(),
+    val notes: List<String> = emptyList()
+) {
+    val isRear: Boolean get() = facing == AdaptiveFacing.BACK
+    val hasKnownFactor: Boolean get() = factor > 0f && factor.isFinite()
+
+    fun sizesFor(outputType: AdaptiveOutputType): List<AdaptiveStreamSize> =
+        streamCapabilities.firstOrNull { it.outputType == outputType }?.sizes.orEmpty()
+}
+
+/**
+ * One concrete thing to try, in order. [openCameraIds] are the ids passed to
+ * `openCamera` (all listed); [lensIds] are the lenses that would stream
+ * (physical children for [AdaptiveStrategy.LOGICAL_PHYSICAL]).
+ */
+data class AdaptiveAttempt(
+    val strategy: AdaptiveStrategy,
+    val openCameraIds: List<String>,
+    val lensIds: List<String>,
+    val logicalParentId: String? = null,
+    val reason: String = "",
+    val notes: List<String> = emptyList()
+) {
+    /** Stable identity for cache keys and logging, e.g. `LOGICAL_PHYSICAL:0[2,3]`. */
+    val identity: String
+        get() = buildString {
+            append(strategy.name)
+            append(':')
+            append(openCameraIds.joinToString(","))
+            append('[')
+            append(lensIds.joinToString(","))
+            append(']')
+        }
+}
+
+/** A common equal-size output available on every lens of a group. */
+data class AdaptiveCommonOutput(
+    val outputType: AdaptiveOutputType,
+    val sizes: List<AdaptiveStreamSize>
+) {
+    /** True when at least one identical size exists on every lens. */
+    val equalSizeAvailable: Boolean get() = sizes.isNotEmpty()
+    val largestSize: AdaptiveStreamSize? get() = sizes.maxByOrNull { it.pixels }
+}
+
+/** Ordered attempts plus the lens the current zoom wants. */
+data class AdaptivePlan(
+    val attempts: List<AdaptiveAttempt> = emptyList(),
+    val desiredLensId: String? = null,
+    val rearLenses: List<AdaptiveLensCandidate> = emptyList(),
+    val notes: List<String> = emptyList()
+) {
+    val firstAttempt: AdaptiveAttempt? get() = attempts.firstOrNull()
+    fun attemptsFor(strategy: AdaptiveStrategy): List<AdaptiveAttempt> =
+        attempts.filter { it.strategy == strategy }
+}
+
+/** Everything discovery found, before any plan is built. */
+data class AdaptiveDiscovery(
+    val apiLevel: Int,
+    val buildFingerprint: String,
+    val listedCameraIds: List<String> = emptyList(),
+    val candidates: List<AdaptiveLensCandidate> = emptyList(),
+    /** Platform-declared concurrent combinations (API 30+); empty below that. */
+    val concurrentSets: List<Set<String>> = emptyList(),
+    val notes: List<String> = emptyList()
+) {
+    fun diagnostics(
+        plan: AdaptivePlan? = null,
+        generatedAtMs: Long = System.currentTimeMillis()
+    ): AdaptiveDiagnostics = AdaptiveDiagnostics(
+        apiLevel = apiLevel,
+        buildFingerprint = buildFingerprint,
+        listedCameraIds = listedCameraIds,
+        candidates = candidates,
+        concurrentSets = concurrentSets,
+        concurrentKinds = concurrentSets.map {
+            AdaptiveMultiCamera.classifyConcurrentSet(it, candidates)
+        },
+        attempts = plan?.attempts.orEmpty(),
+        desiredLensId = plan?.desiredLensId,
+        notes = notes + plan?.notes.orEmpty(),
+        generatedAtMs = generatedAtMs
+    )
+}
+
+/** Exportable snapshot for bug reports; [toJson] needs no Android JSON APIs. */
+data class AdaptiveDiagnostics(
+    val apiLevel: Int,
+    val buildFingerprint: String,
+    val listedCameraIds: List<String> = emptyList(),
+    val candidates: List<AdaptiveLensCandidate> = emptyList(),
+    val concurrentSets: List<Set<String>> = emptyList(),
+    val concurrentKinds: List<AdaptiveConcurrentKind> = emptyList(),
+    val attempts: List<AdaptiveAttempt> = emptyList(),
+    val desiredLensId: String? = null,
+    val notes: List<String> = emptyList(),
+    val generatedAtMs: Long = 0L
+) {
+    fun toJson(): String = AdaptiveMultiCamera.diagnosticsToJson(this)
+}
+
+/**
+ * Whether a failure is worth retrying later.
+ *
+ * [TEMPORARY] failures (camera busy, disconnected, timeout, no frame) must
+ * never be cached permanently: the same attempt may work seconds later.
+ * [DETERMINISTIC] failures (unsupported stream combination, illegal
+ * argument, security) will fail identically for the same cache key, so they
+ * may be remembered until the build fingerprint or configuration changes.
+ */
+enum class AdaptiveFailureClass { TEMPORARY, DETERMINISTIC }
+
+enum class AdaptiveFailureReason(val failureClass: AdaptiveFailureClass) {
+    CAMERA_IN_USE(AdaptiveFailureClass.TEMPORARY),
+    MAX_CAMERAS_IN_USE(AdaptiveFailureClass.TEMPORARY),
+    CAMERA_DISABLED(AdaptiveFailureClass.TEMPORARY),
+    CAMERA_DISCONNECTED(AdaptiveFailureClass.TEMPORARY),
+    CAMERA_ERROR(AdaptiveFailureClass.TEMPORARY),
+    TIMEOUT(AdaptiveFailureClass.TEMPORARY),
+    NO_FRAME(AdaptiveFailureClass.TEMPORARY),
+    SESSION_CONFIGURATION_FAILED(AdaptiveFailureClass.DETERMINISTIC),
+    STREAM_CONFIGURATION_UNSUPPORTED(AdaptiveFailureClass.DETERMINISTIC),
+    ILLEGAL_ARGUMENT(AdaptiveFailureClass.DETERMINISTIC),
+    ILLEGAL_STATE(AdaptiveFailureClass.TEMPORARY),
+    SECURITY(AdaptiveFailureClass.DETERMINISTIC),
+    UNSUPPORTED_OPERATION(AdaptiveFailureClass.DETERMINISTIC),
+    UNKNOWN(AdaptiveFailureClass.TEMPORARY)
+}
+
+/** A zoom destination the user is heading to, tagged with its generation. */
+data class AdaptiveDestination(
+    val lensId: String?,
+    val displayZoom: Float,
+    val generation: Long
+)
+
+enum class AdaptiveCoalesceDecision {
+    /** Open/configure for the latest destination now. */
+    EXECUTE_LATEST,
+
+    /** Wait out the coalesce window; only the latest destination matters. */
+    COALESCE_LATEST,
+
+    /** A switch is in flight; keep only this latest pending destination. */
+    PENDING_LATEST,
+
+    /** Destination is already the active lens; nothing to do. */
+    ALREADY_ACTIVE,
+
+    /** A newer generation exists; this request must be dropped. */
+    OBSOLETE
+}
+
+enum class AdaptiveCacheOutcome { SUCCESS, FAILURE }
+
+enum class AdaptiveCacheDecision {
+    /** No usable entry: attempt it. */
+    ATTEMPT,
+
+    /** A previous success is remembered: go straight to it. */
+    USE_CACHED_SUCCESS,
+
+    /** Deterministic failure remembered for this exact key: skip it. */
+    SKIP_DETERMINISTIC_FAILURE,
+
+    /** Temporary failure still inside its short TTL: skip for now, retry later. */
+    SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY
+}
+
+/**
+ * Identity of one attempted configuration. Every field that could change
+ * the outcome is part of the key: build [fingerprint] and [apiLevel] (HAL
+ * behaviour changes across updates), the camera [cameraIds] (the pair/group
+ * being attempted, order-normalised), [mode] (strategy or capture mode),
+ * [resolution], [fps] and [outputType].
+ */
+data class AdaptiveCacheKey(
+    val fingerprint: String,
+    val apiLevel: Int,
+    val cameraIds: List<String>,
+    val mode: String,
+    val resolution: AdaptiveStreamSize?,
+    val fps: Int,
+    val outputType: AdaptiveOutputType
+) {
+    /** Stable single-line encoding, safe as a preferences key/value. */
+    fun encode(): String = listOf(
+        "v1",
+        escapeComponent(fingerprint),
+        apiLevel.toString(),
+        cameraIds.joinToString(",") { escapeComponent(it) },
+        escapeComponent(mode),
+        resolution?.toString() ?: "-",
+        fps.toString(),
+        outputType.name
+    ).joinToString("|")
+
+    companion object {
+        fun create(
+            fingerprint: String,
+            apiLevel: Int,
+            cameraIds: Collection<String>,
+            mode: String,
+            resolution: AdaptiveStreamSize?,
+            fps: Int,
+            outputType: AdaptiveOutputType
+        ): AdaptiveCacheKey = AdaptiveCacheKey(
+            fingerprint = fingerprint.trim(),
+            apiLevel = apiLevel,
+            // Pair/group identity must not depend on caller ordering.
+            cameraIds = cameraIds.map { it.trim() }.filter { it.isNotEmpty() }
+                .distinct().sorted(),
+            mode = mode.trim().uppercase(),
+            resolution = resolution,
+            fps = fps,
+            outputType = outputType
+        )
+
+        fun forAttempt(
+            fingerprint: String,
+            apiLevel: Int,
+            attempt: AdaptiveAttempt,
+            resolution: AdaptiveStreamSize?,
+            fps: Int,
+            outputType: AdaptiveOutputType
+        ): AdaptiveCacheKey = create(
+            fingerprint = fingerprint,
+            apiLevel = apiLevel,
+            // Lens ids distinguish physical groups under one logical parent.
+            cameraIds = attempt.openCameraIds + attempt.lensIds,
+            mode = attempt.strategy.name,
+            resolution = resolution,
+            fps = fps,
+            outputType = outputType
+        )
+
+        internal fun escapeComponent(value: String): String = buildString {
+            for (ch in value) {
+                when (ch) {
+                    '%' -> append("%25")
+                    '|' -> append("%7C")
+                    ',' -> append("%2C")
+                    '\n' -> append("%0A")
+                    '\r' -> append("%0D")
+                    else -> append(ch)
+                }
+            }
+        }
+
+        internal fun unescapeComponent(value: String): String {
+            if (!value.contains('%')) return value
+            val out = StringBuilder(value.length)
+            var i = 0
+            while (i < value.length) {
+                val hex = if (value[i] == '%' && i + 2 < value.length) {
+                    value.substring(i + 1, i + 3).toIntOrNull(16)
+                } else {
+                    null
+                }
+                if (hex != null) {
+                    out.append(hex.toChar())
+                    i += 3
+                } else {
+                    out.append(value[i])
+                    i++
+                }
+            }
+            return out.toString()
+        }
+    }
+}
+
+data class AdaptiveCacheEntry(
+    val key: AdaptiveCacheKey,
+    val outcome: AdaptiveCacheOutcome,
+    val failureReason: AdaptiveFailureReason? = null,
+    val recordedAtMs: Long,
+    val expiresAtMs: Long? = null
+) {
+    val failureClass: AdaptiveFailureClass? get() = failureReason?.failureClass
+    val isTemporaryFailure: Boolean
+        get() = outcome == AdaptiveCacheOutcome.FAILURE &&
+            failureClass == AdaptiveFailureClass.TEMPORARY
+
+    fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && nowMs >= expiresAtMs
+
+    /** Single-line encoding for a prefs-agnostic string store. */
+    fun encode(): String = listOf(
+        key.encode(),
+        outcome.name,
+        failureReason?.name ?: "-",
+        recordedAtMs.toString(),
+        expiresAtMs?.toString() ?: "-"
+    ).joinToString("~")
+
+    companion object {
+        fun decode(encoded: String): AdaptiveCacheEntry? {
+            val parts = encoded.split("~")
+            if (parts.size != 5) return null
+            val keyParts = parts[0].split("|")
+            if (keyParts.size != 8 || keyParts[0] != "v1") return null
+            val apiLevel = keyParts[2].toIntOrNull() ?: return null
+            val resolution = if (keyParts[5] == "-") {
+                null
+            } else {
+                val wh = keyParts[5].split("x")
+                if (wh.size != 2) return null
+                val w = wh[0].toIntOrNull() ?: return null
+                val h = wh[1].toIntOrNull() ?: return null
+                AdaptiveStreamSize(w, h)
+            }
+            val fps = keyParts[6].toIntOrNull() ?: return null
+            val outputType = AdaptiveOutputType.entries
+                .firstOrNull { it.name == keyParts[7] } ?: return null
+            val outcome = AdaptiveCacheOutcome.entries
+                .firstOrNull { it.name == parts[1] } ?: return null
+            val reason = if (parts[2] == "-") {
+                null
+            } else {
+                AdaptiveFailureReason.entries.firstOrNull { it.name == parts[2] }
+                    ?: return null
+            }
+            val recordedAt = parts[3].toLongOrNull() ?: return null
+            val expiresAt = if (parts[4] == "-") null else parts[4].toLongOrNull()
+                ?: return null
+            return AdaptiveCacheEntry(
+                key = AdaptiveCacheKey(
+                    fingerprint = AdaptiveCacheKey.unescapeComponent(keyParts[1]),
+                    apiLevel = apiLevel,
+                    cameraIds = if (keyParts[3].isEmpty()) {
+                        emptyList()
+                    } else {
+                        keyParts[3].split(",")
+                            .map { AdaptiveCacheKey.unescapeComponent(it) }
+                    },
+                    mode = AdaptiveCacheKey.unescapeComponent(keyParts[4]),
+                    resolution = resolution,
+                    fps = fps,
+                    outputType = outputType
+                ),
+                outcome = outcome,
+                failureReason = reason,
+                recordedAtMs = recordedAt,
+                expiresAtMs = expiresAt
+            )
+        }
+    }
+}
+
+/**
+ * In-memory attempt cache with a prefs-agnostic export/import surface.
+ *
+ * The caller owns persistence (SharedPreferences, file, nothing): it stores
+ * [exportPersistent] strings wherever it likes and feeds them back to
+ * [importPersistent]. Temporary failures are deliberately excluded from the
+ * persistent export, so a busy/disconnected camera can never become a
+ * permanent "unsupported" verdict across process restarts. Successes and
+ * deterministic failures are exported; the build fingerprint inside every
+ * key invalidates them after an OS/HAL update.
+ */
+class AdaptiveAttemptCache(
+    private val maxEntries: Int = 64,
+    private val temporaryFailureTtlMs: Long = DEFAULT_TEMPORARY_FAILURE_TTL_MS
+) {
+    private val entries = LinkedHashMap<String, AdaptiveCacheEntry>()
+
+    @Synchronized
+    fun recordSuccess(key: AdaptiveCacheKey, nowMs: Long): AdaptiveCacheEntry {
+        val entry = AdaptiveCacheEntry(key, AdaptiveCacheOutcome.SUCCESS, null, nowMs)
+        put(entry)
+        return entry
+    }
+
+    @Synchronized
+    fun recordFailure(
+        key: AdaptiveCacheKey,
+        reason: AdaptiveFailureReason,
+        nowMs: Long
+    ): AdaptiveCacheEntry {
+        val expiresAt = if (reason.failureClass == AdaptiveFailureClass.TEMPORARY) {
+            nowMs + temporaryFailureTtlMs
+        } else {
+            null // Deterministic: remembered until the key itself changes.
+        }
+        val entry = AdaptiveCacheEntry(
+            key, AdaptiveCacheOutcome.FAILURE, reason, nowMs, expiresAt
+        )
+        put(entry)
+        return entry
+    }
+
+    @Synchronized
+    fun entryFor(key: AdaptiveCacheKey, nowMs: Long): AdaptiveCacheEntry? {
+        val entry = entries[key.encode()] ?: return null
+        if (entry.isExpired(nowMs)) {
+            entries.remove(key.encode())
+            return null
+        }
+        return entry
+    }
+
+    fun decisionFor(key: AdaptiveCacheKey, nowMs: Long): AdaptiveCacheDecision =
+        AdaptiveMultiCamera.cacheDecision(entryFor(key, nowMs), nowMs)
+
+    /** Encoded entries safe to persist: successes + deterministic failures. */
+    @Synchronized
+    fun exportPersistent(nowMs: Long): List<String> {
+        pruneExpired(nowMs)
+        return entries.values
+            .filter { !it.isTemporaryFailure }
+            .map { it.encode() }
+    }
+
+    /** Loads previously exported entries; malformed/expired ones are dropped. */
+    @Synchronized
+    fun importPersistent(encoded: Collection<String>, nowMs: Long): Int {
+        var imported = 0
+        for (line in encoded) {
+            val entry = AdaptiveCacheEntry.decode(line) ?: continue
+            // Defence in depth: even a hand-edited store cannot resurrect a
+            // temporary failure as a permanent verdict.
+            if (entry.isTemporaryFailure || entry.isExpired(nowMs)) continue
+            put(entry)
+            imported++
+        }
+        return imported
+    }
+
+    @Synchronized
+    fun pruneExpired(nowMs: Long): Int {
+        val expired = entries.values.filter { it.isExpired(nowMs) }
+            .map { it.key.encode() }
+        expired.forEach { entries.remove(it) }
+        return expired.size
+    }
+
+    @Synchronized
+    fun clear() = entries.clear()
+
+    @Synchronized
+    fun size(): Int = entries.size
+
+    private fun put(entry: AdaptiveCacheEntry) {
+        // Re-insert so eviction drops the least recently recorded entry.
+        entries.remove(entry.key.encode())
+        entries[entry.key.encode()] = entry
+        while (entries.size > maxEntries.coerceAtLeast(1)) {
+            val eldest = entries.keys.firstOrNull() ?: break
+            entries.remove(eldest)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_TEMPORARY_FAILURE_TTL_MS = 5 * 60 * 1000L
+    }
+}
+
+object AdaptiveMultiCamera {
+
+    /** Crossing back down needs zoom below active factor times this ratio. */
+    const val DEFAULT_HYSTERESIS = 0.97f
+
+    /** Cap on advertised sizes kept per format, largest first. */
+    const val MAX_STREAM_SIZES_PER_FORMAT = 80
+
+    // ------------------------------------------------------------------
+    // Lens ordering and grouping (pure)
+    // ------------------------------------------------------------------
+
+    /**
+     * Rear lenses with a known factor, ascending by factor, one entry per
+     * id. When the same id appears both as a standalone listed camera and
+     * as a physical child, the physical-child entry wins because it carries
+     * the logical parent needed for [AdaptiveStrategy.LOGICAL_PHYSICAL];
+     * listed/openable flags are merged from both sightings.
+     */
+    fun sortedRearLenses(candidates: List<AdaptiveLensCandidate>): List<AdaptiveLensCandidate> {
+        val byId = LinkedHashMap<String, AdaptiveLensCandidate>()
+        for (candidate in candidates) {
+            if (!candidate.isRear || candidate.isLogicalMultiCamera) continue
+            if (!candidate.hasKnownFactor) continue
+            val existing = byId[candidate.id]
+            byId[candidate.id] = when {
+                existing == null -> candidate
+                candidate.physicalChild && !existing.physicalChild -> candidate.copy(
+                    listed = candidate.listed || existing.listed,
+                    openable = candidate.openable || existing.openable
+                )
+                else -> existing.copy(
+                    listed = existing.listed || candidate.listed,
+                    openable = existing.openable || candidate.openable
+                )
+            }
+        }
+        return byId.values.sortedWith(
+            compareBy<AdaptiveLensCandidate> { it.factor }.thenBy { it.id }
+        )
+    }
+
+    /**
+     * Groups to attempt for factor-sorted [lenses]: the all-lenses group
+     * first (when there are more than two), then every adjacent pair in
+     * factor order. A two-lens list yields just that pair; fewer than two
+     * yields nothing.
+     */
+    fun adjacentGroups(
+        lenses: List<AdaptiveLensCandidate>
+    ): List<List<AdaptiveLensCandidate>> {
+        val sorted = lenses.sortedWith(
+            compareBy<AdaptiveLensCandidate> { it.factor }.thenBy { it.id }
+        )
+        if (sorted.size < 2) return emptyList()
+        val groups = mutableListOf<List<AdaptiveLensCandidate>>()
+        if (sorted.size > 2) groups += sorted
+        for (i in 0 until sorted.size - 1) {
+            groups += listOf(sorted[i], sorted[i + 1])
+        }
+        return groups
+    }
+
+    /**
+     * Lens wanted at [displayZoom], with hysteresis around the active lens:
+     * crossing up switches exactly at the next lens factor; crossing back
+     * down requires dropping below `activeFactor * hysteresis`, so hovering
+     * on a threshold cannot flap between lenses. Returns null when there is
+     * no rear lens with a known factor.
+     */
+    fun desiredLens(
+        candidates: List<AdaptiveLensCandidate>,
+        displayZoom: Float,
+        activeLensId: String? = null,
+        hysteresis: Float = DEFAULT_HYSTERESIS
+    ): AdaptiveLensCandidate? {
+        val lenses = sortedRearLenses(candidates)
+        if (lenses.isEmpty() || !displayZoom.isFinite()) return null
+        var index = lenses.indexOfLast { displayZoom >= it.factor }.coerceAtLeast(0)
+        val activeIndex = lenses.indexOfFirst { it.id == activeLensId }
+        if (activeIndex >= 0 && index < activeIndex &&
+            displayZoom >= lenses[activeIndex].factor * hysteresis
+        ) {
+            index = activeIndex
+        }
+        return lenses[index]
+    }
+
+    /** Factor-list form of [desiredLens]; -1 when [factors] is empty. */
+    fun desiredLensIndex(
+        factors: List<Float>,
+        displayZoom: Float,
+        activeIndex: Int,
+        hysteresis: Float = DEFAULT_HYSTERESIS
+    ): Int {
+        if (factors.isEmpty() || !displayZoom.isFinite()) return -1
+        var index = factors.indexOfLast { displayZoom >= it }.coerceAtLeast(0)
+        if (index < activeIndex && activeIndex in factors.indices &&
+            displayZoom >= factors[activeIndex] * hysteresis
+        ) {
+            index = activeIndex
+        }
+        return index
+    }
+
+    /** Identical sizes advertised by every lens in [group] for [outputType]. */
+    fun commonOutput(
+        group: List<AdaptiveLensCandidate>,
+        outputType: AdaptiveOutputType
+    ): AdaptiveCommonOutput {
+        if (group.isEmpty()) return AdaptiveCommonOutput(outputType, emptyList())
+        var common: Set<AdaptiveStreamSize>? = null
+        for (lens in group) {
+            val sizes = lens.sizesFor(outputType).toSet()
+            common = common?.intersect(sizes) ?: sizes
+            if (common.isEmpty()) break
+        }
+        return AdaptiveCommonOutput(
+            outputType,
+            common.orEmpty().sortedByDescending { it.pixels }
+        )
+    }
+
+    /**
+     * Best common output for a group, preferring equal-size YUV, then
+     * PRIVATE, then JPEG. Null when no format has a size shared by all
+     * lenses (the group may still work with per-lens sizes, but nothing is
+     * guaranteed by the advertised data).
+     */
+    fun preferredCommonOutput(
+        group: List<AdaptiveLensCandidate>
+    ): AdaptiveCommonOutput? {
+        for (outputType in AdaptiveOutputType.entries) {
+            val common = commonOutput(group, outputType)
+            if (common.equalSizeAvailable) return common
+        }
+        return null
+    }
+
+    private fun commonOutputNote(group: List<AdaptiveLensCandidate>): String {
+        val preferred = preferredCommonOutput(group)
+        return if (preferred != null) {
+            val largest = preferred.largestSize
+            "common ${preferred.outputType.name} size on all lenses" +
+                (largest?.let { " (largest $it)" } ?: "") +
+                "; equal-size stream candidate, session support still to verify"
+        } else {
+            "no equal size advertised on all lenses for YUV/PRIVATE/JPEG; " +
+                "per-lens sizes would be required"
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Concurrent sets (pure)
+    // ------------------------------------------------------------------
+
+    /**
+     * Rear+rear vs front+rear (etc.) for one declared concurrent set.
+     * Unknown ids or external cameras make the set [AdaptiveConcurrentKind.OTHER]
+     * rather than guessing.
+     */
+    fun classifyConcurrentSet(
+        cameraIds: Set<String>,
+        candidates: List<AdaptiveLensCandidate>
+    ): AdaptiveConcurrentKind {
+        if (cameraIds.isEmpty()) return AdaptiveConcurrentKind.OTHER
+        val byId = candidates.associateBy { it.id }
+        val facings = cameraIds.map { byId[it]?.facing ?: AdaptiveFacing.UNKNOWN }
+        val rear = facings.count { it == AdaptiveFacing.BACK }
+        val front = facings.count { it == AdaptiveFacing.FRONT }
+        return when {
+            rear == facings.size && rear >= 2 -> AdaptiveConcurrentKind.REAR_REAR
+            front == facings.size && front >= 2 -> AdaptiveConcurrentKind.FRONT_FRONT
+            rear >= 1 && front >= 1 && rear + front == facings.size ->
+                AdaptiveConcurrentKind.FRONT_REAR
+            else -> AdaptiveConcurrentKind.OTHER
+        }
+    }
+
+    /**
+     * True only when [cameraIds] is covered by a platform-declared
+     * concurrent set. Undeclared combinations are never concurrent
+     * candidates, however plausible they look.
+     */
+    fun isDeclaredConcurrent(
+        cameraIds: Collection<String>,
+        concurrentSets: List<Set<String>>
+    ): Boolean {
+        val wanted = cameraIds.toSet()
+        if (wanted.size < 2) return false
+        return concurrentSets.any { declared -> declared.containsAll(wanted) }
+    }
+
+    // ------------------------------------------------------------------
+    // Plan building (pure)
+    // ------------------------------------------------------------------
+
+    /**
+     * Builds the ordered attempt list. Logical-physical attempts come
+     * first (best-covering logical parent first; all-lenses group before
+     * adjacent pairs), then concurrent-independent attempts for declared
+     * rear+rear sets only, then the original-camera fallback.
+     */
+    fun plan(
+        candidates: List<AdaptiveLensCandidate>,
+        concurrentSets: List<Set<String>> = emptyList(),
+        originalCameraId: String? = null,
+        displayZoom: Float? = null,
+        activeLensId: String? = null
+    ): AdaptivePlan {
+        val notes = mutableListOf<String>()
+        val rearLenses = sortedRearLenses(candidates)
+        val attempts = mutableListOf<AdaptiveAttempt>()
+
+        // 1. Logical physical: listed logical parent + physical children.
+        val logicalParents = candidates
+            .filter { it.isLogicalMultiCamera && it.listed && it.openable }
+            .distinctBy { it.id }
+        val logicalAttempts = mutableListOf<AdaptiveAttempt>()
+        for (parent in logicalParents) {
+            val children = candidates
+                .filter {
+                    it.physicalChild && it.logicalParentId == parent.id &&
+                        it.isRear && it.hasKnownFactor && !it.isLogicalMultiCamera
+                }
+                .distinctBy { it.id }
+                .sortedWith(compareBy<AdaptiveLensCandidate> { it.factor }.thenBy { it.id })
+            if (children.size < 2) {
+                notes += "logical camera ${parent.id}: fewer than two rear physical " +
+                    "children with known factor (${children.size}); skipped"
+                continue
+            }
+            for (group in adjacentGroups(children)) {
+                logicalAttempts += AdaptiveAttempt(
+                    strategy = AdaptiveStrategy.LOGICAL_PHYSICAL,
+                    openCameraIds = listOf(parent.id),
+                    lensIds = group.map { it.id },
+                    logicalParentId = parent.id,
+                    reason = if (group.size == children.size && group.size > 2) {
+                        "all ${group.size} physical lenses of logical camera ${parent.id}"
+                    } else {
+                        "adjacent physical pair of logical camera ${parent.id}"
+                    },
+                    notes = listOf(commonOutputNote(group))
+                )
+            }
+        }
+        // Best coverage first (more lenses, then wider factor span), but the
+        // all-lenses-before-pairs order inside one parent is preserved by
+        // the stable sort on group size within equal coverage.
+        attempts += logicalAttempts.sortedWith(
+            compareByDescending<AdaptiveAttempt> { it.lensIds.size }
+                .thenBy { it.logicalParentId ?: "" }
+        ).distinctBy { it.identity }
+
+        // 2. Concurrent independent: listed rear lenses, declared sets only.
+        val openableRear = rearLenses.filter { it.listed && it.openable }
+        if (concurrentSets.isEmpty()) {
+            notes += "no declared concurrent camera sets; " +
+                "concurrent-independent strategy unavailable"
+        } else {
+            val concurrentAttempts = mutableListOf<AdaptiveAttempt>()
+            for (group in adjacentGroups(openableRear)) {
+                val ids = group.map { it.id }
+                if (!isDeclaredConcurrent(ids, concurrentSets)) continue
+                concurrentAttempts += AdaptiveAttempt(
+                    strategy = AdaptiveStrategy.CONCURRENT_INDEPENDENT,
+                    openCameraIds = ids,
+                    lensIds = ids,
+                    reason = if (group.size > 2) {
+                        "all ${group.size} rear lenses in a declared concurrent set"
+                    } else {
+                        "adjacent rear pair in a declared concurrent set"
+                    },
+                    notes = listOf(commonOutputNote(group))
+                )
+            }
+            if (concurrentAttempts.isEmpty()) {
+                notes += "declared concurrent sets contain no adjacent rear+rear " +
+                    "lens group; front+rear sets are not used for rear zoom"
+            }
+            attempts += concurrentAttempts.distinctBy { it.identity }
+        }
+
+        // 3. Original fallback: always last, always available to degrade to.
+        if (!originalCameraId.isNullOrBlank()) {
+            attempts += AdaptiveAttempt(
+                strategy = AdaptiveStrategy.ORIGINAL_FALLBACK,
+                openCameraIds = listOf(originalCameraId),
+                lensIds = listOf(originalCameraId),
+                reason = "original single-camera behaviour"
+            )
+        } else {
+            notes += "no original camera id supplied; no fallback attempt"
+        }
+
+        val desired = displayZoom?.let { desiredLens(candidates, it, activeLensId) }
+        return AdaptivePlan(
+            attempts = attempts,
+            desiredLensId = desired?.id,
+            rearLenses = rearLenses,
+            notes = notes
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Coalescing (pure)
+    // ------------------------------------------------------------------
+
+    /** Latest destination wins; ties on generation resolve to the last request. */
+    fun latestDestination(
+        requests: List<AdaptiveDestination>
+    ): AdaptiveDestination? {
+        var latest: AdaptiveDestination? = null
+        for (request in requests) {
+            val current = latest
+            if (current == null || request.generation >= current.generation) {
+                latest = request
+            }
+        }
+        return latest
+    }
+
+    fun isObsolete(generation: Long, latestGeneration: Long): Boolean =
+        generation < latestGeneration
+
+    fun isCurrentGeneration(generation: Long, latestGeneration: Long): Boolean =
+        generation == latestGeneration
+
+    /**
+     * Decision for one destination request. An obsolete generation is
+     * dropped even if it names the active lens; only the latest destination
+     * may execute, coalesce, or become the pending target.
+     */
+    fun coalesceDecision(
+        activeLensId: String?,
+        request: AdaptiveDestination,
+        latestGeneration: Long,
+        switchInFlight: Boolean,
+        immediate: Boolean
+    ): AdaptiveCoalesceDecision = when {
+        isObsolete(request.generation, latestGeneration) ->
+            AdaptiveCoalesceDecision.OBSOLETE
+        request.lensId != null && request.lensId == activeLensId && !switchInFlight ->
+            AdaptiveCoalesceDecision.ALREADY_ACTIVE
+        switchInFlight -> AdaptiveCoalesceDecision.PENDING_LATEST
+        immediate -> AdaptiveCoalesceDecision.EXECUTE_LATEST
+        else -> AdaptiveCoalesceDecision.COALESCE_LATEST
+    }
+
+    /**
+     * After the coalesce window, open only the latest destination — unless
+     * the gesture returned to the active lens, in which case open nothing.
+     */
+    fun destinationAfterWindow(
+        activeLensId: String?,
+        latest: AdaptiveDestination?
+    ): AdaptiveDestination? =
+        latest?.takeIf { it.lensId == null || it.lensId != activeLensId }
+
+    /** Restart the coalesce window only when the desired lens changes. */
+    fun shouldRestartCoalesceWindow(
+        coalescing: Boolean,
+        pendingLensId: String?,
+        desiredLensId: String?
+    ): Boolean = coalescing && desiredLensId != null && desiredLensId != pendingLensId
+
+    // ------------------------------------------------------------------
+    // Failure classification (pure)
+    // ------------------------------------------------------------------
+
+    /**
+     * Maps a `CameraAccessException` reason code to a failure reason.
+     * Codes are the platform constants (CAMERA_DISABLED=1,
+     * CAMERA_DISCONNECTED=2, CAMERA_ERROR=3, CAMERA_IN_USE=4,
+     * MAX_CAMERAS_IN_USE=5); unknown codes stay temporary so an unfamiliar
+     * HAL error is retried rather than remembered as unsupported.
+     */
+    fun failureReasonForCameraAccessCode(code: Int): AdaptiveFailureReason = when (code) {
+        1 -> AdaptiveFailureReason.CAMERA_DISABLED
+        2 -> AdaptiveFailureReason.CAMERA_DISCONNECTED
+        3 -> AdaptiveFailureReason.CAMERA_ERROR
+        4 -> AdaptiveFailureReason.CAMERA_IN_USE
+        5 -> AdaptiveFailureReason.MAX_CAMERAS_IN_USE
+        else -> AdaptiveFailureReason.UNKNOWN
+    }
+
+    /**
+     * Classifies a throwable without depending on Android exception types
+     * in the policy layer: deterministic programming/configuration errors
+     * are recognised by type, everything else is temporary.
+     */
+    fun failureReasonForThrowable(error: Throwable): AdaptiveFailureReason = when (error) {
+        is IllegalArgumentException -> AdaptiveFailureReason.ILLEGAL_ARGUMENT
+        is SecurityException -> AdaptiveFailureReason.SECURITY
+        is UnsupportedOperationException -> AdaptiveFailureReason.UNSUPPORTED_OPERATION
+        is IllegalStateException -> AdaptiveFailureReason.ILLEGAL_STATE
+        else -> when (error.javaClass.simpleName) {
+            "CameraAccessException" -> AdaptiveFailureReason.CAMERA_ERROR
+            else -> AdaptiveFailureReason.UNKNOWN
+        }
+    }
+
+    fun classifyFailure(reason: AdaptiveFailureReason): AdaptiveFailureClass =
+        reason.failureClass
+
+    // ------------------------------------------------------------------
+    // Cache policy (pure)
+    // ------------------------------------------------------------------
+
+    fun cacheDecision(
+        entry: AdaptiveCacheEntry?,
+        nowMs: Long
+    ): AdaptiveCacheDecision = when {
+        entry == null || entry.isExpired(nowMs) -> AdaptiveCacheDecision.ATTEMPT
+        entry.outcome == AdaptiveCacheOutcome.SUCCESS ->
+            AdaptiveCacheDecision.USE_CACHED_SUCCESS
+        entry.failureClass == AdaptiveFailureClass.DETERMINISTIC ->
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE
+        else -> AdaptiveCacheDecision.SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY
+    }
+
+    /** Temporary failures may be held in memory but never persisted. */
+    fun shouldPersist(entry: AdaptiveCacheEntry): Boolean = !entry.isTemporaryFailure
+
+    // ------------------------------------------------------------------
+    // Diagnostics JSON (pure, no Android JSON dependency)
+    // ------------------------------------------------------------------
+
+    /**
+     * Escapes a string for inclusion inside JSON double quotes (the quotes
+     * themselves are not added). Control characters become `\u00XX`.
+     */
+    fun jsonEscape(value: String): String = buildString(value.length) {
+        for (ch in value) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch < ' ') {
+                    append("\\u")
+                    append(ch.code.toString(16).padStart(4, '0'))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+    }
+
+    private fun jsonString(value: String?): String =
+        if (value == null) "null" else "\"${jsonEscape(value)}\""
+
+    private fun jsonNumber(value: Float?): String =
+        if (value == null || !value.isFinite()) "null" else value.toString()
+
+    private fun jsonStringArray(values: Collection<String>): String =
+        values.joinToString(",", "[", "]") { jsonString(it) }
+
+    fun diagnosticsToJson(diagnostics: AdaptiveDiagnostics): String {
+        val out = StringBuilder()
+        out.append('{')
+        out.append("\"apiLevel\":").append(diagnostics.apiLevel)
+        out.append(",\"buildFingerprint\":").append(jsonString(diagnostics.buildFingerprint))
+        out.append(",\"generatedAtMs\":").append(diagnostics.generatedAtMs)
+        out.append(",\"listedCameraIds\":").append(jsonStringArray(diagnostics.listedCameraIds))
+        out.append(",\"desiredLensId\":").append(jsonString(diagnostics.desiredLensId))
+
+        out.append(",\"candidates\":[")
+        diagnostics.candidates.forEachIndexed { index, candidate ->
+            if (index > 0) out.append(',')
+            out.append(candidateToJson(candidate))
+        }
+        out.append(']')
+
+        out.append(",\"concurrentSets\":[")
+        diagnostics.concurrentSets.forEachIndexed { index, set ->
+            if (index > 0) out.append(',')
+            val kind = diagnostics.concurrentKinds.getOrNull(index)
+            out.append("{\"cameraIds\":").append(jsonStringArray(set.sorted()))
+            out.append(",\"kind\":").append(jsonString(kind?.name))
+            out.append('}')
+        }
+        out.append(']')
+
+        out.append(",\"attempts\":[")
+        diagnostics.attempts.forEachIndexed { index, attempt ->
+            if (index > 0) out.append(',')
+            out.append('{')
+            out.append("\"strategy\":").append(jsonString(attempt.strategy.name))
+            out.append(",\"identity\":").append(jsonString(attempt.identity))
+            out.append(",\"openCameraIds\":").append(jsonStringArray(attempt.openCameraIds))
+            out.append(",\"lensIds\":").append(jsonStringArray(attempt.lensIds))
+            out.append(",\"logicalParentId\":").append(jsonString(attempt.logicalParentId))
+            out.append(",\"reason\":").append(jsonString(attempt.reason))
+            out.append(",\"notes\":").append(jsonStringArray(attempt.notes))
+            out.append('}')
+        }
+        out.append(']')
+
+        out.append(",\"notes\":").append(jsonStringArray(diagnostics.notes))
+        out.append('}')
+        return out.toString()
+    }
+
+    private fun candidateToJson(candidate: AdaptiveLensCandidate): String {
+        val out = StringBuilder()
+        out.append('{')
+        out.append("\"id\":").append(jsonString(candidate.id))
+        out.append(",\"factor\":").append(jsonNumber(candidate.factor))
+        out.append(",\"logicalParentId\":").append(jsonString(candidate.logicalParentId))
+        out.append(",\"listed\":").append(candidate.listed)
+        out.append(",\"openable\":").append(candidate.openable)
+        out.append(",\"physicalChild\":").append(candidate.physicalChild)
+        out.append(",\"facing\":").append(jsonString(candidate.facing.name))
+        out.append(",\"isLogicalMultiCamera\":").append(candidate.isLogicalMultiCamera)
+        out.append(",\"physicalCameraIds\":")
+            .append(jsonStringArray(candidate.physicalCameraIds))
+        out.append(",\"focalLengthMm\":").append(jsonNumber(candidate.focalLengthMm))
+        out.append(",\"equivalentFocalMm\":").append(jsonNumber(candidate.equivalentFocalMm))
+        out.append(",\"sensorPhysicalWidthMm\":")
+            .append(jsonNumber(candidate.sensorPhysicalWidthMm))
+        out.append(",\"sensorPhysicalHeightMm\":")
+            .append(jsonNumber(candidate.sensorPhysicalHeightMm))
+        out.append(",\"activeArray\":")
+        val active = candidate.activeArray
+        if (active == null) {
+            out.append("null")
+        } else {
+            out.append("{\"left\":").append(active.left)
+                .append(",\"top\":").append(active.top)
+                .append(",\"right\":").append(active.right)
+                .append(",\"bottom\":").append(active.bottom)
+                .append('}')
+        }
+        out.append(",\"pixelArraySize\":")
+            .append(jsonString(candidate.pixelArraySize?.toString()))
+        out.append(",\"sensorOrientationDegrees\":")
+            .append(candidate.sensorOrientationDegrees?.toString() ?: "null")
+        out.append(",\"zoomRatioMin\":").append(jsonNumber(candidate.zoomRatioMin))
+        out.append(",\"zoomRatioMax\":").append(jsonNumber(candidate.zoomRatioMax))
+        out.append(",\"capabilities\":")
+            .append(candidate.capabilities.joinToString(",", "[", "]"))
+        out.append(",\"physicalRequestKeys\":")
+            .append(jsonStringArray(candidate.physicalRequestKeys))
+        out.append(",\"streamCapabilities\":[")
+        candidate.streamCapabilities.forEachIndexed { index, capability ->
+            if (index > 0) out.append(',')
+            out.append("{\"outputType\":").append(jsonString(capability.outputType.name))
+            out.append(",\"formatCode\":").append(capability.formatCode)
+            out.append(",\"sizes\":")
+                .append(jsonStringArray(capability.sizes.map { it.toString() }))
+            out.append('}')
+        }
+        out.append(']')
+        out.append(",\"mandatoryConcurrentCombinations\":[")
+        candidate.mandatoryConcurrentCombinations.forEachIndexed { index, combination ->
+            if (index > 0) out.append(',')
+            out.append("{\"description\":").append(jsonString(combination.description))
+            out.append(",\"isReprocessable\":").append(combination.isReprocessable)
+            out.append(",\"streams\":[")
+            combination.streams.forEachIndexed { streamIndex, stream ->
+                if (streamIndex > 0) out.append(',')
+                out.append("{\"formatCode\":").append(stream.formatCode)
+                out.append(",\"outputType\":").append(jsonString(stream.outputType?.name))
+                out.append(",\"isInput\":").append(stream.isInput)
+                out.append(",\"sizes\":")
+                    .append(jsonStringArray(stream.sizes.map { it.toString() }))
+                out.append('}')
+            }
+            out.append("]}")
+        }
+        out.append(']')
+        out.append(",\"notes\":").append(jsonStringArray(candidate.notes))
+        out.append('}')
+        return out.toString()
+    }
+
+    // ------------------------------------------------------------------
+    // Android discovery
+    // ------------------------------------------------------------------
+
+    /**
+     * Discovers candidates from [manager]. Only ids in `cameraIdList` are
+     * marked listed/openable; physical children are added as non-openable
+     * candidates under their logical parent. Physical-only characteristics
+     * are queried only on API 29+ (the platform contract for querying a
+     * physical camera that cannot be opened directly); on API 28 an
+     * unlisted physical child becomes a stub with unknown factor instead
+     * of being queried. Declared concurrent sets and mandatory concurrent
+     * stream combinations are read only on API 30+.
+     *
+     * [sdkInt] may lower the effective API level for testing, but literal
+     * `Build.VERSION.SDK_INT` guards are always applied as well, so newer
+     * APIs are never resolved on an older runtime.
+     */
+    fun discover(
+        manager: CameraManager,
+        buildFingerprint: String = Build.FINGERPRINT ?: "",
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): AdaptiveDiscovery {
+        val effectiveSdk = minOf(sdkInt, Build.VERSION.SDK_INT)
+        val notes = mutableListOf<String>()
+
+        val listedIds = try {
+            manager.cameraIdList.toList()
+        } catch (e: Exception) {
+            notes += "cameraIdList failed: ${e.javaClass.simpleName}: ${e.message}"
+            emptyList()
+        }
+        val listedSet = listedIds.toSet()
+
+        val listedCharacteristics = LinkedHashMap<String, CameraCharacteristics>()
+        for (id in listedIds) {
+            try {
+                listedCharacteristics[id] = manager.getCameraCharacteristics(id)
+            } catch (e: Exception) {
+                notes += "characteristics for listed camera $id failed: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        val candidates = mutableListOf<AdaptiveLensCandidate>()
+        for ((id, characteristics) in listedCharacteristics) {
+            candidates += buildCandidate(
+                id = id,
+                characteristics = characteristics,
+                listed = true,
+                physicalChild = false,
+                logicalParentId = null,
+                effectiveSdk = effectiveSdk
+            )
+        }
+
+        // Physical children of listed logical cameras.
+        val logicalParents = candidates.filter {
+            it.listed && it.physicalCameraIds.isNotEmpty()
+        }
+        for (parent in logicalParents) {
+            for (physicalId in parent.physicalCameraIds) {
+                val listedChars = listedCharacteristics[physicalId]
+                when {
+                    listedChars != null -> candidates += buildCandidate(
+                        id = physicalId,
+                        characteristics = listedChars,
+                        listed = true,
+                        physicalChild = true,
+                        logicalParentId = parent.id,
+                        effectiveSdk = effectiveSdk
+                    )
+                    // API 29+: physical-only characteristics may be queried.
+                    // The literal SDK guard keeps the call unreachable on
+                    // API 28, where it is not part of the platform contract.
+                    effectiveSdk >= Build.VERSION_CODES.Q &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                        try {
+                            val physicalChars =
+                                manager.getCameraCharacteristics(physicalId)
+                            candidates += buildCandidate(
+                                id = physicalId,
+                                characteristics = physicalChars,
+                                listed = false,
+                                physicalChild = true,
+                                logicalParentId = parent.id,
+                                effectiveSdk = effectiveSdk
+                            )
+                        } catch (e: Exception) {
+                            candidates += stubPhysicalChild(
+                                physicalId, parent,
+                                "physical characteristics query failed: " +
+                                    "${e.javaClass.simpleName}: ${e.message}"
+                            )
+                        }
+                    }
+                    else -> candidates += stubPhysicalChild(
+                        physicalId, parent,
+                        "physical characteristics not queried on API " +
+                            "$effectiveSdk (physical-only query requires API 29); " +
+                            "factor unknown"
+                    )
+                }
+            }
+        }
+
+        val concurrentSets = discoverConcurrentSets(manager, effectiveSdk, notes)
+
+        return AdaptiveDiscovery(
+            apiLevel = effectiveSdk,
+            buildFingerprint = buildFingerprint,
+            listedCameraIds = listedIds,
+            candidates = withComputedFactors(candidates),
+            concurrentSets = concurrentSets,
+            notes = notes
+        )
+    }
+
+    private fun stubPhysicalChild(
+        physicalId: String,
+        parent: AdaptiveLensCandidate,
+        note: String
+    ): AdaptiveLensCandidate = AdaptiveLensCandidate(
+        id = physicalId,
+        factor = 0f,
+        logicalParentId = parent.id,
+        listed = false,
+        openable = false,
+        physicalChild = true,
+        facing = parent.facing,
+        notes = listOf(note)
+    )
+
+    private fun discoverConcurrentSets(
+        manager: CameraManager,
+        effectiveSdk: Int,
+        notes: MutableList<String>
+    ): List<Set<String>> {
+        // getConcurrentCameraIds() exists only on API 30+; the literal
+        // guard means the method is never resolved below that.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            notes += "concurrent camera declaration API requires API 30; " +
+                "effective API $effectiveSdk"
+            return emptyList()
+        }
+        if (effectiveSdk < Build.VERSION_CODES.R) {
+            notes += "concurrent camera declaration API requires API 30; " +
+                "effective API $effectiveSdk"
+            return emptyList()
+        }
+        return try {
+            manager.concurrentCameraIds.map { it.toSet() }
+        } catch (e: Exception) {
+            notes += "getConcurrentCameraIds failed: " +
+                "${e.javaClass.simpleName}: ${e.message}"
+            emptyList()
+        }
+    }
+
+    private fun buildCandidate(
+        id: String,
+        characteristics: CameraCharacteristics,
+        listed: Boolean,
+        physicalChild: Boolean,
+        logicalParentId: String?,
+        effectiveSdk: Int
+    ): AdaptiveLensCandidate {
+        val notes = mutableListOf<String>()
+
+        val facing = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
+            CameraCharacteristics.LENS_FACING_BACK -> AdaptiveFacing.BACK
+            CameraCharacteristics.LENS_FACING_FRONT -> AdaptiveFacing.FRONT
+            // LENS_FACING_EXTERNAL is an API 29 constant; the raw value
+            // keeps this minSdk 28 code free of InlinedApi findings.
+            2 -> AdaptiveFacing.EXTERNAL
+            else -> AdaptiveFacing.UNKNOWN
+        }
+
+        val capabilities = try {
+            characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.toList().orEmpty()
+        } catch (e: Exception) {
+            notes += "capabilities unavailable: ${e.javaClass.simpleName}"
+            emptyList()
+        }
+
+        // getPhysicalCameraIds() is API 28, the minSdk, so no guard needed.
+        val physicalIds = try {
+            characteristics.physicalCameraIds.toList().sorted()
+        } catch (e: Exception) {
+            notes += "physicalCameraIds unavailable: ${e.javaClass.simpleName}"
+            emptyList()
+        }
+
+        val hasLogicalCapability = capabilities.contains(
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+        )
+        val isLogical = hasLogicalCapability || physicalIds.size >= 2
+        if (isLogical && !hasLogicalCapability) {
+            notes += "logical multi-camera inferred from ${physicalIds.size} " +
+                "physical ids; capability flag absent"
+        }
+
+        // getAvailablePhysicalCameraRequestKeys() is API 28 (minSdk).
+        val physicalRequestKeys = if (isLogical || physicalIds.isNotEmpty()) {
+            try {
+                characteristics.availablePhysicalCameraRequestKeys
+                    ?.map { it.name }?.sorted().orEmpty()
+            } catch (e: Exception) {
+                notes += "physical request keys unavailable: ${e.javaClass.simpleName}"
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
+        val focalLength = characteristics
+            .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.filter { it > 0f }?.minOrNull()
+        val sensorSize = characteristics
+            .get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val equivalentFocal = if (focalLength != null && sensorSize != null) {
+            val diagonal = Math.hypot(
+                sensorSize.width.toDouble(), sensorSize.height.toDouble()
+            ).toFloat()
+            if (diagonal > 0.5f) focalLength * 43.27f / diagonal else null
+        } else {
+            null
+        }
+
+        val activeArray = characteristics
+            .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?.let { rect: Rect -> AdaptiveRect(rect.left, rect.top, rect.right, rect.bottom) }
+        val pixelArray = characteristics
+            .get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            ?.let { AdaptiveStreamSize(it.width, it.height) }
+        val orientation = characteristics
+            .get(CameraCharacteristics.SENSOR_ORIENTATION)
+
+        var zoomMin: Float? = null
+        var zoomMax: Float? = null
+        // CONTROL_ZOOM_RATIO_RANGE is API 30; literal guard for lint/runtime.
+        if (effectiveSdk >= Build.VERSION_CODES.R &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            try {
+                val range = characteristics
+                    .get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                if (range != null) {
+                    zoomMin = range.lower
+                    zoomMax = range.upper
+                }
+            } catch (e: Exception) {
+                notes += "zoom ratio range unavailable: ${e.javaClass.simpleName}"
+            }
+        }
+        if (zoomMax == null) {
+            zoomMin = 1f
+            zoomMax = characteristics
+                .get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
+        }
+
+        val streamCapabilities = mutableListOf<AdaptiveStreamCapability>()
+        val streamMap = try {
+            characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        } catch (e: Exception) {
+            notes += "stream configuration map unavailable: ${e.javaClass.simpleName}"
+            null
+        }
+        if (streamMap != null) {
+            for (outputType in AdaptiveOutputType.entries) {
+                try {
+                    val sizes = streamMap.getOutputSizes(outputType.formatCode)
+                        ?.map { AdaptiveStreamSize(it.width, it.height) }
+                        ?.distinct()
+                        ?.sortedByDescending { it.pixels }
+                        ?.take(MAX_STREAM_SIZES_PER_FORMAT)
+                        .orEmpty()
+                    streamCapabilities += AdaptiveStreamCapability(outputType, sizes = sizes)
+                } catch (e: Exception) {
+                    // Unsupported format on this camera: record, do not abort.
+                    notes += "${outputType.name} sizes unavailable: " +
+                        e.javaClass.simpleName
+                    streamCapabilities += AdaptiveStreamCapability(outputType)
+                }
+            }
+        }
+
+        return AdaptiveLensCandidate(
+            id = id,
+            factor = 0f, // Computed in a second pass against the reference lens.
+            logicalParentId = logicalParentId,
+            listed = listed,
+            openable = listed,
+            physicalChild = physicalChild,
+            facing = facing,
+            isLogicalMultiCamera = isLogical,
+            physicalCameraIds = physicalIds,
+            focalLengthMm = focalLength,
+            equivalentFocalMm = equivalentFocal,
+            sensorPhysicalWidthMm = sensorSize?.width,
+            sensorPhysicalHeightMm = sensorSize?.height,
+            activeArray = activeArray,
+            pixelArraySize = pixelArray,
+            sensorOrientationDegrees = orientation,
+            zoomRatioMin = zoomMin,
+            zoomRatioMax = zoomMax,
+            capabilities = capabilities,
+            physicalRequestKeys = physicalRequestKeys,
+            streamCapabilities = streamCapabilities,
+            mandatoryConcurrentCombinations =
+                decodeMandatoryConcurrentCombinations(characteristics, effectiveSdk),
+            notes = notes
+        )
+    }
+
+    /**
+     * Decodes `SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS` (API 30+).
+     * The key constant and the combination types are only referenced after
+     * the literal SDK guard, so nothing API-30 is resolved on API 28/29.
+     */
+    private fun decodeMandatoryConcurrentCombinations(
+        characteristics: CameraCharacteristics,
+        effectiveSdk: Int
+    ): List<AdaptiveMandatoryCombination> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        if (effectiveSdk < Build.VERSION_CODES.R) return emptyList()
+        return try {
+            val combinations = characteristics.get(
+                CameraCharacteristics.SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS
+            ) ?: return emptyList()
+            combinations.map { combination ->
+                AdaptiveMandatoryCombination(
+                    description = combination.description.toString(),
+                    isReprocessable = combination.isReprocessable,
+                    streams = combination.streamsInformation.map { stream ->
+                        AdaptiveMandatoryStream(
+                            formatCode = stream.format,
+                            outputType = AdaptiveOutputType
+                                .fromFormatCode(stream.format),
+                            isInput = stream.isInput,
+                            sizes = stream.availableSizes.map {
+                                AdaptiveStreamSize(it.width, it.height)
+                            }
+                        )
+                    }
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Assigns optical factors relative to the reference wide lens: the rear
+     * non-logical candidate whose 35mm-equivalent focal length is in the
+     * usual wide range (largest sensor wins), else the closest to 24mm.
+     * Equivalent focal length is used because raw millimetres are not
+     * comparable across different sensor sizes; raw focal ratio is only a
+     * fallback when sensor size is unknown.
+     */
+    private fun withComputedFactors(
+        candidates: List<AdaptiveLensCandidate>
+    ): List<AdaptiveLensCandidate> {
+        val rearLenses = candidates.filter {
+            it.isRear && !it.isLogicalMultiCamera &&
+                (it.equivalentFocalMm ?: 0f) > 0f
+        }
+        val reference = rearLenses
+            .filter { (it.equivalentFocalMm ?: 0f) in 20f..36f }
+            .maxByOrNull { it.pixelArraySize?.pixels ?: 0L }
+            ?: rearLenses.minByOrNull { abs((it.equivalentFocalMm ?: 24f) - 24f) }
+        val referenceEquiv = reference?.equivalentFocalMm
+        val referenceFocal = reference?.focalLengthMm
+
+        return candidates.map { candidate ->
+            val factor = when {
+                candidate.isLogicalMultiCamera -> 0f
+                candidate.isRear &&
+                    referenceEquiv != null && referenceEquiv > 0f &&
+                    (candidate.equivalentFocalMm ?: 0f) > 0f ->
+                    (candidate.equivalentFocalMm ?: 0f) / referenceEquiv
+                candidate.isRear &&
+                    referenceFocal != null && referenceFocal > 0f &&
+                    (candidate.focalLengthMm ?: 0f) > 0f ->
+                    (candidate.focalLengthMm ?: 0f) / referenceFocal
+                candidate.facing == AdaptiveFacing.FRONT &&
+                    ((candidate.equivalentFocalMm ?: 0f) > 0f ||
+                        (candidate.focalLengthMm ?: 0f) > 0f) -> 1f
+                else -> 0f
+            }
+            val rounded = if (factor > 0f && factor.isFinite()) {
+                Math.round(factor * 1000f) / 1000f
+            } else {
+                0f
+            }
+            candidate.copy(factor = rounded)
+        }
+    }
+}

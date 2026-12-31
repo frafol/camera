@@ -31,7 +31,9 @@ data class CameraLens(
     val label: String,
     val type: LensType,
     val focalLength: Float,
-    val minFocusDiopters: Float
+    val minFocusDiopters: Float,
+    /** HAL max zoom ratio advertised for this lens ID (1 = no digital range). */
+    val halMaxZoomRatio: Float = 1f
 )
 
 data class BackCameraPlan(
@@ -358,7 +360,7 @@ object MultiCameraHelper {
 
         data class RawSensor(
             val id: String, val focal: Float, val intrinsic: Float, val mp: Float, val diopters: Float,
-            val equiv: Float = 0f
+            val equiv: Float = 0f, val halMaxZoom: Float = 1f
         )
         val rawSensors = mutableListOf<RawSensor>()
         var physicalParentId: String? = null
@@ -380,7 +382,14 @@ object MultiCameraHelper {
                         if (focal > 0f && d > 0.5f) focal * 43.27f / d else 0f
                     } ?: 0f
                     if (focal > 0f && !(mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f)) {
-                        rawSensors += RawSensor(id, focal, physicalInfo.intrinsicZoomRatio, mp, diopters, equiv)
+                        val halMax = try {
+                            manager.getCameraCharacteristics(id)
+                                .let { zoomRange(it).second }
+                        } catch (_: Exception) { 1f }
+                        rawSensors += RawSensor(
+                            id, focal, physicalInfo.intrinsicZoomRatio, mp,
+                            diopters, equiv, halMax
+                        )
                     }
                 } catch (_: Exception) {}
             }
@@ -397,7 +406,10 @@ object MultiCameraHelper {
                     val diopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
                     if (isAuxiliarySensor(c)) return@forEach
                     if (focal > 0f && !(mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f)) {
-                        rawSensors += RawSensor(pid, focal, 0f, mp, diopters, equivalentFocal(c))
+                        rawSensors += RawSensor(
+                            pid, focal, 0f, mp, diopters,
+                            equivalentFocal(c), zoomRange(c).second
+                        )
                     }
                 } catch (_: Exception) {}
             }
@@ -412,7 +424,10 @@ object MultiCameraHelper {
                     it.focal > 0f && !it.isDedicatedMacro && it.physical.isEmpty() &&
                     (cameraXBackIds.isEmpty() || it.id in cameraXBackIds)
             }.forEach { b ->
-                rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters, b.equivFocal)
+                rawSensors += RawSensor(
+                    b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters,
+                    b.equivFocal, b.maxZoom
+                )
             }
             // Some phones (Samsung) expose the main camera only as an ID that also lists physical sensors,
             // while the other lenses are separate IDs. If no standard-wide sensor was found, that ID is the wide.
@@ -423,7 +438,10 @@ object MultiCameraHelper {
                     it.id !in excludedIds && it.focal > 0f && !it.isDedicatedMacro && it.physical.isNotEmpty() &&
                         (cameraXBackIds.isEmpty() || it.id in cameraXBackIds)
                 }.forEach { b ->
-                    rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters, b.equivFocal)
+                    rawSensors += RawSensor(
+                    b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters,
+                    b.equivFocal, b.maxZoom
+                )
                 }
             }
         }
@@ -431,13 +449,19 @@ object MultiCameraHelper {
         if (rawSensors.isEmpty()) {
             backs.filter { it.id !in excludedIds && it.focal > 0f && !it.isDedicatedMacro }
                 .maxByOrNull { it.megaPixels }?.let { b ->
-                    rawSensors += RawSensor(b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters, b.equivFocal)
+                    rawSensors += RawSensor(
+                    b.id, b.focal, 1f, b.megaPixels, b.minFocusDiopters,
+                    b.equivFocal, b.maxZoom
+                )
                 }
         }
 
         hiddenBacks.forEach { b ->
             if (rawSensors.none { it.id == b.id }) {
-                rawSensors += RawSensor(b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters, b.equivFocal)
+                rawSensors += RawSensor(
+                    b.id, b.focal, 0f, b.megaPixels, b.minFocusDiopters,
+                    b.equivFocal, b.maxZoom
+                )
             }
         }
         backs += hiddenBacks
@@ -487,7 +511,8 @@ object MultiCameraHelper {
                 label = formatZoomLabel(finalFactor),
                 type = type,
                 focalLength = s.focal,
-                minFocusDiopters = s.diopters
+                minFocusDiopters = s.diopters,
+                halMaxZoomRatio = s.halMaxZoom.coerceAtLeast(1f)
             )
         }
             .sortedWith(compareBy<CameraLens> { it.zoomFactor }

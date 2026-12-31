@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "デュアル録画には同時カメラ用に Android 11 以降が必要です",
   "INTERFACE SIZE": "インターフェースサイズ",
   "App interface size": "アプリのインターフェースサイズ",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%が標準サイズで、電話のフォントと表示サイズを無視します。必要に応じてここで大きくしてください。"
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%が標準サイズで、電話のフォントと表示サイズを無視します。必要に応じてここで大きくしてください。",
+  "Multi-Camera Switch (experimental)": "マルチカメラ切り替え（実験的）",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "複数のレンズを同時にアクティブに保ち、レンズ間の切り替えを速くしようとします。動作するかどうか、どれだけ効果があるかはスマートフォンのハードウェアによります。使用できない場合は、代わりに従来の切り替え方法が使われます。",
+  "Multi-Camera Switch status": "マルチカメラ切り替えの状態",
+  "Export diagnostics": "診断情報をエクスポート"
 }

@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 11 veya üzerini gerektirir",
   "INTERFACE SIZE": "ARAYÜZ BOYUTU",
   "App interface size": "Uygulama arayüzü boyutu",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "%100 standart boyuttur ve telefonun yazı tipi ile ekran boyutunu yok sayar. Gerekirse buradan büyütün."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "%100 standart boyuttur ve telefonun yazı tipi ile ekran boyutunu yok sayar. Gerekirse buradan büyütün.",
+  "Multi-Camera Switch (experimental)": "Çoklu kamera geçişi (deneysel)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Lensler arasında daha hızlı geçiş yapmak için birden fazla lensi aynı anda etkin tutmaya çalışır. Çalışıp çalışmaması ve ne kadar işe yaradığı telefonun donanımına bağlıdır; kullanılamadığında bunun yerine orijinal geçiş yöntemi kullanılır.",
+  "Multi-Camera Switch status": "Çoklu kamera geçişi durumu",
+  "Export diagnostics": "Tanılamayı dışa aktar"
 }

@@ -1,0 +1,566 @@
+package it.frafol.camera
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdaptiveMultiCameraTest {
+
+    private fun lens(
+        id: String,
+        factor: Float,
+        listed: Boolean = false,
+        physicalChild: Boolean = false,
+        parent: String? = null,
+        facing: AdaptiveFacing = AdaptiveFacing.BACK,
+        yuvSizes: List<AdaptiveStreamSize> = listOf(AdaptiveStreamSize(1920, 1080)),
+        privateSizes: List<AdaptiveStreamSize> = emptyList(),
+        jpegSizes: List<AdaptiveStreamSize> = emptyList()
+    ) = AdaptiveLensCandidate(
+        id = id,
+        factor = factor,
+        logicalParentId = parent,
+        listed = listed,
+        openable = listed,
+        physicalChild = physicalChild,
+        facing = facing,
+        streamCapabilities = listOf(
+            AdaptiveStreamCapability(AdaptiveOutputType.YUV_420_888, sizes = yuvSizes),
+            AdaptiveStreamCapability(AdaptiveOutputType.PRIVATE, sizes = privateSizes),
+            AdaptiveStreamCapability(AdaptiveOutputType.JPEG, sizes = jpegSizes)
+        )
+    )
+
+    private fun logicalParent(id: String, childIds: List<String>) =
+        AdaptiveLensCandidate(
+            id = id,
+            listed = true,
+            openable = true,
+            facing = AdaptiveFacing.BACK,
+            isLogicalMultiCamera = true,
+            physicalCameraIds = childIds
+        )
+
+    /** Ultra-wide/wide/tele as physical children of logical "0", plus front "1". */
+    private fun logicalCandidates(): List<AdaptiveLensCandidate> = listOf(
+        logicalParent("0", listOf("2", "3", "4")),
+        lens("2", 0.6f, physicalChild = true, parent = "0"),
+        lens("3", 1.0f, physicalChild = true, parent = "0"),
+        lens("4", 3.0f, physicalChild = true, parent = "0"),
+        lens("1", 1.0f, listed = true, facing = AdaptiveFacing.FRONT)
+    )
+
+    @Test
+    fun logicalPhysicalIsFirstWithAllLensesThenAdjacentPairs() {
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = logicalCandidates(),
+            concurrentSets = emptyList(),
+            originalCameraId = "0",
+            displayZoom = 1.0f
+        )
+        assertEquals(
+            listOf(
+                AdaptiveStrategy.LOGICAL_PHYSICAL,
+                AdaptiveStrategy.LOGICAL_PHYSICAL,
+                AdaptiveStrategy.LOGICAL_PHYSICAL,
+                AdaptiveStrategy.ORIGINAL_FALLBACK
+            ),
+            plan.attempts.map { it.strategy }
+        )
+        // All lenses first, then adjacent pairs by factor.
+        assertEquals(listOf("2", "3", "4"), plan.attempts[0].lensIds)
+        assertEquals(listOf("2", "3"), plan.attempts[1].lensIds)
+        assertEquals(listOf("3", "4"), plan.attempts[2].lensIds)
+        // Only the logical parent is opened; children are never opened directly.
+        assertTrue(plan.attempts.take(3).all { it.openCameraIds == listOf("0") })
+        assertEquals("3", plan.desiredLensId)
+        assertTrue(plan.attempts[0].notes.single().contains("common YUV_420_888"))
+    }
+
+    @Test
+    fun twoLensLogicalYieldsSinglePairWithoutDuplicateAllGroup() {
+        val candidates = listOf(
+            logicalParent("0", listOf("2", "3")),
+            lens("2", 0.6f, physicalChild = true, parent = "0"),
+            lens("3", 1.0f, physicalChild = true, parent = "0")
+        )
+        val plan = AdaptiveMultiCamera.plan(candidates, originalCameraId = "0")
+        assertEquals(2, plan.attempts.size)
+        assertEquals(listOf("2", "3"), plan.attempts[0].lensIds)
+        assertEquals(AdaptiveStrategy.ORIGINAL_FALLBACK, plan.attempts[1].strategy)
+    }
+
+    @Test
+    fun unlistedLogicalParentIsNotAttempted() {
+        val candidates = listOf(
+            logicalParent("0", listOf("2", "3")).copy(listed = false, openable = false),
+            lens("2", 0.6f, physicalChild = true, parent = "0"),
+            lens("3", 1.0f, physicalChild = true, parent = "0")
+        )
+        val plan = AdaptiveMultiCamera.plan(candidates, originalCameraId = "9")
+        assertEquals(
+            listOf(AdaptiveStrategy.ORIGINAL_FALLBACK),
+            plan.attempts.map { it.strategy }
+        )
+    }
+
+    @Test
+    fun concurrentOnlyForDeclaredRearRearSets() {
+        val candidates = listOf(
+            lens("10", 0.6f, listed = true),
+            lens("11", 1.0f, listed = true),
+            lens("12", 3.0f, listed = true),
+            lens("13", 1.0f, listed = true, facing = AdaptiveFacing.FRONT)
+        )
+        // Declared: wide+tele rear pair and a front+rear set. Ultra-wide is
+        // in no declared set, so no all-lenses and no ultra-wide pair.
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("11", "12"), setOf("11", "13")),
+            originalCameraId = "11"
+        )
+        val concurrent = plan.attemptsFor(AdaptiveStrategy.CONCURRENT_INDEPENDENT)
+        assertEquals(1, concurrent.size)
+        assertEquals(listOf("11", "12"), concurrent.single().openCameraIds)
+        assertEquals(AdaptiveStrategy.ORIGINAL_FALLBACK, plan.attempts.last().strategy)
+    }
+
+    @Test
+    fun concurrentAllLensesWhenOneDeclaredSetCoversEveryRearLens() {
+        val candidates = listOf(
+            lens("10", 0.6f, listed = true),
+            lens("11", 1.0f, listed = true),
+            lens("12", 3.0f, listed = true)
+        )
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("10", "11", "12")),
+            originalCameraId = "11"
+        )
+        val concurrent = plan.attemptsFor(AdaptiveStrategy.CONCURRENT_INDEPENDENT)
+        assertEquals(
+            listOf(listOf("10", "11", "12"), listOf("10", "11"), listOf("11", "12")),
+            concurrent.map { it.lensIds }
+        )
+    }
+
+    @Test
+    fun logicalBeatsConcurrentWhenBothExist() {
+        val candidates = logicalCandidates() + listOf(
+            lens("10", 0.6f, listed = true),
+            lens("11", 1.0f, listed = true)
+        )
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("10", "11")),
+            originalCameraId = "0"
+        )
+        assertEquals(AdaptiveStrategy.LOGICAL_PHYSICAL, plan.attempts.first().strategy)
+        assertEquals(
+            AdaptiveStrategy.CONCURRENT_INDEPENDENT,
+            plan.attempts[plan.attempts.size - 2].strategy
+        )
+    }
+
+    @Test
+    fun adjacentGroupsAreFactorOrderedRegardlessOfInputOrder() {
+        val groups = AdaptiveMultiCamera.adjacentGroups(
+            listOf(lens("t", 3f), lens("u", 0.6f), lens("w", 1f), lens("t2", 10f))
+        )
+        assertEquals(
+            listOf(
+                listOf("u", "w", "t", "t2"),
+                listOf("u", "w"),
+                listOf("w", "t"),
+                listOf("t", "t2")
+            ),
+            groups.map { group -> group.map { it.id } }
+        )
+        assertTrue(AdaptiveMultiCamera.adjacentGroups(listOf(lens("w", 1f))).isEmpty())
+        assertTrue(AdaptiveMultiCamera.adjacentGroups(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun desiredLensUsesHysteresisOnTheWayDownOnly() {
+        val candidates = logicalCandidates()
+        // Crossing up switches exactly at the factor.
+        assertEquals("4", AdaptiveMultiCamera.desiredLens(candidates, 3.0f, "3")?.id)
+        assertEquals("3", AdaptiveMultiCamera.desiredLens(candidates, 1.0f, "2")?.id)
+        // Hovering just below the active factor stays on the active lens.
+        assertEquals("4", AdaptiveMultiCamera.desiredLens(candidates, 2.95f, "4")?.id)
+        // Dropping clearly below (3.0 * 0.97 = 2.91) switches down.
+        assertEquals("3", AdaptiveMultiCamera.desiredLens(candidates, 2.9f, "4")?.id)
+        // Below every factor the widest lens is desired.
+        assertEquals("2", AdaptiveMultiCamera.desiredLens(candidates, 0.5f, "3")?.id)
+        assertNull(AdaptiveMultiCamera.desiredLens(emptyList(), 1f, null))
+        assertEquals(
+            2,
+            AdaptiveMultiCamera.desiredLensIndex(listOf(0.6f, 1f, 3f), 2.95f, 2)
+        )
+        assertEquals(-1, AdaptiveMultiCamera.desiredLensIndex(emptyList(), 1f, 0))
+    }
+
+    @Test
+    fun sortedRearLensesMergesStandaloneAndPhysicalSightings() {
+        val candidates = listOf(
+            lens("3", 1.0f, listed = true),
+            lens("3", 1.0f, physicalChild = true, parent = "0"),
+            lens("2", 0.6f, physicalChild = true, parent = "0"),
+            lens("1", 1.0f, listed = true, facing = AdaptiveFacing.FRONT),
+            lens("5", 0f, physicalChild = true, parent = "0") // unknown factor
+        )
+        val sorted = AdaptiveMultiCamera.sortedRearLenses(candidates)
+        assertEquals(listOf("2", "3"), sorted.map { it.id })
+        // Physical-child identity kept, listed/openable merged in.
+        assertTrue(sorted[1].physicalChild)
+        assertTrue(sorted[1].listed)
+        assertTrue(sorted[1].openable)
+        assertEquals("0", sorted[1].logicalParentId)
+    }
+
+    @Test
+    fun preferredCommonOutputPrefersYuvThenPrivateThenJpeg() {
+        val size = AdaptiveStreamSize(1280, 720)
+        val yuvGroup = listOf(
+            lens("a", 0.6f, yuvSizes = listOf(size), privateSizes = listOf(size)),
+            lens("b", 1f, yuvSizes = listOf(size), privateSizes = listOf(size))
+        )
+        assertEquals(
+            AdaptiveOutputType.YUV_420_888,
+            AdaptiveMultiCamera.preferredCommonOutput(yuvGroup)?.outputType
+        )
+
+        val privateGroup = listOf(
+            lens("a", 0.6f, yuvSizes = listOf(AdaptiveStreamSize(640, 480)),
+                privateSizes = listOf(size), jpegSizes = listOf(size)),
+            lens("b", 1f, yuvSizes = listOf(AdaptiveStreamSize(800, 600)),
+                privateSizes = listOf(size), jpegSizes = listOf(size))
+        )
+        val preferred = AdaptiveMultiCamera.preferredCommonOutput(privateGroup)
+        assertEquals(AdaptiveOutputType.PRIVATE, preferred?.outputType)
+        assertTrue(preferred!!.equalSizeAvailable)
+        assertEquals(size, preferred.largestSize)
+
+        val noCommon = listOf(
+            lens("a", 0.6f, yuvSizes = listOf(AdaptiveStreamSize(640, 480))),
+            lens("b", 1f, yuvSizes = listOf(AdaptiveStreamSize(800, 600)))
+        )
+        assertNull(AdaptiveMultiCamera.preferredCommonOutput(noCommon))
+        assertFalse(
+            AdaptiveMultiCamera.commonOutput(noCommon, AdaptiveOutputType.YUV_420_888)
+                .equalSizeAvailable
+        )
+    }
+
+    @Test
+    fun concurrentSetKindDistinguishesRearRearFromFrontRear() {
+        val candidates = logicalCandidates() +
+            lens("10", 1f, listed = true)
+        assertEquals(
+            AdaptiveConcurrentKind.REAR_REAR,
+            AdaptiveMultiCamera.classifyConcurrentSet(setOf("2", "3"), candidates)
+        )
+        assertEquals(
+            AdaptiveConcurrentKind.FRONT_REAR,
+            AdaptiveMultiCamera.classifyConcurrentSet(setOf("1", "10"), candidates)
+        )
+        assertEquals(
+            AdaptiveConcurrentKind.OTHER,
+            AdaptiveMultiCamera.classifyConcurrentSet(setOf("10", "missing"), candidates)
+        )
+        assertTrue(
+            AdaptiveMultiCamera.isDeclaredConcurrent(
+                listOf("11", "12"), listOf(setOf("10", "11", "12"))
+            )
+        )
+        assertFalse(
+            AdaptiveMultiCamera.isDeclaredConcurrent(
+                listOf("11", "13"), listOf(setOf("10", "11", "12"))
+            )
+        )
+        assertFalse(
+            AdaptiveMultiCamera.isDeclaredConcurrent(listOf("11"), listOf(setOf("11")))
+        )
+    }
+
+    @Test
+    fun coalescingKeepsOnlyLatestDestinationAndDropsObsolete() {
+        val requests = listOf(
+            AdaptiveDestination("wide", 1f, generation = 1),
+            AdaptiveDestination("tele", 3f, generation = 2),
+            AdaptiveDestination("ultra", 0.6f, generation = 3)
+        )
+        assertEquals("ultra", AdaptiveMultiCamera.latestDestination(requests)?.lensId)
+        assertTrue(AdaptiveMultiCamera.isObsolete(2, 3))
+        assertFalse(AdaptiveMultiCamera.isObsolete(3, 3))
+        assertTrue(AdaptiveMultiCamera.isCurrentGeneration(3, 3))
+
+        assertEquals(
+            AdaptiveCoalesceDecision.OBSOLETE,
+            AdaptiveMultiCamera.coalesceDecision(
+                "wide", requests[1], latestGeneration = 3,
+                switchInFlight = false, immediate = true
+            )
+        )
+        assertEquals(
+            AdaptiveCoalesceDecision.COALESCE_LATEST,
+            AdaptiveMultiCamera.coalesceDecision(
+                "wide", requests[2], latestGeneration = 3,
+                switchInFlight = false, immediate = false
+            )
+        )
+        assertEquals(
+            AdaptiveCoalesceDecision.PENDING_LATEST,
+            AdaptiveMultiCamera.coalesceDecision(
+                "wide", requests[2], latestGeneration = 3,
+                switchInFlight = true, immediate = false
+            )
+        )
+        assertEquals(
+            AdaptiveCoalesceDecision.EXECUTE_LATEST,
+            AdaptiveMultiCamera.coalesceDecision(
+                "wide", requests[2], latestGeneration = 3,
+                switchInFlight = false, immediate = true
+            )
+        )
+        assertEquals(
+            AdaptiveCoalesceDecision.ALREADY_ACTIVE,
+            AdaptiveMultiCamera.coalesceDecision(
+                "ultra", requests[2], latestGeneration = 3,
+                switchInFlight = false, immediate = false
+            )
+        )
+        // Gesture returning to the active lens opens nothing after the window.
+        assertNull(
+            AdaptiveMultiCamera.destinationAfterWindow(
+                "wide", AdaptiveDestination("wide", 1.2f, generation = 4)
+            )
+        )
+        assertEquals(
+            "tele",
+            AdaptiveMultiCamera.destinationAfterWindow(
+                "wide", AdaptiveDestination("tele", 3f, generation = 4)
+            )?.lensId
+        )
+        assertTrue(AdaptiveMultiCamera.shouldRestartCoalesceWindow(true, "wide", "tele"))
+        assertFalse(AdaptiveMultiCamera.shouldRestartCoalesceWindow(true, "tele", "tele"))
+        assertFalse(AdaptiveMultiCamera.shouldRestartCoalesceWindow(false, "wide", "tele"))
+    }
+
+    @Test
+    fun failureClassificationSeparatesTemporaryFromDeterministic() {
+        // CameraAccessException reason codes.
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveMultiCamera.failureReasonForCameraAccessCode(4).failureClass // in use
+        )
+        assertEquals(
+            AdaptiveFailureReason.MAX_CAMERAS_IN_USE,
+            AdaptiveMultiCamera.failureReasonForCameraAccessCode(5)
+        )
+        assertEquals(
+            AdaptiveFailureReason.CAMERA_DISCONNECTED,
+            AdaptiveMultiCamera.failureReasonForCameraAccessCode(2)
+        )
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveMultiCamera.failureReasonForCameraAccessCode(999).failureClass
+        )
+        assertEquals(
+            AdaptiveFailureClass.DETERMINISTIC,
+            AdaptiveMultiCamera.classifyFailure(
+                AdaptiveFailureReason.SESSION_CONFIGURATION_FAILED
+            )
+        )
+        assertEquals(
+            AdaptiveFailureClass.DETERMINISTIC,
+            AdaptiveMultiCamera.failureReasonForThrowable(
+                IllegalArgumentException("bad size")
+            ).failureClass
+        )
+        assertEquals(
+            AdaptiveFailureClass.DETERMINISTIC,
+            AdaptiveMultiCamera.failureReasonForThrowable(
+                SecurityException("no permission")
+            ).failureClass
+        )
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveMultiCamera.failureReasonForThrowable(
+                IllegalStateException("not ready")
+            ).failureClass
+        )
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveMultiCamera.classifyFailure(AdaptiveFailureReason.NO_FRAME)
+        )
+    }
+
+    private fun cacheKey(
+        fingerprint: String = "build/abc",
+        ids: List<String> = listOf("3", "2")
+    ) = AdaptiveCacheKey.create(
+        fingerprint = fingerprint,
+        apiLevel = 34,
+        cameraIds = ids,
+        mode = "logical_physical",
+        resolution = AdaptiveStreamSize(1920, 1080),
+        fps = 30,
+        outputType = AdaptiveOutputType.YUV_420_888
+    )
+
+    @Test
+    fun cacheKeyNormalisesPairOrderAndIncludesEveryDiscriminator() {
+        assertEquals(cacheKey(ids = listOf("2", "3")).encode(), cacheKey().encode())
+        assertTrue(cacheKey().encode().contains("build/abc"))
+        assertTrue(cacheKey().encode().contains("34"))
+        assertTrue(cacheKey().encode().contains("LOGICAL_PHYSICAL"))
+        assertTrue(cacheKey().encode().contains("1920x1080"))
+        assertTrue(cacheKey().encode().contains("30"))
+        assertTrue(cacheKey().encode().contains("YUV_420_888"))
+        assertFalse(cacheKey(fingerprint = "build/def").encode() == cacheKey().encode())
+        assertFalse(cacheKey(ids = listOf("2", "4")).encode() == cacheKey().encode())
+    }
+
+    @Test
+    fun cacheEntryRoundTripsThroughEncoding() {
+        val entry = AdaptiveCacheEntry(
+            key = cacheKey(fingerprint = "fp|with,separators%and\nnewline"),
+            outcome = AdaptiveCacheOutcome.FAILURE,
+            failureReason = AdaptiveFailureReason.SESSION_CONFIGURATION_FAILED,
+            recordedAtMs = 1234L,
+            expiresAtMs = null
+        )
+        assertEquals(entry, AdaptiveCacheEntry.decode(entry.encode()))
+        assertNull(AdaptiveCacheEntry.decode("not an entry"))
+        assertNull(AdaptiveCacheEntry.decode(""))
+    }
+
+    @Test
+    fun temporaryFailuresExpireAndAreNeverPersisted() {
+        val cache = AdaptiveAttemptCache(temporaryFailureTtlMs = 1000L)
+        val key = cacheKey()
+        cache.recordFailure(key, AdaptiveFailureReason.CAMERA_IN_USE, nowMs = 0L)
+        assertEquals(
+            AdaptiveCacheDecision.SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY,
+            cache.decisionFor(key, nowMs = 500L)
+        )
+        // After the TTL the same attempt is retried, not remembered forever.
+        assertEquals(AdaptiveCacheDecision.ATTEMPT, cache.decisionFor(key, nowMs = 1000L))
+        assertNull(cache.entryFor(key, nowMs = 1000L))
+
+        cache.recordFailure(key, AdaptiveFailureReason.TIMEOUT, nowMs = 2000L)
+        assertTrue(cache.exportPersistent(nowMs = 2100L).isEmpty())
+        val entry = cache.entryFor(key, nowMs = 2100L)!!
+        assertFalse(AdaptiveMultiCamera.shouldPersist(entry))
+
+        // Even a hand-crafted persistent store cannot resurrect one.
+        val restored = AdaptiveAttemptCache()
+        assertEquals(0, restored.importPersistent(listOf(entry.encode()), nowMs = 2100L))
+        assertEquals(AdaptiveCacheDecision.ATTEMPT, restored.decisionFor(key, 2100L))
+    }
+
+    @Test
+    fun deterministicFailuresAndSuccessesPersistAcrossImport() {
+        val cache = AdaptiveAttemptCache()
+        val failedKey = cacheKey(ids = listOf("2", "3"))
+        val successKey = cacheKey(ids = listOf("3", "4"))
+        cache.recordFailure(
+            failedKey, AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED, nowMs = 0L
+        )
+        cache.recordSuccess(successKey, nowMs = 0L)
+        assertEquals(
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE,
+            cache.decisionFor(failedKey, nowMs = 10_000_000L)
+        )
+        assertEquals(
+            AdaptiveCacheDecision.USE_CACHED_SUCCESS,
+            cache.decisionFor(successKey, nowMs = 10_000_000L)
+        )
+
+        val restored = AdaptiveAttemptCache()
+        assertEquals(2, restored.importPersistent(cache.exportPersistent(0L), nowMs = 1L))
+        assertEquals(
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE,
+            restored.decisionFor(failedKey, nowMs = 2L)
+        )
+        assertEquals(
+            AdaptiveCacheDecision.USE_CACHED_SUCCESS,
+            restored.decisionFor(successKey, nowMs = 2L)
+        )
+        // A different build fingerprint is a different key: retry there.
+        assertEquals(
+            AdaptiveCacheDecision.ATTEMPT,
+            restored.decisionFor(cacheKey(fingerprint = "build/new"), nowMs = 2L)
+        )
+    }
+
+    @Test
+    fun cacheEvictsLeastRecentlyRecordedBeyondCapacity() {
+        val cache = AdaptiveAttemptCache(maxEntries = 2)
+        cache.recordSuccess(cacheKey(ids = listOf("a")), nowMs = 0L)
+        cache.recordSuccess(cacheKey(ids = listOf("b")), nowMs = 1L)
+        cache.recordSuccess(cacheKey(ids = listOf("c")), nowMs = 2L)
+        assertEquals(2, cache.size())
+        assertEquals(
+            AdaptiveCacheDecision.ATTEMPT,
+            cache.decisionFor(cacheKey(ids = listOf("a")), nowMs = 3L)
+        )
+        assertEquals(
+            AdaptiveCacheDecision.USE_CACHED_SUCCESS,
+            cache.decisionFor(cacheKey(ids = listOf("c")), nowMs = 3L)
+        )
+    }
+
+    @Test
+    fun diagnosticsJsonEscapesStringsAndReportsPlan() {
+        val discovery = AdaptiveDiscovery(
+            apiLevel = 34,
+            buildFingerprint = "fp\"with\\escapes\nand\u0001control",
+            listedCameraIds = listOf("0", "1"),
+            candidates = logicalCandidates(),
+            concurrentSets = listOf(setOf("0", "1")),
+            notes = listOf("note with \"quotes\" and \ttab")
+        )
+        val plan = AdaptiveMultiCamera.plan(
+            discovery.candidates, discovery.concurrentSets, "0", displayZoom = 3f
+        )
+        val json = discovery.diagnostics(plan, generatedAtMs = 42L).toJson()
+
+        assertTrue(json.startsWith("{"))
+        assertTrue(json.endsWith("}"))
+        assertTrue(json.contains("\"apiLevel\":34"))
+        assertTrue(json.contains("fp\\\"with\\\\escapes\\nand\\u0001control"))
+        assertTrue(json.contains("note with \\\"quotes\\\" and \\ttab"))
+        assertTrue(json.contains("\"strategy\":\"LOGICAL_PHYSICAL\""))
+        assertTrue(json.contains("\"kind\":\"FRONT_REAR\""))
+        assertTrue(json.contains("\"desiredLensId\":\"4\""))
+        assertTrue(json.contains("\"physicalChild\":true"))
+        assertTrue(json.contains("\"1920x1080\""))
+        // No raw control characters survive into the export.
+        assertFalse(json.any { it < ' ' })
+    }
+
+    @Test
+    fun jsonEscapeHandlesEverySpecialCharacter() {
+        assertEquals(
+            "\\\"\\\\\\n\\r\\t\\b\\f\\u0000\\u001f",
+            AdaptiveMultiCamera.jsonEscape("\"\\\n\r\t\b\u000C\u0000\u001F")
+        )
+        assertEquals("plain", AdaptiveMultiCamera.jsonEscape("plain"))
+    }
+
+    @Test
+    fun planWithoutOriginalCameraHasNoFallbackButKeepsNotes() {
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = logicalCandidates(),
+            concurrentSets = emptyList(),
+            originalCameraId = null
+        )
+        assertTrue(plan.attempts.none { it.strategy == AdaptiveStrategy.ORIGINAL_FALLBACK })
+        assertTrue(plan.notes.any { it.contains("no original camera") })
+        assertTrue(plan.notes.any { it.contains("no declared concurrent") })
+    }
+}

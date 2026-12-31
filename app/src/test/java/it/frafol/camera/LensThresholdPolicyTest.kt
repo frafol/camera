@@ -125,4 +125,250 @@ class LensThresholdPolicyTest {
             LensThresholdPolicy.evaluate(sample(iso = 0), 2.8f).second
         )
     }
+
+    @Test
+    fun controlledBracketLatchesDespiteFilteredPassiveSample() {
+        // Passive sample rejected for low light / close focus (subject
+        // close to the phone), but the controlled inactive->active
+        // bracket is repeated active-ID proof, not sample quality.
+        assertEquals(
+            LensThresholdPolicy.Discard.LOW_LIGHT,
+            LensThresholdPolicy.evaluate(
+                sample(prev = 9.99f, zoom = 10.04f, iso = 1600, focus = 5f),
+                9.7f
+            ).second
+        )
+        assertEquals(
+            10.04f,
+            LensThresholdPolicy.controlledThreshold(
+                requestedZoom = 9.7f,
+                opticalFactor = 9.7f,
+                previousInactiveZoom = 9.99f,
+                activationZoom = 10.04f,
+                inactiveConfirmed = true,
+                activationConfirmed = true
+            )!!,
+            0.0001f
+        )
+        // No proven inactive side, no latch.
+        assertNull(
+            LensThresholdPolicy.controlledThreshold(
+                9.7f, 9.7f, 9.99f, 10.04f,
+                inactiveConfirmed = false, activationConfirmed = true
+            )
+        )
+        // Unconfirmed activation, no latch.
+        assertNull(
+            LensThresholdPolicy.controlledThreshold(
+                9.7f, 9.7f, 9.99f, 10.04f,
+                inactiveConfirmed = true, activationConfirmed = false
+            )
+        )
+        // Beyond the +15% search cap or far from the optics: no latch.
+        assertNull(
+            LensThresholdPolicy.controlledThreshold(
+                9.7f, 9.7f, 11.0f, 11.2f,
+                inactiveConfirmed = true, activationConfirmed = true
+            )
+        )
+        assertNull(
+            LensThresholdPolicy.controlledThreshold(
+                2.8f, 2.8f, 3.9f, 4.0f,
+                inactiveConfirmed = true, activationConfirmed = true
+            )
+        )
+        // Already active at the estimate latches the estimate itself.
+        assertEquals(
+            9.7f,
+            LensThresholdPolicy.controlledThreshold(
+                9.7f, 9.7f, 9.7f / 1.025f, 9.7f,
+                inactiveConfirmed = false, activationConfirmed = true
+            )!!,
+            0.0001f
+        )
+    }
+
+    @Test
+    fun activationConfirmationSurvivesFlappingAndNullIds() {
+        fun obs(
+            active: String?, run: Int, stale: Int = 0,
+            recent: List<String> = emptyList()
+        ) = LensThresholdPolicy.Observation(
+            active, 10.0f, 1600, 66_000_000L, 5f, 20, run, stale, recent
+        )
+        // Fusion flapping: majority of recent results, ending on target.
+        assertTrue(
+            LensThresholdPolicy.activationConfirmed(
+                obs("tele10", 1, recent = listOf(
+                    "tele3", "tele10", "tele3", "tele10", "tele10"
+                )),
+                "tele10"
+            )
+        )
+        // One stray sighting is not proof.
+        assertTrue(
+            !LensThresholdPolicy.activationConfirmed(
+                obs("tele10", 1, recent = listOf(
+                    "tele3", "tele3", "tele3", "tele3", "tele10"
+                )),
+                "tele10"
+            )
+        )
+        // A stale ID carried over null results never confirms.
+        assertTrue(
+            !LensThresholdPolicy.activationConfirmed(
+                obs("tele10", 5, stale = 2, recent = listOf(
+                    "tele10", "tele10", "tele10"
+                )),
+                "tele10"
+            )
+        )
+        // Inactive proof needs the target gone from the recent window.
+        assertTrue(
+            LensThresholdPolicy.inactiveConfirmed(
+                obs("tele3", 3, recent = listOf("tele3", "tele3", "tele3")),
+                "tele10"
+            )
+        )
+        assertTrue(
+            !LensThresholdPolicy.inactiveConfirmed(
+                obs("tele3", 3, recent = listOf(
+                    "tele10", "tele3", "tele3", "tele3"
+                )),
+                "tele10"
+            )
+        )
+    }
+
+    @Test
+    fun resetDropsDecisivelyBelowWideHysteresis() {
+        var reset = 9.61f
+        val drops = mutableListOf<Float>()
+        for (attempt in 0..5) {
+            reset = LensThresholdPolicy.nextCalibrationResetZoom(
+                reset, requestedZoom = 9.7f, previousLensFactor = 3.0f,
+                dropAttempt = attempt
+            ) ?: break
+            drops += reset
+        }
+        assertTrue(drops.zipWithNext().all { (a, b) -> b < a })
+        // Reaches well below the old 0.90x floor that gave up.
+        assertTrue(drops.last() < 9.7f * 0.85f)
+        assertTrue(drops.last() > 3.0f * 1.08f)
+        // Previous lens too close below: no reset, coarse bracket latches.
+        assertNull(
+            LensThresholdPolicy.nextCalibrationResetZoom(
+                2.75f, requestedZoom = 2.8f, previousLensFactor = 2.7f,
+                dropAttempt = 0
+            )
+        )
+    }
+
+    @Test
+    fun repeatedSightingsAtDistinctStepsAreProof() {
+        assertTrue(
+            !LensThresholdPolicy.repeatedActivationProof(listOf(10.18f), 9.7f)
+        )
+        assertTrue(
+            !LensThresholdPolicy.repeatedActivationProof(
+                listOf(10.18f, 10.18f), 9.7f
+            )
+        )
+        assertTrue(
+            LensThresholdPolicy.repeatedActivationProof(
+                listOf(9.94f, 10.18f), 9.7f
+            )
+        )
+        // Sightings beyond the search cap do not count.
+        assertTrue(
+            !LensThresholdPolicy.repeatedActivationProof(
+                listOf(10.18f, 11.5f), 9.7f
+            )
+        )
+    }
+
+    @Test
+    fun maxZoomDerivedFromHalCapabilityNotFixedTen() {
+        // Logical range beyond the most zoomed sensor is authoritative.
+        assertEquals(
+            100f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(
+                    Triple(0.6f, 1f, false), Triple(1f, 100f, true),
+                    Triple(2.8f, 1f, false), Triple(9.7f, 1f, false)
+                ),
+                logicalMaxZoom = 100f
+            ),
+            0.001f
+        )
+        // Smaller HAL range on another phone: smaller ceiling.
+        assertEquals(
+            30f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(
+                    Triple(0.6f, 1f, false), Triple(1f, 30f, true),
+                    Triple(3f, 1f, false)
+                ),
+                logicalMaxZoom = 30f
+            ),
+            0.001f
+        )
+        // No logical range beyond tele: proportional allowance from the
+        // main sensor digital range applied to the most zoomed sensor,
+        // so switching to a 1x..1x tele ID does not collapse to ~10x.
+        assertEquals(
+            97f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(
+                    Triple(0.6f, 1f, false), Triple(1f, 10f, false),
+                    Triple(2.8f, 1f, false), Triple(9.7f, 1f, false)
+                ),
+                logicalMaxZoom = 10f
+            ),
+            0.001f
+        )
+        // Most zoomed sensor own digital range counts proportionally.
+        assertEquals(
+            50f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(Triple(1f, 4f, false), Triple(5f, 10f, false)),
+                logicalMaxZoom = 0f
+            ),
+            0.001f
+        )
+        // No digital allowance anywhere: ceiling is the optical factor.
+        assertEquals(
+            3f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(
+                    Triple(0.6f, 1f, false), Triple(1f, 1f, false),
+                    Triple(3f, 1f, false)
+                ),
+                logicalMaxZoom = 0f
+            ),
+            0.001f
+        )
+        // Live logical session max can extend, never shrink, capability.
+        assertEquals(
+            100f,
+            ZoomRangePolicy.displayMaxZoom(
+                listOf(Triple(1f, 10f, false), Triple(9.7f, 1f, false)),
+                logicalMaxZoom = 100f, liveMaxZoom = 10f
+            ),
+            0.001f
+        )
+    }
+
+    @Test
+    fun softwareCropBeyondHalIsProportionalAndCapped() {
+        assertEquals(
+            5f, ZoomRangePolicy.softwareCropBeyondHal(5f, 1f, 10f), 0.001f
+        )
+        assertEquals(
+            10f, ZoomRangePolicy.softwareCropBeyondHal(20f, 1f, 10f), 0.001f
+        )
+        assertEquals(
+            1f, ZoomRangePolicy.softwareCropBeyondHal(0.9f, 1f, 10f), 0.001f
+        )
+    }
 }
