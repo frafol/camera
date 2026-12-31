@@ -5424,7 +5424,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      * bindCameraForLens (JVM 64 KB method limit). Returns the selector
      * to bind; sets portraitNative/nightSource as a side effect.
      */
-    fun portraitNightSelector(
+    suspend fun portraitNightSelector(
         provider: ProcessCameraProvider,
         baseSelector: CameraSelector,
         selectedInfo: CameraInfo?

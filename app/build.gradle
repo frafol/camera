@@ -238,30 +238,3 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 
-// TEMPORARY CI DIAGNOSTIC - REMOVE BEFORE MERGE
-def diagLines = Collections.synchronizedList([])
-try {
-    def loggingOutput = gradle.services.get(org.gradle.internal.logging.LoggingOutputInternal)
-    loggingOutput.addOutputEventListener { event ->
-        try {
-            def text = event.message?.toString() ?: ''
-            if (text.contains('e: ') || text.contains('error:') || text.contains('FAILED') ||
-                text.contains('AssertionError') || text.contains('Execution failed') ||
-                text.contains('Method too large') || text.contains('tests completed') ||
-                text.contains('Lint found')) {
-                diagLines.add(text.replace('\n', ' | ').take(700))
-                if (diagLines.size() > 80) diagLines.remove(0)
-            }
-        } catch (ignored) {}
-    }
-} catch (ignored) {}
-gradle.buildFinished { result ->
-    if (result.failure != null) {
-        diagLines.each { println "::error title=CI diagnostic line::${it}" }
-        def c = result.failure
-        while (c != null) {
-            println "::error title=CI diagnostic::${c.toString().replace('\n',' | ').take(900)}"
-            c = c.cause
-        }
-    }
-}
