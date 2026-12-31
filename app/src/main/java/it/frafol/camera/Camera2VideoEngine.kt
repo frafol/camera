@@ -2964,6 +2964,30 @@ class Camera2VideoEngine(private val context: Context) {
         activePhysicalId = null
     }
 
+    /**
+     * Close everything and wait until the HAL reports [id] available
+     * again. closeCamera() alone can time out waiting for onClosed and
+     * force device=null while the HAL is still tearing the logical
+     * device down; opening the native logical camera (or its main
+     * physical child) in that window fails and restarts the camera.
+     * Used when leaving the experimental UW session for native zoom.
+     */
+    suspend fun closeAllAndAwaitAvailable(
+        id: String?,
+        timeoutMs: Long = 2_500L
+    ): Boolean {
+        val startedAt = SystemClock.elapsedRealtime()
+        closeAll()
+        if (id == null) return true
+        val available = awaitIdleFor(id, timeoutMs)
+        Log.i(
+            tag,
+            "closeAllAndAwaitAvailable id=$id available=$available " +
+                "elapsedMs=${SystemClock.elapsedRealtime() - startedAt} busy=$busy"
+        )
+        return available
+    }
+
     suspend fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         try {

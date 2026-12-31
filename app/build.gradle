@@ -233,3 +233,16 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+
+// TEMPORARY CI DIAGNOSTIC - REMOVE BEFORE MERGE
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def msg = result.failure.toString().replace('\n', ' | ').take(3000)
+        println "::error title=CI diagnostic::${msg}"
+        def cause = result.failure.cause
+        while (cause != null) {
+            println "::error title=CI diagnostic cause::${cause.toString().replace('\n', ' | ').take(3000)}"
+            cause = cause.cause
+        }
+    }
+}
