@@ -246,3 +246,18 @@ gradle.buildFinished { result ->
         }
     }
 }
+
+// TEMPORARY CI DIAGNOSTIC 2 - REMOVE BEFORE MERGE
+try {
+    def loggingOutput = gradle.services.get(
+        org.gradle.internal.logging.LoggingOutputInternal
+    )
+    loggingOutput.addOutputEventListener { event ->
+        try {
+            def text = event.message?.toString() ?: ''
+            if (text.contains('e: file://') || text.contains('error:')) {
+                println "::error title=Kotlin diagnostic::${text.replace('\n', ' | ').take(3000)}"
+            }
+        } catch (ignored) {}
+    }
+} catch (ignored) {}
