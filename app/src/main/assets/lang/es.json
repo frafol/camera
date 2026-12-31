@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "El bloqueo de horizonte no está disponible en este teléfono",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "El bloqueo de horizonte no pudo iniciar la canalización Camera2 en este teléfono",
   "This phone does not support front and rear cameras at the same time": "Este teléfono no admite las cámaras frontal y trasera al mismo tiempo",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "La grabación dual necesita Android 9 o posterior para cámaras simultáneas",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "La grabación dual no pudo iniciarse: este teléfono rechazó las cámaras frontal y trasera simultáneas",
   "Dual camera disconnected": "Cámara dual desconectada",
   "Dual camera error": "Error de cámara dual",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Esta configuración procede de otro modelo de teléfono. Los valores específicos del dispositivo siguen tu preferencia de importación de GCam.",
   "Hide full import report": "Ocultar el informe completo de importación",
   "Show full import report": "Mostrar el informe completo de importación",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "La alternativa ultra gran angular falló en esta sesión ({0}); se usa el zoom nativo. Tu ajuste se conserva: apágalo y enciéndelo para reintentar."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "La alternativa ultra gran angular falló en esta sesión ({0}); se usa el zoom nativo. Tu ajuste se conserva: apágalo y enciéndelo para reintentar.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "La grabación dual requiere Android 11 o posterior para cámaras simultáneas"
 }

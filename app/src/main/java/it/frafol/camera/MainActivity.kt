@@ -2892,7 +2892,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun onLensChipClick(lens: CameraLens) {
         val requested = lens.zoomFactor
         animateZoomTo(requested)
-        if (isFrontCamera || !isLogicalCameraMode() || lens.zoomFactor <= 1.05f ||
+        // CONTROL_ZOOM_RATIO threshold measurement needs API 30+; below
+        // that the chip keeps its optical estimate (no calibration).
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+            isFrontCamera || !isLogicalCameraMode() || lens.zoomFactor <= 1.05f ||
             measuredThresholds[lens.id] != null || activePhysicalId == lens.id
         ) return
         val generation = chipCalibrationGenerationRef[0]
@@ -3336,7 +3339,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             // capture result with a new active physical ID, with the zoom
             // ratio/crop/focus/ISO/exposure that produced it. Also the UW
             // diagnostics source (requested vs returned zoom, crop, range).
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 extender.setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
                         private var lastActive: String? = null
@@ -4586,6 +4589,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
 
                 if (captureMode == CaptureMode.DUAL_RECORDING) {
+                    if (android.os.Build.VERSION.SDK_INT <
+                        android.os.Build.VERSION_CODES.R
+                    ) {
+                        cameraError = tr(
+                            "Dual recording needs Android 11 or newer for concurrent cameras"
+                        )
+                        return true
+                    }
                     // Front+rear concurrent Camera2 sessions composited in GL.
                     // Availability was gated by the HAL concurrent-camera sets
                     // (DeviceCapabilities); a start failure is reported, never
@@ -5640,6 +5651,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (captureMode == CaptureMode.DUAL_RECORDING) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                Toast.makeText(
+                    context,
+                    tr("Dual recording needs Android 11 or newer for concurrent cameras"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
             if (dualRecording) return
             if (!dualActive) {
                 Toast.makeText(

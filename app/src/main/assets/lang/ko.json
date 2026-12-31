@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "호라이즌 록은 이 휴대폰에서 사용할 수 없습니다",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "호라이즌 록이 이 휴대폰에서 Camera2 파이프라인을 시작하지 못했습니다",
   "This phone does not support front and rear cameras at the same time": "이 휴대폰은 전면과 후면 카메라 동시 사용을 지원하지 않습니다",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "듀얼 녹화에는 동시 카메라용 Android 9 이상이 필요합니다",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "듀얼 녹화를 시작할 수 없습니다: 이 휴대폰이 전면과 후면 동시 사용을 거부했습니다",
   "Dual camera disconnected": "듀얼 카메라 연결 끊김",
   "Dual camera error": "듀얼 카메라 오류",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "이 구성은 다른 휴대전화 모델에서 왔습니다. 기기별 값은 GCam 가져오기 기본 설정을 따릅니다.",
   "Hide full import report": "전체 가져오기 보고서 숨기기",
   "Show full import report": "전체 가져오기 보고서 표시",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "이번 세션에서 초광각 대안이 실패했습니다({0}). 기본 줌을 사용합니다. 설정은 유지됩니다. 다시 시도하려면 끄고 다시 켜세요."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "이번 세션에서 초광각 대안이 실패했습니다({0}). 기본 줌을 사용합니다. 설정은 유지됩니다. 다시 시도하려면 끄고 다시 켜세요.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "듀얼 녹화에는 동시 카메라를 위해 Android 11 이상이 필요합니다"
 }

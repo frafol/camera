@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "ホライズンロックはこのスマホでは使えません",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "ホライズンロックはこのスマホでCamera2パイプラインを開始できませんでした",
   "This phone does not support front and rear cameras at the same time": "このスマホはフロントとリアのカメラ同時使用に対応していません",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "デュアル録画には同時カメラ用のAndroid 9以降が必要です",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "デュアル録画を開始できませんでした：このスマホはフロントとリアの同時使用を拒否しました",
   "Dual camera disconnected": "デュアルカメラが切断されました",
   "Dual camera error": "デュアルカメラのエラー",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "この設定は別の電話モデルからのものです。デバイス固有の値はGCamインポート設定に従います。",
   "Hide full import report": "完全なインポートレポートを隠す",
   "Show full import report": "完全なインポートレポートを表示",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "このセッションでは超広角の代替方式が失敗しました（{0}）。ネイティブズームを使用します。設定は保持されます。再試行するにはオフにしてからオンにしてください。"
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "このセッションでは超広角の代替方式が失敗しました（{0}）。ネイティブズームを使用します。設定は保持されます。再試行するにはオフにしてからオンにしてください。",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "デュアル録画には同時カメラ用に Android 11 以降が必要です"
 }

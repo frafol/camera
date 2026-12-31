@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "होराइज़न लॉक इस फ़ोन पर उपलब्ध नहीं है",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "होराइज़न लॉक इस फ़ोन पर Camera2 पाइपलाइन शुरू नहीं कर सका",
   "This phone does not support front and rear cameras at the same time": "यह फ़ोन फ़्रंट और रियर कैमरा एक साथ सपोर्ट नहीं करता",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "डुअल रिकॉर्डिंग के लिए एक साथ कैमरों हेतु Android 9 या नया चाहिए",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "डुअल रिकॉर्डिंग शुरू नहीं हो सकी: इस फ़ोन ने एक साथ फ़्रंट और रियर कैमरा अस्वीकार किया",
   "Dual camera disconnected": "डुअल कैमरा डिस्कनेक्ट हुआ",
   "Dual camera error": "डुअल कैमरा त्रुटि",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "यह कॉन्फ़िग किसी अन्य फ़ोन मॉडल से है। डिवाइस-विशिष्ट मान आपकी GCam आयात प्राथमिकता का पालन करते हैं।",
   "Hide full import report": "पूरी आयात रिपोर्ट छिपाएँ",
   "Show full import report": "पूरी आयात रिपोर्ट दिखाएँ",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "इस सत्र में अल्ट्रा-वाइड विकल्प विफल रहा ({0}); नेटिव ज़ूम का उपयोग हो रहा है। आपकी सेटिंग सुरक्षित है: पुनः प्रयास के लिए बंद करके फिर चालू करें।"
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "इस सत्र में अल्ट्रा-वाइड विकल्प विफल रहा ({0}); नेटिव ज़ूम का उपयोग हो रहा है। आपकी सेटिंग सुरक्षित है: पुनः प्रयास के लिए बंद करके फिर चालू करें।",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "डुअल रिकॉर्डिंग के लिए एक साथ कैमरों हेतु Android 11 या नया चाहिए"
 }

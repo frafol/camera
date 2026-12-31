@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Блокировка горизонта недоступна на этом телефоне",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Блокировка горизонта не смогла запустить конвейер Camera2 на этом телефоне",
   "This phone does not support front and rear cameras at the same time": "Этот телефон не поддерживает фронтальную и основную камеры одновременно",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Для двойной записи нужен Android 9 или новее для одновременных камер",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Двойная запись не запустилась: этот телефон отклонил одновременные фронтальную и основную камеры",
   "Dual camera disconnected": "Двойная камера отключена",
   "Dual camera error": "Ошибка двойной камеры",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Эта конфигурация от другой модели телефона. Значения для устройства следуют вашему параметру импорта GCam.",
   "Hide full import report": "Скрыть полный отчёт об импорте",
   "Show full import report": "Показать полный отчёт об импорте",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Альтернатива сверхширокоугольной камеры не сработала в этом сеансе ({0}); используется родной зум. Настройка сохранена: выключите и включите, чтобы повторить."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Альтернатива сверхширокоугольной камеры не сработала в этом сеансе ({0}); используется родной зум. Настройка сохранена: выключите и включите, чтобы повторить.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Двойная запись требует Android 11 или новее для одновременных камер"
 }

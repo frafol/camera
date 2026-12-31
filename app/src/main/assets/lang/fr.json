@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Le verrouillage d'horizon n'est pas disponible sur ce téléphone",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Le verrouillage d'horizon n'a pas pu démarrer le pipeline Camera2 sur ce téléphone",
   "This phone does not support front and rear cameras at the same time": "Ce téléphone ne prend pas en charge les caméras avant et arrière en même temps",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "L'enregistrement double nécessite Android 9 ou plus récent pour les caméras simultanées",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "L'enregistrement double n'a pas pu démarrer : ce téléphone a refusé les caméras avant et arrière simultanées",
   "Dual camera disconnected": "Caméra double déconnectée",
   "Dual camera error": "Erreur de caméra double",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Cette configuration vient d'un autre modèle de téléphone. Les valeurs propres à l'appareil suivent votre préférence d'importation GCam.",
   "Hide full import report": "Masquer le rapport d'importation complet",
   "Show full import report": "Afficher le rapport d'importation complet",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "L'alternative ultra grand-angle a échoué pour cette session ({0}) ; le zoom natif est utilisé. Votre réglage est conservé : désactivez-le puis réactivez-le pour réessayer."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "L'alternative ultra grand-angle a échoué pour cette session ({0}) ; le zoom natif est utilisé. Votre réglage est conservé : désactivez-le puis réactivez-le pour réessayer.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "L'enregistrement double nécessite Android 11 ou plus récent pour les caméras simultanées"
 }

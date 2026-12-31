@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Ufuk Kilidi bu telefonda kullanılamıyor",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Ufuk Kilidi bu telefonda Camera2 hattını başlatamadı",
   "This phone does not support front and rear cameras at the same time": "Bu telefon ön ve arka kamerayı aynı anda desteklemiyor",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 9 veya üstünü gerektirir",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Çift kayıt başlatılamadı: bu telefon eşzamanlı ön ve arka kamerayı reddetti",
   "Dual camera disconnected": "Çift kamera bağlantısı kesildi",
   "Dual camera error": "Çift kamera hatası",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Bu yapılandırma başka bir telefon modelinden geliyor. Cihaza özgü değerler GCam içe aktarma tercihinizi izler.",
   "Hide full import report": "Tüm içe aktarma raporunu gizle",
   "Show full import report": "Tüm içe aktarma raporunu göster",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra geniş açı alternatifi bu oturumda başarısız oldu ({0}); yerel yakınlaştırma kullanılıyor. Ayarınız korunuyor: yeniden denemek için kapatıp açın."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra geniş açı alternatifi bu oturumda başarısız oldu ({0}); yerel yakınlaştırma kullanılıyor. Ayarınız korunuyor: yeniden denemek için kapatıp açın.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 11 veya üzerini gerektirir"
 }

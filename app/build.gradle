@@ -74,6 +74,21 @@ android {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }
     }
+    // API-level safety is a build gate: whole-project lint for NewApi /
+    // InlinedApi (minSdk 28), report in build/reports/lint-results-debug.
+    // No suppressions: every finding needs a real SDK guard.
+    lint {
+        checkOnly 'NewApi', 'InlinedApi'
+        abortOnError true
+        htmlReport true
+        xmlReport true
+    }
+}
+
+// Run the API lint gate in CI (which builds assembleDebug) without
+// needing a workflow change.
+tasks.matching { it.name == 'assembleDebug' }.configureEach {
+    dependsOn 'lintDebug'
 }
 
 baselineProfile {

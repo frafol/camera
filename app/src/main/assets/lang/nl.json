@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Horizonvergrendeling is niet beschikbaar op deze telefoon",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Horizonvergrendeling kon de Camera2-pipeline op deze telefoon niet starten",
   "This phone does not support front and rear cameras at the same time": "Deze telefoon ondersteunt voor- en achtercamera niet tegelijk",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Dubbele opname vereist Android 9 of nieuwer voor gelijktijdige camera's",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Dubbele opname kon niet starten: deze telefoon weigerde gelijktijdige voor- en achtercamera",
   "Dual camera disconnected": "Dubbele camera losgekoppeld",
   "Dual camera error": "Fout dubbele camera",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Deze configuratie komt van een ander telefoonmodel. Apparaatspecifieke waarden volgen je GCam-importvoorkeur.",
   "Hide full import report": "Volledig importrapport verbergen",
   "Show full import report": "Volledig importrapport tonen",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Het ultragroothoekalternatief is deze sessie mislukt ({0}); native zoom wordt gebruikt. Je instelling blijft behouden: zet uit en weer aan om opnieuw te proberen."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Het ultragroothoekalternatief is deze sessie mislukt ({0}); native zoom wordt gebruikt. Je instelling blijft behouden: zet uit en weer aan om opnieuw te proberen.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Dubbele opname vereist Android 11 of nieuwer voor gelijktijdige camera's"
 }

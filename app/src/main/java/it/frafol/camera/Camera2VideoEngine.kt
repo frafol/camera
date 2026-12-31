@@ -1484,7 +1484,9 @@ class Camera2VideoEngine(private val context: Context) {
             }
             latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
             aeResultSeq++
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // Threshold measurement needs CONTROL_ZOOM_RATIO (API 30+);
+            // below that chips keep the optical estimate.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val activePhysical = try {
                     result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 } catch (_: Exception) { null }

@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Khóa đường chân trời không khả dụng trên điện thoại này",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Khóa đường chân trời không thể khởi động pipeline Camera2 trên điện thoại này",
   "This phone does not support front and rear cameras at the same time": "Điện thoại này không hỗ trợ camera trước và sau cùng lúc",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Ghi kép cần Android 9 trở lên cho camera đồng thời",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Không thể bắt đầu ghi kép: điện thoại này từ chối camera trước và sau đồng thời",
   "Dual camera disconnected": "Camera kép đã ngắt kết nối",
   "Dual camera error": "Lỗi camera kép",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Cấu hình này đến từ mẫu điện thoại khác. Các giá trị dành riêng cho thiết bị tuân theo tùy chọn nhập GCam của bạn.",
   "Hide full import report": "Ẩn báo cáo nhập đầy đủ",
   "Show full import report": "Hiển thị báo cáo nhập đầy đủ",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Phương án góc siêu rộng đã thất bại trong phiên này ({0}); zoom gốc được sử dụng. Cài đặt của bạn được giữ nguyên: tắt rồi bật lại để thử lại."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Phương án góc siêu rộng đã thất bại trong phiên này ({0}); zoom gốc được sử dụng. Cài đặt của bạn được giữ nguyên: tắt rồi bật lại để thử lại.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Ghi hình kép cần Android 11 trở lên cho camera đồng thời"
 }

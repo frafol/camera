@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Kunci Horizon tidak tersedia di ponsel ini",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Kunci Horizon tidak dapat memulai pipeline Camera2 di ponsel ini",
   "This phone does not support front and rear cameras at the same time": "Ponsel ini tidak mendukung kamera depan dan belakang bersamaan",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Perekaman ganda memerlukan Android 9 atau lebih baru untuk kamera bersamaan",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Perekaman ganda tidak dapat dimulai: ponsel ini menolak kamera depan dan belakang bersamaan",
   "Dual camera disconnected": "Kamera ganda terputus",
   "Dual camera error": "Kesalahan kamera ganda",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Konfigurasi ini berasal dari model ponsel lain. Nilai khusus perangkat mengikuti preferensi impor GCam Anda.",
   "Hide full import report": "Sembunyikan laporan impor lengkap",
   "Show full import report": "Tampilkan laporan impor lengkap",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternatif ultra-wide gagal pada sesi ini ({0}); zoom bawaan digunakan. Pengaturan Anda tetap disimpan: matikan lalu nyalakan untuk mencoba lagi."
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternatif ultra-wide gagal pada sesi ini ({0}); zoom bawaan digunakan. Pengaturan Anda tetap disimpan: matikan lalu nyalakan untuk mencoba lagi.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Perekaman ganda memerlukan Android 11 atau lebih baru untuk kamera bersamaan"
 }

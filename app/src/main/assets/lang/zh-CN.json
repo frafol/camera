@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "地平线锁定在此手机上不可用",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "地平线锁定无法在此手机上启动 Camera2 管线",
   "This phone does not support front and rear cameras at the same time": "此手机不支持前后摄像头同时工作",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "双摄录制需要 Android 9 或更高版本以同时使用摄像头",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "双摄录制无法启动：此手机拒绝了前后摄像头同时工作",
   "Dual camera disconnected": "双摄已断开",
   "Dual camera error": "双摄错误",
@@ -1117,5 +1116,6 @@
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "此配置来自其他手机型号。设备专用值遵循您的 GCam 导入偏好。",
   "Hide full import report": "隐藏完整导入报告",
   "Show full import report": "显示完整导入报告",
-  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "本次会话中超广角替代方案失败（{0}）；正在使用原生变焦。您的设置已保留：关闭后重新开启即可重试。"
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "本次会话中超广角替代方案失败（{0}）；正在使用原生变焦。您的设置已保留：关闭后重新开启即可重试。",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "双摄录制需要 Android 11 或更高版本才能同时使用摄像头"
 }
