@@ -2427,8 +2427,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         maxZoomRatio = cfg.zoomMax
                         activeCameraId = deviceId
                         uwAlternativeActive = uwAlternative
-                        activeVideoRes = cfg.res
-                        activeFpsLabel = "${cfg.targetFps} FPS"
+                        // UW candidate fallback may have configured a
+                        // smaller exact combination: show what is real.
+                        val actualCfg = camera2Engine.currentConfig ?: cfg
+                        activeVideoRes = actualCfg.res
+                        activeFpsLabel = "${actualCfg.targetFps} FPS"
                         if (captureMode == CaptureMode.SLOW_MOTION) {
                             slowNativeForActiveLens =
                                 camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
@@ -4278,6 +4281,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         activeCameraId = id
         activeHasFlash = camera2Engine.hasFlashUnit(id) || caps.hasFlashFor(id)
         if (photoSession) selectedLensId = id
+        // UW candidate fallback may have configured a smaller exact
+        // combination than negotiated: labels follow the real session.
+        cfg = camera2Engine.currentConfig ?: cfg
         if (!photoSession) {
             activeVideoRes = cfg.res
             negotiatedVideoRes = cfg.res
