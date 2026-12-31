@@ -976,6 +976,7 @@ private class CameraInterfaceUiState {
     lateinit var zoomBounds: () -> Pair<Float, Float>
     lateinit var applyDisplayZoom: (Float, Boolean) -> Unit
     lateinit var switchLens: (LensType, Float, String?) -> Unit
+    lateinit var effectiveLenses: () -> List<CameraLens>
     lateinit var pushZoom: (Float, Boolean) -> Unit
     lateinit var userZoom: (Float) -> Unit
     lateinit var animateZoomTo: (Float) -> Unit
@@ -2286,113 +2287,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, targetId) }
     }
 
-    /**
-     * Serialized, coalescing lens-switch entry point. A gesture crossing
-     * several sensors (0.7 -> 1 -> 2.8 -> 9.7) opens only the final sensor:
-     * requests during the coalesce window or while a switch is in flight
-     * replace the pending target instead of queueing intermediate reopens.
-     * The active sensor keeps streaming during the window (preview
-     * continuity via display magnification + the GL hold bridge).
-     * [immediate] is for known destinations (lens chip / animated zoom to a
-     * chosen factor), where waiting would only add lag.
-     */
-    fun switchLens(
-        targetLens: LensType,
-        startDisplayZoom: Float = targetLens.zoomFactor,
-        targetId: String? = null,
-        immediate: Boolean = false
-    ) {
-        if (captureAcquisitionActive()) return
-        val id = targetId ?: cameraPlan.lensIds[targetLens]
-        if (!camera2Active || id == null) {
-            executeSwitchLens(targetLens, startDisplayZoom, targetId)
-            return
-        }
-        val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
-        val decision = LensSwitchCoalescer.decide(
-            activeCameraId = activeId,
-            target = LensSwitchCoalescer.Target(id, startDisplayZoom),
-            switchInFlight = isSwitchingLens,
-            immediate = immediate
-        )
-        when (decision) {
-            LensSwitchCoalescer.Decision.ALREADY_ACTIVE -> applyDisplayZoom(startDisplayZoom, true)
-            LensSwitchCoalescer.Decision.EXECUTE -> {
-                // A known destination supersedes any pending coalesce job.
-                switchGenerationRef[0] += 1L
-                switchCoalesceJobRef[0]?.cancel()
-                pendingSwitchTargetRef[0] = null
-                switchRequestedIdsRef.clear()
-                switchRequestedIdsRef += id
-                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
-                executeSwitchLens(targetLens, startDisplayZoom, id)
-            }
-            LensSwitchCoalescer.Decision.PENDING_LATEST -> {
-                // Latest target replaces pending; generation is NOT bumped,
-                // the in-flight/coalesce job must still execute this target.
-                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
-                pendingZoomRef[0] = startDisplayZoom
-                if (id !in switchRequestedIdsRef) switchRequestedIdsRef += id
-            }
-            LensSwitchCoalescer.Decision.COALESCE -> {
-                switchGenerationRef[0] += 1L
-                val generation = switchGenerationRef[0]
-                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
-                pendingZoomRef[0] = startDisplayZoom
-                switchRequestedIdsRef.clear()
-                switchRequestedIdsRef += id
-                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
-                // Serialize from now on; the old sensor keeps streaming
-                // during the window, so the preview never freezes while
-                // intermediate targets are being skipped.
-                isSwitchingLens = true
-                switchCoalesceJobRef[0]?.cancel()
-                switchCoalesceJobRef[0] = scope.launch {
-                    delay(LensSwitchCoalescer.COALESCE_WINDOW_MS)
-                    if (!LensSwitchCoalescer.isCurrentGeneration(
-                            generation, switchGenerationRef[0]
-                        )
-                    ) {
-                        android.util.Log.i(
-                            "LensSwitch",
-                            "skipped stale coalesce generation $generation " +
-                                "(latest ${switchGenerationRef[0]})"
-                        )
-                        return@launch
-                    }
-                    val latest = pendingSwitchTargetRef[0]
-                    pendingSwitchTargetRef[0] = null
-                    val activeNow = selectedLensId ?: cameraPlan.lensIds[selectedLens]
-                    val toOpen = LensSwitchCoalescer.targetAfterWindow(
-                        activeNow,
-                        latest?.let { LensSwitchCoalescer.Target(it.third, it.second) }
-                    )
-                    isSwitchingLens = false
-                    if (toOpen == null || latest == null) {
-                        val pend = pendingZoomRef[0]
-                        pendingZoomRef[0] = 0f
-                        if (pend > 0f) applyDisplayZoom(pend, true)
-                        android.util.Log.i(
-                            "LensSwitch",
-                            "coalesced gesture returned to active sensor $activeNow; no reopen"
-                        )
-                    } else {
-                        val skipped = LensSwitchCoalescer.skippedIntermediates(
-                            switchRequestedIdsRef, toOpen.cameraId
-                        )
-                        android.util.Log.i(
-                            "LensSwitch",
-                            "coalesced ${switchRequestedIdsRef} -> ${toOpen.cameraId} " +
-                                "skippedIntermediates=$skipped windowMs=" +
-                                LensSwitchCoalescer.COALESCE_WINDOW_MS
-                        )
-                        executeSwitchLens(latest.first, latest.second, latest.third)
-                    }
-                }
-            }
-        }
-    }
-
     fun executeSwitchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
         if (isSwitchingLens || captureAcquisitionActive()) return
         if (camera2Active) {
@@ -2574,6 +2468,113 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (activeRecording != null) return
         zoomTargetRef[0] = startDisplayZoom
         zoomDisplayState.floatValue = startDisplayZoom
+    }
+
+    /**
+     * Serialized, coalescing lens-switch entry point. A gesture crossing
+     * several sensors (0.7 -> 1 -> 2.8 -> 9.7) opens only the final sensor:
+     * requests during the coalesce window or while a switch is in flight
+     * replace the pending target instead of queueing intermediate reopens.
+     * The active sensor keeps streaming during the window (preview
+     * continuity via display magnification + the GL hold bridge).
+     * [immediate] is for known destinations (lens chip / animated zoom to a
+     * chosen factor), where waiting would only add lag.
+     */
+    fun switchLens(
+        targetLens: LensType,
+        startDisplayZoom: Float = targetLens.zoomFactor,
+        targetId: String? = null,
+        immediate: Boolean = false
+    ) {
+        if (captureAcquisitionActive()) return
+        val id = targetId ?: cameraPlan.lensIds[targetLens]
+        if (!camera2Active || id == null) {
+            executeSwitchLens(targetLens, startDisplayZoom, targetId)
+            return
+        }
+        val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+        val decision = LensSwitchCoalescer.decide(
+            activeCameraId = activeId,
+            target = LensSwitchCoalescer.Target(id, startDisplayZoom),
+            switchInFlight = isSwitchingLens,
+            immediate = immediate
+        )
+        when (decision) {
+            LensSwitchCoalescer.Decision.ALREADY_ACTIVE -> applyDisplayZoom(startDisplayZoom, true)
+            LensSwitchCoalescer.Decision.EXECUTE -> {
+                // A known destination supersedes any pending coalesce job.
+                switchGenerationRef[0] += 1L
+                switchCoalesceJobRef[0]?.cancel()
+                pendingSwitchTargetRef[0] = null
+                switchRequestedIdsRef.clear()
+                switchRequestedIdsRef += id
+                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
+                executeSwitchLens(targetLens, startDisplayZoom, id)
+            }
+            LensSwitchCoalescer.Decision.PENDING_LATEST -> {
+                // Latest target replaces pending; generation is NOT bumped,
+                // the in-flight/coalesce job must still execute this target.
+                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
+                pendingZoomRef[0] = startDisplayZoom
+                if (id !in switchRequestedIdsRef) switchRequestedIdsRef += id
+            }
+            LensSwitchCoalescer.Decision.COALESCE -> {
+                switchGenerationRef[0] += 1L
+                val generation = switchGenerationRef[0]
+                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
+                pendingZoomRef[0] = startDisplayZoom
+                switchRequestedIdsRef.clear()
+                switchRequestedIdsRef += id
+                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
+                // Serialize from now on; the old sensor keeps streaming
+                // during the window, so the preview never freezes while
+                // intermediate targets are being skipped.
+                isSwitchingLens = true
+                switchCoalesceJobRef[0]?.cancel()
+                switchCoalesceJobRef[0] = scope.launch {
+                    delay(LensSwitchCoalescer.COALESCE_WINDOW_MS)
+                    if (!LensSwitchCoalescer.isCurrentGeneration(
+                            generation, switchGenerationRef[0]
+                        )
+                    ) {
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "skipped stale coalesce generation $generation " +
+                                "(latest ${switchGenerationRef[0]})"
+                        )
+                        return@launch
+                    }
+                    val latest = pendingSwitchTargetRef[0]
+                    pendingSwitchTargetRef[0] = null
+                    val activeNow = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+                    val toOpen = LensSwitchCoalescer.targetAfterWindow(
+                        activeNow,
+                        latest?.let { LensSwitchCoalescer.Target(it.third, it.second) }
+                    )
+                    isSwitchingLens = false
+                    if (toOpen == null || latest == null) {
+                        val pend = pendingZoomRef[0]
+                        pendingZoomRef[0] = 0f
+                        if (pend > 0f) applyDisplayZoom(pend, true)
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "coalesced gesture returned to active sensor $activeNow; no reopen"
+                        )
+                    } else {
+                        val skipped = LensSwitchCoalescer.skippedIntermediates(
+                            switchRequestedIdsRef, toOpen.cameraId
+                        )
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "coalesced ${switchRequestedIdsRef} -> ${toOpen.cameraId} " +
+                                "skippedIntermediates=$skipped windowMs=" +
+                                LensSwitchCoalescer.COALESCE_WINDOW_MS
+                        )
+                        executeSwitchLens(latest.first, latest.second, latest.third)
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -7682,6 +7683,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.zoomBounds = ::zoomBounds
     ui.applyDisplayZoom = ::applyDisplayZoom
     ui.switchLens = ::switchLens
+    ui.effectiveLenses = ::effectiveLenses
     ui.pushZoom = ::pushZoom
     ui.userZoom = ::userZoom
     ui.animateZoomTo = ::animateZoomTo
@@ -8889,7 +8891,7 @@ AnimatedVisibility(
             ) {
                 PortraitHudControls(
                     aperture = activePortraitAperture,
-                    lenses = effectiveLenses(),
+                    lenses = ui.effectiveLenses(),
                     isFront = isFrontCamera,
                     zoomState = zoomDisplayState,
                     onSelectAperture = {
@@ -9507,7 +9509,7 @@ AnimatedVisibility(
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
-                val dynamicLenses = effectiveLenses().ifEmpty {
+                val dynamicLenses = ui.effectiveLenses().ifEmpty {
                     listOf(CameraLens("0", 1.0f, tr("Main"), LensType.WIDE, 4.0f, 0f))
                 }
                 LensButtonsRow(

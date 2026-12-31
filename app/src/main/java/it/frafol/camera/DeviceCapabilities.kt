@@ -176,7 +176,7 @@ data class DeviceCapabilities(
             // resolutions that have credible evidence.
             val videoIds = buildSet {
                 addAll(idsToCheck)
-                addAll(plan.detectedLenses.map { it.id })
+                addAll(plan.lenses.map { it.id })
                 try {
                     for (id in manager.cameraIdList) {
                         val c = manager.getCameraCharacteristics(id)

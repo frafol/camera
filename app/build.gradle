@@ -218,29 +218,3 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
-// TEMP-DIAGNOSTIC (remove after CI cause found)
-gradle.buildFinished { result ->
-    if (result.failure != null) {
-        def t = result.failure
-        def seen = 0
-        while (t != null && seen < 8) {
-            println "::error::DIAG ${t.class.simpleName}: ${String.valueOf(t.message).replace('\n', ' | ').take(900)}"
-            t = t.cause
-            seen++
-        }
-    }
-}
-// TEMP-DIAGNOSTIC-2
-try {
-    def loggingManager = gradle.services.get(org.gradle.internal.logging.LoggingManagerInternal)
-    loggingManager.addOutputEventListener { event ->
-        try {
-            def msg = event.message?.toString()
-            if (msg != null && (msg.contains('e: ') || msg.contains('error:'))) {
-                println "::error::KOTLIN ${msg.replace('\n',' | ').take(900)}"
-            }
-        } catch (Exception ignored) {}
-    }
-} catch (Exception e) {
-    println "::error::DIAG2 listener failed ${e.message}"
-}
