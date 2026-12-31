@@ -2042,6 +2042,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      * requested ratio is the ratio the HAL was observed to switch at.
      * The physical-sensor path uses the same factor, so both routes agree.
      */
+    fun logicalCalibrationActive(): Boolean =
+        // Only an explicit device-profile calibration may remap HAL zoom.
+        // Nominal thresholds (3x/10x) are never inferred from detected
+        // optical factors (2.8x/9.7x): the active physical ID reported by
+        // the HAL is the evidence for where it actually switches.
+        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode() &&
+            cameraPlan.lenses.size >= 2
+
     fun effectiveLenses(): List<CameraLens> = cameraPlan.lenses.map { lens ->
         val measured = measuredThresholds[lens.id]
         when {
@@ -2148,14 +2156,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         return emptyList()
     }
-
-    fun logicalCalibrationActive(): Boolean =
-        // Only an explicit device-profile calibration may remap HAL zoom.
-        // Nominal thresholds (3x/10x) are never inferred from detected
-        // optical factors (2.8x/9.7x): the active physical ID reported by
-        // the HAL is the evidence for where it actually switches.
-        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode() &&
-            cameraPlan.lenses.size >= 2
 
     fun halToDisplay(r: Float): Float {
         if (!logicalCalibrationActive()) return r
@@ -3214,7 +3214,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             // when the first fine sample was filtered for a retryable
             // reason (transient light/focus/metadata or bracket width).
             var finePass = 0
-            var bracketUpper = coarseActivation
+            var bracketUpper: Float = coarseActivation
             while (finePass < 2) {
                 finePass += 1
                 var reset = LensThresholdPolicy.calibrationResetZoom(
