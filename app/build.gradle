@@ -218,3 +218,15 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+// TEMP-DIAGNOSTIC (remove after CI cause found)
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def t = result.failure
+        def seen = 0
+        while (t != null && seen < 8) {
+            println "::error::DIAG ${t.class.simpleName}: ${String.valueOf(t.message).replace('\n', ' | ').take(900)}"
+            t = t.cause
+            seen++
+        }
+    }
+}
