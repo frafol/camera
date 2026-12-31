@@ -42,7 +42,7 @@ seamless lens switching, Pro controls, portrait bokeh, macro mode…) and adapts
 - **Pro controls:** exposure compensation (EV) with a quick on-screen bar (tap to focus, then drag up/down), white balance presets, color profiles, edge enhancement, noise reduction, distortion and shading correction (only the ones the phone exposes).
 - **Viewfinder tools:** composition grids (3x3, 4x4, golden ratio, diagonals), gyroscope horizon level, zoom badge, self-timer (Off / 3s / 5s / 10s, Photo and Portrait only, tap the countdown to cancel), flash, front camera with optional selfie mirroring.
 - **Controls and feedback:** volume keys as shutter or zoom, haptic feedback intensity, shutter sound, file name prefix, optional maximum screen brightness.
-- **Adaptive UI:** buttons and settings only appear if the hardware really exposes them.
+- **Adaptive UI:** buttons and settings only appear if the hardware really exposes them. The interface keeps a fixed standard size independent of Android font-size and display-size settings, so enlarged system settings cannot push camera controls out of place; Settings > Advanced > Interface size can explicitly increase it to 110%, 120% or 130%.
 - **Sensor diagnostics:** Settings > Advanced shows the Camera2 IDs, focal lengths, physical sensors and the active engine, which is handy when adding a new phone.
 
 ## Horizon Lock and Dual recording

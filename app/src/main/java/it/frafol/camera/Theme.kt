@@ -1,6 +1,7 @@
 package it.frafol.camera
 
 import android.os.Build
+import android.util.DisplayMetrics
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -14,10 +15,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -91,7 +95,21 @@ fun CameraTheme(content: @Composable () -> Unit) {
         else -> FallbackLight
     }
     val overlay = if (dynamic) dynamicDarkColorScheme(context) else FallbackDark
+    // Fixed interface size: the phone's stable nominal density ignores the
+    // Android display-size setting, and fontScale is pinned so the Android
+    // font-size setting cannot grow text/icons either. Every Compose screen
+    // is under this root (HUD, Settings, Config, Live, Stars, dialogs and
+    // menus inherit the density), so layout stays where it was designed.
+    // The only increase is the explicit Advanced uiScale (100-130%).
+    val appScale = UiScaleState.scale
+    val platformDensity = LocalDensity.current
+    val fixedDensity = remember(appScale, platformDensity) {
+        UiScalePolicy.density(DisplayMetrics.DENSITY_DEVICE_STABLE, appScale)
+            ?.let { Density(density = it, fontScale = 1f) }
+            ?: Density(density = platformDensity.density * appScale, fontScale = 1f)
+    }
     CompositionLocalProvider(
+        LocalDensity provides fixedDensity,
         LocalSystemColorScheme provides system,
         LocalCameraOverlayColorScheme provides overlay
     ) {

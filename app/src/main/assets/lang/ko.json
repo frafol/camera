@@ -1117,5 +1117,8 @@
   "Hide full import report": "전체 가져오기 보고서 숨기기",
   "Show full import report": "전체 가져오기 보고서 표시",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "이번 세션에서 초광각 대안이 실패했습니다({0}). 기본 줌을 사용합니다. 설정은 유지됩니다. 다시 시도하려면 끄고 다시 켜세요.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "듀얼 녹화에는 동시 카메라를 위해 Android 11 이상이 필요합니다"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "듀얼 녹화에는 동시 카메라를 위해 Android 11 이상이 필요합니다",
+  "INTERFACE SIZE": "인터페이스 크기",
+  "App interface size": "앱 인터페이스 크기",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%는 표준 크기이며 휴대폰 글꼴 및 디스플레이 크기를 무시합니다. 필요하면 여기서 키우세요."
 }

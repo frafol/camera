@@ -345,6 +345,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var shutterSound by mutableStateOf(prefs.getBoolean("shutterSound", false))
     var volumeKeyAction by mutableStateOf(enumPref("volumeKeyAction", VolumeKeyAction.SHUTTER))
     var filePrefix by mutableStateOf(enumPref("filePrefix", FilePrefixSetting.CAMERA))
+    /**
+     * Explicit in-app interface increase (Settings > Advanced), 100-130%.
+     * 100% is the standard size: Android font/display enlargement is ignored
+     * by the root Compose density, so this is the only way to grow the UI.
+     */
+    var uiScale by mutableFloatStateOf(
+        UiScalePolicy.normalize(prefs.getFloat("uiScale", UiScalePolicy.STANDARD))
+    )
 
     /**
      * Resets to a valid value any saved choices that this phone does not expose
@@ -463,6 +471,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("shutterSound", shutterSound)
             .putInt("volumeKeyAction", volumeKeyAction.ordinal)
             .putInt("filePrefix", filePrefix.ordinal)
+            .putFloat("uiScale", UiScalePolicy.normalize(uiScale))
             .apply()
     }
 
@@ -551,6 +560,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         shutterSound = false
         volumeKeyAction = VolumeKeyAction.SHUTTER
         filePrefix = FilePrefixSetting.CAMERA
+        uiScale = UiScalePolicy.STANDARD
         TransitionTuning.reset(context)
         save()
     }

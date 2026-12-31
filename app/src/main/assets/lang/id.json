@@ -1117,5 +1117,8 @@
   "Hide full import report": "Sembunyikan laporan impor lengkap",
   "Show full import report": "Tampilkan laporan impor lengkap",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternatif ultra-wide gagal pada sesi ini ({0}); zoom bawaan digunakan. Pengaturan Anda tetap disimpan: matikan lalu nyalakan untuk mencoba lagi.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Perekaman ganda memerlukan Android 11 atau lebih baru untuk kamera bersamaan"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Perekaman ganda memerlukan Android 11 atau lebih baru untuk kamera bersamaan",
+  "INTERFACE SIZE": "UKURAN ANTARMUKA",
+  "App interface size": "Ukuran antarmuka aplikasi",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% adalah ukuran standar dan mengabaikan font serta ukuran tampilan ponsel. Perbesar di sini bila perlu."
 }

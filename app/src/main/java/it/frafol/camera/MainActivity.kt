@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity() {
         }
 
         I18n.init(this)
+        UiScaleState.ensureLoaded(this)
         captureConfigIntent(intent)
         requestHighRefreshRate()
 
@@ -1081,7 +1082,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
     // The activity stays portrait. Only small icon artwork follows the physical handset orientation.
-    val compactUiWidth = configuration.screenWidthDp.dp
+    // Configuration reports width in system-density dp. Convert through
+    // physical pixels into the fixed root density, otherwise enlarged
+    // Android display size would shrink/widen every widthIn(max=...) panel
+    // even though the controls themselves now keep the standard size.
+    val compactUiWidth = UiScalePolicy.widthDp(
+        systemWidthDp = configuration.screenWidthDp,
+        systemDensity = context.resources.displayMetrics.density,
+        fixedDensity = LocalDensity.current.density
+    ).dp
     val uiSideInset = 0.dp
     val uiRotationDegrees = when (deviceRotation) {
         Surface.ROTATION_90 -> 90f
@@ -1095,6 +1104,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Phone profile (assets/device_profiles/NAME.json) + settings with defaults for that phone
     val profile = remember { DeviceProfiles.resolve(context) }
     val settings = remember { CameraSettingsState(context, profile) }
+    // Mirror the persisted owner into the root-theme state. This covers the
+    // Advanced selector, config import/undo and reset-all alike.
+    LaunchedEffect(settings.uiScale) { UiScaleState.set(settings.uiScale) }
     remember {
         TransitionTuning.applyProfile(profile)
         TransitionTuning.load(context)

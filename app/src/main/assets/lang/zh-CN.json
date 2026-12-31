@@ -1117,5 +1117,8 @@
   "Hide full import report": "隐藏完整导入报告",
   "Show full import report": "显示完整导入报告",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "本次会话中超广角替代方案失败（{0}）；正在使用原生变焦。您的设置已保留：关闭后重新开启即可重试。",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "双摄录制需要 Android 11 或更高版本才能同时使用摄像头"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "双摄录制需要 Android 11 或更高版本才能同时使用摄像头",
+  "INTERFACE SIZE": "界面大小",
+  "App interface size": "应用界面大小",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% 为标准大小，会忽略手机的字体和显示大小。如有需要，可在此放大。"
 }

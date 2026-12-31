@@ -1117,5 +1117,8 @@
   "Hide full import report": "पूरी आयात रिपोर्ट छिपाएँ",
   "Show full import report": "पूरी आयात रिपोर्ट दिखाएँ",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "इस सत्र में अल्ट्रा-वाइड विकल्प विफल रहा ({0}); नेटिव ज़ूम का उपयोग हो रहा है। आपकी सेटिंग सुरक्षित है: पुनः प्रयास के लिए बंद करके फिर चालू करें।",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "डुअल रिकॉर्डिंग के लिए एक साथ कैमरों हेतु Android 11 या नया चाहिए"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "डुअल रिकॉर्डिंग के लिए एक साथ कैमरों हेतु Android 11 या नया चाहिए",
+  "INTERFACE SIZE": "इंटरफ़ेस आकार",
+  "App interface size": "ऐप इंटरफ़ेस आकार",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% मानक आकार है और फ़ोन के फ़ॉन्ट व डिस्प्ले आकार को अनदेखा करता है। ज़रूरत हो तो यहाँ बढ़ाएँ।"
 }

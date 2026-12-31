@@ -1117,5 +1117,8 @@
   "Hide full import report": "Hide full import report",
   "Show full import report": "Show full import report",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Dual recording needs Android 11 or newer for concurrent cameras"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Dual recording needs Android 11 or newer for concurrent cameras",
+  "INTERFACE SIZE": "INTERFACE SIZE",
+  "App interface size": "App interface size",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% is the standard size and ignores the phone's font and display size. Increase it here if needed."
 }
