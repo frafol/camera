@@ -219,12 +219,28 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 }
 
 
-// TEMP DIAGNOSTIC (remove): surface compiler/test errors as annotations.
-def diagListener = { msg ->
-    def text = msg.toString()
-    if (text.contains('e: file') || text.contains('error:') || text.contains('FAILED') || text.contains('> Task :app:test')) {
-        println "::error::" + text.replace('\n', ' ')
+// TEMP DIAGNOSTIC (remove): surface build failure details as annotations.
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def cause = result.failure
+        while (cause != null) {
+            println "::error::DIAG " + cause.toString().replace('\n', ' | ')
+            cause = cause.cause
+        }
+        ['build/test-results', 'build/reports/tests'].each { dir ->
+            def root = new File(projectDir, dir)
+            if (root.exists()) {
+                root.eachFileRecurse { f ->
+                    if (f.name.endsWith('.txt') || f.name.endsWith('.xml')) {
+                        f.text.readLines().findAll {
+                            it.contains('failure') || it.contains('error') ||
+                            it.contains('AssertionError') || it.contains('expected')
+                        }.take(20).each {
+                            println "::error::DIAG " + f.name + " " + it.replace('\n', ' ')
+                        }
+                    }
+                }
+            }
+        }
     }
-} as org.gradle.api.logging.StandardOutputListener
-logging.addStandardOutputListener(diagListener)
-logging.addStandardErrorListener(diagListener)
+}
