@@ -775,21 +775,27 @@ class Camera2VideoEngine(private val context: Context) {
         return logical.filter { (it.width to it.height) in physicalSet }
     }
 
-    private fun <T> streamSizes(
+    private fun <T> streamSizesByClass(
         id: String?,
-        klass: Class<T>? = null,
-        format: Int? = null
+        klass: Class<T>
     ): List<Size> {
         if (id == null) return emptyList()
         return try {
-            val map = manager.getCameraCharacteristics(id)
+            manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?: return emptyList()
-            when {
-                klass != null -> map.getOutputSizes(klass)?.toList().orEmpty()
-                format != null -> map.getOutputSizes(format)?.toList().orEmpty()
-                else -> emptyList()
-            }
+                ?.getOutputSizes(klass)?.toList().orEmpty()
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun streamSizesByFormat(
+        id: String?,
+        format: Int
+    ): List<Size> {
+        if (id == null) return emptyList()
+        return try {
+            manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(format)?.toList().orEmpty()
         } catch (_: Exception) { emptyList() }
     }
 
@@ -814,13 +820,13 @@ class Camera2VideoEngine(private val context: Context) {
             val previewSizes = if (logicalParentId != null) {
                 intersectSizes(
                     logicalPreview,
-                    streamSizes(id, klass = android.graphics.SurfaceTexture::class.java)
+                    streamSizesByClass(id, android.graphics.SurfaceTexture::class.java)
                 )
             } else logicalPreview
             val jpegSizes = if (logicalParentId != null) {
                 intersectSizes(
                     map.getOutputSizes(ImageFormat.JPEG)?.toList(),
-                    streamSizes(id, format = ImageFormat.JPEG)
+                    streamSizesByFormat(id, ImageFormat.JPEG)
                 )
             } else map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
             if (previewSizes.isEmpty() || jpegSizes.isEmpty()) {
@@ -934,22 +940,22 @@ class Camera2VideoEngine(private val context: Context) {
                 intersectSizes(
                     logicalRecSizes,
                     if (videoColorProfile == VideoColorProfile.LOG10) {
-                        streamSizes(id, format = android.graphics.ImageFormat.PRIVATE)
+                        streamSizesByFormat(id, android.graphics.ImageFormat.PRIVATE)
                     } else {
-                        streamSizes(id, klass = MediaRecorder::class.java)
+                        streamSizesByClass(id, MediaRecorder::class.java)
                     }
                 )
             } else logicalRecSizes
             val privateSizes = if (logicalParentId != null) {
                 intersectSizes(
                     logicalPrivateSizes,
-                    streamSizes(id, format = android.graphics.ImageFormat.PRIVATE)
+                    streamSizesByFormat(id, android.graphics.ImageFormat.PRIVATE)
                 )
             } else logicalPrivateSizes
             val previewSizes = if (logicalParentId != null) {
                 intersectSizes(
                     logicalPreviewSizes,
-                    streamSizes(id, klass = android.graphics.SurfaceTexture::class.java)
+                    streamSizesByClass(id, android.graphics.SurfaceTexture::class.java)
                 )
             } else logicalPreviewSizes
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
@@ -1099,7 +1105,7 @@ class Camera2VideoEngine(private val context: Context) {
         try {
             val prefs = rejectedSessionPrefs()
             val updated = (prefs.getStringSet(Build.FINGERPRINT, emptySet())
-                ?.toSet().orEmpty() + key).takeLast(64).toSet()
+                ?.toSet().orEmpty() + key).toList().takeLast(64).toSet()
             prefs.edit().putStringSet(Build.FINGERPRINT, updated).apply()
         } catch (_: Exception) {}
     }
@@ -1599,7 +1605,7 @@ class Camera2VideoEngine(private val context: Context) {
             // Forced physical still: JPEG size must exist on the physical
             // child too, not only in the logical union map.
             val sizes = if (capId != id) {
-                intersectSizes(logicalSizes, streamSizes(capId, format = ImageFormat.JPEG))
+                intersectSizes(logicalSizes, streamSizesByFormat(capId, ImageFormat.JPEG))
             } else logicalSizes
             if (sizes.isEmpty()) return null
             // Match the selected Photo aspect when the sensor exposes it, while retaining the
@@ -1751,19 +1757,19 @@ class Camera2VideoEngine(private val context: Context) {
         val physicalId = forcedPhysicalCameraId ?: return emptyList()
         val cfg = config ?: return emptyList()
         val previewKind = "PREVIEW_RECORD"
-        val logicalPreview = streamSizes(
-            logicalId, klass = android.graphics.SurfaceTexture::class.java
-        ) + streamSizes(logicalId, format = android.graphics.ImageFormat.PRIVATE)
-        val physicalPreview = streamSizes(
-            physicalId, klass = android.graphics.SurfaceTexture::class.java
-        ) + streamSizes(physicalId, format = android.graphics.ImageFormat.PRIVATE)
+        val logicalPreview = streamSizesByClass(
+            logicalId, android.graphics.SurfaceTexture::class.java
+        ) + streamSizesByFormat(logicalId, android.graphics.ImageFormat.PRIVATE)
+        val physicalPreview = streamSizesByClass(
+            physicalId, android.graphics.SurfaceTexture::class.java
+        ) + streamSizesByFormat(physicalId, android.graphics.ImageFormat.PRIVATE)
         val availablePreview = intersectSizes(logicalPreview, physicalPreview)
             .map { outputSpec(previewKind, it, "PRIVATE") }
         val preferredPreview = outputSpec(previewKind, cfg.recordSize, "PRIVATE")
         val availableStill = if (stillCaptureEnabled) {
             intersectSizes(
-                streamSizes(logicalId, format = ImageFormat.JPEG),
-                streamSizes(physicalId, format = ImageFormat.JPEG)
+                streamSizesByFormat(logicalId, ImageFormat.JPEG),
+                streamSizesByFormat(physicalId, ImageFormat.JPEG)
             ).filter { size ->
                 val ratio = size.width.toFloat() / size.height.toFloat()
                 kotlin.math.abs(ratio - stillAspectRatio) <= 0.03f
