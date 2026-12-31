@@ -190,6 +190,14 @@ class GCamImportTest {
         )
         assertEquals(setOf("jpegQuality", "gridStyle", "noiseReduction"), optedIn)
         assertEquals(optedIn, GCamChecklistPolicy.selectAll(values, disabled))
+
+        val differentDevice = GCamChecklistPolicy.initialSelection(
+            values, disabled, quality, ImportSourceDevice.DIFFERENT_DEVICE,
+            preselectApproximate = true,
+            preselectDeviceSpecificWhenSourceUnknown = true,
+            deviceSpecific = { it == "noiseReduction" }
+        )
+        assertEquals(setOf("jpegQuality", "gridStyle"), differentDevice)
     }
 
     @Test fun importerPreferencesUseDedicatedNamespace() {
