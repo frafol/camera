@@ -236,20 +236,23 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 // TEMP DIAGNOSTIC (remove)
 gradle.buildFinished { result ->
-    println "::error::DIAG buildFinished failure=" + result.failure
-    def cause = result.failure
-    while (cause != null) {
-        println "::error::DIAG cause " + cause.toString().replace('\n', ' | ')
-        cause = cause.cause
-    }
-    def reports = new File(projectDir, 'build/reports')
-    println "::error::DIAG reports=" + (reports.exists() ? reports.list().toList() : 'none')
-    if (reports.exists()) {
-        reports.eachFileRecurse { f ->
-            if (f.isFile() && f.length() < 2000000) {
-                f.text.readLines().findAll {
-                    it.contains('error') || it.contains('Error') || it.contains('NewApi')
-                }.take(40).each { println "::error::DIAG " + f.name + " " + it.trim().take(300) }
+    if (result.failure != null) {
+        def roots = [new File(System.getProperty('user.home'), '.gradle/daemon'),
+                     new File(projectDir, 'build')]
+        roots.each { root ->
+            if (root.exists()) {
+                root.eachFileRecurse { f ->
+                    if (f.isFile() && f.length() < 20000000 &&
+                        (f.name.endsWith('.log') || f.name.endsWith('.out.log'))) {
+                        try {
+                            f.text.readLines().findAll {
+                                it.contains('e: file') || it.contains(': error:')
+                            }.take(40).each {
+                                println "::error::DIAG " + it.replace('\n', ' ').take(400)
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
             }
         }
     }
