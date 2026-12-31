@@ -1117,5 +1117,8 @@
   "Hide full import report": "Tüm içe aktarma raporunu gizle",
   "Show full import report": "Tüm içe aktarma raporunu göster",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra geniş açı alternatifi bu oturumda başarısız oldu ({0}); yerel yakınlaştırma kullanılıyor. Ayarınız korunuyor: yeniden denemek için kapatıp açın.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 11 veya üzerini gerektirir"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 11 veya üzerini gerektirir",
+  "INTERFACE SIZE": "ARAYÜZ BOYUTU",
+  "App interface size": "Uygulama arayüzü boyutu",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "%100 standart boyuttur ve telefonun yazı tipi ile ekran boyutunu yok sayar. Gerekirse buradan büyütün."
 }

@@ -30,6 +30,23 @@ object LensThresholdPolicy {
 
     enum class Discard { NONE, JUMP, LOW_LIGHT, CLOSE_FOCUS, IMPLAUSIBLE, UNKNOWN_CONDITIONS }
 
+    /**
+     * One fresh capture result on the logical route. Calibration must not
+     * advance on wall-clock time alone: some HALs report the active ID and
+     * returned zoom several results after a request, especially on a slow
+     * telephoto. [sequence] is assigned by the UI layer in arrival order;
+     * [consecutiveActiveResults] counts results for the same active ID.
+     */
+    data class Observation(
+        val activeId: String?,
+        val zoomRatio: Float,
+        val iso: Int,
+        val exposureNs: Long,
+        val focusDiopters: Float,
+        val sequence: Long = 0L,
+        val consecutiveActiveResults: Int = 0
+    )
+
     /** Zoom bracket must be tight: a chip jump proves nothing about the threshold. */
     const val MAX_BRACKET_RATIO = 1.12f
     const val MAX_ISO = 799
@@ -61,12 +78,98 @@ object LensThresholdPolicy {
         return sample.zoomRatio to Discard.NONE
     }
 
-    /** Chip calibration steps: small increments, at most +15% total. */
+    /** Coarse chip-calibration steps: at most +15% total. */
     val CALIBRATION_STEP_FACTORS = listOf(1.025f, 1.05f, 1.075f, 1.10f, 1.125f, 1.15f)
 
     fun calibrationSteps(requestedZoom: Float): List<Float> =
         if (requestedZoom <= 0f) emptyList()
         else CALIBRATION_STEP_FACTORS.map { requestedZoom * it }
+
+    /**
+     * Fine confirmation steps inside a coarse bracket. A coarse step can
+     * overshoot the real switch by up to 2.5% (for example requesting
+     * 10.19x when the HAL switched at 10.0x); saving that request would
+     * make the chip itself overshoot. Re-crossing in 0.5% steps keeps the
+     * saved first-active ratio within one fine step of the observed switch.
+     */
+    fun fineCalibrationSteps(lowerExclusive: Float, upperInclusive: Float): List<Float> {
+        if (lowerExclusive <= 0f || upperInclusive <= lowerExclusive) return emptyList()
+        val steps = mutableListOf<Float>()
+        var candidate = lowerExclusive * 1.005f
+        while (candidate < upperInclusive * 0.999f && steps.size < 40) {
+            steps += candidate
+            candidate *= 1.005f
+        }
+        steps += upperInclusive
+        return steps
+    }
+
+    /**
+     * Zoom to drop to before a confirmation re-cross. It must clear the
+     * HAL's downward hysteresis (hence below both the last inactive coarse
+     * step and the activation step), without dropping onto the previous
+     * lens. The caller verifies from fresh capture results that the target
+     * really became inactive; this value alone is never treated as proof.
+     */
+    fun calibrationResetZoom(
+        requestedZoom: Float,
+        previousInactiveZoom: Float,
+        activationZoom: Float,
+        previousLensFactor: Float
+    ): Float {
+        if (requestedZoom <= 0f || activationZoom <= 0f) return requestedZoom
+        val belowBracket = min(
+            previousInactiveZoom.takeIf { it > 0f }?.times(0.97f) ?: activationZoom / 1.06f,
+            activationZoom / 1.06f
+        )
+        val floor = max(requestedZoom * 0.94f, previousLensFactor * 1.03f)
+        return if (floor < belowBracket) belowBracket
+        else min(floor, activationZoom * 0.99f)
+    }
+
+    /** A coarse activation is worth refining unless it is already tight. */
+    fun needsFineConfirmation(previousInactiveZoom: Float, activationZoom: Float): Boolean =
+        previousInactiveZoom > 0f && activationZoom / previousInactiveZoom > 1.0075f
+
+    /**
+     * Dwell for one calibration step. Advancing requires fresh capture
+     * results and a returned zoom that has caught up with the request;
+     * otherwise requests stack up while results lag and the transition
+     * sample gets a wide bracket that the filters correctly discard.
+     * The maximum bound keeps a HAL that quantizes its returned zoom (or
+     * stops reporting it) from stalling calibration forever.
+     */
+    fun dwellSatisfied(
+        startSequence: Long,
+        observation: Observation?,
+        elapsedMs: Long,
+        requestedZoom: Float,
+        minMs: Long = 350L,
+        maxMs: Long = 1_000L,
+        minFreshResults: Int = 5
+    ): Boolean {
+        if (elapsedMs >= maxMs) return true
+        if (observation == null || elapsedMs < minMs) return false
+        if (observation.sequence - startSequence < minFreshResults) return false
+        if (requestedZoom <= 0f || observation.zoomRatio <= 0f) return elapsedMs >= minMs * 2
+        return abs(observation.zoomRatio - requestedZoom) / requestedZoom <= 0.02f
+    }
+
+    /** One result can flap during a switch; require a short stable run. */
+    fun activationConfirmed(observation: Observation?, expectedId: String): Boolean =
+        observation?.activeId == expectedId && observation.consecutiveActiveResults >= 3
+
+    /**
+     * A filtered activation sample is not proof that calibration cannot
+     * work: bracket width, transient AE/focus and missing metadata can all
+     * clear on a controlled re-cross. The filters themselves are not
+     * relaxed; only the measurement is retried once.
+     */
+    fun shouldRetryAfterDiscard(discard: Discard?): Boolean = when (discard) {
+        Discard.JUMP, Discard.LOW_LIGHT, Discard.CLOSE_FOCUS,
+        Discard.UNKNOWN_CONDITIONS -> true
+        Discard.NONE, Discard.IMPLAUSIBLE, null -> false
+    }
 
     /** Only upward transitions define a lens chip factor. */
     fun isUpward(previousZoomRatio: Float, zoomRatio: Float): Boolean =

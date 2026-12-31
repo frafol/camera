@@ -79,6 +79,34 @@ object CameraCapabilityPolicy {
      * Conversely, a stream duration is only accepted together with a preview
      * stream that can sustain the same cadence and an encoder for the format.
      */
+    /**
+     * Ultra-wide chip factor aligned with the zoom the user can actually
+     * reach. The optical factor derived from focal length/sensor size
+     * (for example 0.7x) is an estimate; the logical camera's advertised
+     * minimum zoom ratio (for example 0.6x) is the value the slider stops
+     * at and the ratio the HAL accepts. When both describe the same lens
+     * (plausibly close), the chip, its click target and the slider minimum
+     * must all be the HAL minimum, not two different numbers. An explicit
+     * zoom-calibration profile remaps HAL zoom to optical display values,
+     * so there the optical factor stays the display factor. A HAL minimum
+     * far from the optical estimate is not trusted as this lens.
+     */
+    fun alignedUltraWideFactor(
+        opticalFactor: Float,
+        halMinZoom: Float,
+        calibrationActive: Boolean
+    ): Float {
+        if (calibrationActive) return opticalFactor
+        if (!opticalFactor.isFinite() || opticalFactor <= 0f || opticalFactor >= 0.95f) {
+            return opticalFactor
+        }
+        if (!halMinZoom.isFinite() || halMinZoom < 0.3f || halMinZoom > 0.95f) {
+            return opticalFactor
+        }
+        val ratio = halMinZoom / opticalFactor
+        return if (ratio in 0.65f..1.45f) halMinZoom else opticalFactor
+    }
+
     fun supportsVideoFps(evidence: VideoEvidence, targetFps: Int): Boolean {
         if (targetFps <= 0 || !evidence.encoderSupportsFormat) return false
         val maxFrameDurationNs = 1_000_000_000L / targetFps + 500_000L

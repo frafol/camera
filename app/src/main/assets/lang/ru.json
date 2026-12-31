@@ -1117,5 +1117,8 @@
   "Hide full import report": "Скрыть полный отчёт об импорте",
   "Show full import report": "Показать полный отчёт об импорте",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Альтернатива сверхширокоугольной камеры не сработала в этом сеансе ({0}); используется родной зум. Настройка сохранена: выключите и включите, чтобы повторить.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Двойная запись требует Android 11 или новее для одновременных камер"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Двойная запись требует Android 11 или новее для одновременных камер",
+  "INTERFACE SIZE": "РАЗМЕР ИНТЕРФЕЙСА",
+  "App interface size": "Размер интерфейса приложения",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% — стандартный размер, не зависящий от шрифта и размера дисплея телефона. При необходимости увеличьте здесь."
 }

@@ -71,6 +71,41 @@ class CameraCapabilityPolicyTest {
     }
 
     @Test
+    fun ultraWideChipAlignsWithHalMinZoom() {
+        // Optical estimate 0.7x, slider/HAL minimum 0.6x: chip must be 0.6x.
+        assertEquals(
+            0.6f,
+            CameraCapabilityPolicy.alignedUltraWideFactor(0.7f, 0.6f, false),
+            0.0001f
+        )
+        // HAL minimum above the optical estimate: chip target must be
+        // reachable, so it rises to the HAL minimum instead of clamping.
+        assertEquals(
+            0.6f,
+            CameraCapabilityPolicy.alignedUltraWideFactor(0.5f, 0.6f, false),
+            0.0001f
+        )
+        // Explicit calibration remaps HAL->optical display: keep optical.
+        assertEquals(
+            0.7f,
+            CameraCapabilityPolicy.alignedUltraWideFactor(0.7f, 0.6f, true),
+            0.0001f
+        )
+        // No HAL minimum (API < 30 / physical only): keep optical estimate.
+        assertEquals(
+            0.7f,
+            CameraCapabilityPolicy.alignedUltraWideFactor(0.7f, 1f, false),
+            0.0001f
+        )
+        // Implausibly far minimum is not this lens: keep optical estimate.
+        assertEquals(
+            0.7f,
+            CameraCapabilityPolicy.alignedUltraWideFactor(0.7f, 0.3f, false),
+            0.0001f
+        )
+    }
+
+    @Test
     fun ae60DoesNotOverride33msMinFrameDurationAt4k() {
         // 4K size capped at 33 ms: AE/profile advertising 60 cannot make
         // that exact size sustain 60 FPS.

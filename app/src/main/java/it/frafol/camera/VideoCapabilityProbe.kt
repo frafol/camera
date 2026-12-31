@@ -51,11 +51,16 @@ object VideoCapabilityProbe {
         }
     }
 
-    /** True when an AVC/HEVC encoder declares this size at this rate. */
-    fun encoderSupports(size: Size, fps: Int): Boolean = try {
+    /**
+     * True when an encoder for exactly [mime] (or AVC/HEVC when null)
+     * declares this size at this rate. A 60 FPS format proven only for
+     * AVC must not enable 60 with HEVC selected, and vice versa.
+     */
+    fun encoderSupports(size: Size, fps: Int, mime: String? = null): Boolean = try {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
             info.isEncoder && info.supportedTypes.any { type ->
-                (type.equals("video/avc", true) || type.equals("video/hevc", true)) &&
+                (if (mime != null) type.equals(mime, true)
+                else type.equals("video/avc", true) || type.equals("video/hevc", true)) &&
                     try {
                         info.getCapabilitiesForType(type).videoCapabilities
                             ?.areSizeAndRateSupported(size.width, size.height, fps.toDouble()) == true

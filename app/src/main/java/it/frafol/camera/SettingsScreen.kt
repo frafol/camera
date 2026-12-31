@@ -103,6 +103,7 @@ fun FullProSettingsScreen(
     cameraPlan: BackCameraPlan,
     activeCameraId: String?,
     activeSessionFpsRange: Range<Int>?,
+    measuredSessionFps: Float = 0f,
     camera2Active: Boolean,
     logicalMode: Boolean,
     usesPhysical60: Boolean,
@@ -1355,6 +1356,28 @@ fun FullProSettingsScreen(
                     }
 
                     SettingsTab.ADVANCED -> {
+                        SettingsGroupCard(tr("INTERFACE SIZE")) {
+                            SettingsGroupLabel(tr("App interface size"))
+                            SegmentedOptionsRow(
+                                options = UiScalePolicy.OPTIONS.map { "${UiScalePolicy.percent(it)}%" },
+                                selectedIndex = UiScalePolicy.OPTIONS.indexOf(
+                                    UiScalePolicy.normalize(settings.uiScale)
+                                ).coerceAtLeast(0),
+                                enabled = true,
+                                onSelect = {
+                                    settings.uiScale = UiScalePolicy.OPTIONS[it]
+                                    UiScaleState.set(settings.uiScale)
+                                    settings.save()
+                                }
+                            )
+                            Text(
+                                tr("100% is the standard size and ignores the phone's font and display size. Increase it here if needed."),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f),
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp
+                            )
+                        }
+
                         SettingsGroupCard(tr("ZOOM AND PREVIEW PERFORMANCE")) {
                             ProSwitchRow(
                                 title = tr("Performance mode"),
@@ -1565,7 +1588,8 @@ fun FullProSettingsScreen(
                                         usesPhysical60 -> "CameraX Physical Sensor ${cameraPlan.lensIds[selectedLens] ?: "?"}"
                                         else -> tr("CameraX Standalone")
                                     }}\n" +
-                                    "Session FPS: ${activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: "Auto"}",
+                                    "Session FPS: ${activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: "Auto"}" +
+                                    " | Measured FPS: ${if (measuredSessionFps > 0f) String.format(java.util.Locale.US, "%.1f", measuredSessionFps) else "n/a"}",
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp

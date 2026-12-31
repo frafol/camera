@@ -1117,5 +1117,8 @@
   "Hide full import report": "Volledig importrapport verbergen",
   "Show full import report": "Volledig importrapport tonen",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Het ultragroothoekalternatief is deze sessie mislukt ({0}); native zoom wordt gebruikt. Je instelling blijft behouden: zet uit en weer aan om opnieuw te proberen.",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "Dubbele opname vereist Android 11 of nieuwer voor gelijktijdige camera's"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Dubbele opname vereist Android 11 of nieuwer voor gelijktijdige camera's",
+  "INTERFACE SIZE": "INTERFACEGROOTTE",
+  "App interface size": "Grootte van app-interface",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% is de standaardgrootte en negeert lettertype- en weergavegrootte van de telefoon. Vergroot hier indien nodig."
 }

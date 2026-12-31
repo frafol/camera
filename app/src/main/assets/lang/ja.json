@@ -1117,5 +1117,8 @@
   "Hide full import report": "完全なインポートレポートを隠す",
   "Show full import report": "完全なインポートレポートを表示",
   "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "このセッションでは超広角の代替方式が失敗しました（{0}）。ネイティブズームを使用します。設定は保持されます。再試行するにはオフにしてからオンにしてください。",
-  "Dual recording needs Android 11 or newer for concurrent cameras": "デュアル録画には同時カメラ用に Android 11 以降が必要です"
+  "Dual recording needs Android 11 or newer for concurrent cameras": "デュアル録画には同時カメラ用に Android 11 以降が必要です",
+  "INTERFACE SIZE": "インターフェースサイズ",
+  "App interface size": "アプリのインターフェースサイズ",
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%が標準サイズで、電話のフォントと表示サイズを無視します。必要に応じてここで大きくしてください。"
 }
