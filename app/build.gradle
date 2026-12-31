@@ -234,3 +234,29 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 }
 
 
+
+// TEMPORARY CI DIAGNOSTIC - REMOVE BEFORE MERGE
+def diagLines = Collections.synchronizedList([])
+try {
+    def loggingOutput = gradle.services.get(org.gradle.internal.logging.LoggingOutputInternal)
+    loggingOutput.addOutputEventListener { event ->
+        try {
+            def text = event.message?.toString() ?: ''
+            if (text.contains('e: ') || text.contains('error:') || text.contains('Exception') ||
+                text.contains('Caused by') || text.contains('.kt:')) {
+                diagLines.add(text.replace('\n', ' | ').take(500))
+                if (diagLines.size() > 60) diagLines.remove(0)
+            }
+        } catch (ignored) {}
+    }
+} catch (ignored) {}
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        diagLines.each { println "::error title=Kotlin diagnostic::${it}" }
+        def c = result.failure
+        while (c != null) {
+            println "::error title=CI diagnostic::${c.toString().replace('\n',' | ').take(1000)}"
+            c = c.cause
+        }
+    }
+}
