@@ -233,27 +233,3 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
-
-// TEMP DIAGNOSTIC (remove)
-gradle.buildFinished { result ->
-    if (result.failure != null) {
-        def roots = [new File(System.getProperty('user.home'), '.gradle/daemon'),
-                     new File(projectDir, 'build')]
-        roots.each { root ->
-            if (root.exists()) {
-                root.eachFileRecurse { f ->
-                    if (f.isFile() && f.length() < 20000000 &&
-                        (f.name.endsWith('.log') || f.name.endsWith('.out.log'))) {
-                        try {
-                            f.text.readLines().findAll {
-                                it.contains('e: file') || it.contains(': error:')
-                            }.take(40).each {
-                                println "::error::DIAG " + it.replace('\n', ' ').take(400)
-                            }
-                        } catch (Exception ignored) {}
-                    }
-                }
-            }
-        }
-    }
-}

@@ -982,6 +982,8 @@ private class CameraInterfaceUiState {
     lateinit var animateZoomTo: (Float) -> Unit
     lateinit var onLensChipClick: (CameraLens) -> Unit
     lateinit var cancelPendingLensSwitch: () -> Unit
+    lateinit var uwAlternativeFailedState: MutableState<Boolean>
+    lateinit var uwAlternativeFailureReasonState: MutableState<String?>
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
     lateinit var applyEvOnly: () -> Unit
@@ -1342,8 +1344,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
-    var uwAlternativeFailed by remember { mutableStateOf(false) }
-    var uwAlternativeFailureReason by remember { mutableStateOf<String?>(null) }
+    val uwAlternativeFailedState = remember { mutableStateOf(false) }
+    var uwAlternativeFailed by uwAlternativeFailedState
+    val uwAlternativeFailureReasonState = remember { mutableStateOf<String?>(null) }
+    var uwAlternativeFailureReason by uwAlternativeFailureReasonState
     var uwAlternativeActive by remember { mutableStateOf(false) }
     val uwZoomRef = remember { floatArrayOf(1f) }
 
@@ -7953,6 +7957,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.animateZoomTo = ::animateZoomTo
     ui.onLensChipClick = ::onLensChipClick
     ui.cancelPendingLensSwitch = ::cancelPendingLensSwitch
+    ui.uwAlternativeFailedState = uwAlternativeFailedState
+    ui.uwAlternativeFailureReasonState = uwAlternativeFailureReasonState
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
     ui.applyEvOnly = ::applyEvOnly
@@ -10386,10 +10392,10 @@ micChooserOptions?.let { options ->
                 onSelectResolution = { selectResolution(it) },
                 onSelectFps = { selectFps(it) },
                 onSupportsFps = { supportsFps(it) },
-                ultraWideFailureReason = uwAlternativeFailureReason,
+                ultraWideFailureReason = ui.uwAlternativeFailureReasonState.value,
                 onUltraWideRetry = {
-                    uwAlternativeFailed = false
-                    uwAlternativeFailureReason = null
+                    ui.uwAlternativeFailedState.value = false
+                    ui.uwAlternativeFailureReasonState.value = null
                 },
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
