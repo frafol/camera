@@ -322,6 +322,30 @@ fun FullProSettingsScreen(
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
                             )
+                            // Experimental UW GL crop: native logical zoom
+                            // below 1x warps/blocks on some HALs. Unsupported
+                            // phones keep native zoom and see the reason.
+                            val ultraWideLens = cameraPlan.lenses.firstOrNull {
+                                it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
+                            }
+                            val ultraWideSupported = ultraWideLens != null &&
+                                cameraPlan.lenses.any { it.type == LensType.WIDE }
+                            ProSwitchRow(
+                                title = tr("Experimental ultra-wide GL crop"),
+                                subtitle = if (ultraWideSupported) {
+                                    tr("Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.")
+                                } else {
+                                    tr("Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.")
+                                },
+                                checked = settings.experimentalUltraWideGlCrop && ultraWideSupported,
+                                onCheckedChange = {
+                                    if (ultraWideSupported) {
+                                        settings.experimentalUltraWideGlCrop = it
+                                        settings.save()
+                                        onProParametersChanged()
+                                    }
+                                }
+                            )
                             if (caps.motionPhotoSupported) {
                                 ProSwitchRow(
                                     title = tr("Motion Photo"),
