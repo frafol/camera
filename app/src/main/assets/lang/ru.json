@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Блокировка горизонта недоступна на этом телефоне",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Блокировка горизонта не смогла запустить конвейер Camera2 на этом телефоне",
   "This phone does not support front and rear cameras at the same time": "Этот телефон не поддерживает фронтальную и основную камеры одновременно",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Для двойной записи нужен Android 9 или новее для одновременных камер",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Двойная запись не запустилась: этот телефон отклонил одновременные фронтальную и основную камеры",
   "Dual camera disconnected": "Двойная камера отключена",
   "Dual camera error": "Ошибка двойной камеры",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat не запустился на этом телефоне",
   "This lens does not support the selected video color profile": "Этот объектив не поддерживает выбранный цветовой профиль видео",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS недоступно с LOG 10 бит при этом разрешении",
+  "60 FPS is not available at this resolution": "60 FPS недоступно при этом разрешении",
+  "Experimental ultra-wide GL crop": "Экспериментальный GL-кроп сверхширокоугольной камеры",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Ниже 1x обрезайте сверхширокоугольное изображение в GL вместо зума HAL. От 1x используется основная камера. Одинаковое поле зрения в фото и видео.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Недоступно: на этом телефоне не обнаружен сверхширокоугольный объектив ниже 1x, поэтому используется нативный зум.",
   "This resolution is not available with LOG 10-bit": "Это разрешение недоступно с LOG 10 бит",
   "LOG preview LUT": "LUT предпросмотра LOG",
   "Lock exposure ISO and white balance": "Зафиксировать экспозицию ISO и баланс белого",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Исходное устройство нельзя проверить по этому файлу. Значения для устройства следуют вашему параметру импорта GCam.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Эта конфигурация от другой модели телефона. Значения для устройства следуют вашему параметру импорта GCam.",
   "Hide full import report": "Скрыть полный отчёт об импорте",
-  "Show full import report": "Показать полный отчёт об импорте"
+  "Show full import report": "Показать полный отчёт об импорте",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Альтернатива сверхширокоугольной камеры не сработала в этом сеансе ({0}); используется родной зум. Настройка сохранена: выключите и включите, чтобы повторить.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Двойная запись требует Android 11 или новее для одновременных камер"
 }

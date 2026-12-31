@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "El bloqueo de horizonte no está disponible en este teléfono",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "El bloqueo de horizonte no pudo iniciar la canalización Camera2 en este teléfono",
   "This phone does not support front and rear cameras at the same time": "Este teléfono no admite las cámaras frontal y trasera al mismo tiempo",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "La grabación dual necesita Android 9 o posterior para cámaras simultáneas",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "La grabación dual no pudo iniciarse: este teléfono rechazó las cámaras frontal y trasera simultáneas",
   "Dual camera disconnected": "Cámara dual desconectada",
   "Dual camera error": "Error de cámara dual",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat no pudo iniciarse en este teléfono",
   "This lens does not support the selected video color profile": "Este objetivo no admite el perfil de color de vídeo seleccionado",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS no está disponible con LOG 10 bits en esta resolución",
+  "60 FPS is not available at this resolution": "60 FPS no está disponible en esta resolución",
+  "Experimental ultra-wide GL crop": "Recorte GL ultra gran angular experimental",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Por debajo de 1x, recorta la imagen ultra gran angular en GL en lugar del zoom HAL. Desde 1x se usa la cámara principal. Mismo campo de visión en foto y vídeo.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "No disponible: no se detectó un objetivo ultra gran angular por debajo de 1x en este teléfono, así que se usa el zoom nativo.",
   "This resolution is not available with LOG 10-bit": "Esta resolución no está disponible con LOG 10 bits",
   "LOG preview LUT": "LUT de vista previa LOG",
   "Lock exposure ISO and white balance": "Bloquear exposición ISO y balance de blancos",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "El dispositivo de origen no se puede verificar a partir de este archivo. Los valores específicos del dispositivo siguen tu preferencia de importación de GCam.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Esta configuración procede de otro modelo de teléfono. Los valores específicos del dispositivo siguen tu preferencia de importación de GCam.",
   "Hide full import report": "Ocultar el informe completo de importación",
-  "Show full import report": "Mostrar el informe completo de importación"
+  "Show full import report": "Mostrar el informe completo de importación",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "La alternativa ultra gran angular falló en esta sesión ({0}); se usa el zoom nativo. Tu ajuste se conserva: apágalo y enciéndelo para reintentar.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "La grabación dual requiere Android 11 o posterior para cámaras simultáneas"
 }

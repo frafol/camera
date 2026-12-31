@@ -45,7 +45,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Concurrent-camera capability check for Dual recording.
  *
  * The authoritative source is [CameraManager.getConcurrentCameraIds]
- * (Android 9+): the sets of camera IDs the HAL guarantees can stream at the
+ * (Android 11 / API 30+): the sets of camera IDs the HAL guarantees can stream at the
  * same time. LOGICAL_MULTI_CAMERA alone is *not* enough (it describes one
  * logical camera backed by several physical sensors, not front+rear
  * streaming), so a phone without a front+rear concurrent set gets no Dual
@@ -62,9 +62,9 @@ object DualCameraCapability {
     )
 
     fun probe(context: Context): Probe {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return Probe(false, null, emptySet(),
-                "Dual recording needs Android 9 or newer for concurrent cameras")
+                "Dual recording needs Android 11 or newer for concurrent cameras")
         }
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: return Probe(false, null, emptySet(), "Camera not available")

@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.MediaRecorder
 import android.os.Build
 import it.frafol.camera.AppLog as Log
 import androidx.annotation.OptIn
@@ -15,6 +16,7 @@ import androidx.camera.core.CameraSelector
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.atan
 
 enum class LensType(val label: String, val zoomFactor: Float) {
     ULTRAWIDE("Wide angle", 0.5f),
@@ -24,6 +26,7 @@ enum class LensType(val label: String, val zoomFactor: Float) {
 
 data class CameraLens(
     val id: String,
+    /** Optical/display factor shown to the user and used by direct physical routing. */
     val zoomFactor: Float,
     val label: String,
     val type: LensType,
@@ -57,6 +60,14 @@ data class BackCameraPlan(
     /** Unlisted logical camera covering every lens: native switching, reachable only through Camera2. */
     val hiddenLogicalId: String? = null,
     val hiddenLogicalSupports60: Boolean = false,
+    /**
+     * Experimental UW alternative criterion (its own, not photoEngineReady):
+     * logical camera is openable (in cameraIdList), the ultra-wide lens is
+     * a physical child of it, and a wide lens exists. Session support is
+     * verified with isSessionConfigurationSupported when the session is
+     * created; failure is session-only with a Settings reason.
+     */
+    val ultraWideAlternativeReady: Boolean = false,
     val report: String
 ) {
     val continuousZoom: Boolean get() = logicalId != null
@@ -203,8 +214,53 @@ object MultiCameraHelper {
         return focal * 43.27f / diag
     }
 
-    private fun supports60(c: CameraCharacteristics): Boolean =
-        c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= 60 } == true
+    /**
+     * 60 FPS evidence for this exact camera, evaluated per recorder size.
+     * An AE range advertising 60 is not enough when that size's minimum
+     * frame duration exceeds 16.7 ms (CameraCapabilityPolicy vetoes it);
+     * a 4K size capped at 33 ms therefore does not count, while a 1080p
+     * size at 16.7 ms on the same camera does.
+     */
+    private fun supports60(id: String, c: CameraCharacteristics): Boolean {
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
+        val aeMax = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.maxOfOrNull { it.upper } ?: 0
+        val previewSize = try {
+            map.getOutputSizes(SurfaceTexture::class.java)
+                ?.filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
+                ?.maxByOrNull { it.height }
+        } catch (_: Exception) { null }
+        val previewDuration = previewSize?.let { size ->
+            try { map.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }
+            catch (_: Exception) { 0L }
+        } ?: 0L
+        val recorderSizes = try {
+            map.getOutputSizes(MediaRecorder::class.java)
+                ?.filter { it.width * 9 == it.height * 16 && it.height in setOf(720, 1080, 2160) }
+                .orEmpty()
+        } catch (_: Exception) { emptyList() }
+        return recorderSizes.any { size ->
+            val recorderDuration = try {
+                map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+            } catch (_: Exception) { 0L }
+            val highSpeedMax = try {
+                if (map.highSpeedVideoSizes?.contains(size) == true) {
+                    map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
+                } else 0
+            } catch (_: Exception) { 0 }
+            CameraCapabilityPolicy.supportsVideoFps(
+                CameraCapabilityPolicy.VideoEvidence(
+                    aeMaxFps = aeMax,
+                    highSpeedMaxFps = highSpeedMax,
+                    camcorderProfileMaxFps = VideoCapabilityProbe.profileMaxFps(id, size),
+                    recorderMinFrameDurationNs = recorderDuration,
+                    previewMinFrameDurationNs = previewDuration,
+                    encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(size, 60)
+                ),
+                targetFps = 60
+            )
+        }
+    }
 
     /** A still-photo sensor must expose both a JPEG output and a preview SurfaceTexture output. */
     private fun supportsPhoto(c: CameraCharacteristics): Boolean = try {
@@ -264,7 +320,7 @@ object MultiCameraHelper {
                     val isMacro = phys.isEmpty() && mp > 0f && mp <= 5.2f && focal in 1.7f..3.0f
 
                     val equiv = equivalentFocal(c)
-                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(c), supportsPhoto(c))
+                    backs += BackInfo(id, focal, zMin, zMax, minFocus, phys, mp, isMacro, equiv, supports60(id, c), supportsPhoto(c))
                     val minDistCm = if (minFocus > 0.01f) String.format(Locale.US, "%.1f cm", 100f / minFocus) else tr("fixed focus")
                     report.append(
                         String.format(
@@ -291,7 +347,7 @@ object MultiCameraHelper {
             val (zMin, zMax) = zoomRange(c)
             val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
             report.append(String.format(Locale.US, "• ID %s (hidden): %.1f MP, focal %.2f mm (eq. %.1f mm)\n", id, mp, focal, equivalentFocal(c)))
-            BackInfo(id, focal, zMin, zMax, minFocus, emptySet(), mp, false, equivalentFocal(c), supports60(c), true)
+            BackInfo(id, focal, zMin, zMax, minFocus, emptySet(), mp, false, equivalentFocal(c), supports60(id, c), true)
         }
 
         val logical = backs.filter { info ->
@@ -443,6 +499,45 @@ object MultiCameraHelper {
             if (peers.size <= 1) lens else lens.copy(label = "${lens.label} · ${peers.indexOf(lens) + 1}")
         }
 
+        // Optical diagnostics: explain every label from first principles.
+        // A 2.8x/9.7x label comes from focal length + sensor size (35mm
+        // equivalent ratio vs the wide sensor, or CameraX intrinsic ratio),
+        // NOT from a nominal HAL switch threshold. FOV is computed from the
+        // physical sensor size; the active array shows what the HAL actually
+        // reads out. No threshold is inferred from these numbers.
+        report.append("\nOptical factors (focal/sensor/FOV, no inferred HAL thresholds):\n")
+        detectedLenses.forEach { lens ->
+            val raw = rawSensors.firstOrNull { it.id == lens.id }
+            val c = try { manager.getCameraCharacteristics(lens.id) } catch (_: Exception) { null }
+            val physSize = c?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val active = c?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val pixel = c?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            fun fovDeg(sizeMm: Float?): Double =
+                if (sizeMm != null && sizeMm > 0f && lens.focalLength > 0f) {
+                    Math.toDegrees(2.0 * atan((sizeMm / (2f * lens.focalLength)).toDouble()))
+                } else 0.0
+            val diagMm = physSize?.let { Math.hypot(it.width.toDouble(), it.height.toDouble()).toFloat() }
+            val line = String.format(
+                Locale.US,
+                "• lens %s id=%s factor=%.1fx focal=%.2fmm equiv=%.1fmm intrinsic=%.2f " +
+                    "sensor=%.2fx%.2fmm activeArray=%s pixelArray=%s FOV h=%.1f v=%.1f diag=%.1f deg\n",
+                lens.label, lens.id, lens.zoomFactor, lens.focalLength,
+                raw?.equiv ?: 0f, raw?.intrinsic ?: 0f,
+                physSize?.width ?: 0f, physSize?.height ?: 0f,
+                active?.let { "${it.width()}x${it.height()}@${it.left},${it.top}" } ?: "?",
+                pixel?.let { "${it.width}x${it.height}" } ?: "?",
+                fovDeg(physSize?.width), fovDeg(physSize?.height), fovDeg(diagMm)
+            )
+            report.append(line)
+            Log.i(TAG, line.trim())
+        }
+        logical?.let {
+            val line = "Logical camera ${it.id}: zoomRange=${it.minZoom}-${it.maxZoom} " +
+                "physical=${it.physical} (active physical ID is reported per capture result)"
+            report.append(line).append('\n')
+            Log.i(TAG, line)
+        }
+
         val lensIds = mutableMapOf<LensType, String>()
         val lensZoomFactors = mutableMapOf<LensType, Float>()
         detectedLenses.forEach { lens ->
@@ -460,19 +555,41 @@ object MultiCameraHelper {
         // Photo and high-frame-rate video have different hardware requirements.
         // A sensor can be directly openable (enough for a JPEG capture) without exposing a 60 fps range.
         val listedIds = try { manager.cameraIdList.toSet() } catch (_: Exception) { emptySet() }
-        val distinctLensIds = lensIds.values.distinct()
+        // lensIds keeps only the first sensor per LensType for legacy callers;
+        // readiness must include every detected sensor (for example both a
+        // 3x and a 10x telephoto), otherwise the second telephoto is ignored.
+        val distinctLensIds = detectedLenses.map { it.id }.distinct()
+            .ifEmpty { lensIds.values.distinct() }
         val usedHiddenIds = hiddenBacks.map { it.id }.filter { hidden -> detectedLenses.any { it.id == hidden } }.toSet()
-        // With hidden lenses Camera2 must drive every lens, including unlisted physical children.
-        // If one cannot be opened, the existing CameraX fallback takes over.
-        val openableIds = if (usedHiddenIds.isEmpty()) listedIds
-            else listedIds + usedHiddenIds + logical?.physical.orEmpty()
+        // Only IDs in cameraIdList can be opened with openCamera().
+        // Physical children of a logical camera that are absent from
+        // cameraIdList are NOT direct-open candidates: they are reached
+        // through the logical camera (native HAL switching, or an
+        // OutputConfiguration physical ID on the logical session).
+        // Hidden-scan IDs are kept: that scan exists to find unlisted
+        // standalone lenses Camera2 can open, with CameraX fallback.
+        val openableIds = listedIds + usedHiddenIds
         val listedLensIds = distinctLensIds.filter { it in openableIds }
-        val photoIds = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supportsPhoto == true }
+        fun characteristics(id: String) = try {
+            manager.getCameraCharacteristics(id)
+        } catch (_: Exception) { null }
+        val photoIds = listedLensIds.filter { id ->
+            backs.firstOrNull { it.id == id }?.supportsPhoto
+                ?: characteristics(id)?.let { supportsPhoto(it) } == true
+        }
         val photoEngineReady = distinctLensIds.size >= 2 && photoIds.size == distinctLensIds.size
-        val ids60 = listedLensIds.filter { id -> backs.firstOrNull { it.id == id }?.supports60 == true }
-        // Preserve the existing Video-engine eligibility rule; still-photo capability is independent.
+        val ids60 = listedLensIds.filter { id ->
+            backs.firstOrNull { it.id == id }?.supports60
+                ?: characteristics(id)?.let { supports60(id, it) } == true
+        }
+        val wideSupports60 = detectedLenses.firstOrNull { it.type == LensType.WIDE }
+            ?.id?.let { it in ids60 } ?: false
+        // Only the wide sensor must sustain 60 for the direct engine to be
+        // useful; zoom switching already downgrades honestly per lens when
+        // an ultra-wide/telephoto cannot. Requiring two 60 FPS sensors hid
+        // the mode on phones whose main camera records 4K60.
         val physicalEngineReady = distinctLensIds.size >= 2 &&
-            listedLensIds.size == distinctLensIds.size && ids60.size >= 2
+            listedLensIds.size == distinctLensIds.size && wideSupports60
         report.append("\nCamera2 direct photo: ")
             .append(if (photoEngineReady) "OK (JPEG + preview IDs ${photoIds.joinToString()})" else
                 "not available (lenses ${distinctLensIds.joinToString()}, JPEG + preview ${photoIds.joinToString()})")
@@ -509,9 +626,17 @@ object MultiCameraHelper {
         }
         camera2Logical?.let { report.append("Camera2 engine on logical ID ${it.id}\n") }
 
+        val ultraWideLens = detectedLenses.firstOrNull {
+            it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
+        }
+        val ultraWideAlternativeReady = logical != null &&
+            logical.id in listedIds &&
+            ultraWideLens != null &&
+            ultraWideLens.id in logical.physical &&
+            detectedLenses.any { it.type == LensType.WIDE }
         return BackCameraPlan(
             hiddenLogicalId = hiddenLogical?.first ?: camera2Logical?.id,
-            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(it) }
+            hiddenLogicalSupports60 = hiddenLogical?.second?.let { supports60(hiddenLogical.first, it) }
                 ?: (camera2Logical?.supports60 == true),
             logicalId = logical?.id,
             logicalMinZoom = logical?.minZoom ?: 1f,
@@ -526,6 +651,7 @@ object MultiCameraHelper {
             physicalEngineReady = physicalEngineReady,
             photoEngineReady = photoEngineReady,
             hiddenIds = usedHiddenIds,
+            ultraWideAlternativeReady = ultraWideAlternativeReady,
             report = report.toString().trimEnd()
         )
     }

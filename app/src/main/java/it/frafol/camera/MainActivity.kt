@@ -19,6 +19,9 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.TotalCaptureResult
 import android.media.MediaActionSound
 import android.os.Build
 import android.os.Bundle
@@ -973,9 +976,14 @@ private class CameraInterfaceUiState {
     lateinit var zoomBounds: () -> Pair<Float, Float>
     lateinit var applyDisplayZoom: (Float, Boolean) -> Unit
     lateinit var switchLens: (LensType, Float, String?) -> Unit
+    lateinit var effectiveLenses: () -> List<CameraLens>
     lateinit var pushZoom: (Float, Boolean) -> Unit
     lateinit var userZoom: (Float) -> Unit
     lateinit var animateZoomTo: (Float) -> Unit
+    lateinit var onLensChipClick: (CameraLens) -> Unit
+    lateinit var cancelPendingLensSwitch: () -> Unit
+    lateinit var uwAlternativeFailedState: MutableState<Boolean>
+    lateinit var uwAlternativeFailureReasonState: MutableState<String?>
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
     lateinit var applyEvOnly: () -> Unit
@@ -1336,6 +1344,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Set when Camera2 could not drive the selected physical sensor; CameraX handles lens switching after that.
     var physicalEngineFailed by remember { mutableStateOf(false) }
+    val uwAlternativeFailedState = remember { mutableStateOf(false) }
+    var uwAlternativeFailed by uwAlternativeFailedState
+    val uwAlternativeFailureReasonState = remember { mutableStateOf<String?>(null) }
+    var uwAlternativeFailureReason by uwAlternativeFailureReasonState
+    var uwAlternativeActive by remember { mutableStateOf(false) }
+    val uwZoomRef = remember { floatArrayOf(1f) }
 
     // Declared before the camera-route helpers: in LIVE they must know the selected frame
     // rate, because the 60 FPS route (physical sensors) differs from the 30 FPS route.
@@ -1388,11 +1402,31 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // camera cannot really sustain 60 FPS, Video already falls back to the physical sensors
     // (profile/auto-detected), while LIVE used to stay on the logical camera and never reach 60.
     // [liveTargetFps] is the LIVE frame rate being configured (30 when not in LIVE).
+    fun experimentalUltraWideSupported(): Boolean =
+        settings.experimentalUltraWideGlCrop && !uwAlternativeFailed &&
+            cameraPlan.ultraWideAlternativeReady
+
+    fun ultraWideRoute(displayZoom: Float = uwZoomRef[0]): UltraWideZoomPolicy.Route =
+        UltraWideZoomPolicy.route(
+            experimentalEnabled = settings.experimentalUltraWideGlCrop && !uwAlternativeFailed,
+            supported = cameraPlan.ultraWideAlternativeReady,
+            nativeSwitching = supportsNativeLensSwitching(),
+            displayZoom = displayZoom,
+            currentlyAlternative = uwAlternativeActive
+        )
+
     fun usesPhysicalSensorsVideo(liveTargetFps: Int? = null): Boolean {
         val targetFps = liveTargetFps
             ?: if (captureMode == CaptureMode.LIVE) liveSettings.fps else 30
         val highFrameRate = (captureMode == CaptureMode.VIDEO && selectedFps == TargetFps.FPS_60) ||
             (captureMode == CaptureMode.LIVE && targetFps >= 60)
+        if (experimentalUltraWideSupported() && supportsNativeLensSwitching()) {
+            // Alternative only below 1x; at/above 1x native logical HAL
+            // owns zoom and tele switching (no physical tele path).
+            return !isFrontCamera && !usesHiddenLogical(targetFps) &&
+                (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) &&
+                ultraWideRoute() == UltraWideZoomPolicy.Route.ULTRA_WIDE_ALTERNATIVE
+        }
         return !isFrontCamera && !physicalEngineFailed && !usesHiddenLogical(targetFps) &&
             (captureMode == CaptureMode.VIDEO || captureMode == CaptureMode.LIVE) &&
             cameraPlan.lenses.size >= 2 && (
@@ -1404,9 +1438,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // In Photo mode, direct Camera2 access only requires independently openable lens IDs and JPEG output.
     // Do not tie still capture to the 60 FPS capability flag: many phones expose 30 FPS-only auxiliary lenses.
-    fun usesPhysicalSensorsPhoto(): Boolean =
-        !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
-            !usesHiddenLogical() && cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 && !supportsNativeLensSwitching()
+    fun usesPhysicalSensorsPhoto(): Boolean {
+        if (experimentalUltraWideSupported() && supportsNativeLensSwitching()) {
+            return !isFrontCamera && captureMode == CaptureMode.PHOTO &&
+                !usesHiddenLogical() &&
+                ultraWideRoute() == UltraWideZoomPolicy.Route.ULTRA_WIDE_ALTERNATIVE
+        }
+        return !isFrontCamera && !physicalEngineFailed && captureMode == CaptureMode.PHOTO &&
+            !usesHiddenLogical() && cameraPlan.photoEngineReady && cameraPlan.lenses.size >= 2 &&
+            !supportsNativeLensSwitching()
+    }
 
     /** LOG/Flat apply to normal Video only, never to other modes. */
     fun videoColorProfileNow(): VideoColorProfile =
@@ -1797,6 +1838,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val zoomTargetRef = remember { floatArrayOf(1f) }
     val appliedZoomRef = remember { floatArrayOf(1f) }
     val pendingZoomRef = remember { floatArrayOf(0f) }
+    // Rapid multi-sensor gestures: only the latest target is ever opened.
+    val pendingSwitchTargetRef = remember { arrayOfNulls<Triple<LensType, Float, String>>(1) }
+    val switchCoalesceJobRef = remember { arrayOfNulls<Job>(1) }
+    // True only while the debounce window is waiting (no sensor opening
+    // yet); distinguishes it from an executing switch in isSwitchingLens.
+    val switchCoalescingRef = remember { booleanArrayOf(false) }
+    val chipCalibrationJobRef = remember { arrayOfNulls<Job>(1) }
+    val chipCalibrationGenerationRef = remember { longArrayOf(0L) }
+    val switchRequestedIdsRef = remember { mutableListOf<String>() }
+    val switchRequestStartedAtRef = remember { longArrayOf(0L) }
+    val switchGenerationRef = remember { longArrayOf(0L) }
+    var activePhysicalId by remember { mutableStateOf<String?>(null) }
+    val lensThresholdStore = remember { LensThresholdStore(context) }
+    var measuredThresholds by remember(cameraPlan.logicalId) {
+        mutableStateOf(
+            lensThresholdStore.load(
+                cameraPlan.logicalId, cameraPlan.lenses.map { it.id }
+            )
+        )
+    }
+    var bindRequestGeneration by remember { mutableLongStateOf(0L) }
 
     val springCurrentLog = remember { floatArrayOf(0f) }
     val springTargetLog = remember { floatArrayOf(0f) }
@@ -1929,10 +1991,61 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             ?: cameraPlan.lenses.firstOrNull { it.type == selectedLens }
 
     fun activePhysicalFactor(): Float =
-        activePhysicalLens()?.zoomFactor ?: sensorZoomFactor(selectedLens)
+        activePhysicalLens()?.let { measuredThresholds[it.id] ?: it.zoomFactor }
+            ?: sensorZoomFactor(selectedLens)
 
-    fun logicalCalibrationActive(): Boolean =
-        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode() && cameraPlan.lenses.size >= 2
+    /**
+     * Chips/slider/labels use the measured HAL threshold once known; the
+     * optical factor is only the initial estimate. No zoom mapping: the
+     * requested ratio is the ratio the HAL was observed to switch at.
+     * The physical-sensor path uses the same factor, so both routes agree.
+     */
+    fun effectiveLenses(): List<CameraLens> = cameraPlan.lenses.map { lens ->
+        val measured = measuredThresholds[lens.id]
+        if (measured == null || lens.type == LensType.WIDE) lens
+        else lens.copy(
+            zoomFactor = measured,
+            label = MultiCameraHelper.formatZoomLabel(measured)
+        )
+    }.sortedBy { it.zoomFactor }
+
+    fun recordThresholdSample(sample: LensThresholdPolicy.Sample) {
+        activePhysicalId = sample.toId
+        if (!LensThresholdPolicy.isUpward(sample.previousZoomRatio, sample.zoomRatio)) {
+            android.util.Log.i(
+                "LensSwitch",
+                "threshold sample downward ${sample.fromId}->${sample.toId} " +
+                    "zoom=${sample.zoomRatio} (chip factor unchanged)"
+            )
+            return
+        }
+        val optical = cameraPlan.lenses.firstOrNull { it.id == sample.toId }?.zoomFactor
+            ?: return
+        val (threshold, discard) = LensThresholdPolicy.evaluate(sample, optical)
+        if (threshold == null) {
+            android.util.Log.i(
+                "LensSwitch",
+                "threshold sample discarded=$discard ${sample.fromId}->${sample.toId} " +
+                    "prevZoom=${sample.previousZoomRatio} zoom=${sample.zoomRatio} " +
+                    "iso=${sample.iso} exposureNs=${sample.exposureNs} " +
+                    "focusDiopters=${sample.focusDiopters} optical=$optical"
+            )
+            return
+        }
+        val previous = measuredThresholds[sample.toId]
+        measuredThresholds = measuredThresholds + (sample.toId to threshold)
+        lensThresholdStore.save(cameraPlan.logicalId, sample.toId, threshold)
+        android.util.Log.i(
+            "LensSwitch",
+            "measured threshold lens=${sample.toId} optical=$optical " +
+                "previousMeasured=$previous threshold=$threshold " +
+                "chip=${MultiCameraHelper.formatZoomLabel(threshold)} " +
+                "device=${android.os.Build.MANUFACTURER}/${android.os.Build.MODEL}/" +
+                "${android.os.Build.DEVICE} build=${android.os.Build.VERSION.INCREMENTAL} " +
+                "logical=${cameraPlan.logicalId}"
+        )
+    }
+    camera2Engine.onActivePhysicalSample = { sample -> recordThresholdSample(sample) }
 
     fun logicalAnchors(): List<Pair<Float, Float>> {
         val dynamic = cameraPlan.lenses
@@ -1947,6 +2060,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         return emptyList()
     }
+
+    fun logicalCalibrationActive(): Boolean =
+        // Only an explicit device-profile calibration may remap HAL zoom.
+        // Nominal thresholds (3x/10x) are never inferred from detected
+        // optical factors (2.8x/9.7x): the active physical ID reported by
+        // the HAL is the evidence for where it actually switches.
+        TransitionTuning.zoomCalibration && !isFrontCamera && isLogicalCameraMode() &&
+            cameraPlan.lenses.size >= 2
 
     fun halToDisplay(r: Float): Float {
         if (!logicalCalibrationActive()) return r
@@ -1964,6 +2085,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     val zoomObserver = remember {
         Observer<androidx.camera.core.ZoomState> { state ->
+            // CameraX equivalent of the active physical ID: the intrinsic
+            // ratio of the lens the HAL is actually using. Logged on change
+            // so switch thresholds are measured, never inferred.
+            val intrinsic = try { state.activeIntrinsicZoomRatio } catch (_: Exception) { 0f }
+            if (intrinsic > 0f) {
+                val nearest = cameraPlan.lenses.minByOrNull {
+                    kotlin.math.abs(it.zoomFactor - intrinsic)
+                }
+                if (nearest != null && nearest.id != activePhysicalId &&
+                    kotlin.math.abs(nearest.zoomFactor - intrinsic) / intrinsic < 0.15f
+                ) {
+                    android.util.Log.i(
+                        "LensSwitch",
+                        "CameraX active intrinsic=$intrinsic nearestLens=${nearest.id} " +
+                            "factor=${nearest.zoomFactor} zoomRatio=${state.zoomRatio}"
+                    )
+                    activePhysicalId = nearest.id
+                }
+            }
             minZoomRatio = state.minZoomRatio
             maxZoomRatio = state.maxZoomRatio
             if (reapplyZoomOnNextZoomState) {
@@ -2007,7 +2147,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         if (isFrontCamera) return minZoomRatio to maxZoomRatio
         if (isLogicalCameraMode()) return halToDisplay(minZoomRatio) to halToDisplay(maxZoomRatio)
-        val allLenses = cameraPlan.lenses
+        val allLenses = effectiveLenses()
         if (allLenses.isNotEmpty()) {
             val low = allLenses.minOf { it.zoomFactor }
             val highLens = allLenses.maxBy { it.zoomFactor }
@@ -2027,7 +2167,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
      */
     fun softwareZoomFor(factor: Float, wantedRatio: Float, hwRatio: Float): Float {
         if (hwRatio <= 0f || wantedRatio <= hwRatio * 1.001f) return 1f
-        val next = cameraPlan.lenses.firstOrNull { it.zoomFactor > factor + 0.01f } ?: return 1f
+        val next = effectiveLenses().firstOrNull { it.zoomFactor > factor + 0.01f } ?: return 1f
         val cap = next.zoomFactor / factor
         return (wantedRatio.coerceAtMost(cap) / hwRatio).coerceAtLeast(1f)
     }
@@ -2063,8 +2203,25 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val logical = isFrontCamera || isLogicalCameraMode()
         val wantedRatio = if (logical) displayToHal(displayZoom) else displayZoom / factor
         if (logical && !isFrontCamera) subOneWantedRef[0] = wantedRatio
-        val ratio = wantedRatio.coerceIn(minZoomRatio, maxZoomRatio)
-        val swZoom = if (!logical && camera2Active) softwareZoomFor(factor, wantedRatio, ratio) else 1f
+        var ratio = wantedRatio.coerceIn(minZoomRatio, maxZoomRatio)
+        var swZoom = if (!logical && camera2Active) softwareZoomFor(factor, wantedRatio, ratio) else 1f
+        if (experimentalUltraWideSupported() && !isFrontCamera && displayZoom < 1f &&
+            activePhysicalLens()?.type == LensType.ULTRAWIDE
+        ) {
+            // Below 1x: keep the HAL at the ultra-wide's full field of view
+            // (no HAL crop, hence no warping/blocking) and crop in GL.
+            // Same crop ratio is applied to stills, so photo/video FOV match.
+            ratio = 1f
+            swZoom = (displayZoom / factor).coerceAtLeast(1f)
+            camera2Engine.stillCropRatio = swZoom
+            android.util.Log.i(
+                "LensSwitch",
+                "UW GL crop requested=$displayZoom uwFactor=$factor glCrop=$swZoom " +
+                    "halRatio=$ratio range=$minZoomRatio-$maxZoomRatio active=$activePhysicalId"
+            )
+        } else {
+            camera2Engine.stillCropRatio = 1f
+        }
         val shown = if (logical) halToDisplay(ratio) else ratio * swZoom * factor
         zoomTargetRef[0] = shown
         appliedZoomRef[0] = shown
@@ -2097,14 +2254,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 
     fun desiredCameraLens(displayZoom: Float): CameraLens? {
-        val list = cameraPlan.lenses
+        val list = effectiveLenses()
         if (list.isEmpty()) return null
         // Switch at the physical sensor's 1x boundary, not 95% of it.
         // A dedicated tele sensor cannot produce display zoom below its optical
         // factor; compare against that detected factor so zoom-out remains reachable.
         // The requested value is
         // evaluated before applyDisplayZoom clamps it to the active sensor.
-        return list.lastOrNull { displayZoom >= it.zoomFactor } ?: list.first()
+        val activeId = activePhysicalId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens]
+        val activeIndex = list.indexOfFirst { it.id == activeId }
+        val index = LensSwitchCoalescer.desiredLensIndex(
+            list.map { it.zoomFactor }, displayZoom, activeIndex
+        )
+        return list.getOrNull(index) ?: list.first()
     }
 
     val bindRef = remember { arrayOfNulls<suspend (LensType, Boolean, Float, String?) -> Unit>(1) }
@@ -2133,7 +2295,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         scope.launch { bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, targetId) }
     }
 
-    fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
+    fun executeSwitchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) {
         if (isSwitchingLens || captureAcquisitionActive()) return
         if (camera2Active) {
             val id = targetId ?: cameraPlan.lensIds[targetLens] ?: return
@@ -2151,6 +2313,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 zoomDisplayState.floatValue = applied
                 return
             }
+            // Experimental UW: open the logical camera and force the UW
+            // physical sensor via OutputConfiguration; never openCamera()
+            // an unlisted physical child directly.
+            val uwAlternative = experimentalUltraWideSupported() &&
+                supportsNativeLensSwitching() && targetLens == LensType.ULTRAWIDE &&
+                startDisplayZoom < 1f && cameraPlan.logicalId != null
+            val logicalParentId = if (uwAlternative) cameraPlan.logicalId else null
+            val deviceId = logicalParentId ?: id
             val current = camera2Engine.currentConfig
 			val photoSession = captureMode == CaptureMode.PHOTO
 			val reqFps = when (captureMode) {
@@ -2159,13 +2329,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // fell back to 30: availability is per-sensor.
                 CaptureMode.SLOW_MOTION -> 60
                 CaptureMode.TIMELAPSE, CaptureMode.CINEMATIC -> 30
-                else -> camera2Engine.currentConfig?.fpsRange?.upper ?: (selectedFps.value ?: 30)
+                else -> camera2Engine.currentConfig?.targetFps ?: (selectedFps.value ?: 30)
             }
 			val cfg = if (photoSession) {
-				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
+				camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode, logicalParentId = logicalParentId)
 			} else {
 				camera2Engine.negotiateAny(
 					id = id,
+					logicalParentId = logicalParentId,
 					preferred = if (captureMode == CaptureMode.SLOW_MOTION) {
                         VideoRes.FHD_1080
                     } else {
@@ -2180,6 +2351,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 				)
 			}
 			if (cfg == null) {
+                if (uwAlternative) {
+                    uwAlternativeFailed = true
+                    uwAlternativeFailureReason =
+                        "no supported logical session for physical $id"
+                    uwAlternativeActive = false
+                    android.util.Log.w(
+                        "CameraRoute",
+                        "UW alternative negotiation failed: $uwAlternativeFailureReason; " +
+                            "native route, saved setting kept"
+                    )
+                    scope.launch {
+                        bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, null)
+                    }
+                    return
+                }
                 if (videoColorProfileNow() != VideoColorProfile.OFF) {
                     Toast.makeText(
                         context,
@@ -2200,7 +2386,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 return
             }
             if (camera2Recording && videoColorProfileNow() == VideoColorProfile.LOG10 &&
-                (cfg.recordSize != current?.recordSize || cfg.fpsRange.upper != current.fpsRange.upper)
+                (cfg.recordSize != current?.recordSize || cfg.targetFps != current.targetFps)
             ) {
                 Toast.makeText(
                     context,
@@ -2212,7 +2398,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 zoomDisplayState.floatValue = applied
                 return
             }
-            val factor = cameraPlan.lenses.firstOrNull { it.id == id }?.zoomFactor ?: sensorZoomFactor(targetLens)
+            val factor = if (id == cameraPlan.logicalId) 1f
+                else effectiveLenses().firstOrNull { it.id == id }?.zoomFactor
+                    ?: sensorZoomFactor(targetLens)
             val wantedRatio = startDisplayZoom / factor
             val ratio = wantedRatio.coerceIn(cfg.zoomMin, cfg.zoomMax)
             val swNew = softwareZoomFor(factor, wantedRatio, ratio)
@@ -2228,23 +2416,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 var switched = false
                 var switchFailed = false
                 try {
-                    if (camera2Engine.switchCamera(id, cfg, ratio, magOld, magNew, magHw)) {
+                    if (camera2Engine.switchCamera(
+                            deviceId, cfg, ratio, magOld, magNew, magHw,
+                            forcedPhysicalCameraId = if (uwAlternative) id else null
+                        )) {
                         switched = true
                         selectedLens = targetLens
                         selectedLensId = id
                         minZoomRatio = cfg.zoomMin
                         maxZoomRatio = cfg.zoomMax
-                        activeCameraId = id
+                        activeCameraId = deviceId
+                        uwAlternativeActive = uwAlternative
                         activeVideoRes = cfg.res
-                        activeFpsLabel = "${cfg.fpsRange.upper} FPS"
+                        activeFpsLabel = "${cfg.targetFps} FPS"
                         if (captureMode == CaptureMode.SLOW_MOTION) {
                             slowNativeForActiveLens =
                                 camera2Engine.negotiateSlowMotion(id, settings.slowMotionRate) != null
                         }
                         if (captureMode == CaptureMode.LIVE) {
-                            liveController.setCameraFormat(cfg.res, cfg.fpsRange.upper)
+                            liveController.setCameraFormat(cfg.res, cfg.targetFps)
                         } else if (captureMode != CaptureMode.SLOW_MOTION &&
-                            reqFps >= 60 && cfg.fpsRange.upper < reqFps) {
+                            reqFps >= 60 && cfg.targetFps < reqFps) {
                             selectedFps = TargetFps.FPS_30
                             settings.lastFps = TargetFps.FPS_30
                             settings.save()
@@ -2262,6 +2454,22 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     isSwitchingLens = false
                 }
                 if (!switched && switchFailed) {
+                    if (uwAlternative) {
+                        // Session-only failure: keep the saved setting,
+                        // do not poison the physical engine, rebind native.
+                        uwAlternativeFailed = true
+                        uwAlternativeFailureReason =
+                            camera2Engine.lastSessionFailureReason
+                                ?: "logical session with physical $id failed"
+                        uwAlternativeActive = false
+                        android.util.Log.w(
+                            "CameraRoute",
+                            "UW alternative failed: $uwAlternativeFailureReason; " +
+                                "native route, saved setting kept"
+                        )
+                        bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, null)
+                        return@launch
+                    }
                     if (captureMode == CaptureMode.LIVE) {
                         bindRef[0]?.invoke(targetLens, isFrontCamera, startDisplayZoom, id)
                         return@launch
@@ -2272,17 +2480,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
                 val pend = pendingZoomRef[0]
                 pendingZoomRef[0] = 0f
-                if (switched && pend > 0f) {
-                    // The finger may have crossed another lens threshold while the
-                    // camera session was being recreated. Re-check the latest target
-                    // against the sensor that is now actually active; chain another
-                    // switch if needed, otherwise apply the pending zoom normally.
-                    val nextObj = desiredCameraLens(pend)
+                val pendingTarget = pendingSwitchTargetRef[0]
+                pendingSwitchTargetRef[0] = null
+                if (switched) {
+                    val startedAt = switchRequestStartedAtRef[0]
+                    if (startedAt > 0L) {
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "opened $id in " +
+                                (android.os.SystemClock.elapsedRealtime() - startedAt) +
+                                "ms requested=${switchRequestedIdsRef} " +
+                                "skippedIntermediates=" +
+                                LensSwitchCoalescer.skippedIntermediates(
+                                    switchRequestedIdsRef, id
+                                )
+                        )
+                        switchRequestStartedAtRef[0] = 0L
+                    }
+                }
+                if (switched && (pend > 0f || pendingTarget != null)) {
+                    // Only the LATEST target recorded while this switch was
+                    // in flight is chained, immediately: intermediate lenses
+                    // crossed during the reopen are never opened.
+                    val latestZoom = pendingTarget?.second ?: pend
+                    val nextObj = pendingTarget?.let { target ->
+                        cameraPlan.lenses.firstOrNull { it.id == target.third }
+                    } ?: desiredCameraLens(latestZoom)
                     val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
                     if (nextObj != null && nextObj.id != activeId) {
-                        switchLens(nextObj.type, pend, nextObj.id)
-                    } else {
-                        applyDisplayZoom(pend, true)
+                        executeSwitchLens(nextObj.type, latestZoom, nextObj.id)
+                    } else if (latestZoom > 0f) {
+                        applyDisplayZoom(latestZoom, true)
                     }
                 }
             }
@@ -2291,6 +2519,151 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (activeRecording != null) return
         zoomTargetRef[0] = startDisplayZoom
         zoomDisplayState.floatValue = startDisplayZoom
+    }
+
+    /** Cancel any pending coalesced switch and reset its flags. */
+    fun cancelPendingLensSwitch() {
+        val wasCoalescing = switchCoalescingRef[0]
+        switchGenerationRef[0] += 1L
+        switchCoalesceJobRef[0]?.cancel()
+        switchCoalesceJobRef[0] = null
+        pendingSwitchTargetRef[0] = null
+        pendingZoomRef[0] = 0f
+        switchCoalescingRef[0] = false
+        if (wasCoalescing) isSwitchingLens = false
+        switchRequestedIdsRef.clear()
+        chipCalibrationGenerationRef[0] += 1L
+        chipCalibrationJobRef[0]?.cancel()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelPendingLensSwitch() }
+    }
+
+    /**
+     * Serialized, coalescing lens-switch entry point. A gesture crossing
+     * several sensors (0.7 -> 1 -> 2.8 -> 9.7) opens only the final sensor:
+     * requests during the coalesce window or while a switch is in flight
+     * replace the pending target instead of queueing intermediate reopens.
+     * The active sensor keeps streaming during the window (preview
+     * continuity via display magnification + the GL hold bridge).
+     * [immediate] is for known destinations (lens chip / animated zoom to a
+     * chosen factor), where waiting would only add lag.
+     */
+    fun switchLens(
+        targetLens: LensType,
+        startDisplayZoom: Float = targetLens.zoomFactor,
+        targetId: String? = null,
+        immediate: Boolean = false
+    ) {
+        if (captureAcquisitionActive()) return
+        val id = targetId ?: cameraPlan.lensIds[targetLens]
+        if (!camera2Active || id == null) {
+            executeSwitchLens(targetLens, startDisplayZoom, targetId)
+            return
+        }
+        val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+        val decision = LensSwitchCoalescer.decide(
+            activeCameraId = activeId,
+            target = LensSwitchCoalescer.Target(id, startDisplayZoom),
+            // While coalescing, a new desired lens restarts the debounce
+            // instead of merely replacing the pending target.
+            switchInFlight = isSwitchingLens && !switchCoalescingRef[0],
+            immediate = immediate
+        )
+        when (decision) {
+            LensSwitchCoalescer.Decision.ALREADY_ACTIVE -> {
+                // Gesture returned to the active sensor during the
+                // debounce window: cancel the pending job/target so the
+                // intermediate lens is never opened, then apply zoom.
+                if (switchCoalescingRef[0] || pendingSwitchTargetRef[0] != null) {
+                    android.util.Log.i(
+                        "LensSwitch",
+                        "debounce returned to active sensor $id; pending switch cancelled"
+                    )
+                }
+                cancelPendingLensSwitch()
+                isSwitchingLens = false
+                zoomTargetRef[0] = startDisplayZoom
+                applyDisplayZoom(startDisplayZoom, true)
+            }
+            LensSwitchCoalescer.Decision.EXECUTE -> {
+                // A known destination supersedes any pending coalesce job.
+                switchGenerationRef[0] += 1L
+                switchCoalescingRef[0] = false
+                switchCoalesceJobRef[0]?.cancel()
+                pendingSwitchTargetRef[0] = null
+                switchRequestedIdsRef.clear()
+                switchRequestedIdsRef += id
+                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
+                executeSwitchLens(targetLens, startDisplayZoom, id)
+            }
+            LensSwitchCoalescer.Decision.PENDING_LATEST -> {
+                // Latest target replaces pending; generation is NOT bumped,
+                // the in-flight/coalesce job must still execute this target.
+                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
+                pendingZoomRef[0] = startDisplayZoom
+                if (id !in switchRequestedIdsRef) switchRequestedIdsRef += id
+            }
+            LensSwitchCoalescer.Decision.COALESCE -> {
+                switchGenerationRef[0] += 1L
+                val generation = switchGenerationRef[0]
+                pendingSwitchTargetRef[0] = Triple(targetLens, startDisplayZoom, id)
+                pendingZoomRef[0] = startDisplayZoom
+                switchRequestedIdsRef.clear()
+                switchRequestedIdsRef += id
+                switchRequestStartedAtRef[0] = android.os.SystemClock.elapsedRealtime()
+                // Serialize from now on; the old sensor keeps streaming
+                // during the window, so the preview never freezes while
+                // intermediate targets are being skipped.
+                isSwitchingLens = true
+                switchCoalescingRef[0] = true
+                switchCoalesceJobRef[0]?.cancel()
+                switchCoalesceJobRef[0] = scope.launch {
+                    delay(LensSwitchCoalescer.COALESCE_WINDOW_MS)
+                    if (!LensSwitchCoalescer.isCurrentGeneration(
+                            generation, switchGenerationRef[0]
+                        )
+                    ) {
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "skipped stale coalesce generation $generation " +
+                                "(latest ${switchGenerationRef[0]})"
+                        )
+                        return@launch
+                    }
+                    val latest = pendingSwitchTargetRef[0]
+                    pendingSwitchTargetRef[0] = null
+                    val activeNow = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+                    val toOpen = LensSwitchCoalescer.targetAfterWindow(
+                        activeNow,
+                        latest?.let { LensSwitchCoalescer.Target(it.third, it.second) }
+                    )
+                    switchCoalescingRef[0] = false
+                    isSwitchingLens = false
+                    if (toOpen == null || latest == null) {
+                        val pend = pendingZoomRef[0]
+                        pendingZoomRef[0] = 0f
+                        if (pend > 0f) applyDisplayZoom(pend, true)
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "coalesced gesture returned to active sensor $activeNow; no reopen"
+                        )
+                    } else {
+                        val skipped = LensSwitchCoalescer.skippedIntermediates(
+                            switchRequestedIdsRef, toOpen.cameraId
+                        )
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "coalesced ${switchRequestedIdsRef} -> ${toOpen.cameraId} " +
+                                "skippedIntermediates=$skipped windowMs=" +
+                                LensSwitchCoalescer.COALESCE_WINDOW_MS
+                        )
+                        executeSwitchLens(latest.first, latest.second, latest.third)
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2316,7 +2689,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-    fun pushZoom(requested: Float, publishToUi: Boolean = true) {
+    fun pushZoom(
+        requested: Float,
+        publishToUi: Boolean = true,
+        fromSpringAnimation: Boolean = false
+    ) {
         if (timelapseRecording || slowMotionRecording) {
             // No lens/zoom change while a timelapse/slow motion is recording.
             if (publishToUi) zoomDisplayState.floatValue = zoomTargetRef[0]
@@ -2324,6 +2701,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val (low, high) = zoomBounds()
         val displayZoom = requested.coerceIn(low, high)
+        if (displayZoom != requested) {
+            android.util.Log.i(
+                "LensSwitch",
+                "zoom UI clamp requested=$requested clamped=$displayZoom bounds=$low-$high " +
+                    "active=$activePhysicalId range=$minZoomRatio-$maxZoomRatio"
+            )
+        }
         if (captureMode == CaptureMode.DUAL_RECORDING) {
             // Main 1x only in Dual, whatever gesture asked for zoom.
             zoomTargetRef[0] = 1f
@@ -2331,25 +2715,100 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             if (publishToUi) zoomDisplayState.floatValue = 1f
             return
         }
+        uwZoomRef[0] = displayZoom
         if (camera2Active) camera2Engine.setDisplayMag(displayZoom)
+        if (!isFrontCamera && experimentalUltraWideSupported() &&
+            supportsNativeLensSwitching() && !isSwitchingLens
+        ) {
+            // Only the 1x crossing transitions between alternative and
+            // native. Direct 0.6 -> 3/10 goes to native logical zoom; the
+            // HAL then owns tele switching, no physical tele path.
+            val route = ultraWideRoute(displayZoom)
+            if (route == UltraWideZoomPolicy.Route.ULTRA_WIDE_ALTERNATIVE &&
+                !uwAlternativeActive
+            ) {
+                val uw = effectiveLenses().firstOrNull { it.type == LensType.ULTRAWIDE }
+                if (uw != null) {
+                    zoomTargetRef[0] = displayZoom
+                    if (publishToUi) zoomDisplayState.floatValue = displayZoom
+                    uwAlternativeActive = true
+                    if (camera2Active) switchLens(uw.type, displayZoom, uw.id)
+                    else scope.launch { bindRef[0]?.invoke(uw.type, isFrontCamera, displayZoom, uw.id) }
+                    return
+                }
+            }
+            if (route == UltraWideZoomPolicy.Route.NATIVE && uwAlternativeActive) {
+                val dest = desiredCameraLens(displayZoom)
+                val logicalId = cameraPlan.logicalId
+                if (dest != null && logicalId != null) {
+                    zoomTargetRef[0] = displayZoom
+                    if (publishToUi) zoomDisplayState.floatValue = displayZoom
+                    uwAlternativeActive = false
+                    // Rebind the original native route (CameraX where it
+                    // was CameraX); never open the logical camera inside
+                    // Camera2 just because the UW alternative used it.
+                    scope.launch {
+                        bindRef[0]?.invoke(dest.type, isFrontCamera, displayZoom, null)
+                    }
+                    return
+                }
+            }
+        }
         if (isSwitchingLens) {
-            zoomTargetRef[0] = displayZoom
-            pendingZoomRef[0] = displayZoom
-            if (publishToUi) zoomDisplayState.floatValue = displayZoom
+            // Spring frames never decide the lens: the animation
+            // destination (springTargetLog) is the pending target, so
+            // intermediate values cannot overwrite it with lenses the
+            // spring merely crosses.
+            val decisionZoom = if (fromSpringAnimation) {
+                exp(springTargetLog[0])
+            } else displayZoom
+            zoomTargetRef[0] = decisionZoom
+            pendingZoomRef[0] = decisionZoom
+            if (!isFrontCamera && camera2Active) {
+                val latest = desiredCameraLens(decisionZoom)
+                if (latest != null &&
+                    LensSwitchCoalescer.shouldRestartDebounce(
+                        switchCoalescingRef[0],
+                        pendingSwitchTargetRef[0]?.third,
+                        latest.id
+                    )
+                ) {
+                    // Desired lens changed during pinch/slider: restart
+                    // the debounce window from now.
+                    switchLens(latest.type, decisionZoom, latest.id)
+                } else if (latest != null) {
+                    pendingSwitchTargetRef[0] = Triple(latest.type, decisionZoom, latest.id)
+                    if (latest.id !in switchRequestedIdsRef) {
+                        switchRequestedIdsRef += latest.id
+                    }
+                }
+                // Preview continuity: the active sensor keeps streaming and
+                // follows the gesture (digital/software bridge) while the
+                // final sensor is being coalesced/opened.
+                applyDisplayZoom(displayZoom, publishToUi)
+            } else if (publishToUi) {
+                zoomDisplayState.floatValue = displayZoom
+            }
             return
         }
         if (!isFrontCamera && !isLogicalCameraMode() && (camera2Active || activeRecording == null)) {
-            val targetObj = desiredCameraLens(displayZoom)
+            // Same rule when no switch is in flight: a spring frame that
+            // crosses an intermediate lens after the destination sensor
+            // already opened must not switch back to that intermediate.
+            val decisionZoom = if (fromSpringAnimation) {
+                exp(springTargetLog[0])
+            } else displayZoom
+            val targetObj = desiredCameraLens(decisionZoom)
             val currentId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
             if (targetObj != null && targetObj.id != currentId) {
                 // Keep selectedLensId tied to the sensor that is actually active.
                 // switchLens updates it only after the new Camera2 session succeeds.
-                zoomTargetRef[0] = displayZoom
+                zoomTargetRef[0] = decisionZoom
                 if (publishToUi) zoomDisplayState.floatValue = displayZoom
                 if (camera2Active) {
-                    switchLens(targetObj.type, displayZoom, targetObj.id)
+                    switchLens(targetObj.type, decisionZoom, targetObj.id)
                 } else if (activeRecording == null) {
-                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, displayZoom, targetObj.id) }
+                    scope.launch { bindRef[0]?.invoke(targetObj.type, isFrontCamera, decisionZoom, targetObj.id) }
                 }
                 return
             }
@@ -2359,6 +2818,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     /** Immediate control from user gesture (pinch / slider): updates physics state without stutter. */
     fun userZoom(value: Float) {
+        chipCalibrationGenerationRef[0] += 1L
+        chipCalibrationJobRef[0]?.cancel()
         val (low, high) = zoomBounds()
         val clamped = value.coerceIn(low, high)
         val logVal = ln(clamped.coerceAtLeast(0.05f))
@@ -2373,6 +2834,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     /** Continuous 120 Hz physics animation with velocity preservation. */
     fun animateZoomTo(value: Float) {
+        chipCalibrationGenerationRef[0] += 1L
+        chipCalibrationJobRef[0]?.cancel()
         val (low, high) = zoomBounds()
         val targetValue = value.coerceIn(low, high)
         val startValue = zoomTargetRef[0].coerceAtLeast(0.05f)
@@ -2382,15 +2845,137 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         springTargetLog[0] = ln(targetValue.coerceAtLeast(0.05f))
 
-        if (TransitionTuning.lookAhead && camera2Active && !isFrontCamera && !isLogicalCameraMode() && !isSwitchingLens) {
+        uwZoomRef[0] = targetValue
+        if (camera2Active && !isFrontCamera && experimentalUltraWideSupported() &&
+            supportsNativeLensSwitching()
+        ) {
             val destObj = desiredCameraLens(targetValue)
-            if (destObj != null && destObj.id != selectedLensId && targetValue < startValue && startValue >= destObj.zoomFactor) {
-                switchLens(destObj.type, startValue, destObj.id)
+            if (targetValue >= UltraWideZoomPolicy.EXIT_ABOVE && uwAlternativeActive &&
+                destObj != null && cameraPlan.logicalId != null
+            ) {
+                uwAlternativeActive = false
+                // Original native route rebind, not logical-in-Camera2.
+                scope.launch {
+                    bindRef[0]?.invoke(destObj.type, isFrontCamera, targetValue, null)
+                }
+            } else if (targetValue < UltraWideZoomPolicy.ENTER_BELOW &&
+                !uwAlternativeActive && destObj?.type == LensType.ULTRAWIDE
+            ) {
+                uwAlternativeActive = true
+                switchLens(destObj.type, targetValue, destObj.id, immediate = true)
+            }
+        } else if (camera2Active && !isFrontCamera && !isLogicalCameraMode()) {
+            // Known destination: open the final sensor directly instead of
+            // letting the spring cross (and reopen) every intermediate lens.
+            // The spring keeps publishing display zoom while the switch is
+            // in flight, and only the latest pending target is chained.
+            val destObj = desiredCameraLens(targetValue)
+            val activeId = selectedLensId ?: cameraPlan.lensIds[selectedLens]
+            if (destObj != null && destObj.id != activeId) {
+                switchLens(destObj.type, targetValue, destObj.id, immediate = true)
             }
         }
 
         isActivelyZooming = true
         springLoopActive = true
+    }
+
+    /**
+     * Lens chip tap. On the native logical route an unmeasured tele chip
+     * only knows its optical estimate (e.g. 2.8x) while the HAL may switch
+     * at ~3.0x, so asking for exactly the estimate never activates the
+     * sensor and the threshold is never measured. After the spring lands,
+     * if the expected physical ID is not active, step CONTROL_ZOOM_RATIO
+     * up in small increments (max +15%) until it becomes active; the
+     * capture-result sample (CameraX callback or Camera2 engine, both via
+     * recordThresholdSample with LensThresholdPolicy filters) then saves
+     * the real threshold and the chip/label/slider update from it. If it
+     * never activates (dark scene, close focus, ...) or the sample is
+     * filtered out, return to the requested zoom and save nothing.
+     */
+    fun onLensChipClick(lens: CameraLens) {
+        val requested = lens.zoomFactor
+        animateZoomTo(requested)
+        // CONTROL_ZOOM_RATIO threshold measurement needs API 30+; below
+        // that the chip keeps its optical estimate (no calibration).
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+            isFrontCamera || !isLogicalCameraMode() || lens.zoomFactor <= 1.05f ||
+            measuredThresholds[lens.id] != null || activePhysicalId == lens.id
+        ) return
+        val generation = chipCalibrationGenerationRef[0]
+        val modeAtTap = captureMode
+        fun stillValid(): Boolean =
+            chipCalibrationGenerationRef[0] == generation &&
+                !isFrontCamera && captureMode == modeAtTap && isLogicalCameraMode()
+        fun returnToRequested(reason: String) {
+            android.util.Log.i(
+                "LensSwitch",
+                "chip calibration lens=${lens.id} requested=$requested $reason; " +
+                    "returning to requested zoom, nothing saved"
+            )
+            springLoopActive = false
+            springCurrentLog[0] = ln(requested.coerceAtLeast(0.05f))
+            springTargetLog[0] = springCurrentLog[0]
+            springVelLog[0] = 0f
+            zoomTargetRef[0] = requested
+            zoomDisplayState.floatValue = requested
+            applyDisplayZoom(requested)
+        }
+        chipCalibrationJobRef[0] = scope.launch {
+            // Let the spring land on the estimate first.
+            var waitedMs = 0L
+            while (springLoopActive && waitedMs < 1800L) {
+                delay(50L); waitedMs += 50L
+                if (!stillValid()) return@launch
+            }
+            delay(250L)
+            if (!stillValid()) return@launch
+            if (activePhysicalId == lens.id) {
+                android.util.Log.i(
+                    "LensSwitch",
+                    "chip calibration lens=${lens.id} already active at " +
+                        "$requested measured=${measuredThresholds[lens.id]}"
+                )
+                return@launch
+            }
+            springLoopActive = false
+            for (step in LensThresholdPolicy.calibrationSteps(requested)) {
+                if (!stillValid()) return@launch
+                android.util.Log.i(
+                    "LensSwitch",
+                    "chip calibration lens=${lens.id} requested=$requested step=$step " +
+                        "active=$activePhysicalId camera2=$camera2Active"
+                )
+                springCurrentLog[0] = ln(step)
+                springTargetLog[0] = ln(step)
+                springVelLog[0] = 0f
+                zoomTargetRef[0] = step
+                zoomDisplayState.floatValue = step
+                applyDisplayZoom(step)
+                var stepWaitMs = 0L
+                while (stepWaitMs < 400L) {
+                    delay(50L); stepWaitMs += 50L
+                    if (!stillValid()) return@launch
+                    if (activePhysicalId == lens.id) break
+                }
+                if (activePhysicalId == lens.id) {
+                    // Give the sample a moment to be evaluated/saved.
+                    delay(150L)
+                    val measured = measuredThresholds[lens.id]
+                    if (measured != null) {
+                        android.util.Log.i(
+                            "LensSwitch",
+                            "chip calibration lens=${lens.id} measured=$measured " +
+                                "chip=${MultiCameraHelper.formatZoomLabel(measured)}"
+                        )
+                    } else {
+                        returnToRequested("active but sample filtered out")
+                    }
+                    return@launch
+                }
+            }
+            if (stillValid()) returnToRequested("never became active within +15%")
+        }
     }
 
     // Native 120 Hz VSYNC loop: integrates the critically damped spring without ever restarting from zero
@@ -2427,7 +3012,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
                 val done = abs(x - target) < 0.0004f && abs(v) < 0.003f
                 val frameZoom = if (done) exp(target) else exp(x)
-                pushZoom(frameZoom, true)
+                pushZoom(frameZoom, true, fromSpringAnimation = true)
 
                 if (done) {
                     springCurrentLog[0] = target
@@ -2754,6 +3339,53 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         try {
             val camera2Info = Camera2CameraInfo.from(cameraInfo)
             val extender = Camera2Interop.Extender(builder)
+            // Transparent threshold measurement on the logical HAL: first
+            // capture result with a new active physical ID, with the zoom
+            // ratio/crop/focus/ISO/exposure that produced it. Also the UW
+            // diagnostics source (requested vs returned zoom, crop, range).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                extender.setSessionCaptureCallback(
+                    object : CameraCaptureSession.CaptureCallback() {
+                        private var lastActive: String? = null
+                        private var lastZoom = 0f
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult
+                        ) {
+                            val active = try {
+                                result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                            } catch (_: Exception) { null }
+                            val zoom = result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 0f
+                            if (active != null && lastActive != null && active != lastActive) {
+                                android.util.Log.i(
+                                    "LensSwitch",
+                                    "CameraX active physical $lastActive -> $active " +
+                                        "zoomRequested=${zoomTargetRef[0]} zoomReturned=$zoom " +
+                                        "range=$minZoomRatio-$maxZoomRatio " +
+                                        "crop=${result.get(CaptureResult.SCALER_CROP_REGION)} " +
+                                        "focusDiopters=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)} " +
+                                        "iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+                                        "exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)}"
+                                )
+                                recordThresholdSample(
+                                    LensThresholdPolicy.Sample(
+                                        fromId = lastActive!!,
+                                        toId = active,
+                                        previousZoomRatio = lastZoom,
+                                        zoomRatio = zoom,
+                                        iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
+                                        exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+                                        focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+                                    )
+                                )
+                            }
+                            if (active != null) lastActive = active
+                            if (zoom > 0f) lastZoom = zoom
+                        }
+                    }
+                )
+            }
             // Same intent as video: the phone then applies its tuned video color/sharpness pipeline to the
             // viewfinder. Nothing else is forced here (forcing tone map / fringe modes replaced that tuning).
             if (settings.videoStylePreview && captureMode != CaptureMode.VIDEO) {
@@ -2826,12 +3458,40 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun supportsFps(target: Int): Boolean {
         if (captureMode == CaptureMode.DUAL_RECORDING) return target <= 30
-        if (camera2Active && captureMode != CaptureMode.PHOTO) {
-            val id = activeCameraId ?: selectedLensId ?: cameraPlan.lensIds[selectedLens] ?: return false
-            val resolution = if (captureMode == CaptureMode.LIVE) liveSettings.resolution.toVideoRes() else selectedRes
-            return camera2Engine.supportsFrameRate(id, resolution, target)
+        val resolution = if (captureMode == CaptureMode.LIVE) {
+            liveSettings.resolution.toVideoRes()
+        } else selectedRes
+        if (target <= 30) return true
+        // Exact active lens/path only: another lens sustaining 60 (or an
+        // any-camera capability entry) must not enable 60 on this lens at
+        // this resolution. Switching lenses re-evaluates for that lens.
+        val logicalId = cameraPlan.logicalId
+        val (lensId: String?, parentId: String?) = when {
+            isFrontCamera -> activeCameraId to null
+            uwAlternativeActive -> cameraPlan.lensIds[LensType.ULTRAWIDE] to logicalId
+            camera2Active && camera2Engine.forcedPhysicalCameraId != null ->
+                camera2Engine.forcedPhysicalCameraId to camera2Engine.logicalParentId
+            camera2Active && activeCameraId != null &&
+                (activeCameraId == logicalId || activeCameraId == cameraPlan.hiddenLogicalId) ->
+                (activePhysicalId ?: activeCameraId) to activeCameraId
+            camera2Active -> (activeCameraId ?: selectedLensId ?:
+                cameraPlan.lensIds[selectedLens]) to null
+            isLogicalCameraMode() ->
+                (activePhysicalId ?: logicalId) to logicalId
+            else -> (selectedLensId ?: cameraPlan.lensIds[selectedLens]) to null
         }
-        return chooseFpsRange(supportedFpsRanges, target) != null
+        if (lensId != null) {
+            // Logical-parent 60 evidence must not enable 60 on a physical
+            // lens that cannot sustain it: exact lens only here; the
+            // parent is only the session path for supportsFrameRate.
+            if (caps.supports60(resolution, lensId)) return true
+            if (camera2Engine.supportsFrameRate(
+                    lensId, resolution, target, logicalParentId = parentId
+                )
+            ) return true
+            return false
+        }
+        return supportedFpsRanges.any { it.lower <= target && it.upper >= target }
     }
 
     fun recordingQualityFeature(resolution: VideoRes): GroupableFeature = when (resolution) {
@@ -3274,6 +3934,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // The requested lens wins over the previous active ID. This is especially important
         // when entering Photo mode from a different camera mode.
 	    val id = cameraIdOverride ?: cameraPlan.lensIds[lens] ?: selectedLensId ?: return false
+        // Experimental UW below 1x: logical device + forced physical UW
+        // output. Off (or >=1x, or no native switching) this is exactly
+        // the previous direct/native route.
+        val uwAlternative = experimentalUltraWideSupported() &&
+            supportsNativeLensSwitching() && lens == LensType.ULTRAWIDE &&
+            startZoom < 1f && cameraPlan.logicalId != null &&
+            id == cameraPlan.lensIds[LensType.ULTRAWIDE]
+        val logicalParentId: String? = if (uwAlternative) cameraPlan.logicalId else null
+        val deviceId = logicalParentId ?: id
         val profile = videoColorProfileNow()
         // LOG10 recreates the GL pipeline as GLES3/RGB10_A2; leaving Video
         // (profile OFF) recreates the normal 8-bit pipeline.
@@ -3306,7 +3975,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             else -> selectedRes
         }
         val supportsRequestedFps = photoSession || requestedFps < 60 ||
-            camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60)
+            camera2Engine.supportsFrameRate(id, requestedResolution, targetFps = 60, logicalParentId = logicalParentId)
         val reqFps = if (!photoSession && requestedFps >= 60 && !supportsRequestedFps) 30 else requestedFps
         if (captureMode == CaptureMode.LIVE && requestedFps >= 60 && reqFps < 60 &&
             lens == LensType.WIDE
@@ -3320,10 +3989,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         val primaryCfg = if (photoSession) {
             // Match the live stream to the selected still aspect while staying in a safe preview size range.
-            camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode)
+            camera2Engine.negotiateForPhoto(id, settings.photoAspectRatio.ratioValue, TransitionTuning.performanceMode, logicalParentId = logicalParentId)
         } else {
             camera2Engine.negotiateAny(
                 id = id,
+                logicalParentId = logicalParentId,
                 preferred = requestedResolution,
                 targetFps = reqFps,
                 allowFpsFallback = profile == VideoColorProfile.OFF &&
@@ -3347,6 +4017,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
             camera2Engine.negotiateAny(
                 id = id,
+                logicalParentId = logicalParentId,
                 preferred = VideoRes.HD_720,
                 targetFps = 30,
                 allowFpsFallback = true
@@ -3421,7 +4092,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         val onHiddenLogical = id == cameraPlan.hiddenLogicalId
         val ratio = (if (onHiddenLogical) displayToHal(startZoom) else startZoom / factor)
             .coerceIn(cfg.zoomMin, cfg.zoomMax)
-        camera2Engine.setNativeZoom(onHiddenLogical || id == cameraPlan.logicalId)
+        camera2Engine.setNativeZoom(!uwAlternative && (onHiddenLogical || id == cameraPlan.logicalId))
         camera2Engine.evCompensation = settings.evCompensation
         camera2Engine.awbMode = settings.awbMode.mode
         camera2Engine.colorEffectMode = if (profile != VideoColorProfile.OFF) {
@@ -3448,19 +4119,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         var ok: Boolean
         if (captureMode == CaptureMode.LIVE && reqFps >= 60 && cfg.highSpeed) {
             val standardCfg = cfg.copy(highSpeed = false)
-            ok = camera2Engine.open(id, standardCfg, surface, ratio, torchForSession)
+            ok = camera2Engine.open(deviceId, standardCfg, surface, ratio, torchForSession)
             if (ok) {
                 cfg = standardCfg
             } else {
                 AppLog.w("CameraRoute", "Standard 60 FPS session failed on camera $id; trying constrained high-speed")
-                ok = camera2Engine.open(id, cfg, surface, ratio, torchForSession)
+                ok = camera2Engine.open(deviceId, cfg, surface, ratio, torchForSession, forcedPhysicalCameraId = if (uwAlternative) id else null)
             }
         } else {
             ok = camera2Engine.open(
-                id, cfg, surface, ratio,
+                deviceId, cfg, surface, ratio,
                 torch = torchForSession,
                 enableStillCapture = photoSession,
-                stillAspectRatio = stillAspect
+                stillAspectRatio = stillAspect,
+                forcedPhysicalCameraId = if (uwAlternative) id else null
             )
         }
         if (!ok && captureMode == CaptureMode.LIVE && reqFps >= 60) {
@@ -3469,6 +4141,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 "$id:${liveSettings.resolution.name}"
             val fallback = camera2Engine.negotiateAny(
                 id = id,
+                logicalParentId = logicalParentId,
                 preferred = requestedResolution,
                 targetFps = 30,
                 allowFpsFallback = true
@@ -3480,8 +4153,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     liveController.updateSettings(liveSettings)
                 }
                 ok = camera2Engine.open(
-                    id, fallback, surface, ratio, torch = isFlashOn,
-                    enableStillCapture = false
+                    deviceId, fallback, surface, ratio, torch = isFlashOn,
+                    enableStillCapture = false,
+                    forcedPhysicalCameraId = if (uwAlternative) id else null
                 )
                 if (ok) {
                     Toast.makeText(context, tr("60 FPS is not stable on this camera; using 30 FPS"), Toast.LENGTH_LONG).show()
@@ -3499,14 +4173,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
             val fallback = camera2Engine.negotiateAny(
                 id = id,
+                logicalParentId = logicalParentId,
                 preferred = VideoRes.HD_720,
                 targetFps = 30,
                 allowFpsFallback = true
             )
             if (fallback != null) {
                 ok = camera2Engine.open(
-                    id, fallback, surface, ratio, torch = torchForSession,
-                    enableStillCapture = false
+                    deviceId, fallback, surface, ratio, torch = torchForSession,
+                    enableStillCapture = false,
+                    forcedPhysicalCameraId = if (uwAlternative) id else null
                 )
                 if (ok) cfg = fallback
             }
@@ -3527,14 +4203,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             )
             val fallback = camera2Engine.negotiateAny(
                 id = id,
+                logicalParentId = logicalParentId,
                 preferred = VideoRes.HD_720,
                 targetFps = 30,
                 allowFpsFallback = true
             )
             if (fallback != null) {
                 ok = camera2Engine.open(
-                    id, fallback, surface, ratio, torch = torchForSession,
-                    enableStillCapture = false
+                    deviceId, fallback, surface, ratio, torch = torchForSession,
+                    enableStillCapture = false,
+                    forcedPhysicalCameraId = if (uwAlternative) id else null
                 )
                 if (ok) cfg = fallback
             }
@@ -3915,6 +4593,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
 
                 if (captureMode == CaptureMode.DUAL_RECORDING) {
+                    if (android.os.Build.VERSION.SDK_INT <
+                        android.os.Build.VERSION_CODES.R
+                    ) {
+                        cameraError = tr(
+                            "Dual recording needs Android 11 or newer for concurrent cameras"
+                        )
+                        return true
+                    }
                     // Front+rear concurrent Camera2 sessions composited in GL.
                     // Availability was gated by the HAL concurrent-camera sets
                     // (DeviceCapabilities); a start failure is reported, never
@@ -3927,7 +4613,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     // sensor, or a concurrent logical camera pinned at
                     // ratio 1.0. No ultra-wide/tele switching in this mode.
                     val startCandidates = DualTransitionLogic.mainRearCandidates(
-                        lenses = cameraPlan.lenses,
+                        lenses = effectiveLenses(),
                         concurrentRearIds = caps.dualRearCameraIds,
                         logicalOptions = dualLogicalOptions()
                     )
@@ -4109,10 +4795,24 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             pendingRebindAfterAcquisition = true
             return
         }
+        cancelPendingLensSwitch()
         val provider = cameraProvider ?: return
+        // Latest bind wins: rapid lens/mode requests queueing on bindMutex
+        // must not each tear down and reopen an intermediate sensor.
+        bindRequestGeneration += 1L
+        val thisBindRequest = bindRequestGeneration
         bindMutex.withLock {
+            if (thisBindRequest != bindRequestGeneration) {
+                android.util.Log.i(
+                    "LensSwitch",
+                    "skipped superseded bind request $thisBindRequest " +
+                        "(latest $bindRequestGeneration)"
+                )
+                return@withLock
+            }
             cameraBindGeneration += 1L
             val thisBindGeneration = cameraBindGeneration
+            uwZoomRef[0] = startZoom
             fps60SelectionResolved = false
             fps60FeatureActive = false
             negotiatedVideoRes = null
@@ -4178,16 +4878,37 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val c2Lens = if (cameraPlan.lensIds.containsKey(lens)) lens else LensType.WIDE
                     if (startCamera2(c2Lens, startZoom, cameraIdOverride)) {
                         selectedLens = c2Lens
+                        uwAlternativeActive = experimentalUltraWideSupported() &&
+                            supportsNativeLensSwitching() && startZoom < 1f &&
+                            c2Lens == LensType.ULTRAWIDE
                         if (directPhotoRoute) selectedLensId = cameraIdOverride ?: cameraPlan.lensIds[c2Lens]
                         return@withLock
+                    }
+                    if (experimentalUltraWideSupported() && supportsNativeLensSwitching() &&
+                        startZoom < 1f
+                    ) {
+                        // Alternative failed: back to native, disable the
+                        // experiment, and do NOT poison the physical engine.
+                        android.util.Log.w(
+                            "CameraRoute",
+                            "Ultra-wide alternative failed; disabling experiment, native zoom"
+                        )
+                        // Session-only: saved setting is preserved.
+                        uwAlternativeFailed = true
+                        uwAlternativeFailureReason =
+                            camera2Engine.lastSessionFailureReason
+                                ?: "logical session with physical ultra-wide failed"
+                        uwAlternativeActive = false
+                        currentLogicalMode = true
+                    } else if (captureMode == CaptureMode.VIDEO) {
+                        physicalEngineFailed = true
                     }
                     if (directPhotoRoute) {
                         android.util.Log.w("CameraRoute", "Direct Camera2 photo open failed; retrying with CameraX lens selection")
                     }
                     // Camera2 could not open this sensor. Let the CameraX route below retry the
                     // requested physical lens, or the native logical camera if it truly supports it.
-                    if (captureMode == CaptureMode.VIDEO) physicalEngineFailed = true
-                    currentLogicalMode = isLogicalCameraMode()
+                    if (!uwAlternativeFailed) currentLogicalMode = isLogicalCameraMode()
                 }
                 camera2Engine.closeAll()
                 camera2Active = false
@@ -4934,6 +5655,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return
         }
         if (captureMode == CaptureMode.DUAL_RECORDING) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                Toast.makeText(
+                    context,
+                    tr("Dual recording needs Android 11 or newer for concurrent cameras"),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
             if (dualRecording) return
             if (!dualActive) {
                 Toast.makeText(
@@ -6417,6 +7146,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     fun changeCaptureMode(newMode: CaptureMode) {
         if (captureMode == newMode || recordingActive() || captureAcquisitionActive()) return
+        cancelPendingLensSwitch()
         cancelCountdown()
         val leavingLive = captureMode == CaptureMode.LIVE && newMode != CaptureMode.LIVE
         if (newMode == CaptureMode.STARS && captureMode != CaptureMode.STARS) {
@@ -6690,6 +7420,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         selectedRes = resolution
         settings.lastVideoRes = resolution
+        if (selectedFps == TargetFps.FPS_60 && !supportsFps(60)) {
+            // Explicit downgrade: 60 FPS may exist at 1080p but not 4K
+            // (or vice versa); never keep a silent 60 selection that the
+            // recorder then drops to 30 without telling the user.
+            selectedFps = TargetFps.FPS_30
+            settings.lastFps = TargetFps.FPS_30
+            Toast.makeText(
+                context,
+                tr("60 FPS is not available at this resolution"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         settings.save()
         vibrate(14)
         if (captureMode.isVideoLike) scope.launch { bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId) }
@@ -7209,9 +7951,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.zoomBounds = ::zoomBounds
     ui.applyDisplayZoom = ::applyDisplayZoom
     ui.switchLens = ::switchLens
+    ui.effectiveLenses = ::effectiveLenses
     ui.pushZoom = ::pushZoom
     ui.userZoom = ::userZoom
     ui.animateZoomTo = ::animateZoomTo
+    ui.onLensChipClick = ::onLensChipClick
+    ui.cancelPendingLensSwitch = ::cancelPendingLensSwitch
+    ui.uwAlternativeFailedState = uwAlternativeFailedState
+    ui.uwAlternativeFailureReasonState = uwAlternativeFailureReasonState
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
     ui.applyEvOnly = ::applyEvOnly
@@ -8416,7 +9163,7 @@ AnimatedVisibility(
             ) {
                 PortraitHudControls(
                     aperture = activePortraitAperture,
-                    lenses = cameraPlan.lenses,
+                    lenses = ui.effectiveLenses(),
                     isFront = isFrontCamera,
                     zoomState = zoomDisplayState,
                     onSelectAperture = {
@@ -9021,6 +9768,7 @@ private fun ColumnScope.CameraDockControls(ui: CameraInterfaceUiState) {
     fun pushZoom(requested: Float, publishToUi: Boolean = true) = ui.pushZoom(requested, publishToUi)
     val userZoom = ui.userZoom
     val animateZoomTo = ui.animateZoomTo
+    val onLensChipClick = ui.onLensChipClick
     suspend fun bindCameraForLens(lens: LensType, front: Boolean = isFrontCamera, startZoom: Float = zoomTargetRef[0], cameraIdOverride: String? = null) = ui.bindCameraForLens(lens, front, startZoom, cameraIdOverride, false)
     val startRecording = ui.startRecording
     val triggerShutterWithOptionalTimer = ui.triggerShutterWithOptionalTimer
@@ -9034,7 +9782,7 @@ AnimatedVisibility(
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
-                val dynamicLenses = cameraPlan.lenses.ifEmpty {
+                val dynamicLenses = ui.effectiveLenses().ifEmpty {
                     listOf(CameraLens("0", 1.0f, tr("Main"), LensType.WIDE, 4.0f, 0f))
                 }
                 LensButtonsRow(
@@ -9045,7 +9793,7 @@ AnimatedVisibility(
                         // Do not mark the destination as active before the camera session
                         // has actually switched. pushZoom/switchLens compare against the
                         // currently active sensor ID to decide whether a physical switch is needed.
-                        animateZoomTo(lens.zoomFactor)
+                        onLensChipClick(lens)
                     }
                 )
             }
@@ -9299,6 +10047,7 @@ AnimatedVisibility(
                                 Toast.LENGTH_LONG
                             ).show()
                         } else {
+                            ui.cancelPendingLensSwitch()
                             flipTurns++
                             isFrontCamera = !isFrontCamera
                             isFlashOn = false
@@ -9643,6 +10392,11 @@ micChooserOptions?.let { options ->
                 onSelectResolution = { selectResolution(it) },
                 onSelectFps = { selectFps(it) },
                 onSupportsFps = { supportsFps(it) },
+                ultraWideFailureReason = ui.uwAlternativeFailureReasonState.value,
+                onUltraWideRetry = {
+                    ui.uwAlternativeFailedState.value = false
+                    ui.uwAlternativeFailureReasonState.value = null
+                },
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
                 onPerformanceModeChanged = { rebindIfNotRecording() },

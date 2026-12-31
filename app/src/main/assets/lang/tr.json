@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Ufuk Kilidi bu telefonda kullanılamıyor",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Ufuk Kilidi bu telefonda Camera2 hattını başlatamadı",
   "This phone does not support front and rear cameras at the same time": "Bu telefon ön ve arka kamerayı aynı anda desteklemiyor",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 9 veya üstünü gerektirir",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Çift kayıt başlatılamadı: bu telefon eşzamanlı ön ve arka kamerayı reddetti",
   "Dual camera disconnected": "Çift kamera bağlantısı kesildi",
   "Dual camera error": "Çift kamera hatası",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat bu telefonda başlatılamadı",
   "This lens does not support the selected video color profile": "Bu lens seçilen video renk profilini desteklemiyor",
   "60 FPS is not available with LOG 10-bit at this resolution": "Bu çözünürlükte LOG 10 bit ile 60 FPS kullanılamıyor",
+  "60 FPS is not available at this resolution": "Bu çözünürlükte 60 FPS kullanılamıyor",
+  "Experimental ultra-wide GL crop": "Deneysel ultra geniş GL kırpma",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "1x altında, HAL yakınlaştırması yerine ultra geniş görüntüyü GL'de kırpın. 1x ve üzerinde ana kamera kullanılır. Fotoğraf ve videoda aynı görüş alanı.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Kullanılamıyor: bu telefonda 1x altında ultra geniş lens algılanmadı, bu yüzden yerel yakınlaştırma kullanılıyor.",
   "This resolution is not available with LOG 10-bit": "Bu çözünürlük LOG 10 bit ile kullanılamıyor",
   "LOG preview LUT": "LOG önizleme LUT'u",
   "Lock exposure ISO and white balance": "Pozlama ISO ve beyaz dengesini kilitle",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Kaynak cihaz bu dosyadan doğrulanamaz. Cihaza özgü değerler GCam içe aktarma tercihinizi izler.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Bu yapılandırma başka bir telefon modelinden geliyor. Cihaza özgü değerler GCam içe aktarma tercihinizi izler.",
   "Hide full import report": "Tüm içe aktarma raporunu gizle",
-  "Show full import report": "Tüm içe aktarma raporunu göster"
+  "Show full import report": "Tüm içe aktarma raporunu göster",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra geniş açı alternatifi bu oturumda başarısız oldu ({0}); yerel yakınlaştırma kullanılıyor. Ayarınız korunuyor: yeniden denemek için kapatıp açın.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Çift kayıt, eşzamanlı kameralar için Android 11 veya üzerini gerektirir"
 }

@@ -223,6 +223,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
     /** Motion Photo: ~1.5 s of video before/after the shot appended to the JPEG (Photo mode). */
     var motionPhoto by mutableStateOf(prefs.getBoolean("motionPhoto", false))
+    /** Experimental: below 1x, GL-crop the ultra-wide instead of HAL zoom. Default off. */
+    var experimentalUltraWideGlCrop by mutableStateOf(
+        prefs.getBoolean("experimentalUltraWideGlCrop", false)
+    )
     /** RAW + JPEG (DNG) in Photo and Pro, only where the camera exposes RAW. */
     var rawJpeg by mutableStateOf(prefs.getBoolean("rawJpeg", false))
     var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
@@ -390,6 +394,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
             .putBoolean("motionPhoto", motionPhoto)
+            .putBoolean("experimentalUltraWideGlCrop", experimentalUltraWideGlCrop)
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
@@ -476,6 +481,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         shadingCorrection = profile.defBool("shadingCorrection", true)
         ultraHdr = profile.defBool("ultraHdr", true)
         motionPhoto = false
+        experimentalUltraWideGlCrop = false
         rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0

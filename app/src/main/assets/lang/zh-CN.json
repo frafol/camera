@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "地平线锁定在此手机上不可用",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "地平线锁定无法在此手机上启动 Camera2 管线",
   "This phone does not support front and rear cameras at the same time": "此手机不支持前后摄像头同时工作",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "双摄录制需要 Android 9 或更高版本以同时使用摄像头",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "双摄录制无法启动：此手机拒绝了前后摄像头同时工作",
   "Dual camera disconnected": "双摄已断开",
   "Dual camera error": "双摄错误",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "此手机无法启动 Flat",
   "This lens does not support the selected video color profile": "此镜头不支持所选视频色彩配置文件",
   "60 FPS is not available with LOG 10-bit at this resolution": "此分辨率下 LOG 10位不支持 60 FPS",
+  "60 FPS is not available at this resolution": "此分辨率下无法使用 60 FPS",
+  "Experimental ultra-wide GL crop": "实验性超广角 GL 裁剪",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "低于 1x 时，在 GL 中裁剪超广角图像，而不是使用 HAL 变焦。1x 及以上使用主摄像头。照片和视频视场相同。",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "不可用：此手机未检测到低于 1x 的超广角镜头，因此使用原生变焦。",
   "This resolution is not available with LOG 10-bit": "此分辨率不支持 LOG 10位",
   "LOG preview LUT": "LOG 预览 LUT",
   "Lock exposure ISO and white balance": "锁定曝光 ISO 和白平衡",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "无法从此文件验证来源设备。设备专用值遵循您的 GCam 导入偏好。",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "此配置来自其他手机型号。设备专用值遵循您的 GCam 导入偏好。",
   "Hide full import report": "隐藏完整导入报告",
-  "Show full import report": "显示完整导入报告"
+  "Show full import report": "显示完整导入报告",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "本次会话中超广角替代方案失败（{0}）；正在使用原生变焦。您的设置已保留：关闭后重新开启即可重试。",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "双摄录制需要 Android 11 或更高版本才能同时使用摄像头"
 }

@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Horizonvergrendeling is niet beschikbaar op deze telefoon",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Horizonvergrendeling kon de Camera2-pipeline op deze telefoon niet starten",
   "This phone does not support front and rear cameras at the same time": "Deze telefoon ondersteunt voor- en achtercamera niet tegelijk",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Dubbele opname vereist Android 9 of nieuwer voor gelijktijdige camera's",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Dubbele opname kon niet starten: deze telefoon weigerde gelijktijdige voor- en achtercamera",
   "Dual camera disconnected": "Dubbele camera losgekoppeld",
   "Dual camera error": "Fout dubbele camera",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat kon niet starten op deze telefoon",
   "This lens does not support the selected video color profile": "Deze lens ondersteunt het geselecteerde videokleurprofiel niet",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS is niet beschikbaar met LOG 10-bit op deze resolutie",
+  "60 FPS is not available at this resolution": "60 FPS is niet beschikbaar op deze resolutie",
+  "Experimental ultra-wide GL crop": "Experimentele ultragroothoek-GL-crop",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Onder 1x het ultragroothoekbeeld in GL croppen in plaats van HAL-zoom. Vanaf 1x wordt de hoofdcamera gebruikt. Hetzelfde gezichtsveld in foto en video.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Niet beschikbaar: er is geen ultragroothoeklens onder 1x gedetecteerd op deze telefoon, dus wordt native zoom gebruikt.",
   "This resolution is not available with LOG 10-bit": "Deze resolutie is niet beschikbaar met LOG 10-bit",
   "LOG preview LUT": "LOG-voorbeeld-LUT",
   "Lock exposure ISO and white balance": "Belichting ISO en witbalans vergrendelen",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Het bronapparaat kan niet uit dit bestand worden geverifieerd. Apparaatspecifieke waarden volgen je GCam-importvoorkeur.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Deze configuratie komt van een ander telefoonmodel. Apparaatspecifieke waarden volgen je GCam-importvoorkeur.",
   "Hide full import report": "Volledig importrapport verbergen",
-  "Show full import report": "Volledig importrapport tonen"
+  "Show full import report": "Volledig importrapport tonen",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Het ultragroothoekalternatief is deze sessie mislukt ({0}); native zoom wordt gebruikt. Je instelling blijft behouden: zet uit en weer aan om opnieuw te proberen.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Dubbele opname vereist Android 11 of nieuwer voor gelijktijdige camera's"
 }

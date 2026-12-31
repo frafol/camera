@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Horizon Lock is not available on this phone",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Horizon Lock could not start the Camera2 pipeline on this phone",
   "This phone does not support front and rear cameras at the same time": "This phone does not support front and rear cameras at the same time",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Dual recording needs Android 9 or newer for concurrent cameras",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Dual recording could not start: this phone refused concurrent front and rear cameras",
   "Dual camera disconnected": "Dual camera disconnected",
   "Dual camera error": "Dual camera error",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat could not start on this phone",
   "This lens does not support the selected video color profile": "This lens does not support the selected video color profile",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS is not available with LOG 10-bit at this resolution",
+  "60 FPS is not available at this resolution": "60 FPS is not available at this resolution",
+  "Experimental ultra-wide GL crop": "Experimental ultra-wide GL crop",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.",
   "This resolution is not available with LOG 10-bit": "This resolution is not available with LOG 10-bit",
   "LOG preview LUT": "LOG preview LUT",
   "Lock exposure ISO and white balance": "Lock exposure ISO and white balance",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "This config comes from another phone model. Device-specific values follow your GCam import preference.",
   "Hide full import report": "Hide full import report",
-  "Show full import report": "Show full import report"
+  "Show full import report": "Show full import report",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Dual recording needs Android 11 or newer for concurrent cameras"
 }

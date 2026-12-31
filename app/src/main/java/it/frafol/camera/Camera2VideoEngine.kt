@@ -49,7 +49,16 @@ data class VideoConfig(
     val bitrate: Int,
     val zoomMin: Float,
     val zoomMax: Float,
-    val highSpeed: Boolean = false
+    val highSpeed: Boolean = false,
+    /** Requested cadence, separate from an advertised AE range that may be broader. */
+    val targetFps: Int = fpsRange.upper,
+    /**
+     * False when 60 FPS is proven by stream/profile evidence but the HAL
+     * advertises no AE range reaching it. In that case the AE key is omitted
+     * entirely: sending an unadvertised [60,60], or the advertised [30,30],
+     * can cap the very stream the evidence says can run at 60.
+     */
+    val aeFpsRangeAdvertised: Boolean = true
 )
 
 /**
@@ -62,6 +71,27 @@ class Camera2VideoEngine(private val context: Context) {
     private val thread = HandlerThread("Camera2VideoEngine").apply { start() }
     private val handler = Handler(thread.looper)
 
+    @Volatile private var switchStartedAtMs = 0L
+    @Volatile private var switchTargetId: String? = null
+    /** Logical device currently open, when its outputs force a physical sensor. */
+    @Volatile var logicalParentId: String? = null
+        private set
+    /** Physical sensor forced via OutputConfiguration on [logicalParentId]. */
+    @Volatile var forcedPhysicalCameraId: String? = null
+        private set
+    /** Last session/open failure, for the experimental UW settings reason. */
+    @Volatile var lastSessionFailureReason: String? = null
+        private set
+    /** Active physical ID reported by the HAL in capture results. */
+    @Volatile var activePhysicalId: String? = null
+        private set
+    /** Transparent threshold measurement sample on active-ID change. */
+    var onActivePhysicalSample: ((LensThresholdPolicy.Sample) -> Unit)? = null
+    /** Experimental UW GL crop: stills crop by the same ratio as preview/video. */
+    @Volatile var stillCropRatio = 1f
+    @Volatile private var lastCaptureZoomRatio = 0f
+    private val negotiateCache = java.util.concurrent.ConcurrentHashMap<String, VideoConfig>()
+    private val negotiateMisses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val busy: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val availability = object : CameraManager.AvailabilityCallback() {
         override fun onCameraAvailable(cameraId: String) { busy.remove(cameraId) }
@@ -686,9 +716,10 @@ class Camera2VideoEngine(private val context: Context) {
         preferred: VideoRes,
         targetFps: Int = 60,
         allowFpsFallback: Boolean = false,
-        preferFpsOverResolution: Boolean = false
+        preferFpsOverResolution: Boolean = false,
+        logicalParentId: String? = null
     ): VideoConfig? {
-        val strict = negotiate(id, preferred, targetFps, true)
+        val strict = negotiate(id, preferred, targetFps, true, logicalParentId)
         if (strict != null && (targetFps <= 30 || strict.res == preferred)) return strict
         if (targetFps > 30) {
             // Slow motion cares about frame rate more than resolution:
@@ -697,18 +728,24 @@ class Camera2VideoEngine(private val context: Context) {
             // failing outright when fps fallback was not allowed).
             if (strict != null && preferFpsOverResolution) return strict
             if (!allowFpsFallback) return strict
-            return negotiate(id, preferred, 30, true)
-                ?: negotiate(id, preferred, 30, false).also {
+            return negotiate(id, preferred, 30, true, logicalParentId)
+                ?: negotiate(id, preferred, 30, false, logicalParentId).also {
                     if (it != null) Log.w(tag, "negotiate($id): falling back to ${it.res} @ 30fps")
                 }
         }
-        return negotiate(id, preferred, targetFps, false).also {
+        return negotiate(id, preferred, targetFps, false, logicalParentId).also {
             if (it != null) Log.w(tag, "negotiate($id): using permissive mode ${it.res} @ ${targetFps}fps")
         }
     }
 
-    fun supportsFrameRate(id: String, preferred: VideoRes, targetFps: Int): Boolean =
-        negotiate(id, preferred, targetFps, strict = true)?.res == preferred
+    fun supportsFrameRate(
+        id: String,
+        preferred: VideoRes,
+        targetFps: Int,
+        logicalParentId: String? = null
+    ): Boolean =
+        negotiate(id, preferred, targetFps, strict = true, logicalParentId = logicalParentId)
+            ?.res == preferred
 
     /**
      * Negotiate only the streams needed by a still-photo session: a SurfaceTexture preview
@@ -718,10 +755,13 @@ class Camera2VideoEngine(private val context: Context) {
     fun negotiateForPhoto(
         id: String,
         preferredAspectRatio: Float = 16f / 9f,
-        performanceMode: Boolean = false
+        performanceMode: Boolean = false,
+        logicalParentId: String? = null
     ): VideoConfig? {
         return try {
-            val characteristics = manager.getCameraCharacteristics(id)
+            // Forced-physical-inside-logical: stream sizes come from the
+            // logical device that owns the session, not the physical child.
+            val characteristics = manager.getCameraCharacteristics(logicalParentId ?: id)
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
             val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
                 ?.toList().orEmpty()
@@ -774,77 +814,147 @@ class Camera2VideoEngine(private val context: Context) {
         }
     }
 
-    fun negotiate(id: String, preferred: VideoRes, targetFps: Int = 60, strict: Boolean = true): VideoConfig? {
-        return try {
+    /**
+     * Exact format negotiation for one lens on one path. [logicalParentId]
+     * selects the forced-physical-inside-logical path: stream sizes and
+     * durations then come from the logical device that owns the session,
+     * while profile evidence stays per physical lens. Positive and
+     * negative results are cached per exact path/lens/resolution/fps, so a
+     * miss on one path never poisons another.
+     */
+    fun negotiate(
+        id: String,
+        preferred: VideoRes,
+        targetFps: Int = 60,
+        strict: Boolean = true,
+        logicalParentId: String? = null
+    ): VideoConfig? {
+        val path = if (logicalParentId != null) "logical:$logicalParentId>physical:$id" else "direct:$id"
+        val cacheKey = "$path|$preferred|$targetFps|$strict|$videoColorProfile|$videoAspect43"
+        negotiateCache[cacheKey]?.let { return it }
+        if (cacheKey in negotiateMisses) return null
+        val result = try {
             val c = manager.getCameraCharacteristics(id)
-            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-            val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            val regularFpsRange = ranges.filter { it.upper == targetFps }.let { list ->
-                list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower }
-            }
-            val maxFrameDurationNs = (1_000_000_000L / targetFps) + 500_000L
-            // LOG10 camera output is a PRIVATE HLG10 stream into GL, not a
-            // MediaRecorder stream; negotiate against PRIVATE sizes there.
+            val sessionCharacteristics = logicalParentId?.let {
+                try { manager.getCameraCharacteristics(it) } catch (_: Exception) { null }
+            } ?: c
+            val map = sessionCharacteristics
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: run { negotiateMisses += cacheKey; return null }
+            val ranges = sessionCharacteristics
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.toList().orEmpty()
+            // A range containing the target is enough: [30,60] and [60,120]
+            // both prove 60. The old upper == target test rejected them, and
+            // rejected every resolution on HALs that cap AE ranges at 30
+            // while exposing 60 FPS recorder streams/profiles.
+            val regularFpsRange = VideoTuning.chooseAeFpsRange(
+                ranges.filter { it.lower <= targetFps && it.upper >= targetFps }
+                    .map { it.lower..it.upper },
+                targetFps
+            )?.let { Range(it.first, it.last) }
+            val aeMax = ranges.maxOfOrNull { it.upper } ?: 0
             val recSizes = if (videoColorProfile == VideoColorProfile.LOG10) {
                 map.getOutputSizes(android.graphics.ImageFormat.PRIVATE)?.toList().orEmpty()
             } else {
                 map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
             }
+            val privateSizes = map.getOutputSizes(android.graphics.ImageFormat.PRIVATE)
+                ?.toList().orEmpty()
+            val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+                ?.toList().orEmpty()
             val zr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
             for (res in targetHeights(preferred)) {
                 val h = heightOf(res)
-                val size = recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 } ?: continue
-                // Constrained high-speed sessions cannot carry the LOG/Flat
-                // request keys reliably: LOG/Flat 60 fps is regular-session
-                // only, and unsupported combinations fail instead of faking.
+                val size = recSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }
+                    ?: privateSizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }
+                    ?: continue
                 val highSpeedRange = if (videoColorProfile == VideoColorProfile.OFF &&
                     targetFps > 30 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                     map.highSpeedVideoSizes?.contains(size) == true
                 ) {
-                    map.getHighSpeedVideoFpsRangesFor(size).filter { it.upper == targetFps }
-                        .let { list -> list.firstOrNull { it.lower == targetFps } ?: list.maxByOrNull { it.lower } }
+                    val hs = map.getHighSpeedVideoFpsRangesFor(size)
+                        .filter { it.lower <= targetFps && it.upper >= targetFps }
+                    VideoTuning.chooseAeFpsRange(hs.map { it.lower..it.upper }, targetFps)
+                        ?.let { Range(it.first, it.last) }
                 } else null
-                val fpsRange = highSpeedRange ?: regularFpsRange ?: continue
-                val minDur = try {
-                    if (videoColorProfile == VideoColorProfile.LOG10) {
-                        map.getOutputMinFrameDuration(android.graphics.ImageFormat.PRIVATE, size)
-                    } else {
-                        map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
-                    }
-                } catch (_: Exception) { 0L }
-                val minDurSt = try {
-                    map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, size)
-                } catch (_: Exception) { 0L }
-                if (strict && highSpeedRange == null) {
-                    if (minDur > maxFrameDurationNs || minDurSt > maxFrameDurationNs) continue
-                    if (map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.contains(size) != true) continue
+                val highSpeedMax = try {
+                    if (map.highSpeedVideoSizes?.contains(size) == true) {
+                        map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
+                    } else 0
+                } catch (_: Exception) { 0 }
+                fun duration(klass: Class<*>, sz: Size?): Long? = sz?.let {
+                    try {
+                        map.getOutputMinFrameDuration(klass, it).takeIf { d -> d > 0L }
+                    } catch (_: Exception) { null }
                 }
+                fun duration(format: Int, sz: Size?): Long? = sz?.let {
+                    try {
+                        map.getOutputMinFrameDuration(format, it).takeIf { d -> d > 0L }
+                    } catch (_: Exception) { null }
+                }
+                val preview = previewSizes
+                    .filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
+                    .maxByOrNull { it.height } ?: size
+                val recorderDuration = duration(MediaRecorder::class.java, size)
+                    ?: duration(android.graphics.ImageFormat.PRIVATE, size)
+                // The real camera surface is one PRIVATE GL surface at record
+                // size. Requiring a SurfaceTexture output at 3840x2160 (often
+                // capped at 1080p by HALs) rejected 4K60 for a stream the
+                // pipeline never creates; PRIVATE record-size duration, or
+                // the actual <=1080p preview duration, is the relevant proof.
+                val previewDuration = listOfNotNull(
+                    duration(android.graphics.ImageFormat.PRIVATE, size),
+                    duration(android.graphics.SurfaceTexture::class.java, preview)
+                ).minOrNull()
+                val profileMax = VideoCapabilityProbe.profileMaxFps(id, size)
+                val evidence = CameraCapabilityPolicy.VideoEvidence(
+                    aeMaxFps = aeMax,
+                    highSpeedMaxFps = highSpeedMax,
+                    camcorderProfileMaxFps = profileMax,
+                    recorderMinFrameDurationNs = recorderDuration,
+                    previewMinFrameDurationNs = previewDuration,
+                    encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(size, targetFps)
+                )
+                val proven = CameraCapabilityPolicy.supportsVideoFps(evidence, targetFps)
+                Log.i(
+                    tag,
+                    "negotiate($path) $res@${targetFps} strict=$strict proven=$proven " +
+                        "aeMax=$aeMax hsMax=$highSpeedMax profileMax=$profileMax " +
+                        "recDur=$recorderDuration prevDur=$previewDuration " +
+                        "encoder=${evidence.encoderSupportsFormat}"
+                )
+                if (strict && !proven) continue
+                if (!strict && targetFps > 30 && !proven) continue
                 if (videoColorProfile == VideoColorProfile.LOG10) {
                     val (encW, encH) = LogVideoSupport.encoderSizeFor(
                         size.width, size.height, videoAspect43
                     )
                     if (!LogVideoSupport.supportsHevcMain10(encW, encH, targetFps)) continue
                 }
-                val previewSizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)?.toList().orEmpty()
-                val preview = previewSizes
-                    .filter { it.width * 9 == it.height * 16 && it.height <= 1080 }
-                    .maxByOrNull { it.height } ?: size
-                return VideoConfig(
+                val fpsRange = highSpeedRange ?: regularFpsRange ?: Range(targetFps, targetFps)
+                val negotiated = VideoConfig(
                     res = res, recordSize = size, previewSize = preview, fpsRange = fpsRange,
                     bitrate = bitrateFor(res, targetFps),
                     zoomMin = zr?.lower ?: 1f,
                     zoomMax = zr?.upper
                         ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
                             .coerceAtLeast(1f),
-                    highSpeed = highSpeedRange != null
+                    highSpeed = highSpeedRange != null,
+                    targetFps = targetFps,
+                    aeFpsRangeAdvertised = highSpeedRange != null || regularFpsRange != null
                 )
+                negotiateCache[cacheKey] = negotiated
+                return negotiated
             }
             null
         } catch (e: Exception) {
             Log.w(tag, "negotiate($id) failed", e)
             null
         }
+        if (result != null) negotiateCache[cacheKey] = result else negotiateMisses += cacheKey
+        return result
     }
 
     private suspend fun openDevice(id: String): CameraDevice? =
@@ -881,29 +991,55 @@ class Camera2VideoEngine(private val context: Context) {
         surfaces: List<Surface>,
         highSpeed: Boolean
     ): CameraCaptureSession? = withTimeoutOrNull(4000L) {
-        createSessionRaw(dev, surfaces, highSpeed)
+        // Session parameters let the HAL pick the right stream combination
+        // for the AE cadence up front. If a HAL rejects them, retry the
+        // legacy creation instead of losing the camera (LOG10 keeps its
+        // dynamic-range session, which has no legacy equivalent).
+        val parameterized = createSessionRaw(dev, surfaces, highSpeed, useSessionParameters = true)
+        // A forced-physical session must never fall back to a legacy
+        // session without setPhysicalCameraId: that would silently
+        // return to HAL zoom/warping instead of failing honestly.
+        parameterized ?: if (!highSpeed && forcedPhysicalCameraId == null &&
+            videoColorProfile != VideoColorProfile.LOG10) {
+            Log.w(tag, "Session-parameter creation failed; retrying legacy session")
+            createSessionRaw(dev, surfaces, highSpeed, useSessionParameters = false)
+        } else null
     }
 
     @Suppress("DEPRECATION")
     private suspend fun createSessionRaw(
         dev: CameraDevice,
         surfaces: List<Surface>,
-        highSpeed: Boolean
+        highSpeed: Boolean,
+        useSessionParameters: Boolean = false
     ): CameraCaptureSession? =
         suspendCancellableCoroutine { cont ->
             try {
                 val callback = object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) { if (cont.isActive) cont.resume(s) else s.close() }
-                    override fun onConfigureFailed(s: CameraCaptureSession) { if (cont.isActive) cont.resume(null) }
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        lastSessionFailureReason =
+                            "session configure failed logical=$logicalParentId " +
+                                "physical=$forcedPhysicalCameraId"
+                        if (cont.isActive) cont.resume(null)
+                    }
                 }
-                if (videoColorProfile == VideoColorProfile.LOG10 &&
-                    Build.VERSION.SDK_INT >= 33 && !highSpeed
+                if (!highSpeed && (useSessionParameters || forcedPhysicalCameraId != null ||
+                        (videoColorProfile == VideoColorProfile.LOG10 &&
+                            Build.VERSION.SDK_INT >= 33))
                 ) {
                     // Only the GL camera surface is HLG10; any still reader
                     // stays standard (LOG is a Video-mode profile).
                     val outputs = surfaces.map { surface ->
                         OutputConfiguration(surface).apply {
-                            if (surface === camSurface) {
+                            if (forcedPhysicalCameraId != null &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                            ) {
+                                setPhysicalCameraId(forcedPhysicalCameraId)
+                            }
+                            if (videoColorProfile == VideoColorProfile.LOG10 &&
+                                Build.VERSION.SDK_INT >= 33 && surface === camSurface
+                            ) {
                                 setDynamicRangeProfile(DynamicRangeProfiles.HLG10)
                             }
                         }
@@ -914,6 +1050,36 @@ class Camera2VideoEngine(private val context: Context) {
                         { command -> handler.post(command) },
                         callback
                     )
+                    config?.takeIf { it.aeFpsRangeAdvertised }?.let { cfg ->
+                        try {
+                            val params = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+                            params.set(
+                                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                cfg.fpsRange
+                            )
+                            sessionConfig.setSessionParameters(params.build())
+                        } catch (e: Exception) {
+                            Log.w(tag, "Session parameters rejected", e)
+                        }
+                    }
+                    if (forcedPhysicalCameraId != null &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ) {
+                        val supported = try {
+                            dev.isSessionConfigurationSupported(sessionConfig)
+                        } catch (e: Exception) {
+                            Log.w(tag, "isSessionConfigurationSupported failed", e)
+                            false
+                        }
+                        if (!supported) {
+                            lastSessionFailureReason =
+                                "logical $logicalParentId session with physical " +
+                                    "$forcedPhysicalCameraId is not supported"
+                            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+                            if (cont.isActive) cont.resume(null)
+                            return@suspendCancellableCoroutine
+                        }
+                    }
                     dev.createCaptureSession(sessionConfig)
                 } else if (highSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     dev.createConstrainedHighSpeedCaptureSession(surfaces, callback, handler)
@@ -1191,7 +1357,9 @@ class Camera2VideoEngine(private val context: Context) {
         // The JPEG reader is a session output, not a repeating target. Adding it here would
         // continuously fill ImageReader and stall the preview pipeline.
         camSurface?.let(b::addTarget) ?: throw IllegalStateException("Preview surface unavailable")
-        config?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it.fpsRange) }
+        config?.takeIf { it.aeFpsRangeAdvertised }?.let {
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it.fpsRange)
+        }
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         b.set(
             CaptureRequest.CONTROL_AF_MODE,
@@ -1245,7 +1413,11 @@ class Camera2VideoEngine(private val context: Context) {
 
     private fun currentSurfaces(): List<Surface> = listOfNotNull(camSurface, stillReader?.surface)
 
-    private fun createStillReader(id: String, preferredAspect: Float = stillAspectRatio): ImageReader? {
+    private fun createStillReader(
+        id: String,
+        preferredAspect: Float = stillAspectRatio,
+        capId: String = id
+    ): ImageReader? {
         return try {
             val map = manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
@@ -1261,7 +1433,7 @@ class Camera2VideoEngine(private val context: Context) {
             var size = pool.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
             // Device profile: some lenses look worse at their full-resolution (remosaic) stream than at the
             // binned one, so the JPEG size can be capped per lens.
-            val capMp = lensStill[id]?.maxMegapixels ?: 0f
+            val capMp = lensStill[capId]?.maxMegapixels ?: 0f
             if (capMp > 0f) {
                 val limit = (capMp * 1_000_000f * 1.04f).toLong()
                 val capped = pool.filter { it.width.toLong() * it.height.toLong() <= limit }
@@ -1285,7 +1457,19 @@ class Camera2VideoEngine(private val context: Context) {
         ) {
             // Only captures of the CURRENT session count as "new stream". The old session's last in-flight
             // captures used to clear the wait too early, so the reveal started with the old sensor's frames.
-            if (session === this@Camera2VideoEngine.session) gl.markNewStream()
+            if (session === this@Camera2VideoEngine.session) {
+                gl.markNewStream()
+                val startedAt = switchStartedAtMs
+                if (startedAt > 0L) {
+                    switchStartedAtMs = 0L
+                    Log.i(
+                        tag,
+                        "Lens switch first frame: id=$switchTargetId " +
+                            "elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAt}"
+                    )
+                    switchTargetId = null
+                }
+            }
         }
 
         override fun onCaptureCompleted(
@@ -1300,6 +1484,42 @@ class Camera2VideoEngine(private val context: Context) {
             }
             latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
             aeResultSeq++
+            // Threshold measurement needs CONTROL_ZOOM_RATIO (API 30+);
+            // below that chips keep the optical estimate.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val activePhysical = try {
+                    result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                } catch (_: Exception) { null }
+                val zoomRatioResult = result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 0f
+                if (activePhysical != null && activePhysical != activePhysicalId) {
+                    val previous = activePhysicalId
+                    activePhysicalId = activePhysical
+                    Log.i(
+                        tag,
+                        "Active physical ID: $previous -> $activePhysical " +
+                            "logical=$logicalParentId zoomRequested=$zoomRatio " +
+                            "zoomReturned=$zoomRatioResult " +
+                            "crop=${result.get(CaptureResult.SCALER_CROP_REGION)} " +
+                            "focusDiopters=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)} " +
+                            "iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+                            "exposureNs=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)}"
+                    )
+                    if (previous != null) {
+                        onActivePhysicalSample?.invoke(
+                            LensThresholdPolicy.Sample(
+                                fromId = previous,
+                                toId = activePhysical,
+                                previousZoomRatio = lastCaptureZoomRatio,
+                                zoomRatio = zoomRatioResult,
+                                iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
+                                exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+                                focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+                            )
+                        )
+                    }
+                }
+                if (zoomRatioResult > 0f) lastCaptureZoomRatio = zoomRatioResult
+            }
             val sensorTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
             if (sensorTimestamp > 0L) gl.noteSensorTimestamp(sensorTimestamp)
             if (slowMotionActive && sensorTimestamp > 0L) {
@@ -1396,16 +1616,33 @@ class Camera2VideoEngine(private val context: Context) {
         startZoom: Float,
         torch: Boolean,
         enableStillCapture: Boolean = false,
-        stillAspectRatio: Float = 4f / 3f
+        stillAspectRatio: Float = 4f / 3f,
+        forcedPhysicalCameraId: String? = null
     ): Boolean {
         if (destroyed.get()) return false
+        if (forcedPhysicalCameraId != null && id !in manager.cameraIdList) {
+            lastSessionFailureReason =
+                "logical camera $id is not in cameraIdList and cannot be opened"
+            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+            return false
+        }
         closeCamera()
+        this.forcedPhysicalCameraId = forcedPhysicalCameraId
+        lastSessionFailureReason = null
         stillCaptureEnabled = enableStillCapture
         this.stillAspectRatio = stillAspectRatio.coerceIn(1f, 2.2f)
         if (stillCaptureEnabled) {
-            stillReader = createStillReader(id, this.stillAspectRatio) ?: return false
+            stillReader = createStillReader(
+                id, this.stillAspectRatio, forcedPhysicalCameraId ?: id
+            ) ?: return false
         }
         cameraId = id
+        logicalParentId = if (forcedPhysicalCameraId != null) id else try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    manager.getCameraCharacteristics(id).physicalCameraIds.isNotEmpty()
+                ) id else null
+        } catch (_: Exception) { null }
+        if (forcedPhysicalCameraId != null) activePhysicalId = forcedPhysicalCameraId
         config = cfg
         previewSurface = preview
         zoomRatio = startZoom.coerceIn(cfg.zoomMin, cfg.zoomMax)
@@ -1414,7 +1651,7 @@ class Camera2VideoEngine(private val context: Context) {
         if (!gl.ensureStarted()) return false
         if (preview != null && !preview.isValid) return false
         gl.setPreview(preview)
-        gl.setSensorOrientation(sensorOrientationOf(id))
+        gl.setSensorOrientation(sensorOrientationOf(forcedPhysicalCameraId ?: id))
         camSurface = gl.cameraSurface(cfg.recordSize.width, cfg.recordSize.height) ?: return false
         var dev: CameraDevice? = null
         for (attempt in 1..5) {
@@ -1429,11 +1666,23 @@ class Camera2VideoEngine(private val context: Context) {
         return ok.also { if (!it) closeCamera() }
     }
 
-    suspend fun switchCamera(id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float, camMagHw: Float = magNew): Boolean {
+    suspend fun switchCamera(
+        id: String, cfg: VideoConfig, startZoom: Float, magOld: Float, magNew: Float,
+        camMagHw: Float = magNew, forcedPhysicalCameraId: String? = null
+    ): Boolean {
+        if (forcedPhysicalCameraId != null && id !in manager.cameraIdList) {
+            lastSessionFailureReason =
+                "logical camera $id is not in cameraIdList and cannot be opened"
+            Log.w(tag, "UW alternative unsupported: $lastSessionFailureReason")
+            return false
+        }
+        val switchStartMs = android.os.SystemClock.elapsedRealtime()
+        switchStartedAtMs = switchStartMs
+        switchTargetId = id
         if (recording && videoColorProfile == VideoColorProfile.LOG10) {
             val current = config
             if (current == null || cfg.recordSize != current.recordSize ||
-                cfg.fpsRange.upper != current.fpsRange.upper
+                cfg.targetFps != current.targetFps
             ) {
                 // The Main10 encoder surface format is fixed for the file.
                 return false
@@ -1444,9 +1693,22 @@ class Camera2VideoEngine(private val context: Context) {
         gl.beginSwitch(magOld, magNew)
         gl.setCameraMag(camMagHw)
         closeCamera()
+        this.forcedPhysicalCameraId = forcedPhysicalCameraId
+        lastSessionFailureReason = null
+        logicalParentId = if (forcedPhysicalCameraId != null) id else try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                manager.getCameraCharacteristics(id).physicalCameraIds.isNotEmpty()
+            ) id else null
+        } catch (_: Exception) { null }
+        if (forcedPhysicalCameraId != null) activePhysicalId = forcedPhysicalCameraId
+        Log.i(
+            tag,
+            "Lens switch phases: id=$id closeMs=" +
+                (android.os.SystemClock.elapsedRealtime() - switchStartMs)
+        )
         stillCaptureEnabled = keepStillCapture
         if (stillCaptureEnabled) {
-            stillReader = createStillReader(id, stillAspectRatio)
+            stillReader = createStillReader(id, stillAspectRatio, forcedPhysicalCameraId ?: id)
             if (stillReader == null) {
                 gl.abortSwitch()
                 return false
@@ -1456,7 +1718,7 @@ class Camera2VideoEngine(private val context: Context) {
         config = cfg
         zoomRatio = startZoom.coerceIn(cfg.zoomMin, cfg.zoomMax)
         latestPendingZoom.set(zoomRatio)
-        gl.setSensorOrientation(sensorOrientationOf(id))
+        gl.setSensorOrientation(sensorOrientationOf(forcedPhysicalCameraId ?: id))
         camSurface = gl.cameraSurface(cfg.recordSize.width, cfg.recordSize.height)
         var dev: CameraDevice? = null
         for (attempt in 1..4) {
@@ -1471,8 +1733,20 @@ class Camera2VideoEngine(private val context: Context) {
             return false
         }
         device = dev
+        Log.i(
+            tag,
+            "Lens switch phases: id=$id openMs=" +
+                (android.os.SystemClock.elapsedRealtime() - switchStartMs)
+        )
         val ok = configureSession()
+        Log.i(
+            tag,
+            "Lens switch phases: id=$id configured=$ok sessionMs=" +
+                (android.os.SystemClock.elapsedRealtime() - switchStartMs)
+        )
         if (!ok) {
+            switchStartedAtMs = 0L
+            switchTargetId = null
             gl.abortSwitch()
             fatal("Sensor $id session could not be configured")
         }
@@ -1688,7 +1962,7 @@ class Camera2VideoEngine(private val context: Context) {
                         set(CaptureRequest.CONTROL_AF_MODE, afMode)
                         set(CaptureRequest.JPEG_QUALITY, jpegQuality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, ((jpegOrientation % 360) + 360) % 360)
-                        applyZoomToBuilder(this, zoomRatio)
+                        applyZoomToBuilder(this, if (stillCropRatio > 1f) stillCropRatio else zoomRatio)
                         applyProOptionsToBuilder(this)
                         // Flash keys LAST: applyProOptionsToBuilder writes CONTROL_AE_MODE
                         // (ON, or OFF for manual exposure) and used to overwrite the
@@ -1949,7 +2223,7 @@ class Camera2VideoEngine(private val context: Context) {
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setOutputFile(pfd.fileDescriptor)
             r.setVideoEncodingBitRate(effectiveBitrate)
-            r.setVideoFrameRate(cfg.fpsRange.upper)
+            r.setVideoFrameRate(cfg.targetFps)
             // Cinematic composes in display-oriented output space, so a
             // landscape phone records 1920x1080 instead of a portrait
             // file containing a rotated scene. Other modes keep the
@@ -2040,7 +2314,7 @@ class Camera2VideoEngine(private val context: Context) {
         }
         val recW = cfg.recordSize.height
         val recH = if (videoAspect43) (recW * 4 / 3) / 2 * 2 else cfg.recordSize.width
-        val fps = cfg.fpsRange.upper
+        val fps = cfg.targetFps
         val defaultBitrate = when {
             cfg.recordSize.height >= 2160 && fps > 30 -> 90_000_000
             cfg.recordSize.height >= 2160 -> 60_000_000
@@ -2278,6 +2552,9 @@ class Camera2VideoEngine(private val context: Context) {
         gl.setPreview(null)
         previewSurface = null
         cameraId = null
+        logicalParentId = null
+        forcedPhysicalCameraId = null
+        activePhysicalId = null
     }
 
     suspend fun destroy() {

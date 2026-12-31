@@ -110,6 +110,8 @@ fun FullProSettingsScreen(
     onSelectResolution: (VideoRes) -> Unit,
     onSelectFps: (TargetFps) -> Unit,
     onSupportsFps: (Int) -> Boolean,
+    ultraWideFailureReason: String? = null,
+    onUltraWideRetry: () -> Unit = {},
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
@@ -321,6 +323,36 @@ fun FullProSettingsScreen(
                                 subtitle = tr("Saves HDR JPEGs with a gain map: more vivid colors and highlight detail in Gallery. Needs Android 14+ and a camera that supports it; ignored in high resolution mode."),
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
+                            )
+                            // Experimental UW GL crop: native logical zoom
+                            // below 1x warps/blocks on some HALs. Unsupported
+                            // phones keep native zoom and see the reason.
+                            val ultraWideLens = cameraPlan.lenses.firstOrNull {
+                                it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
+                            }
+                            val ultraWideSupported =
+                                cameraPlan.ultraWideAlternativeReady
+                            ProSwitchRow(
+                                title = tr("Experimental ultra-wide GL crop"),
+                                subtitle = if (ultraWideFailureReason != null) {
+                                    tr(
+                                        "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
+                                        ultraWideFailureReason
+                                    )
+                                } else if (ultraWideSupported) {
+                                    tr("Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.")
+                                } else {
+                                    tr("Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.")
+                                },
+                                checked = settings.experimentalUltraWideGlCrop && ultraWideSupported,
+                                onCheckedChange = {
+                                    if (ultraWideSupported) {
+                                        settings.experimentalUltraWideGlCrop = it
+                                        settings.save()
+                                        if (it) onUltraWideRetry()
+                                        onProParametersChanged()
+                                    }
+                                }
                             )
                             if (caps.motionPhotoSupported) {
                                 ProSwitchRow(
@@ -697,18 +729,21 @@ fun FullProSettingsScreen(
 
                             SettingsGroupLabel(tr("Frame Rate (FPS)"))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf(TargetFps.FPS_30, TargetFps.FPS_60).filter {
-                                    (it != TargetFps.FPS_60 ||
-                                        (camera2Active && onSupportsFps(60)) ||
-                                        (!camera2Active && (caps.supports60fps || onSupportsFps(60)))) &&
-                                        (it != TargetFps.FPS_30 || caps.supports30fps || onSupportsFps(30))
-                                }.forEach { fps ->
+                                // Always show both rates. 60 FPS is a
+                                // resolution-specific capability: enabled
+                                // exactly where the capability matrix (or
+                                // the live engine) proves it, disabled
+                                // with the chip visible elsewhere instead
+                                // of vanishing at every resolution.
+                                listOf(TargetFps.FPS_30, TargetFps.FPS_60).forEach { fps ->
                                     // 30 and 60 are always selectable: the supported ranges shown are those of the CURRENT session
                                     // (at 60 FPS they only contain 60), so checking them here used to lock the 30 FPS chip.
                                     val logFpsOk = fps != TargetFps.FPS_60 ||
                                         settings.videoColorProfile != VideoColorProfile.LOG10 ||
                                         LogVideoSupport.encoderSizeForResolution(selectedRes, settings.videoAspectRatio == VideoAspectRatio.RATIO_4_3).let { (encW, encH) -> LogVideoSupport.supportsHevcMain10(encW, encH, 60) }
-                                    val enabled = !recordingActive && logFpsOk
+                                    val fpsOk = fps != TargetFps.FPS_60 ||
+                                        onSupportsFps(60)
+                                    val enabled = !recordingActive && logFpsOk && fpsOk
                                     ProChoiceChip(
                                         label = fps.label,
                                         selected = selectedFps == fps,

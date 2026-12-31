@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Khóa đường chân trời không khả dụng trên điện thoại này",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Khóa đường chân trời không thể khởi động pipeline Camera2 trên điện thoại này",
   "This phone does not support front and rear cameras at the same time": "Điện thoại này không hỗ trợ camera trước và sau cùng lúc",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Ghi kép cần Android 9 trở lên cho camera đồng thời",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Không thể bắt đầu ghi kép: điện thoại này từ chối camera trước và sau đồng thời",
   "Dual camera disconnected": "Camera kép đã ngắt kết nối",
   "Dual camera error": "Lỗi camera kép",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Không thể bắt đầu Flat trên điện thoại này",
   "This lens does not support the selected video color profile": "Ống kính này không hỗ trợ hồ sơ màu video đã chọn",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS không khả dụng với LOG 10-bit ở độ phân giải này",
+  "60 FPS is not available at this resolution": "60 FPS không khả dụng ở độ phân giải này",
+  "Experimental ultra-wide GL crop": "Cắt GL góc siêu rộng thử nghiệm",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Dưới 1x, cắt hình ảnh góc siêu rộng trong GL thay vì zoom HAL. Từ 1x trở lên dùng camera chính. Cùng trường nhìn trong ảnh và video.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Không khả dụng: không phát hiện ống kính góc siêu rộng dưới 1x trên điện thoại này, nên dùng zoom gốc.",
   "This resolution is not available with LOG 10-bit": "Độ phân giải này không khả dụng với LOG 10-bit",
   "LOG preview LUT": "LUT xem trước LOG",
   "Lock exposure ISO and white balance": "Khóa phơi sáng ISO và cân bằng trắng",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Không thể xác minh thiết bị nguồn từ tệp này. Các giá trị dành riêng cho thiết bị tuân theo tùy chọn nhập GCam của bạn.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Cấu hình này đến từ mẫu điện thoại khác. Các giá trị dành riêng cho thiết bị tuân theo tùy chọn nhập GCam của bạn.",
   "Hide full import report": "Ẩn báo cáo nhập đầy đủ",
-  "Show full import report": "Hiển thị báo cáo nhập đầy đủ"
+  "Show full import report": "Hiển thị báo cáo nhập đầy đủ",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Phương án góc siêu rộng đã thất bại trong phiên này ({0}); zoom gốc được sử dụng. Cài đặt của bạn được giữ nguyên: tắt rồi bật lại để thử lại.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Ghi hình kép cần Android 11 trở lên cho camera đồng thời"
 }

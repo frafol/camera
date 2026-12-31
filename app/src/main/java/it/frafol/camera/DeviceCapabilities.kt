@@ -9,6 +9,9 @@ import android.os.Build
 import android.media.AudioManager
 import android.media.MediaCodecList
 import android.media.MediaRecorder
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.util.Size
 import it.frafol.camera.AppLog as Log
 
 /**
@@ -23,6 +26,12 @@ data class DeviceCapabilities(
     val hasTelephoto: Boolean,
     val macroCapable: Boolean,
     val supports60fps: Boolean,
+    /** Exact resolutions with credible 60 FPS evidence on at least one rear sensor. */
+    val video60Resolutions: Set<VideoRes> = emptySet(),
+    /** Rear camera IDs with credible 60 FPS evidence at any supported resolution. */
+    val video60CameraIds: Set<String> = emptySet(),
+    /** Exact camera x resolution pairs with credible 60 FPS evidence. */
+    val video60Formats: Set<Pair<String, VideoRes>> = emptySet(),
     val supports30fps: Boolean,
     val supportedResolutions: Set<VideoRes>,
     val edgeModes: Set<Int>,
@@ -62,6 +71,14 @@ data class DeviceCapabilities(
     /** Recordable RGB10_A2 EGL config exists. */
     val egl10Supported: Boolean = false
 ) {
+    /** Any-camera evidence at this resolution; prefer the exact overload. */
+    fun supports60(resolution: VideoRes): Boolean =
+        if (video60Resolutions.isEmpty()) supports60fps else resolution in video60Resolutions
+
+    /** Exact lens/path evidence: this camera at this resolution. */
+    fun supports60(resolution: VideoRes, cameraId: String?): Boolean =
+        cameraId != null && (cameraId to resolution) in video60Formats
+
     fun nativeSlowMotion(rate: SlowMotionRate): Boolean =
         slowMotionFormats.any { it.fps == rate.fps }
 
@@ -155,26 +172,111 @@ data class DeviceCapabilities(
             }
 
             val fpsRanges = main?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            val fps60 = fpsRanges?.any { it.upper >= 60 } == true ||
-                idsToCheck.any { id ->
-                    try {
-                        manager.getCameraCharacteristics(id)
-                            .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                            ?.any { it.upper >= 60 } == true
-                    } catch (_: Exception) { false }
-                }
             val fps30 = fpsRanges?.any { it.upper >= 30 } != false
 
-            val sizes = try {
-                main?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                    ?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
-            } catch (_: Exception) { emptyList() }
-            val resolutions = buildSet {
-                if (sizes.any { maxOf(it.width, it.height) >= 3840 && minOf(it.width, it.height) >= 2160 }) add(VideoRes.UHD_4K)
-                if (sizes.any { maxOf(it.width, it.height) >= 1920 && minOf(it.width, it.height) >= 1080 }) add(VideoRes.FHD_1080)
-                if (sizes.any { maxOf(it.width, it.height) >= 1280 && minOf(it.width, it.height) >= 720 }) add(VideoRes.HD_720)
-                if (isEmpty()) { add(VideoRes.FHD_1080); add(VideoRes.HD_720) }
+            // 60 FPS is a camera x resolution property, not one AE-range boolean.
+            // Some HALs cap CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES at 30 while
+            // exposing a 16.7 ms recorder/PRIVATE stream and a 60 FPS
+            // CamcorderProfile (the stock-camera 4K60 path). Probe logical,
+            // every detected physical sensor (including a second telephoto),
+            // physical children and the front camera, then keep the exact
+            // resolutions that have credible evidence.
+            val videoIds = buildSet {
+                addAll(idsToCheck)
+                addAll(plan.lenses.map { it.id })
+                try {
+                    for (id in manager.cameraIdList) {
+                        val c = manager.getCameraCharacteristics(id)
+                        add(id)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            addAll(c.physicalCameraIds)
+                        }
+                    }
+                } catch (_: Exception) {}
             }
+            val video60Resolutions = mutableSetOf<VideoRes>()
+            val video60CameraIds = mutableSetOf<String>()
+            val video60Formats = mutableSetOf<Pair<String, VideoRes>>()
+            val resolutions = mutableSetOf<VideoRes>()
+            val matrixLog = mutableListOf<String>()
+            for (id in videoIds) {
+                val c = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { continue }
+                val facing = c.get(CameraCharacteristics.LENS_FACING)
+                val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
+                val recorderSizes = try {
+                    map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+                } catch (_: Exception) { emptyList() }
+                val privateSizes = try {
+                    map.getOutputSizes(ImageFormat.PRIVATE)?.toList().orEmpty()
+                } catch (_: Exception) { emptyList() }
+                val previewSizes = try {
+                    map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+                } catch (_: Exception) { emptyList() }
+                val aeMax = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    ?.maxOfOrNull { it.upper } ?: 0
+                for (res in VideoRes.entries) {
+                    val (w, h) = when (res) {
+                        VideoRes.HD_720 -> 1280 to 720
+                        VideoRes.FHD_1080 -> 1920 to 1080
+                        VideoRes.UHD_4K -> 3840 to 2160
+                    }
+                    val exact = listOf(Size(w, h), Size(h, w))
+                    val recorderSize = exact.firstOrNull { it in recorderSizes }
+                    val privateSize = exact.firstOrNull { it in privateSizes }
+                    if (facing == CameraCharacteristics.LENS_FACING_BACK &&
+                        (recorderSize != null || privateSize != null)
+                    ) resolutions += res
+                    if (recorderSize == null && privateSize == null) continue
+                    fun duration(klass: Class<*>, size: Size?): Long? = size?.let {
+                        try {
+                            map.getOutputMinFrameDuration(klass, it).takeIf { d -> d > 0L }
+                        } catch (_: Exception) { null }
+                    }
+                    fun duration(format: Int, size: Size?): Long? = size?.let {
+                        try {
+                            map.getOutputMinFrameDuration(format, it).takeIf { d -> d > 0L }
+                        } catch (_: Exception) { null }
+                    }
+                    val recorderDuration = duration(MediaRecorder::class.java, recorderSize)
+                        ?: duration(ImageFormat.PRIVATE, privateSize)
+                    val previewDuration = listOfNotNull(
+                        duration(ImageFormat.PRIVATE, privateSize),
+                        previewSizes.filter {
+                            maxOf(it.width, it.height) <= 1920 &&
+                                minOf(it.width, it.height) <= 1080
+                        }.mapNotNull { duration(SurfaceTexture::class.java, it) }.minOrNull()
+                    ).minOrNull()
+                    val highSpeedMax = try {
+                        exact.maxOfOrNull { size ->
+                            map.getHighSpeedVideoFpsRangesFor(size).maxOfOrNull { it.upper } ?: 0
+                        } ?: 0
+                    } catch (_: Exception) { 0 }
+                    val profileMax = VideoCapabilityProbe.profileMaxFps(id, Size(w, h))
+                    val evidence = CameraCapabilityPolicy.VideoEvidence(
+                        aeMaxFps = aeMax,
+                        highSpeedMaxFps = highSpeedMax,
+                        camcorderProfileMaxFps = profileMax,
+                        recorderMinFrameDurationNs = recorderDuration,
+                        previewMinFrameDurationNs = previewDuration,
+                        encoderSupportsFormat = VideoCapabilityProbe.encoderSupports(Size(w, h), 60)
+                    )
+                    val supports = CameraCapabilityPolicy.supportsVideoFps(evidence, 60)
+                    matrixLog += "$id/${res.name}:60=$supports ae=$aeMax hs=$highSpeedMax " +
+                        "profile=$profileMax recDur=$recorderDuration prevDur=$previewDuration " +
+                        "encoder=${evidence.encoderSupportsFormat}"
+                    if (supports && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                        video60Resolutions += res
+                        video60CameraIds += id
+                        video60Formats += id to res
+                    }
+                }
+            }
+            if (resolutions.isEmpty()) {
+                resolutions += VideoRes.FHD_1080
+                resolutions += VideoRes.HD_720
+            }
+            val fps60 = video60Resolutions.isNotEmpty()
+            Log.i(TAG, "Video 60 capability matrix: ${matrixLog.joinToString(" | ")}")
 
             val evStep = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
             val evRange = main?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
@@ -305,6 +407,9 @@ data class DeviceCapabilities(
                 hasTelephoto = plan.lensIds.containsKey(LensType.TELEPHOTO),
                 macroCapable = profile.macroLens != null || macroByHardware,
                 supports60fps = fps60,
+                video60Resolutions = video60Resolutions,
+                video60CameraIds = video60CameraIds,
+                video60Formats = video60Formats,
                 supports30fps = fps30,
                 supportedResolutions = resolutions,
                 edgeModes = main?.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES).asIntSet(),

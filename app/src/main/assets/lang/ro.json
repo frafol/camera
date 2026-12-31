@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "Blocarea orizontului nu este disponibilă pe acest telefon",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "Blocarea orizontului nu a putut porni pipeline-ul Camera2 pe acest telefon",
   "This phone does not support front and rear cameras at the same time": "Acest telefon nu acceptă camerele frontală și din spate în același timp",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "Înregistrarea duală necesită Android 9 sau mai nou pentru camere simultane",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "Înregistrarea duală nu a putut porni: acest telefon a refuzat camerele frontală și din spate simultane",
   "Dual camera disconnected": "Cameră duală deconectată",
   "Dual camera error": "Eroare cameră duală",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "Flat nu a putut porni pe acest telefon",
   "This lens does not support the selected video color profile": "Acest obiectiv nu suportă profilul de culoare video selectat",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS nu este disponibil cu LOG 10 biți la această rezoluție",
+  "60 FPS is not available at this resolution": "60 FPS nu este disponibil la această rezoluție",
+  "Experimental ultra-wide GL crop": "Crop GL ultra-wide experimental",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "Sub 1x, decupează imaginea ultra-wide în GL în loc de zoom HAL. De la 1x se folosește camera principală. Același câmp vizual în foto și video.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "Indisponibil: nu a fost detectat niciun obiectiv ultra-wide sub 1x pe acest telefon, așa că se folosește zoomul nativ.",
   "This resolution is not available with LOG 10-bit": "Această rezoluție nu este disponibilă cu LOG 10 biți",
   "LOG preview LUT": "LUT previzualizare LOG",
   "Lock exposure ISO and white balance": "Blochează expunerea ISO și balansul de alb",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "Dispozitivul sursă nu poate fi verificat din acest fișier. Valorile specifice dispozitivului urmează preferința ta de import GCam.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "Această configurație provine de la alt model de telefon. Valorile specifice dispozitivului urmează preferința ta de import GCam.",
   "Hide full import report": "Ascunde raportul complet de import",
-  "Show full import report": "Arată raportul complet de import"
+  "Show full import report": "Arată raportul complet de import",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "Alternativa ultra-wide a eșuat în această sesiune ({0}); se folosește zoomul nativ. Setarea este păstrată: oprește-o și pornește-o pentru a reîncerca.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "Înregistrarea duală necesită Android 11 sau mai nou pentru camere simultane"
 }

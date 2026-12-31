@@ -839,7 +839,6 @@
   "Horizon Lock is not available on this phone": "قفل الأفق غير متاح على هذا الهاتف",
   "Horizon Lock could not start the Camera2 pipeline on this phone": "تعذر على قفل الأفق بدء مسار Camera2 على هذا الهاتف",
   "This phone does not support front and rear cameras at the same time": "هذا الهاتف لا يدعم الكاميرا الأمامية والخلفية في الوقت نفسه",
-  "Dual recording needs Android 9 or newer for concurrent cameras": "يحتاج التسجيل المزدوج إلى Android 9 أو أحدث للكاميرات المتزامنة",
   "Dual recording could not start: this phone refused concurrent front and rear cameras": "تعذر بدء التسجيل المزدوج: رفض هذا الهاتف الكاميرا الأمامية والخلفية المتزامنتين",
   "Dual camera disconnected": "انقطع اتصال الكاميرا المزدوجة",
   "Dual camera error": "خطأ في الكاميرا المزدوجة",
@@ -978,6 +977,10 @@
   "Flat could not start on this phone": "تعذر بدء Flat على هذا الهاتف",
   "This lens does not support the selected video color profile": "هذه العدسة لا تدعم ملف لون الفيديو المحدد",
   "60 FPS is not available with LOG 10-bit at this resolution": "60 FPS غير متاح مع LOG 10 بت بهذه الدقة",
+  "60 FPS is not available at this resolution": "60 إطارًا في الثانية غير متاح بهذه الدقة",
+  "Experimental ultra-wide GL crop": "قص GL تجريبي للعدسة فائقة الاتساع",
+  "Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.": "أقل من 1x، قص صورة العدسة فائقة الاتساع في GL بدلاً من زوم HAL. عند 1x وما فوق تُستخدم الكاميرا الرئيسية. نفس مجال الرؤية في الصور والفيديو.",
+  "Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.": "غير متاح: لم يتم اكتشاف عدسة فائقة الاتساع أقل من 1x على هذا الهاتف، لذا يُستخدم الزوم الأصلي.",
   "This resolution is not available with LOG 10-bit": "هذه الدقة غير متاحة مع LOG 10 بت",
   "LOG preview LUT": "LUT معاينة LOG",
   "Lock exposure ISO and white balance": "قفل التعريض ISO وتوازن الأبيض",
@@ -1112,5 +1115,7 @@
   "The source device cannot be verified from this file. Device-specific values follow your GCam import preference.": "لا يمكن التحقق من جهاز المصدر من هذا الملف. تتبع القيم الخاصة بالجهاز تفضيل استيراد GCam لديك.",
   "This config comes from another phone model. Device-specific values follow your GCam import preference.": "يأتي هذا الإعداد من طراز هاتف آخر. تتبع القيم الخاصة بالجهاز تفضيل استيراد GCam لديك.",
   "Hide full import report": "إخفاء تقرير الاستيراد الكامل",
-  "Show full import report": "إظهار تقرير الاستيراد الكامل"
+  "Show full import report": "إظهار تقرير الاستيراد الكامل",
+  "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.": "فشل بديل الزاوية فائقة الاتساع في هذه الجلسة ({0})؛ يتم استخدام التكبير الأصلي. تم الاحتفاظ بإعدادك: أوقفه ثم شغّله للمحاولة مجددًا.",
+  "Dual recording needs Android 11 or newer for concurrent cameras": "يتطلب التسجيل المزدوج Android 11 أو أحدث للكاميرات المتزامنة"
 }
