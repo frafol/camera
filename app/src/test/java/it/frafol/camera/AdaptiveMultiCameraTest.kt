@@ -667,4 +667,97 @@ class AdaptiveMultiCameraTest {
         assertTrue(hiddenPairs.all { it.lensIds.size == 2 })
     }
 
+    @Test
+    fun runtimeRetryGateSuspendsAfterSecondFailureDespiteSuccessfulBind() {
+        val gate = AdaptiveRuntimeRetryGate(stableResetMs = 300_000L)
+        // First runtime failure: one retry is allowed.
+        assertEquals(
+            AdaptiveRuntimeRetryGate.Decision.RETRY_ONCE,
+            gate.onRuntimeFailure(nowMs = 1_000L, recording = false)
+        )
+        // The retry bind succeeds. That must NOT clear the count.
+        gate.onBindSuccess(nowMs = 2_000L)
+        assertEquals(1, gate.failureCount)
+        // Second failure shortly after, successful bind in between:
+        // suspend for the session instead of looping forever.
+        assertEquals(
+            AdaptiveRuntimeRetryGate.Decision.SUSPEND_SESSION,
+            gate.onRuntimeFailure(nowMs = 3_000L, recording = false)
+        )
+        assertEquals(2, gate.failureCount)
+        // Explicit user Retry is the immediate reset.
+        gate.resetExplicit()
+        assertEquals(0, gate.failureCount)
+        assertEquals(
+            AdaptiveRuntimeRetryGate.Decision.RETRY_ONCE,
+            gate.onRuntimeFailure(nowMs = 4_000L, recording = false)
+        )
+    }
+
+    @Test
+    fun runtimeRetryGateResetsOnlyAfterLongStableRun() {
+        val gate = AdaptiveRuntimeRetryGate(stableResetMs = 300_000L)
+        gate.onRuntimeFailure(nowMs = 0L, recording = false)
+        gate.onBindSuccess(nowMs = 1_000L)
+        // Stable ticks before the threshold keep the count.
+        assertFalse(gate.onStableTick(nowMs = 1_000L + 299_999L))
+        assertEquals(1, gate.failureCount)
+        // A genuinely long stable run clears it.
+        assertTrue(gate.onStableTick(nowMs = 1_000L + 300_000L))
+        assertEquals(0, gate.failureCount)
+        // Recording failures never retry in place.
+        assertEquals(
+            AdaptiveRuntimeRetryGate.Decision.SUSPEND_SESSION,
+            gate.onRuntimeFailure(nowMs = 400_000L, recording = true)
+        )
+    }
+
+    @Test
+    fun longAnimationSameLensRequestsProduceOneBind() {
+        // Real switch flow: coalesce window fires, bind starts, then
+        // the long spring animation keeps publishing the same
+        // destination for many frames. Exactly one bind may run.
+        val gate = AdaptiveSwitchBindGate()
+        var bindCount = 0
+        fun request(lensId: String) {
+            when (gate.request(lensId)) {
+                AdaptiveSwitchBindGate.RequestDecision.SCHEDULE -> {
+                    if (gate.beginBind(lensId)) bindCount++
+                }
+                AdaptiveSwitchBindGate.RequestDecision.IGNORE_ALREADY_BINDING,
+                AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST -> Unit
+            }
+        }
+        request("tele")
+        repeat(60) { request("tele") } // spring frames during the bind
+        assertEquals(1, bindCount)
+        // Bind finishes; no pending same-lens request is rebound.
+        assertNull(gate.finishBind("tele"))
+        assertEquals(1, bindCount)
+    }
+
+    @Test
+    fun differentLensDuringBindChainsLatestOnce() {
+        val gate = AdaptiveSwitchBindGate()
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.SCHEDULE,
+            gate.request("tele")
+        )
+        assertTrue(gate.beginBind("tele"))
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST,
+            gate.request("wide")
+        )
+        // Latest destination wins over an earlier pending one.
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST,
+            gate.request("ultra")
+        )
+        assertEquals("ultra", gate.finishBind("tele"))
+        // Returning inside the active group cancels the pending chain.
+        assertTrue(gate.beginBind("ultra"))
+        gate.request("wide")
+        gate.cancelPending()
+        assertNull(gate.finishBind("ultra"))
+    }
 }

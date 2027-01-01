@@ -835,6 +835,16 @@ class GlVideoPipeline(
     private var adaptiveLastSwitchToId: String? = null
     private var adaptiveStaleReported = false
     private var adaptiveLastStatusEmitNs = 0L
+    // Recording group reconfiguration hold: while cameras are closed
+    // and a new partial group is configured, the last displayed frame
+    // (captured into holdTex) is re-rendered to preview/recorder/live
+    // at the recording frame rate. Encoder, muxer, audio and file are
+    // untouched; only the camera sessions change underneath.
+    @Volatile private var adaptiveHoldActive = false
+    private var adaptiveHoldLensFactor = 1f
+    private var adaptiveHoldMagAtCapture = 1f
+    private var adaptiveHoldIntervalMs = 33L
+    val isAdaptiveHoldActive: Boolean get() = adaptiveHoldActive
 
     /**
      * Adaptive status callback, invoked on the GL thread on configure,
@@ -859,6 +869,10 @@ class GlVideoPipeline(
     private val adaptiveWatchdog = object : Runnable {
         override fun run() {
             if (!started || !adaptiveConfigured) return
+            if (adaptiveHoldActive) {
+                handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
+                return
+            }
             val nowNs = SystemClock.elapsedRealtimeNanos()
             val displayed = displayedAdaptiveSource()
             if (displayed != null &&
@@ -1131,8 +1145,18 @@ class GlVideoPipeline(
     private val ticker = object : Runnable {
         override fun run() {
             if (mode == Mode.NORMAL || !started) return
-            renderFrameAll()
-            handler.postDelayed(this, 8) // 120 Hz during sensor switch
+            if (adaptiveHoldActive) {
+                renderCurrentFrame(0L)
+            } else {
+                renderFrameAll()
+            }
+            // 120 Hz during a normal sensor switch; at the recording
+            // frame rate while holding the last frame for an adaptive
+            // group reconfiguration, so the encoder sees a normal
+            // cadence of repeated frames, not a 120 fps burst.
+            handler.postDelayed(
+                this, if (adaptiveHoldActive) adaptiveHoldIntervalMs else 8L
+            )
         }
     }
 
@@ -1372,6 +1396,88 @@ class GlVideoPipeline(
     }
 
     /**
+     * Starts holding the last displayed adaptive frame while the
+     * engine reconfigures camera sessions for a lens outside the
+     * current partial group during recording. The held frame is
+     * re-rendered to preview, recorder and live outputs at
+     * [targetFps]; encoder/muxer/audio/file are never touched.
+     * Returns false when there is no displayed frame to hold.
+     */
+    fun beginAdaptiveHold(targetFps: Int): Boolean {
+        if (!adaptiveConfigured || !thread.isAlive) return false
+        return sync {
+            val displayed = displayedAdaptiveSource()
+            if (displayed == null || displayed.frameCount == 0L) {
+                false
+            } else {
+                adaptiveHoldLensFactor =
+                    displayed.config.lensFactor.coerceAtLeast(0.05f)
+                adaptiveHoldMagAtCapture = trackMag
+                // Bake the current crop into the hold texture: the
+                // full-FOV hold capped at the transition scale would
+                // jump wide when heading for a long tele.
+                captureHold(
+                    (trackMag / adaptiveHoldLensFactor)
+                        .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+                )
+                if (holdTex == 0) {
+                    false
+                } else {
+                    adaptiveHoldIntervalMs =
+                        (1000L / targetFps.coerceIn(1, 120)).coerceAtLeast(8L)
+                    adaptiveHoldActive = true
+                    mode = Mode.GAP
+                    gotFirstFrame = true
+                    curHold = adaptiveHoldScale()
+                    curResidual = 1f
+                    curBlur = 0f
+                    gapStartNs = SystemClock.elapsedRealtimeNanos()
+                    handler.removeCallbacks(ticker)
+                    handler.post(ticker)
+                    Log.i(
+                        tag,
+                        "adaptive hold started lens=${displayed.config.id} " +
+                            "factor=$adaptiveHoldLensFactor fps=$targetFps"
+                    )
+                    true
+                }
+            }
+        } ?: false
+    }
+
+    /**
+     * Ends the recording hold and renders the now-displayed source
+     * (the desired lens, whose first frame the engine waited for).
+     */
+    fun endAdaptiveHold() {
+        if (!thread.isAlive) {
+            adaptiveHoldActive = false
+            return
+        }
+        sync {
+            if (!adaptiveHoldActive) return@sync Unit
+            adaptiveHoldActive = false
+            handler.removeCallbacks(ticker)
+            mode = Mode.NORMAL
+            curBlur = 0f
+            if (displayedAdaptiveSource() == null) {
+                gotFirstFrame = false
+            } else {
+                gotFirstFrame = true
+                renderCurrentAdaptiveFrame()
+            }
+            Log.i(tag, "adaptive hold ended displayed=$adaptiveDisplayedId")
+            Unit
+        }
+    }
+
+    private fun adaptiveHoldScale(): Float =
+        // Crop at capture is baked into holdTex; only the relative
+        // zoom since capture applies, so pinch during the gap tracks.
+        (trackMag / adaptiveHoldMagAtCapture.coerceAtLeast(0.01f))
+            .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+
+    /**
      * Releases all adaptive sources and returns to single-source mode
      * (YUV ImageReaders are closed and their textures deleted).
      * Blocks on the GL thread like [configureAdaptiveSources]. The
@@ -1447,6 +1553,44 @@ class GlVideoPipeline(
             sources = emptyList()
         )
 
+    /**
+     * Content proof for frame verification: ids of sources whose mean
+     * colour is chroma-zero green (G dominant, R/B near zero), the
+     * signature of a YUV/PRIVATE format mismatch on physical streams
+     * (Edge 60 Pro logical group: green below 3x). A real green scene
+     * can false-positive; the caller then tries the next format or
+     * the original route, which is the safe direction.
+     */
+    fun adaptiveGreenSourceIds(): List<String> {
+        if (!adaptiveConfigured || !thread.isAlive) return emptyList()
+        return sync {
+            val previousDisplayed = adaptiveDisplayedId
+            val green = mutableListOf<String>()
+            val mean = FloatArray(3)
+            for (source in adaptiveSources) {
+                if (source.frameCount == 0L) continue
+                adaptiveDisplayedId = source.config.id
+                adaptiveDisplayedWidth = source.config.width
+                adaptiveDisplayedHeight = source.config.height
+                adaptiveDisplayedOrientation = source.orientationDegrees
+                if (meanOf(false, 1f, mean)) {
+                    Log.i(
+                        tag,
+                        "adaptive source ${source.config.id} meanRgb=" +
+                            "${mean[0]},${mean[1]},${mean[2]}"
+                    )
+                    if (mean[1] > 0.20f && mean[1] > mean[0] * 2.2f &&
+                        mean[1] > mean[2] * 2.2f
+                    ) {
+                        green += source.config.id
+                    }
+                }
+            }
+            adaptiveDisplayedId = previousDisplayed
+            green
+        } ?: emptyList()
+    }
+
     private fun configureAdaptiveSourcesOnGl(
         configs: List<GlAdaptiveSourceConfig>,
         initialSourceId: String?
@@ -1472,9 +1616,11 @@ class GlVideoPipeline(
         adaptiveLastSwitchFromId = null
         adaptiveLastSwitchToId = null
         adaptiveStaleReported = false
-        mode = Mode.NORMAL
+        if (!adaptiveHoldActive) {
+            mode = Mode.NORMAL
+            gotFirstFrame = false
+        }
         awaitingStream = false
-        gotFirstFrame = false
         dnValid = false
         dnHavePrev = false
         invalidateCinematicMask()
@@ -1610,9 +1756,11 @@ class GlVideoPipeline(
         adaptiveDisplayedHeight = 0
         adaptivePendingSinceNs = 0L
         adaptiveStaleReported = false
-        mode = Mode.NORMAL
+        if (!adaptiveHoldActive) {
+            mode = Mode.NORMAL
+            gotFirstFrame = false
+        }
         awaitingStream = false
-        gotFirstFrame = false
         dnValid = false
         dnHavePrev = false
         invalidateCinematicMask()
@@ -2562,6 +2710,7 @@ class GlVideoPipeline(
         adaptiveDisplayedHeight = 0
         adaptivePendingSinceNs = 0L
         adaptiveStaleReported = false
+        adaptiveHoldActive = false
         gotFirstFrame = false
         try { st?.release() } catch (_: Exception) {}
         try { camSurface?.release() } catch (_: Exception) {}
@@ -2769,6 +2918,24 @@ class GlVideoPipeline(
      */
     private fun handleAdaptiveLatchedFrames(updated: List<AdaptiveSource>) {
         if (updated.isEmpty()) return
+        if (adaptiveHoldActive) {
+            // Frames are latched/counted (frame proof for the new
+            // group) and the requested source may become displayed,
+            // but nothing renders over the held frame until the
+            // engine ends the hold on the first desired-lens frame.
+            val requested = adaptiveSources.firstOrNull {
+                it.config.id == adaptiveRequestedId
+            }
+            if (requested != null && requested in updated &&
+                adaptiveDisplayedId != requested.config.id
+            ) {
+                activateAdaptiveSource(
+                    requested, SystemClock.elapsedRealtimeNanos(),
+                    requestedSwitch = true
+                )
+            }
+            return
+        }
         val nowNs = SystemClock.elapsedRealtimeNanos()
         val displayed = displayedAdaptiveSource()
         val requested = adaptiveSources.firstOrNull {
@@ -3073,6 +3240,17 @@ class GlVideoPipeline(
      * displayed source, so every output shows the selected lens.
      */
     private fun renderCurrentFrame(sensorTimestampNs: Long) {
+        if (adaptiveHoldActive) {
+            // Hold frame only: no denoise/cinematic pass may draw the
+            // stale single-source texture over it. Live outputs draw
+            // the hold texture themselves.
+            deliverStreamFrame()
+            renderLiveEncoderFrame()
+            renderFrameAll(
+                previewOnly = false, sensorTimestampNs = sensorTimestampNs
+            )
+            return
+        }
         if (videoColorProfile == VideoColorProfile.OFF) {
             runDenoisePass()
             runCinematicPasses()
@@ -3086,6 +3264,10 @@ class GlVideoPipeline(
         when (mode) {
             Mode.NORMAL -> renderFrameAll(previewOnly = false, sensorTimestampNs = sensorTimestampNs)
             Mode.GAP -> {
+                if (adaptiveHoldActive) {
+                    renderFrameAll(previewOnly = false, sensorTimestampNs = sensorTimestampNs)
+                    return
+                }
                 val streamOk = !awaitingStream || (SystemClock.elapsedRealtimeNanos() - gapStartNs) > 700_000_000L
                 if (streamOk) {
                     newFrames++
@@ -3563,9 +3745,15 @@ class GlVideoPipeline(
         try {
             val outputRotation = streamRotationDegrees()
             val textureRotation = liveRotation()
-            val (outWidth, outHeight) = streamBufferDimensions(
-                activeFrameWidth(), activeFrameHeight(), outputRotation
-            )
+            val (outWidth, outHeight) = if (
+                adaptiveHoldActive && holdW > 0 && holdH > 0
+            ) {
+                streamBufferDimensions(holdW, holdH, outputRotation)
+            } else {
+                streamBufferDimensions(
+                    activeFrameWidth(), activeFrameHeight(), outputRotation
+                )
+            }
             EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
             val target = acquireStreamTarget(outWidth, outHeight) ?: return
             try {
@@ -3575,7 +3763,11 @@ class GlVideoPipeline(
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 streamRenderPass = true
                 try {
-                    drawLive(textureRotation, swZoom, 1f)
+                    if (adaptiveHoldActive) {
+                        drawHold(0, adaptiveHoldScale(), 1f)
+                    } else {
+                        drawLive(textureRotation, swZoom, 1f)
+                    }
                 } finally {
                     streamRenderPass = false
                 }
@@ -3680,7 +3872,11 @@ class GlVideoPipeline(
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             streamRenderPass = true
             try {
-                drawLive(liveRotation(), swZoom, 1f)
+                if (adaptiveHoldActive) {
+                    drawHold(0, adaptiveHoldScale(), 1f)
+                } else {
+                    drawLive(liveRotation(), swZoom, 1f)
+                }
             } finally {
                 streamRenderPass = false
             }
@@ -3865,8 +4061,17 @@ class GlVideoPipeline(
         curHold = holdScaleAt(nowNs)
         when (mode) {
             Mode.GAP -> {
-                curResidual = holdResidual
-                curBlur = TransitionTuning.blurMax * smooth((nowNs - gapStartNs) / 1e6 / TransitionTuning.blurInMs.coerceAtLeast(1f))
+                if (adaptiveHoldActive) {
+                    // Held frame follows the requested magnification
+                    // as a crop of the previous lens until the new
+                    // lens delivers; no transition blur in the file.
+                    curHold = adaptiveHoldScale()
+                    curResidual = 1f
+                    curBlur = 0f
+                } else {
+                    curResidual = holdResidual
+                    curBlur = TransitionTuning.blurMax * smooth((nowNs - gapStartNs) / 1e6 / TransitionTuning.blurInMs.coerceAtLeast(1f))
+                }
             }
             Mode.REVEAL -> {
                 val p = ((nowNs - revealStartNs) / 1e6 / TransitionTuning.revealMs).coerceIn(0.0, 1.0)
@@ -3929,7 +4134,9 @@ class GlVideoPipeline(
         val cinematicFinal = cinematicEnabled && mode == Mode.NORMAL &&
             sceneTex != 0 && composedW > 0 && composedH > 0 &&
             videoColorProfile == VideoColorProfile.OFF
-        val frameAspect = if (cinematicFinal) {
+        val frameAspect = if (adaptiveHoldActive && holdW > 0 && holdH > 0) {
+            holdW.toFloat() / holdH.toFloat()
+        } else if (cinematicFinal) {
             composedW.toFloat() / composedH.toFloat()
         } else {
             (min(activeFrameWidth(), activeFrameHeight()).toFloat() /
@@ -4198,7 +4405,12 @@ class GlVideoPipeline(
             // (preview/recorder/live/cinematic scene/hold) is shared.
             drawYuv(adaptive, rot, effectiveScale, alpha,
                 applyHorizon, horizonAspect, horizonCrop)
-        } else if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
+        } else if (!adaptiveConfigured && dnEnabled && dnValid &&
+            dnTex[dnCur] != 0
+        ) {
+            // Denoise history/texture belong to the single-source
+            // pipeline; adaptive sources draw directly so a stale
+            // denoise texture can never tint/replace a lens frame.
             val p = texProg ?: return
             // dnTex is already upright (rotation baked in by the denoise pass), like holdTex.
             draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, effectiveScale, alpha,
@@ -4334,7 +4546,7 @@ class GlVideoPipeline(
             applyHorizon, horizonAspect, horizonCrop)
     }
 
-    private fun captureHold() {
+    private fun captureHold(bakedCropScale: Float = 1f) {
         val w = min(activeFrameWidth(), activeFrameHeight())
         val h = max(activeFrameWidth(), activeFrameHeight())
         if (holdTex == 0 || holdW != w || holdH != h) {
@@ -4374,7 +4586,7 @@ class GlVideoPipeline(
         internalColorPass = true
         cinematicInternalPass = true
         try {
-            drawLive(liveRotation(), 1f, 1f)
+            drawLive(liveRotation(), bakedCropScale, 1f)
         } finally {
             cinematicInternalPass = false
             internalColorPass = false

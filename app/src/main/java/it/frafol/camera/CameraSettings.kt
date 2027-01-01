@@ -247,19 +247,17 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      * when it cannot be used the original switching method is the
      * fallback. Default off.
      *
-     * Migration: if the new key is absent but the legacy ultra-wide GL
-     * crop experiment was on, this starts on, so users who had opted
-     * into the old experiment keep an experimental fast-switch path
-     * instead of silently losing it. The migrated value is persisted by
-     * the next [save]; until then the derivation is idempotent because
-     * the legacy key is left untouched.
+     * Default off, explicit opt-in only. The legacy ultra-wide GL crop
+     * experiment must never auto-enable this: field report on Edge
+     * 60 Pro showed adaptive starting by itself after the 1.12.0
+     * migration derived it from the legacy key. The V2 key therefore
+     * starts absent (= off) for everyone, including users whose
+     * migrated 1.12.0 value was persisted as true; only toggling the
+     * switch in Settings writes it. The legacy ultra-wide experiment
+     * keeps its own key and route while adaptive is off.
      */
     var experimentalAdaptiveMultiCamera by mutableStateOf(
-        if (prefs.contains("experimentalAdaptiveMultiCamera")) {
-            prefs.getBoolean("experimentalAdaptiveMultiCamera", false)
-        } else {
-            experimentalUltraWideGlCrop
-        }
+        prefs.getBoolean("experimentalAdaptiveMultiCameraV2", false)
     )
 
     /**
@@ -272,7 +270,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      */
     fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
         experimentalAdaptiveMultiCamera = enabled
-        if (!enabled) experimentalUltraWideGlCrop = false
+        // Independent experiments: turning adaptive off must not clear
+        // the legacy ultra-wide opt-in, and vice versa.
     }
     /** RAW + JPEG (DNG) in Photo and Pro, only where the camera exposes RAW. */
     var rawJpeg by mutableStateOf(prefs.getBoolean("rawJpeg", false))
@@ -449,9 +448,12 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
             .putBoolean("motionPhoto", motionPhoto)
-            // Legacy key written back unchanged (rollback, see property doc);
-            // only cleared by updateExperimentalAdaptiveMultiCamera(false)/reset.
+            // Legacy ultra-wide key written back unchanged (its own
+            // experiment/rollback). Adaptive opt-in lives in the V2
+            // key; the old key is mirrored only so a 1.12.0 rollback
+            // sees the same explicit choice, never a migrated one.
             .putBoolean("experimentalUltraWideGlCrop", experimentalUltraWideGlCrop)
+            .putBoolean("experimentalAdaptiveMultiCameraV2", experimentalAdaptiveMultiCamera)
             .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)

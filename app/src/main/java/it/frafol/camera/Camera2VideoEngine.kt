@@ -1671,7 +1671,9 @@ class Camera2VideoEngine(private val context: Context) {
             request: CaptureRequest,
             failure: android.hardware.camera2.CaptureFailure
         ) {
-            if (!adaptiveActive || adaptiveFailureNotified) return
+            if (!adaptiveActive || adaptiveFailureNotified ||
+                adaptiveReconfiguring
+            ) return
             // FLUSHED is a normal consequence of session teardown/flush
             // and isolated failures happen on healthy HALs: ignore both.
             if (failure.reason ==
@@ -2068,11 +2070,21 @@ class Camera2VideoEngine(private val context: Context) {
             adaptiveStillReaders = emptyMap()
             val previous = adaptiveStatus
             publishAdaptiveStatus(
-                AdaptiveEngineStatus(
-                    fallbackReason = previous.fallbackReason,
-                    attemptSummary = previous.attemptSummary,
-                    modeName = previous.modeName
-                )
+                if (adaptiveReconfiguring) {
+                    // Recording reconfigure: keep reporting the group
+                    // being swapped out; the GL hold frame is feeding
+                    // preview/recorder meanwhile.
+                    previous.copy(
+                        fallbackReason = "reconfiguring camera sessions " +
+                            "while recording; holding last frame"
+                    )
+                } else {
+                    AdaptiveEngineStatus(
+                        fallbackReason = previous.fallbackReason,
+                        attemptSummary = previous.attemptSummary,
+                        modeName = previous.modeName
+                    )
+                }
             )
             closeAdaptiveAttempt(devices, sessions, readers)
             // closeAdaptiveAttempt cleared GL sources; fall through to the
@@ -3287,6 +3299,18 @@ class Camera2VideoEngine(private val context: Context) {
     private var adaptivePlan: AdaptivePlan? = null
     private var adaptiveAttemptResults: List<String> = emptyList()
     private val adaptiveCache = AdaptiveAttemptCache()
+    @Volatile private var adaptiveReconfiguring = false
+    private data class AdaptiveBindContext(
+        val preview: Surface?,
+        val cfg: VideoConfig,
+        val modeName: String,
+        val effectiveLenses: List<CameraLens>,
+        val originalCameraId: String?,
+        val torch: Boolean,
+        val enableStillCapture: Boolean,
+        val stillAspect: Float
+    )
+    private var adaptiveBindContext: AdaptiveBindContext? = null
     private var adaptiveCacheLoaded = false
     @Volatile private var adaptiveGeneration = 0L
 
@@ -3364,15 +3388,29 @@ class Camera2VideoEngine(private val context: Context) {
     ): List<AdaptiveStreamVariant> {
         val exact = cfg.recordSize
         val variants = mutableListOf<AdaptiveStreamVariant>()
-        // PRIVATE (SurfaceTexture/OES) first because it feeds the existing
-        // GL pipeline directly; YUV equal-size is the Android-guaranteed
-        // logical substitution and is tried next when the GL pipeline
-        // exposes YUV sources. Still readers are attempted before
-        // preview-only so Photo does not silently lose full-res capture.
-        for (outputType in listOf(
-            AdaptiveOutputType.PRIVATE,
-            AdaptiveOutputType.YUV_420_888
-        )) {
+        // Logical-physical: YUV_420_888 first. PRIVATE physical
+        // streams are implementation-defined and on Edge 60 Pro they
+        // delivered chroma-zero green frames below the tele factor
+        // while frame proof passed; YUV is the Android-guaranteed
+        // logical substitution with an explicit format our shader
+        // converts. Concurrent independent cameras keep PRIVATE
+        // first (ordinary listed-camera streams). Still readers are
+        // attempted before preview-only so Photo does not silently
+        // lose full-res capture.
+        val outputOrder = if (attempt.strategy ==
+            AdaptiveStrategy.LOGICAL_PHYSICAL
+        ) {
+            listOf(
+                AdaptiveOutputType.YUV_420_888,
+                AdaptiveOutputType.PRIVATE
+            )
+        } else {
+            listOf(
+                AdaptiveOutputType.PRIVATE,
+                AdaptiveOutputType.YUV_420_888
+            )
+        }
+        for (outputType in outputOrder) {
             val sizeMaps = mutableListOf<Map<String, Size>>()
             fun addSizeMap(map: Map<String, Size>) {
                 if (map.size == lenses.size && map !in sizeMaps) sizeMaps += map
@@ -3748,6 +3786,102 @@ class Camera2VideoEngine(private val context: Context) {
         torch: Boolean,
         enableStillCapture: Boolean,
         stillAspect: Float
+    ): Boolean = openAdaptiveInternal(
+        preview, cfg, displayZoom, modeName, effectiveLenses,
+        originalCameraId, torch, enableStillCapture, stillAspect,
+        desiredLensIdOverride = null, preserveRecording = false,
+        restoreLensId = null
+    )
+
+    /**
+     * Recording switch to a lens outside the current partial group:
+     * capture the GL hold frame, close only the camera sessions, open
+     * a group containing [desiredLensId] and reveal on its first
+     * frame. Encoder, muxer, audio and file are never touched, so
+     * the tele is a real sensor, never a crop of the previous lens.
+     * If the destination group fails, the previous group is restored
+     * under the same hold; only if that also fails is the adaptive
+     * failure callback raised (the caller then stops/finalizes).
+     * Returns true only when the destination lens is displayed.
+     */
+    suspend fun reconfigureAdaptiveRecording(
+        desiredLensId: String,
+        displayZoom: Float
+    ): Boolean {
+        val context = adaptiveBindContext ?: return false
+        if (!recording || !adaptiveActive) return false
+        if (adaptiveContains(desiredLensId)) return true
+        val previousLensId = adaptiveStatus.displayedLensId
+            ?: adaptiveStatus.requestedLensId
+        val recorderBefore = recorder
+        val startedAt = SystemClock.elapsedRealtime()
+        if (!gl.beginAdaptiveHold(context.cfg.targetFps)) {
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    fallbackReason = "no displayed frame to hold; " +
+                        "keeping current group while recording"
+                )
+            )
+            Log.w(tag, "Adaptive recording reconfigure: hold unavailable")
+            return false
+        }
+        adaptiveReconfiguring = true
+        try {
+            val reached = openAdaptiveInternal(
+                context.preview, context.cfg, displayZoom,
+                context.modeName, context.effectiveLenses,
+                context.originalCameraId, context.torch,
+                context.enableStillCapture, context.stillAspect,
+                desiredLensIdOverride = desiredLensId,
+                preserveRecording = true,
+                restoreLensId = previousLensId
+            )
+            Log.i(
+                tag,
+                "Adaptive recording reconfigure desired=$desiredLensId " +
+                    "reached=$reached displayed=" +
+                    "${adaptiveStatus.displayedLensId} " +
+                    "holdMs=${SystemClock.elapsedRealtime() - startedAt} " +
+                    "recorderUntouched=${recorder === recorderBefore} " +
+                    "recording=$recording"
+            )
+            if (!reached && adaptiveDevices.isEmpty()) {
+                // Includes early exits that left the old status
+                // published while no session is actually open.
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(active = false)
+                )
+                // Destination and restore both failed: surface the
+                // runtime failure so the file is finalized cleanly.
+                adaptiveFailureNotified = true
+                try {
+                    onAdaptiveFailure?.invoke(
+                        "recording reconfigure to lens $desiredLensId " +
+                            "failed and previous group could not be " +
+                            "restored"
+                    )
+                } catch (_: Exception) {}
+            }
+            return reached
+        } finally {
+            adaptiveReconfiguring = false
+            gl.endAdaptiveHold()
+        }
+    }
+
+    private suspend fun openAdaptiveInternal(
+        preview: Surface?,
+        cfg: VideoConfig,
+        displayZoom: Float,
+        modeName: String,
+        effectiveLenses: List<CameraLens>,
+        originalCameraId: String?,
+        torch: Boolean,
+        enableStillCapture: Boolean,
+        stillAspect: Float,
+        desiredLensIdOverride: String?,
+        preserveRecording: Boolean,
+        restoreLensId: String?
     ): Boolean {
         if (destroyed.get()) return false
         adaptiveFailureNotified = false
@@ -3799,9 +3933,11 @@ class Camera2VideoEngine(private val context: Context) {
         adaptivePlan = plan
         val candidatesById = candidates.associateBy { it.id }
         val effectiveById = effectiveLenses.associateBy { it.id }
-        val desired = AdaptiveMultiCamera.desiredLens(
-            candidates, displayZoom
-        )?.let { effectiveById[it.id] }
+        val desired = desiredLensIdOverride
+            ?.let { effectiveById[it] }
+            ?: AdaptiveMultiCamera.desiredLens(
+                candidates, displayZoom
+            )?.let { effectiveById[it.id] }
             ?: effectiveLenses.minByOrNull {
                 abs(it.zoomFactor - displayZoom)
             }
@@ -3817,26 +3953,28 @@ class Camera2VideoEngine(private val context: Context) {
             )
             return false
         }
-        val recordingMode = !enableStillCapture
+        // Partial groups are allowed for recording too: all-lenses
+        // groups sort first, then the largest partial group containing
+        // the desired lens. A later switch outside a partial group
+        // reconfigures the sessions under a GL hold frame while the
+        // encoder/muxer/audio/file keep running (see
+        // reconfigureAdaptiveRecording), so no tele becomes a crop.
+        val restoreLens = restoreLensId
+            ?.takeIf { it != desired.id }?.let { effectiveById[it] }
         val attempts = plan.attempts
             .filter { it.strategy != AdaptiveStrategy.ORIGINAL_FALLBACK }
             .filter { attempt ->
-                desired.id in attempt.lensIds &&
+                (desired.id in attempt.lensIds ||
+                    (restoreLens != null &&
+                        restoreLens.id in attempt.lensIds)) &&
                     attempt.lensIds.all { it in effectiveById }
             }
-            .filter { attempt ->
-                // Video/Live: only an all-lenses simultaneous group is
-                // used for recording, so every switch during the file
-                // stays inside the group. Anything smaller keeps the
-                // original declared route instead of cropping mid-file.
-                !recordingMode ||
-                    attempt.lensIds.size >= effectiveLenses.size
-            }
             .sortedWith(
-                compareByDescending<AdaptiveAttempt> { it.lensIds.size }
+                compareBy<AdaptiveAttempt> {
+                    if (desired.id in it.lensIds) 0 else 1
+                }.thenByDescending { it.lensIds.size }
                     .thenBy { it.strategy.ordinal }
                     .thenBy {
-                        // Pair in the direction of the current zoom first.
                         val factors = it.lensIds.mapNotNull { id ->
                             effectiveById[id]?.zoomFactor
                         }
@@ -3845,19 +3983,22 @@ class Camera2VideoEngine(private val context: Context) {
                         } else factors.maxOrNull() ?: 0f
                     }
             )
+            .let { sorted ->
+                if (preserveRecording) {
+                    // Freeze gap must stay short: best two destination
+                    // groups, then one restore group.
+                    sorted.filter { desired.id in it.lensIds }.take(2) +
+                        sorted.filter { desired.id !in it.lensIds }.take(1)
+                } else sorted
+            }
         Log.i(
             tag,
             "Adaptive plan mode=$modeName zoom=$displayZoom desired=${desired.id} " +
                 "attempts=${attempts.map { it.identity }} notes=${plan.notes}"
         )
         if (attempts.isEmpty()) {
-            val reason = if (recordingMode) {
-                "no all-lenses simultaneous group for recording; " +
-                    "original route keeps the file continuous"
-            } else {
-                plan.notes.lastOrNull()
-                    ?: "no logical-physical or declared concurrent rear group"
-            }
+            val reason = plan.notes.lastOrNull()
+                ?: "no logical-physical or declared concurrent rear group"
             adaptiveAttemptResults = listOf(reason)
             publishAdaptiveStatus(
                 AdaptiveEngineStatus(
@@ -3873,7 +4014,9 @@ class Camera2VideoEngine(private val context: Context) {
         val startedAt = SystemClock.elapsedRealtime()
         for (attempt in attempts) {
             if (generation != adaptiveGeneration) return false
-            if (SystemClock.elapsedRealtime() - startedAt > 7_000L) {
+            if (SystemClock.elapsedRealtime() - startedAt >
+                if (preserveRecording) 4_000L else 7_000L
+            ) {
                 results += "adaptive attempt budget exhausted"
                 break
             }
@@ -3888,7 +4031,9 @@ class Camera2VideoEngine(private val context: Context) {
             }
             for (variant in variants) {
                 if (generation != adaptiveGeneration) return false
-                if (SystemClock.elapsedRealtime() - startedAt > 7_000L) break
+                if (SystemClock.elapsedRealtime() - startedAt >
+                    if (preserveRecording) 4_000L else 7_000L
+                ) break
                 val cacheKey = AdaptiveCacheKey.create(
                     fingerprint = Build.FINGERPRINT ?: "",
                     apiLevel = Build.VERSION.SDK_INT,
@@ -3936,10 +4081,15 @@ class Camera2VideoEngine(private val context: Context) {
                         "mandatory concurrent combination mismatch"
                     continue
                 }
+                val attemptDesired = if (desired.id in attempt.lensIds) {
+                    desired
+                } else {
+                    restoreLens ?: desired
+                }
                 val outcome = tryAdaptiveAttempt(
                     attempt = attempt,
                     lenses = lenses,
-                    desired = desired,
+                    desired = attemptDesired,
                     variant = variant,
                     cfg = cfg,
                     displayZoom = displayZoom,
@@ -3953,15 +4103,28 @@ class Camera2VideoEngine(private val context: Context) {
                     )
                     saveAdaptiveCache()
                     adaptiveAttemptResults = results.toList()
+                    adaptiveBindContext = AdaptiveBindContext(
+                        preview, cfg, modeName, effectiveLenses,
+                        originalCameraId, torch, enableStillCapture,
+                        stillAspect
+                    )
+                    val restoredPrevious = attemptDesired.id != desired.id
                     publishAdaptiveStatus(
-                        adaptiveStatus.copy(attemptSummary = results.toList())
+                        adaptiveStatus.copy(
+                            attemptSummary = results.toList(),
+                            fallbackReason = if (restoredPrevious) {
+                                "reconfigure to lens ${desired.id} failed; " +
+                                    "restored previous group, file " +
+                                    "continued on held frame"
+                            } else null
+                        )
                     )
                     Log.i(
                         tag,
                         "Adaptive accepted ${attempt.identity} " +
                             "${variant.identity} results=$results"
                     )
-                    return true
+                    return !restoredPrevious
                 }
                 val reason = AdaptiveMultiCamera.failureReasonForThrowable(
                     IllegalStateException(outcome.second)
@@ -4211,6 +4374,16 @@ class Camera2VideoEngine(private val context: Context) {
             closeAdaptiveAttempt(devices, sessions, readers)
             return false to "no frame from lens(es) ${missing.joinToString(",")}"
         }
+        // Content proof: frames arriving is not enough if a physical
+        // stream's format is misread as chroma-zero green. Reject the
+        // variant so the next format (or the original route) is used.
+        val green = gl.adaptiveGreenSourceIds()
+        if (green.isNotEmpty()) {
+            closeAdaptiveAttempt(devices, sessions, readers)
+            return false to "green frame content on lens(es) " +
+                "${green.joinToString(",")} with ${variant.outputType}; " +
+                "format mismatch, trying next variant/fallback"
+        }
 
         adaptiveDevices = devices
         adaptiveSessions = sessions
@@ -4264,7 +4437,7 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     private fun onGlAdaptiveStatus(glStatus: GlAdaptivePipelineStatus) {
-        if (!adaptiveActive) return
+        if (!adaptiveActive || adaptiveReconfiguring) return
         val displayed = glStatus.displayedSourceId
         if (displayed != null && displayed != adaptiveStatus.displayedLensId) {
             activePhysicalId = displayed
@@ -4299,9 +4472,9 @@ class Camera2VideoEngine(private val context: Context) {
 
     /**
      * Route a display zoom inside the active group. Outside the group the
-     * caller decides: rebind a group containing the destination when not
-     * recording, or keep the current source cropped while recording so the
-     * file/encoder/audio are never interrupted.
+     * caller decides: rebind a group containing the destination, or
+     * reconfigure the sessions under a GL hold frame while recording
+     * so the file/encoder/audio are never interrupted.
      */
     fun requestAdaptiveZoom(displayZoom: Float): AdaptiveZoomResult {
         if (!adaptiveActive || adaptiveLenses.isEmpty()) {
