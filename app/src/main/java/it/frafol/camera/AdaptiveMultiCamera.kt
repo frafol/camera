@@ -1006,6 +1006,58 @@ class AdaptiveSwapCoordinator {
 }
 
 /**
+ * Backoff for a failed partner swap. The spring zoom keeps
+ * reporting the same outside-group destination every frame; without
+ * this gate a HAL open failure (field log: Camera2 error 2,
+ * ERROR_MAX_CAMERAS_IN_USE) was retried 48 times in about 25 s,
+ * each attempt closing/recreating GL sources. The same destination
+ * is suppressed briefly, a different destination is allowed at
+ * once, and success clears the failure.
+ */
+class AdaptiveSwapRetryGate(
+    private val backoffMs: Long = DEFAULT_BACKOFF_MS
+) {
+    private var failedLensId: String? = null
+    private var failedAtMs = Long.MIN_VALUE
+    private var suppressedLogged = false
+
+    /** True when a swap to [lensId] may be attempted at [nowMs]. */
+    @Synchronized
+    fun shouldAttempt(lensId: String, nowMs: Long): Boolean {
+        if (lensId != failedLensId) return true
+        return nowMs - failedAtMs >= backoffMs
+    }
+
+    /** True once per suppression window, so the log is not spammed. */
+    @Synchronized
+    fun shouldLogSuppression(lensId: String, nowMs: Long): Boolean {
+        if (shouldAttempt(lensId, nowMs) || suppressedLogged) {
+            return false
+        }
+        suppressedLogged = true
+        return true
+    }
+
+    @Synchronized
+    fun recordFailure(lensId: String, nowMs: Long) {
+        failedLensId = lensId
+        failedAtMs = nowMs
+        suppressedLogged = false
+    }
+
+    @Synchronized
+    fun recordSuccess() {
+        failedLensId = null
+        failedAtMs = Long.MIN_VALUE
+        suppressedLogged = false
+    }
+
+    companion object {
+        const val DEFAULT_BACKOFF_MS = 2_000L
+    }
+}
+
+/**
  * Dedupe for stale/green recovery. GL status arrives about twice a
  * second; the same bad-sensor signature must be handled once, not
  * looped with a cache rewrite on every tick. If the identical
@@ -1335,8 +1387,14 @@ object AdaptiveAcceptancePolicy {
 
 /**
  * Pair-swap planning: the main (anchor) lens common to the current
- * and destination pairs stays open and streaming; only the other
- * device is replaced. The anchor is the common lens closest to 1x.
+ * and destination pairs keeps its device and surface; only the
+ * other device is replaced. The anchor session is closed while the
+ * new partner device opens and both sessions are then configured,
+ * because Android's concurrent sequence is open every device first,
+ * configure sessions afterwards: opening a partner beside an
+ * already-configured anchor session fails with
+ * ERROR_MAX_CAMERAS_IN_USE on field HALs. The anchor is the common
+ * lens closest to 1x.
  */
 object AdaptiveSwapPolicy {
     fun anchorLensId(

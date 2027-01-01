@@ -844,6 +844,28 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
+    fun failedSwapBacksOffSameDestinationOnly() {
+        // Field log 1.12.9: partner open failed with Camera2 error 2
+        // and the spring zoom retried it 48 times in about 25 s.
+        val gate = AdaptiveSwapRetryGate(backoffMs = 2_000L)
+        assertTrue(gate.shouldAttempt("2", nowMs = 0L))
+        gate.recordFailure("2", nowMs = 0L)
+        assertFalse(gate.shouldAttempt("2", nowMs = 180L))
+        assertFalse(gate.shouldAttempt("2", nowMs = 1_999L))
+        // Suppression is logged once, not on every spring frame.
+        assertTrue(gate.shouldLogSuppression("2", nowMs = 180L))
+        assertFalse(gate.shouldLogSuppression("2", nowMs = 360L))
+        // A different destination is never blocked by the failure.
+        assertTrue(gate.shouldAttempt("3", nowMs = 180L))
+        // After the backoff the same destination may retry, and a
+        // success clears the failure completely.
+        assertTrue(gate.shouldAttempt("2", nowMs = 2_000L))
+        gate.recordFailure("2", nowMs = 2_000L)
+        gate.recordSuccess()
+        assertTrue(gate.shouldAttempt("2", nowMs = 2_100L))
+    }
+
+    @Test
     fun recoveryDedupeHandlesOnceThenEscalates() {
         val dedupe = AdaptiveRecoveryDedupe()
         assertEquals(
