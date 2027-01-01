@@ -147,7 +147,7 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun logicalBeatsConcurrentWhenBothExist() {
+    fun concurrentBeatsLogicalWhenBothExist() {
         val candidates = logicalCandidates() + listOf(
             lens("10", 0.6f, listed = true),
             lens("11", 1.0f, listed = true)
@@ -157,10 +157,16 @@ class AdaptiveMultiCameraTest {
             concurrentSets = listOf(setOf("10", "11")),
             originalCameraId = "0"
         )
-        assertEquals(AdaptiveStrategy.LOGICAL_PHYSICAL, plan.attempts.first().strategy)
+        // Concurrent PRIVATE is the field-proven path; logical
+        // YUV (cached green) is only a later fallback.
         assertEquals(
             AdaptiveStrategy.CONCURRENT_INDEPENDENT,
-            plan.attempts[plan.attempts.size - 2].strategy
+            plan.attempts.first().strategy
+        )
+        assertTrue(
+            plan.attempts.any {
+                it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
+            }
         )
     }
 
@@ -955,11 +961,12 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun undeclaredConcurrentPairAppendedAfterLogicalAttempts() {
+    fun undeclaredConcurrentTripleBeforePairsAndLogical() {
         // Edge shape: logical 4 with physical 2/0/3, concurrent sets
-        // only front+rear. The logical YUV pair is tried first; the
-        // undeclared concurrent PRIVATE pair must still exist as the
-        // zero-copy fallback when the logical combination is slow.
+        // only front+rear. Three independent PRIVATE devices are
+        // tried first (never tested before 1.12.8), then pairs;
+        // logical-physical YUV (cached green) is only a later
+        // fallback and is never retried before concurrent.
         val candidates = listOf(
             logicalParent("4", listOf("2", "0", "3")),
             lens("2", 0.5f, listed = true, physicalChild = true, parent = "4"),
@@ -974,20 +981,25 @@ class AdaptiveMultiCameraTest {
             displayZoom = 1f,
             allowUndeclaredConcurrentExperiment = true
         )
-        val logicalIndex = plan.attempts.indexOfFirst {
-            it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
-                it.lensIds == listOf("0", "3")
+        val tripleIndex = plan.attempts.indexOfFirst {
+            it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
+                it.lensIds == listOf("2", "0", "3") &&
+                "undeclared" in it.notes
         }
-        val concurrentIndex = plan.attempts.indexOfFirst {
+        val pairIndex = plan.attempts.indexOfFirst {
             it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
                 it.lensIds == listOf("0", "3") && "undeclared" in it.notes
         }
-        assertTrue(logicalIndex >= 0)
-        assertTrue(concurrentIndex > logicalIndex)
+        val logicalIndex = plan.attempts.indexOfFirst {
+            it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
+        }
+        assertTrue(tripleIndex >= 0)
+        assertTrue(pairIndex > tripleIndex)
+        assertTrue(logicalIndex > pairIndex)
     }
 
     @Test
-    fun adjacentPairRanksBeforeLargerGroupAndFollowsZoomDirection() {
+    fun tripleRanksBeforePairsAndPairsFollowZoomDirection() {
         val pairUp = AdaptivePerformancePolicy.groupRank(
             listOf(1f, 3f), desiredFactor = 1f, displayZoom = 1f
         )
@@ -997,8 +1009,8 @@ class AdaptiveMultiCameraTest {
         val triple = AdaptivePerformancePolicy.groupRank(
             listOf(0.5f, 1f, 3f), desiredFactor = 1f, displayZoom = 1f
         )
+        assertTrue(triple < pairUp)
         assertTrue(pairUp < pairDown)
-        assertTrue(pairDown < triple)
         assertTrue(
             AdaptivePerformancePolicy.groupRank(
                 listOf(0.5f, 1f), 1f, 0.8f
@@ -1090,11 +1102,12 @@ class AdaptiveMultiCameraTest {
     fun openingDeadlineCapsExperimentBeforeOriginalRoute() {
         assertEquals(3_500L, AdaptiveOpeningPolicy.budgetMs(false))
         assertEquals(4_000L, AdaptiveOpeningPolicy.budgetMs(true))
-        // A fresh attempt needs room for acceptance; near the
-        // deadline no new group/variant is started.
+        // A fresh attempt needs room for frame/colour proof
+        // (performance acceptance is background, 2 s, and does not
+        // block opening); near the deadline no new group is started.
         assertTrue(AdaptiveOpeningPolicy.canStartAttempt(3_500L))
-        assertTrue(AdaptiveOpeningPolicy.canStartAttempt(1_150L))
-        assertFalse(AdaptiveOpeningPolicy.canStartAttempt(1_149L))
+        assertTrue(AdaptiveOpeningPolicy.canStartAttempt(900L))
+        assertFalse(AdaptiveOpeningPolicy.canStartAttempt(899L))
         assertFalse(AdaptiveOpeningPolicy.canStartAttempt(0L))
         // Stage timeouts respect cap and reserve for later stages.
         assertEquals(
@@ -1570,5 +1583,79 @@ class AdaptiveMultiCameraTest {
         assertTrue(coalescer.isLatest(third))
         coalescer.invalidate()
         assertFalse(coalescer.isLatest(third))
+    }
+
+    @Test
+    fun borderline26FpsGetsSecondMeasurementNotPermanentFailure() {
+        val sample = AdaptivePerformanceSample(
+            requestedFps = 30,
+            displayedSourceFps = 26f,
+            drawnFps = 26f,
+            frameAgeMs = 40L,
+            windowMs = 2_000L
+        )
+        val verdict = AdaptivePerformancePolicy.evaluateStableGroup(
+            sample, mapOf("0" to 30f, "3" to 26f)
+        )
+        assertFalse(verdict.accepted)
+        assertTrue(verdict.borderline)
+        assertEquals(
+            AdaptiveAcceptancePolicy.Decision.MEASURE_AGAIN,
+            AdaptiveAcceptancePolicy.decide(verdict, measurement = 1)
+        )
+        assertEquals(
+            AdaptiveAcceptancePolicy.Decision.REJECT,
+            AdaptiveAcceptancePolicy.decide(verdict, measurement = 2)
+        )
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveFailureReason.PERFORMANCE_BORDERLINE.failureClass
+        )
+        assertTrue(AdaptiveAcceptancePolicy.MEASUREMENT_MS >= 2_000L)
+        // Clearly slow is not borderline.
+        val slow = AdaptivePerformancePolicy.evaluateStableGroup(
+            sample.copy(displayedSourceFps = 20f, drawnFps = 20f),
+            mapOf("0" to 20f, "3" to 20f)
+        )
+        assertFalse(slow.borderline)
+        assertEquals(
+            AdaptiveAcceptancePolicy.Decision.REJECT,
+            AdaptiveAcceptancePolicy.decide(slow, measurement = 1)
+        )
+    }
+
+    @Test
+    fun pairSwapKeepsMainAnchorAndReplacesOnlyPartner() {
+        val factors = mapOf("2" to 0.5f, "0" to 1f, "3" to 3f)
+        assertEquals(
+            "0",
+            AdaptiveSwapPolicy.anchorLensId(
+                listOf("2", "0"), listOf("0", "3"), factors
+            )
+        )
+        assertEquals(
+            "2",
+            AdaptiveSwapPolicy.partnerToReplace(
+                listOf("2", "0"), listOf("0", "3"), factors
+            )
+        )
+        assertEquals(
+            "3",
+            AdaptiveSwapPolicy.partnerToOpen(
+                listOf("2", "0"), listOf("0", "3"), factors
+            )
+        )
+        assertEquals(
+            "0",
+            AdaptiveSwapPolicy.anchorLensId(
+                listOf("0", "3"), listOf("2", "0"), factors
+            )
+        )
+        assertTrue(
+            AdaptiveSwapPolicy.isSameActiveGroup(listOf("2", "0"), "2")
+        )
+        assertFalse(
+            AdaptiveSwapPolicy.isSameActiveGroup(listOf("2", "0"), "3")
+        )
     }
 }

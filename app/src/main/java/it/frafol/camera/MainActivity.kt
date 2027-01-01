@@ -2934,6 +2934,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         immediate: Boolean = false
     ) {
         if (captureAcquisitionActive()) return
+        // Crop follows the current spring frame, never jumps to the
+        // destination while a pair swap/bind is running.
+        val currentZoom = if (springLoopActive) {
+            exp(springCurrentLog[0])
+        } else startDisplayZoom
         val id = targetId ?: cameraPlan.lensIds[targetLens]
         if (id != null && adaptiveSwitchBindGate.bindingLensId != null) {
             // A bind/reconfigure is already running (adaptive status
@@ -2945,14 +2950,14 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     .IGNORE_ALREADY_BINDING -> {
                     pendingZoomRef[0] = startDisplayZoom
                     zoomTargetRef[0] = startDisplayZoom
-                    applyDisplayZoom(startDisplayZoom, true)
+                    applyDisplayZoom(currentZoom, true, startDisplayZoom)
                 }
                 AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST -> {
                     pendingSwitchTargetRef[0] =
                         Triple(targetLens, startDisplayZoom, id)
                     pendingZoomRef[0] = startDisplayZoom
                     zoomTargetRef[0] = startDisplayZoom
-                    applyDisplayZoom(startDisplayZoom, true)
+                    applyDisplayZoom(currentZoom, true, startDisplayZoom)
                 }
                 AdaptiveSwitchBindGate.RequestDecision.SCHEDULE -> Unit
             }
@@ -2971,7 +2976,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     pendingSwitchTargetRef[0] =
                         Triple(targetLens, startDisplayZoom, id)
                     pendingZoomRef[0] = startDisplayZoom
-                    applyDisplayZoom(startDisplayZoom, true)
+                    applyDisplayZoom(currentZoom, true, startDisplayZoom)
                     return
                 }
                 cancelPendingLensSwitch()
@@ -2979,7 +2984,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 isSwitchingLens = false
                 selectedLens = targetLens
                 selectedLensId = id
-                applyDisplayZoom(startDisplayZoom, true)
+                applyDisplayZoom(currentZoom, true, startDisplayZoom)
             } else {
                 // Outside the simultaneous group, including while
                 // recording: coalesce to the final destination, then
@@ -2994,7 +2999,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         // already being bound update zoom only.
                         pendingZoomRef[0] = startDisplayZoom
                         zoomTargetRef[0] = startDisplayZoom
-                        applyDisplayZoom(startDisplayZoom, true)
+                        applyDisplayZoom(currentZoom, true, startDisplayZoom)
                         return
                     }
                     AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST -> {
@@ -3002,7 +3007,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             Triple(targetLens, startDisplayZoom, id)
                         pendingZoomRef[0] = startDisplayZoom
                         zoomTargetRef[0] = startDisplayZoom
-                        applyDisplayZoom(startDisplayZoom, true)
+                        applyDisplayZoom(currentZoom, true, startDisplayZoom)
                         return
                     }
                     AdaptiveSwitchBindGate.RequestDecision.SCHEDULE -> Unit
@@ -3087,15 +3092,56 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 pendingZoomRef[0] = 0f
                                 applyDisplayZoom(latestZoom, true)
                             } else {
-                                bindRef[0]?.invoke(
-                                    pending.first, isFrontCamera,
-                                    pending.second, pending.third
-                                )
+                                // Concurrent pair: keep the anchor
+                                // streaming and replace only the
+                                // partner. Full bind only when swap
+                                // is not applicable (logical group).
+                                val swapApplicable =
+                                    camera2Engine.adaptiveStatus.strategy ==
+                                        AdaptiveStrategy
+                                            .CONCURRENT_INDEPENDENT &&
+                                        camera2Engine.adaptiveLensIds
+                                            .size == 2
+                                val swapped = if (swapApplicable) {
+                                    camera2Engine.swapAdaptivePartner(
+                                        pending.third,
+                                        if (springLoopActive) {
+                                            exp(springCurrentLog[0])
+                                        } else pending.second
+                                    )
+                                } else false
+                                if (swapped) {
+                                    selectedLens = pending.first
+                                    selectedLensId = pending.third
+                                    adaptiveStatusText = camera2Engine
+                                        .adaptiveStatus.describe()
+                                } else if (!swapApplicable) {
+                                    bindRef[0]?.invoke(
+                                        pending.first, isFrontCamera,
+                                        pending.second, pending.third
+                                    )
+                                } else {
+                                    // Swap failed and old partner was
+                                    // restored; anchor kept streaming.
+                                    // Do not rebuild the whole group.
+                                    adaptiveStatusText = camera2Engine
+                                        .adaptiveStatus.describe()
+                                    AppLog.w(
+                                        "AdaptiveMultiCamera",
+                                        "pair swap to ${pending.third} " +
+                                            "failed; kept current pair"
+                                    )
+                                }
                                 val latestZoom = pendingZoomRef[0]
                                 pendingZoomRef[0] = 0f
-                                if (latestZoom > 0f) {
-                                    applyDisplayZoom(latestZoom, true)
-                                }
+                                val shownZoom = if (springLoopActive) {
+                                    exp(springCurrentLog[0])
+                                } else if (latestZoom > 0f) {
+                                    latestZoom
+                                } else pending.second
+                                applyDisplayZoom(
+                                    shownZoom, true, pending.second
+                                )
                             }
                         } finally {
                             val nextId = adaptiveSwitchBindGate
@@ -3143,7 +3189,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 cancelPendingLensSwitch()
                 isSwitchingLens = false
                 zoomTargetRef[0] = startDisplayZoom
-                applyDisplayZoom(startDisplayZoom, true)
+                applyDisplayZoom(currentZoom, true, startDisplayZoom)
             }
             LensSwitchCoalescer.Decision.EXECUTE -> {
                 // A known destination supersedes any pending coalesce job.
@@ -3286,11 +3332,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 (adaptiveSwitchBindGate.bindingLensId != null ||
                     !camera2Engine.adaptiveContains(dest.id))
             ) {
-                // Coalesce through switchLens, recording included:
-                // rapid pinch opens only the final group, and during
-                // recording the sessions reconfigure under a GL hold
-                // frame instead of cropping the current source.
+                // Coalesce through switchLens, recording included.
+                // Crop still follows this spring/gesture frame on
+                // the anchor while the partner swap runs; the
+                // sensor switches at the threshold during the
+                // animation, exactly like normal mode.
                 switchLens(dest.type, decisionZoom, dest.id)
+                applyDisplayZoom(displayZoom, publishToUi, decisionZoom)
                 return
             }
             if (dest != null) {
@@ -3445,7 +3493,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         springTargetLog[0] = ln(targetValue.coerceAtLeast(0.05f))
 
         uwZoomRef[0] = targetValue
-        if (camera2Active && !isFrontCamera && experimentalUltraWideSupported() &&
+        if (adaptiveActive && camera2Active && !isFrontCamera) {
+            // Same spring as normal mode; start the partner swap
+            // now, crop updates every spring frame, sensor switches
+            // at the threshold on its first valid frame.
+            val destObj = desiredCameraLens(targetValue)
+            if (destObj != null &&
+                !camera2Engine.adaptiveContains(destObj.id)
+            ) {
+                switchLens(
+                    destObj.type, targetValue, destObj.id,
+                    immediate = true
+                )
+            }
+        } else if (camera2Active && !isFrontCamera && experimentalUltraWideSupported() &&
             supportsNativeLensSwitching() && !uwTransitionInFlight
         ) {
             val destObj = desiredCameraLens(targetValue)
@@ -5816,10 +5877,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 "lenses=${lenses.map { "${it.id}:${it.zoomFactor}x/hal${it.halMaxZoomRatio}" }}"
         )
         zoomTargetRef[0] = startZoom
-        appliedZoomRef[0] = startZoom
-        zoomDisplayState.floatValue = startZoom
-        springCurrentLog[0] = ln(startZoom.coerceAtLeast(0.05f))
-        springTargetLog[0] = springCurrentLog[0]
+        if (!springLoopActive) {
+            appliedZoomRef[0] = startZoom
+            zoomDisplayState.floatValue = startZoom
+            springCurrentLog[0] = ln(startZoom.coerceAtLeast(0.05f))
+            springTargetLog[0] = springCurrentLog[0]
+        }
         if (photoSession) {
             activeSessionFpsRange = null
             activeFpsLabel = captureMode.label
