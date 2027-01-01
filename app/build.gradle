@@ -243,11 +243,3 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 
-// TEMPORARY CI DIAGNOSTIC (remove after reading the compile error)
-gradle.buildFinished { result ->
-    if (result.failure != null) {
-        def chain=[]; def cur=result.failure; while(cur!=null){chain<<cur.toString(); cur=cur.cause}; def msg = chain.join(' <- ').replace('%', '%25')
-            .replace('\r', ' ').replace('\n', ' | ').take(3900)
-        println "::error title=Build failure::${msg}"
-    }
-}

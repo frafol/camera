@@ -2299,63 +2299,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
     }
 
-    // Clean adaptive group restart: the desired sensor is spent in
-    // the current session (removed earlier) or died after re-add.
-    // This is not a runtime failure: rebind a fresh group with that
-    // sensor initial at the destination zoom, without counting it
-    // toward the runtime retry gate and without an unsupported
-    // verdict unless the restart itself fails / deaths repeat.
-    camera2Engine.onAdaptiveRestartNeeded = { desiredId, reason ->
-        runOnMain {
-            val destinationZoom = zoomTargetRef[0].takeIf { it > 0f }
-                ?: appliedZoomRef[0]
-            val desiredLens = effectiveLenses()
-                .firstOrNull { it.id == desiredId }
-            AppLog.w(
-                "AdaptiveMultiCamera",
-                "clean group restart desired=$desiredId " +
-                    "zoom=$destinationZoom recording=" +
-                    "${recordingActive()} reason=$reason"
-            )
-            adaptiveStatusText =
-                "restarting adaptive group with sensor $desiredId: $reason"
-            scope.launch {
-                if (recordingActive()) {
-                    // Hold-frame session swap; file/encoder/audio
-                    // continue. Failure restores the previous group
-                    // or raises the normal adaptive failure path.
-                    val reached = try {
-                        camera2Engine.restartAdaptiveRecordingGroup(
-                            desiredId, destinationZoom
-                        )
-                    } catch (_: Exception) { false }
-                    adaptiveStatusText =
-                        camera2Engine.adaptiveStatus.describe()
-                    if (reached && desiredLens != null) {
-                        selectedLens = desiredLens.type
-                        selectedLensId = desiredId
-                        activePhysicalId = desiredId
-                    }
-                    applyDisplayZoom(
-                        destinationZoom, true, destinationZoom
-                    )
-                } else {
-                    try { camera2Engine.closeAll() } catch (_: Exception) {}
-                    camera2Active = false
-                    camera2Recording = false
-                    if (desiredLens != null) {
-                        selectedLens = desiredLens.type
-                        selectedLensId = desiredId
-                    }
-                    bindRef[0]?.invoke(
-                        desiredLens?.type ?: selectedLens,
-                        isFrontCamera, destinationZoom, desiredId
-                    )
-                }
-            }
-        }
-    }
-
     fun logicalAnchors(): List<Pair<Float, Float>> {
         val dynamic = cameraPlan.lenses
         if (dynamic.size >= 2) {
@@ -2626,6 +2569,63 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    // Clean adaptive group restart: the desired sensor is spent in
+    // the current session (removed earlier) or died after re-add.
+    // This is not a runtime failure: rebind a fresh group with that
+    // sensor initial at the destination zoom, without counting it
+    // toward the runtime retry gate and without an unsupported
+    // verdict unless the restart itself fails / deaths repeat.
+    camera2Engine.onAdaptiveRestartNeeded = { desiredId, reason ->
+        runOnMain {
+            val destinationZoom = zoomTargetRef[0].takeIf { it > 0f }
+                ?: appliedZoomRef[0]
+            val desiredLens = effectiveLenses()
+                .firstOrNull { it.id == desiredId }
+            AppLog.w(
+                "AdaptiveMultiCamera",
+                "clean group restart desired=$desiredId " +
+                    "zoom=$destinationZoom recording=" +
+                    "${recordingActive()} reason=$reason"
+            )
+            adaptiveStatusText =
+                "restarting adaptive group with sensor $desiredId: $reason"
+            scope.launch {
+                if (recordingActive()) {
+                    // Hold-frame session swap; file/encoder/audio
+                    // continue. Failure restores the previous group
+                    // or raises the normal adaptive failure path.
+                    val reached = try {
+                        camera2Engine.restartAdaptiveRecordingGroup(
+                            desiredId, destinationZoom
+                        )
+                    } catch (_: Exception) { false }
+                    adaptiveStatusText =
+                        camera2Engine.adaptiveStatus.describe()
+                    if (reached && desiredLens != null) {
+                        selectedLens = desiredLens.type
+                        selectedLensId = desiredId
+                        activePhysicalId = desiredId
+                    }
+                    applyDisplayZoom(
+                        destinationZoom, true, destinationZoom
+                    )
+                } else {
+                    try { camera2Engine.closeAll() } catch (_: Exception) {}
+                    camera2Active = false
+                    camera2Recording = false
+                    if (desiredLens != null) {
+                        selectedLens = desiredLens.type
+                        selectedLensId = desiredId
+                    }
+                    bindRef[0]?.invoke(
+                        desiredLens?.type ?: selectedLens,
+                        isFrontCamera, destinationZoom, desiredId
+                    )
+                }
+            }
+        }
     }
 
     fun desiredCameraLens(displayZoom: Float): CameraLens? {
