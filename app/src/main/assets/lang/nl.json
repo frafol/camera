@@ -1122,7 +1122,8 @@
   "App interface size": "Grootte van app-interface",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% is de standaardgrootte en negeert lettertype- en weergavegrootte van de telefoon. Vergroot hier indien nodig.",
   "Multi-Camera Switch (experimental)": "Multi-camera wisselen (experimenteel)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Probeert meerdere lenzen tegelijk actief te houden om sneller tussen lenzen te wisselen. Of het werkt, en hoeveel het helpt, hangt af van de hardware van de telefoon; als het niet gebruikt kan worden, wordt in plaats daarvan de oorspronkelijke wisselmethode gebruikt.",
   "Multi-Camera Switch status": "Status van multi-camera wisselen",
-  "Export diagnostics": "Diagnostiek exporteren"
+  "Export diagnostics": "Diagnostiek exporteren",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Dit apparaat wordt niet ondersteund voor multi-camera wisselen. De oorspronkelijke wissel methode wordt gebruikt; tik op Opnieuw proberen om het opnieuw te proberen.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Houdt één lens actief en warmt de volgende kort voor bij een zoomdrempel om sneller te wisselen. Of het werkt, hangt af van de hardware van de telefoon; als het niet kan worden gebruikt, wordt de oorspronkelijke wissel methode gebruikt."
 }

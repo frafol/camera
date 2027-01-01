@@ -1122,7 +1122,8 @@
   "App interface size": "アプリのインターフェースサイズ",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%が標準サイズで、電話のフォントと表示サイズを無視します。必要に応じてここで大きくしてください。",
   "Multi-Camera Switch (experimental)": "マルチカメラ切り替え（実験的）",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "複数のレンズを同時にアクティブに保ち、レンズ間の切り替えを速くしようとします。動作するかどうか、どれだけ効果があるかはスマートフォンのハードウェアによります。使用できない場合は、代わりに従来の切り替え方法が使われます。",
   "Multi-Camera Switch status": "マルチカメラ切り替えの状態",
-  "Export diagnostics": "診断情報をエクスポート"
+  "Export diagnostics": "診断情報をエクスポート",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "このデバイスはマルチカメラ切り替えに対応していません。元の切り替え方法が使用されます。再試行するには「再試行」をタップしてください。",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "1つのレンズをアクティブに保ち、ズームのしきい値近くで次のレンズを短時間プレウォームして素早く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。"
 }

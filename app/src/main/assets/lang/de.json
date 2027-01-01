@@ -1122,7 +1122,8 @@
   "App interface size": "Größe der App-Oberfläche",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100 % ist die Standardgröße und ignoriert Schrift- und Anzeigegröße des Telefons. Hier bei Bedarf erhöhen.",
   "Multi-Camera Switch (experimental)": "Multi-Kamera-Wechsel (experimentell)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Versucht, mehrere Objektive gleichzeitig aktiv zu halten, um schneller zwischen ihnen zu wechseln. Ob es funktioniert und wie viel es hilft, hängt von der Hardware des Telefons ab; wenn es nicht genutzt werden kann, wird stattdessen die ursprüngliche Wechselmethode verwendet.",
   "Multi-Camera Switch status": "Status des Multi-Kamera-Wechsels",
-  "Export diagnostics": "Diagnose exportieren"
+  "Export diagnostics": "Diagnose exportieren",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Dieses Gerät wird für den Multi-Kamera-Wechsel nicht unterstützt. Es wird die ursprüngliche Wechselmethode verwendet; tippe auf Wiederholen, um es erneut zu versuchen.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Hält ein Objektiv aktiv und wärmt das nächste in der Nähe einer Zoom-Schwelle kurz vor, um schneller zu wechseln. Ob es funktioniert, hängt von der Hardware des Telefons ab; wenn es nicht verwendet werden kann, wird die ursprüngliche Wechselmethode verwendet."
 }

@@ -1122,7 +1122,8 @@
   "App interface size": "Ukuran antarmuka aplikasi",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% adalah ukuran standar dan mengabaikan font serta ukuran tampilan ponsel. Perbesar di sini bila perlu.",
   "Multi-Camera Switch (experimental)": "Pergantian multi-kamera (eksperimental)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Mencoba menjaga beberapa lensa tetap aktif pada saat yang sama agar pergantian di antaranya lebih cepat. Berhasil atau tidaknya, dan seberapa besar manfaatnya, bergantung pada perangkat keras ponsel; bila tidak dapat digunakan, metode pergantian asli yang dipakai sebagai gantinya.",
   "Multi-Camera Switch status": "Status pergantian multi-kamera",
-  "Export diagnostics": "Ekspor diagnostik"
+  "Export diagnostics": "Ekspor diagnostik",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Perangkat ini tidak didukung untuk Pergantian Multi-Kamera. Metode pergantian asli digunakan; ketuk Coba Lagi untuk mencoba lagi.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Menjaga satu lensa tetap aktif dan memanaskan lensa berikutnya sebentar di dekat ambang zoom agar pergantian lebih cepat. Berhasil atau tidaknya bergantung pada perangkat keras ponsel; bila tidak dapat digunakan, metode pergantian asli digunakan."
 }

@@ -394,9 +394,17 @@ class AdaptiveMultiCameraTest {
                 IllegalStateException("not ready")
             ).failureClass
         )
+        // No frame / below-target fps from a configured group are
+        // remembered for this build+app version until explicit Retry.
         assertEquals(
-            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveFailureClass.DETERMINISTIC,
             AdaptiveMultiCamera.classifyFailure(AdaptiveFailureReason.NO_FRAME)
+        )
+        assertEquals(
+            AdaptiveFailureClass.DETERMINISTIC,
+            AdaptiveMultiCamera.classifyFailure(
+                AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET
+            )
         )
     }
 
@@ -405,6 +413,7 @@ class AdaptiveMultiCameraTest {
         ids: List<String> = listOf("3", "2")
     ) = AdaptiveCacheKey.create(
         fingerprint = fingerprint,
+        appVersion = "1.12.3",
         apiLevel = 34,
         cameraIds = ids,
         mode = "logical_physical",
@@ -416,7 +425,9 @@ class AdaptiveMultiCameraTest {
     @Test
     fun cacheKeyNormalisesPairOrderAndIncludesEveryDiscriminator() {
         assertEquals(cacheKey(ids = listOf("2", "3")).encode(), cacheKey().encode())
+        assertTrue(cacheKey().encode().startsWith("v2|"))
         assertTrue(cacheKey().encode().contains("build/abc"))
+        assertTrue(cacheKey().encode().contains("1.12.3"))
         assertTrue(cacheKey().encode().contains("34"))
         assertTrue(cacheKey().encode().contains("LOGICAL_PHYSICAL"))
         assertTrue(cacheKey().encode().contains("1920x1080"))
@@ -438,6 +449,13 @@ class AdaptiveMultiCameraTest {
         assertEquals(entry, AdaptiveCacheEntry.decode(entry.encode()))
         assertNull(AdaptiveCacheEntry.decode("not an entry"))
         assertNull(AdaptiveCacheEntry.decode(""))
+        // v1 entries describe the old all-sensors-streaming schema:
+        // they must not block the visible-target schema.
+        assertNull(
+            AdaptiveCacheEntry.decode(
+                entry.encode().replaceFirst("v2|", "v1|")
+            )
+        )
     }
 
     @Test
@@ -809,9 +827,11 @@ class AdaptiveMultiCameraTest {
                 AdaptivePerformanceSample(60, 50f, 55f, 30L, 28L, 700L)
             ).accepted
         )
-        // Performance failure is temporary, never a permanent verdict.
+        // Performance failure is remembered for this build+app
+        // version (explicit Retry / update clears it), so a group
+        // that cannot sustain fps is not re-explored every opening.
         assertEquals(
-            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveFailureClass.DETERMINISTIC,
             AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET.failureClass
         )
     }
@@ -933,5 +953,170 @@ class AdaptiveMultiCameraTest {
         assertTrue(json.contains("\"engineStatus\":\"logical multi-camera"))
         assertTrue(json.contains("\"currentEngineStatus\":\"original method"))
         assertTrue(json.contains("\"performance\":[\"displayedFps=29.5"))
+    }
+
+    @Test
+    fun visibleTargetPrewarmsWithinTenPercentAndSwitchesAtThreshold() {
+        val thresholds = listOf(0.6f, 1f, 3f)
+        // Far from the 3x threshold: visible sensor only.
+        var decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 2.5f, previousZoom = 2.4f,
+            visibleIndex = 1, currentTargetIndices = setOf(1)
+        )
+        assertEquals(setOf(1), decision.targetIndices)
+        assertNull(decision.prewarmIndex)
+        // Within ~10% and moving up: prewarm tele, still show main.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 2.75f, previousZoom = 2.6f,
+            visibleIndex = 1, currentTargetIndices = setOf(1)
+        )
+        assertEquals(setOf(1, 2), decision.targetIndices)
+        assertEquals(2, decision.prewarmIndex)
+        assertEquals(1, decision.requestIndex)
+        // Crossing the optical threshold requests tele; main stays
+        // targeted (and cropped) until tele delivers a fresh frame.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 3.0f, previousZoom = 2.9f,
+            visibleIndex = 1, currentTargetIndices = setOf(1, 2)
+        )
+        assertEquals(2, decision.desiredIndex)
+        assertEquals(setOf(1, 2), decision.targetIndices)
+        assertEquals(2, decision.requestIndex)
+        // Downward approach prewarms main before the switch-down point.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 3.1f, previousZoom = 3.3f,
+            visibleIndex = 2, currentTargetIndices = setOf(2)
+        )
+        assertEquals(setOf(2, 1), decision.targetIndices)
+        assertEquals(2, decision.requestIndex)
+        // Below the hysteresis switch-down point main is requested.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 2.9f, previousZoom = 3.0f,
+            visibleIndex = 2, currentTargetIndices = setOf(2, 1)
+        )
+        assertEquals(1, decision.desiredIndex)
+        assertEquals(1, decision.requestIndex)
+    }
+
+    @Test
+    fun visibleTargetHysteresisInversionAndOldTargetRemoval() {
+        val thresholds = listOf(0.6f, 1f, 3f)
+        // Reversal inside the hysteresis band keeps the prewarm...
+        var decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 2.8f, previousZoom = 2.9f,
+            visibleIndex = 1, currentTargetIndices = setOf(1, 2)
+        )
+        assertEquals(setOf(1, 2), decision.targetIndices)
+        // ...moving decisively away removes it.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 2.5f, previousZoom = 2.8f,
+            visibleIndex = 1, currentTargetIndices = setOf(1, 2)
+        )
+        assertEquals(setOf(1), decision.targetIndices)
+        // Just after switching to tele the old main target is retained
+        // through the dwell, then removed: back to one sensor.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 3.0f, previousZoom = 3.0f,
+            visibleIndex = 2, currentTargetIndices = setOf(1, 2),
+            displayedSwitchAtMs = 1_000L, nowMs = 1_100L
+        )
+        assertEquals(setOf(2, 1), decision.targetIndices)
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 3.0f, previousZoom = 3.0f,
+            visibleIndex = 2, currentTargetIndices = setOf(1, 2),
+            displayedSwitchAtMs = 1_000L, nowMs = 1_400L
+        )
+        assertEquals(setOf(2), decision.targetIndices)
+        // Moving beyond the hysteresis band removes old immediately.
+        decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 3.2f, previousZoom = 3.0f,
+            visibleIndex = 2, currentTargetIndices = setOf(1, 2),
+            displayedSwitchAtMs = 1_000L, nowMs = 1_050L
+        )
+        assertEquals(setOf(2), decision.targetIndices)
+    }
+
+    @Test
+    fun visibleTargetNeverExceedsTwoAndFastZoomSkipsIntermediate() {
+        val thresholds = listOf(0.6f, 1f, 3f, 10f)
+        // 0.6 -> 10 in one gesture: destination targeted directly,
+        // intermediate sensors never targeted, at most two active.
+        val decision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds, displayZoom = 10f, previousZoom = 0.6f,
+            visibleIndex = 0, currentTargetIndices = setOf(0)
+        )
+        assertEquals(3, decision.desiredIndex)
+        assertEquals(setOf(0, 3), decision.targetIndices)
+        assertTrue(decision.targetIndices.size <= 2)
+        // Every zoom/direction combination respects the limit.
+        for (visible in thresholds.indices) {
+            for (zoom in listOf(0.5f, 0.9f, 1f, 2.8f, 3f, 9.5f, 10f, 20f)) {
+                for (previous in listOf(0.5f, 3f, 20f)) {
+                    val d = AdaptiveVisibleTargetPolicy.decide(
+                        thresholds, zoom, previous, visible,
+                        setOf(visible)
+                    )
+                    assertTrue(d.targetIndices.size <= 2)
+                    assertTrue(visible in d.targetIndices)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun singleVariantPhotoIs720pAndNoResolutionRetries() {
+        val common = listOf(
+            AdaptiveStreamSize(1920, 1088),
+            AdaptiveStreamSize(1280, 720),
+            AdaptiveStreamSize(640, 360)
+        )
+        assertEquals(
+            AdaptiveStreamSize(1280, 720),
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = true,
+                exact = AdaptiveStreamSize(1920, 1088),
+                commonSizes = common
+            )
+        )
+        // No 720p common size: no fallback resolution is tried.
+        assertNull(
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = true,
+                exact = AdaptiveStreamSize(1920, 1088),
+                commonSizes = listOf(AdaptiveStreamSize(1920, 1088))
+            )
+        )
+        // Video/Live: exactly the negotiated size, nothing else.
+        assertEquals(
+            AdaptiveStreamSize(1920, 1088),
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(1920, 1088),
+                commonSizes = common
+            )
+        )
+    }
+
+    @Test
+    fun unsupportedMarkerKeyIncludesFingerprintAndAppVersion() {
+        val key = AdaptiveUnsupportedPolicy.key(
+            fingerprint = "build/abc", appVersion = "1.12.3",
+            modeName = "PHOTO", resolution = AdaptiveStreamSize(1280, 720),
+            fps = 30, stillCapture = true
+        )
+        assertTrue(key.contains("build/abc"))
+        assertTrue(key.contains("1.12.3"))
+        assertFalse(
+            key == AdaptiveUnsupportedPolicy.key(
+                "build/abc", "1.12.4", "PHOTO",
+                AdaptiveStreamSize(1280, 720), 30, true
+            )
+        )
+        assertFalse(
+            key == AdaptiveUnsupportedPolicy.key(
+                "build/def", "1.12.3", "PHOTO",
+                AdaptiveStreamSize(1280, 720), 30, true
+            )
+        )
     }
 }
