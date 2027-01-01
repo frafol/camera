@@ -861,6 +861,132 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
+    fun logicalPhysicalTransportIsYuvOnlyConcurrentPrivateFirst() {
+        // Android guarantees physical-stream replacement only for
+        // YUV/RAW. PRIVATE physical buffers are implementation-defined
+        // and produced chroma-zero green in the field; they must never
+        // be offered for a logical-physical group again.
+        assertEquals(
+            listOf(AdaptiveOutputType.YUV_420_888),
+            AdaptiveTransportPolicy.outputTypes(
+                AdaptiveStrategy.LOGICAL_PHYSICAL
+            )
+        )
+        assertEquals(
+            listOf(
+                AdaptiveOutputType.PRIVATE,
+                AdaptiveOutputType.YUV_420_888
+            ),
+            AdaptiveTransportPolicy.outputTypes(
+                AdaptiveStrategy.CONCURRENT_INDEPENDENT
+            )
+        )
+        assertTrue(
+            AdaptiveTransportPolicy.outputTypes(
+                AdaptiveStrategy.ORIGINAL_FALLBACK
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun colourProofNeedsRepeatedRecentAdvancingSamples() {
+        fun sample(
+            atMs: Long, frame: Long, ageMs: Long = 20L,
+            r: Float = 0.30f, g: Float = 0.32f, b: Float = 0.28f
+        ) = AdaptiveColourSample(atMs, frame, ageMs, r, g, b)
+        // One early dark sample passed in 1.12.6, then green appeared.
+        assertEquals(
+            AdaptiveColourVerdict.INCOMPLETE,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(sample(0L, 1L, r = 0.01f, g = 0.02f, b = 0.01f))
+            )
+        )
+        // Same latched frame sampled repeatedly is not settling proof.
+        assertEquals(
+            AdaptiveColourVerdict.INCOMPLETE,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(sample(0L, 7L), sample(150L, 7L), sample(300L, 7L))
+            )
+        )
+        // Stale frames do not count.
+        assertEquals(
+            AdaptiveColourVerdict.INCOMPLETE,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(
+                    sample(0L, 1L), sample(150L, 5L),
+                    sample(300L, 9L, ageMs = 900L)
+                )
+            )
+        )
+        // Repeated advancing recent neutral samples pass, dark too.
+        assertEquals(
+            AdaptiveColourVerdict.PASS,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(sample(0L, 1L), sample(150L, 5L), sample(300L, 9L))
+            )
+        )
+        assertEquals(
+            AdaptiveColourVerdict.PASS,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(
+                    sample(0L, 1L, r = 0.02f, g = 0.021f, b = 0.019f),
+                    sample(150L, 5L, r = 0.02f, g = 0.021f, b = 0.019f),
+                    sample(300L, 9L, r = 0.02f, g = 0.021f, b = 0.019f)
+                )
+            )
+        )
+        // Green appearing on a later sample rejects the whole proof,
+        // including a dark chroma-zero signature.
+        assertEquals(
+            AdaptiveColourVerdict.GREEN,
+            AdaptiveColourProofPolicy.evaluate(
+                listOf(
+                    sample(0L, 1L), sample(150L, 5L),
+                    sample(300L, 9L, r = 0.01f, g = 0.20f, b = 0.01f)
+                )
+            )
+        )
+        assertTrue(
+            AdaptiveColourProofPolicy.isChromaZeroGreen(0.005f, 0.05f, 0.004f)
+        )
+        assertFalse(
+            AdaptiveColourProofPolicy.isChromaZeroGreen(0.10f, 0.16f, 0.08f)
+        )
+    }
+
+    @Test
+    fun undeclaredConcurrentPairAppendedAfterLogicalAttempts() {
+        // Edge shape: logical 4 with physical 2/0/3, concurrent sets
+        // only front+rear. The logical YUV pair is tried first; the
+        // undeclared concurrent PRIVATE pair must still exist as the
+        // zero-copy fallback when the logical combination is slow.
+        val candidates = listOf(
+            logicalParent("4", listOf("2", "0", "3")),
+            lens("2", 0.5f, listed = true, physicalChild = true, parent = "4"),
+            lens("0", 1f, listed = true, physicalChild = true, parent = "4"),
+            lens("3", 3f, listed = true, physicalChild = true, parent = "4"),
+            lens("1", 1f, listed = true, facing = AdaptiveFacing.FRONT)
+        )
+        val plan = AdaptiveMultiCamera.plan(
+            candidates = candidates,
+            concurrentSets = listOf(setOf("0", "1")),
+            originalCameraId = "4",
+            displayZoom = 1f,
+            allowUndeclaredConcurrentExperiment = true
+        )
+        val logicalIndex = plan.attempts.indexOfFirst {
+            it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
+                it.lensIds == listOf("0", "3")
+        }
+        val concurrentIndex = plan.attempts.indexOfFirst {
+            it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
+                it.lensIds == listOf("0", "3") && "undeclared" in it.notes
+        }
+        assertTrue(logicalIndex >= 0)
+        assertTrue(concurrentIndex > logicalIndex)
+    }
+
+    @Test
     fun adjacentPairRanksBeforeLargerGroupAndFollowsZoomDirection() {
         val pairUp = AdaptivePerformancePolicy.groupRank(
             listOf(1f, 3f), desiredFactor = 1f, displayZoom = 1f
@@ -1150,7 +1276,7 @@ class AdaptiveMultiCameraTest {
             modeName = "PHOTO", resolution = AdaptiveStreamSize(1280, 720),
             fps = 30, stillCapture = true
         )
-        assertTrue(key.contains("unsupported-v3-stable"))
+        assertTrue(key.contains("unsupported-v4-colour-proof"))
         assertTrue(key.contains("build/abc"))
         assertTrue(key.contains("1.12.3"))
         assertFalse(

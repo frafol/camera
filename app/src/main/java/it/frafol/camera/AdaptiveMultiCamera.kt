@@ -30,9 +30,13 @@ import kotlin.math.abs
  *    This is preferred because the HAL owns sensor synchronisation and the
  *    logical device is guaranteed to be openable when it is listed.
  * 2. [AdaptiveStrategy.CONCURRENT_INDEPENDENT] — several listed cameras
- *    opened independently, but only for combinations the platform declares
- *    through `CameraManager.getConcurrentCameraIds()` (API 30+). Undeclared
- *    combinations are never attempted.
+ *    opened independently. Declared combinations
+ *    (`CameraManager.getConcurrentCameraIds()`, API 30+) are preferred;
+ *    because this whole mode is opt-in experimental, an adjacent listed
+ *    rear pair may also be tried as an isolated undeclared experiment
+ *    when the logical route cannot sustain the rate, with hidden colour
+ *    proof, bounded timeouts and original-route fallback. It is never
+ *    claimed supported without simultaneous real frames.
  * 3. [AdaptiveStrategy.ORIGINAL_FALLBACK] — the camera the app would have
  *    used anyway. Always present (when an original id is known) so a failed
  *    experiment degrades to today's behaviour instead of no preview.
@@ -77,6 +81,95 @@ enum class AdaptiveOutputType(val formatCode: Int) {
     companion object {
         fun fromFormatCode(code: Int): AdaptiveOutputType? =
             entries.firstOrNull { it.formatCode == code }
+    }
+}
+
+/**
+ * Transport evidence order per strategy.
+ *
+ * Android guarantees replacing one logical YUV/RAW stream with two
+ * equal physical streams; it does not guarantee PRIVATE physical
+ * streams. A PRIVATE buffer is implementation-defined, so a HAL may
+ * hand the OES consumer a buffer whose format/dataspace description
+ * does not match its contents (field signature: saturated chroma-zero
+ * green with correct transform/shader). There is no generic producer
+ * dataspace setter for a SurfaceTexture that repairs that, so logical
+ * physical streams are YUV-only. PRIVATE remains the zero-copy first
+ * choice for independent cameras, where SurfaceTexture is the normal
+ * preview consumer and each device owns its own session.
+ */
+object AdaptiveTransportPolicy {
+    fun outputTypes(strategy: AdaptiveStrategy): List<AdaptiveOutputType> =
+        when (strategy) {
+            AdaptiveStrategy.LOGICAL_PHYSICAL ->
+                listOf(AdaptiveOutputType.YUV_420_888)
+            AdaptiveStrategy.CONCURRENT_INDEPENDENT -> listOf(
+                AdaptiveOutputType.PRIVATE,
+                AdaptiveOutputType.YUV_420_888
+            )
+            AdaptiveStrategy.ORIGINAL_FALLBACK -> emptyList()
+        }
+}
+
+/** One mean-colour observation of one streaming sensor. */
+data class AdaptiveColourSample(
+    val atMs: Long,
+    val frameCount: Long,
+    val frameAgeMs: Long,
+    val red: Float,
+    val green: Float,
+    val blue: Float
+)
+
+enum class AdaptiveColourVerdict { PASS, GREEN, INCOMPLETE }
+
+/**
+ * Repeated recent-frame colour proof. A single early sample is not
+ * proof: AE/AWB are still settling and a dark first frame can hide a
+ * chroma-zero mismatch that appears a few hundred milliseconds later
+ * (the 1.12.6 field failure). Every sensor needs several samples, on
+ * advancing recent frames, spanning a settling interval, with none
+ * showing the green signature. The signature uses ratio plus absolute
+ * chroma so a dark mismatch is caught once green is measurable, while
+ * a dark neutral scene (R~G~B) still passes.
+ */
+object AdaptiveColourProofPolicy {
+    const val REQUIRED_SAMPLES = 3
+    const val REQUIRED_SPAN_MS = 250L
+    const val MAX_FRAME_AGE_MS = 250L
+    const val RECHECK_INTERVAL_MS = 1_000L
+
+    fun isChromaZeroGreen(red: Float, green: Float, blue: Float): Boolean {
+        if (!red.isFinite() || !green.isFinite() || !blue.isFinite()) {
+            return false
+        }
+        val strongestOther = maxOf(red, blue)
+        return green > 0.03f &&
+            green > strongestOther * 2.2f &&
+            green - strongestOther > 0.025f
+    }
+
+    fun evaluate(samples: List<AdaptiveColourSample>): AdaptiveColourVerdict {
+        val usable = samples.filter {
+            it.frameAgeMs in 0..MAX_FRAME_AGE_MS &&
+                it.red.isFinite() && it.green.isFinite() && it.blue.isFinite()
+        }
+        if (usable.any { isChromaZeroGreen(it.red, it.green, it.blue) }) {
+            return AdaptiveColourVerdict.GREEN
+        }
+        if (usable.size < REQUIRED_SAMPLES) {
+            return AdaptiveColourVerdict.INCOMPLETE
+        }
+        val first = usable.first()
+        val last = usable.last()
+        val advancing = usable.zipWithNext().all { (a, b) ->
+            b.frameCount > a.frameCount && b.atMs >= a.atMs
+        }
+        return if (advancing && last.atMs - first.atMs >= REQUIRED_SPAN_MS) {
+            AdaptiveColourVerdict.PASS
+        } else {
+            AdaptiveColourVerdict.INCOMPLETE
+        }
     }
 }
 
@@ -1630,7 +1723,7 @@ object AdaptiveUnsupportedPolicy {
         fps: Int,
         stillCapture: Boolean
     ): String = listOf(
-        "unsupported-v3-stable",
+        "unsupported-v4-colour-proof",
         AdaptiveCacheKey.escapeComponent(fingerprint),
         AdaptiveCacheKey.escapeComponent(appVersion),
         AdaptiveCacheKey.escapeComponent(modeName.uppercase()),
@@ -1973,10 +2066,16 @@ object AdaptiveMultiCamera {
 
         // 2. Concurrent independent: listed rear lenses, declared sets only.
         val openableRear = rearLenses.filter { it.listed && it.openable }
-        if (concurrentSets.isEmpty()) {
+        if (concurrentSets.isEmpty() &&
+            !allowUndeclaredConcurrentExperiment
+        ) {
             notes += "no declared concurrent camera sets; " +
                 "concurrent-independent strategy unavailable"
         } else {
+            if (concurrentSets.isEmpty()) {
+                notes += "no declared concurrent camera sets; " +
+                    "undeclared adjacent-pair experiment only"
+            }
             val concurrentAttempts = mutableListOf<AdaptiveAttempt>()
             for (group in adjacentGroups(openableRear)) {
                 val ids = group.map { it.id }
@@ -1999,14 +2098,17 @@ object AdaptiveMultiCamera {
             }
             attempts += concurrentAttempts.distinctBy { it.identity }
             if (concurrentAttempts.isEmpty() &&
-                allowUndeclaredConcurrentExperiment &&
-                logicalAttempts.isEmpty()
+                allowUndeclaredConcurrentExperiment
             ) {
-                // Isolated experiment (adaptive opt-in only): no logical
-                // group and no declared rear+rear set. Try adjacent
-                // listed rear pairs concurrently anyway, with real-frame
-                // proof, bounded timeouts and original fallback. A
-                // failure is cached; success is only claimed from frames.
+                // Isolated experiment (adaptive opt-in only): no declared
+                // rear+rear set. Adjacent listed rear pairs are appended
+                // after the logical attempts: the logical YUV pair is
+                // tried first, and only if it cannot sustain the rate
+                // (the field failure: two physical YUV streams plus
+                // physical JPEG readers serialised by the HAL) does the
+                // zero-copy PRIVATE concurrent pair get its proof. A
+                // failure is cached; success is only claimed from
+                // simultaneous frames with correct colour.
                 val undeclared = adjacentGroups(openableRear)
                     .filter { it.size == 2 }
                     .map { group ->

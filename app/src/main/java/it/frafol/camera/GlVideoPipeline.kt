@@ -672,7 +672,15 @@ data class GlAdaptiveSourceStatus(
     val retainedFrameAgeMs: Long = -1L,
     val uploadMsEma: Float = 0f,
     val uploadMsMax: Float = 0f,
-    val yuvUploadPath: String = ""
+    val yuvUploadPath: String = "",
+    /** Last mean RGB colour-proof sample, empty before the first. */
+    val meanRgb: List<Float> = emptyList(),
+    /** SurfaceTexture dataspace (API 33+ OES), 0 when unknown/YUV. */
+    val dataSpace: Int = 0,
+    /** Sensor-timestamp age when the HAL clock is realtime, else -1. */
+    val sensorAgeMs: Long = -1L,
+    val colourProofSamples: Int = 0,
+    val greenDetected: Boolean = false
 )
 
 /**
@@ -708,8 +716,24 @@ data class GlAdaptivePipelineStatus(
     val glFrameMsEma: Float = 0f,
     val glFrameMsMax: Float = 0f,
     val drawMsEma: Float = 0f,
-    val displayedSensorTimestampNs: Long = 0L
+    val displayedSensorTimestampNs: Long = 0L,
+    /** True while a new group is streaming hidden behind colour proof. */
+    val colourProofHold: Boolean = false,
+    /** Sources whose latest colour sample is chroma-zero green. */
+    val greenSourceIds: List<String> = emptyList()
 )
+
+/** Result of one repeated colour-proof sampling round. */
+data class GlAdaptiveColourProof(
+    val passedSourceIds: List<String>,
+    val greenSourceIds: List<String>,
+    val incompleteSourceIds: List<String>,
+    val detail: String
+) {
+    val passed: Boolean
+        get() = greenSourceIds.isEmpty() && incompleteSourceIds.isEmpty() &&
+            passedSourceIds.isNotEmpty()
+}
 
 /**
  * OpenGL pipeline between Camera2 and (preview + MediaRecorder).
@@ -844,6 +868,12 @@ class GlVideoPipeline(
         var uploadMsEma = 0f
         var uploadMsMax = 0f
         var yuvUploadPath = ""
+        val colourSamples = mutableListOf<AdaptiveColourSample>()
+        var lastColourSampleMs = 0L
+        var lastColourProofFrameCount = -1L
+        var meanRgb: List<Float> = emptyList()
+        var dataSpace = 0
+        var greenDetected = false
         var yuvYScaleX = 1f
         var yuvUvScaleX = 1f
         var yuvYOffsetX = 0f
@@ -905,6 +935,16 @@ class GlVideoPipeline(
     // at the recording frame rate. Encoder, muxer, audio and file are
     // untouched; only the camera sessions change underneath.
     @Volatile private var adaptiveHoldActive = false
+    /**
+     * Colour-proof hold: a newly configured group streams and is
+     * sampled, but renders nothing to preview/recorder/live until the
+     * engine releases it after repeated recent-frame colour proof on
+     * every sensor. This is what stops a green PRIVATE/YUV mismatch
+     * from ever reaching the screen during acceptance. The recording
+     * hold frame is separate and keeps rendering while this is set.
+     */
+    @Volatile private var adaptiveColourProofHold = false
+    val isAdaptiveColourProofHold: Boolean get() = adaptiveColourProofHold
     private var adaptiveHoldLensFactor = 1f
     private var adaptiveHoldMagAtCapture = 1f
     private var adaptiveHoldIntervalMs = 33L
@@ -936,6 +976,40 @@ class GlVideoPipeline(
             if (adaptiveHoldActive) {
                 handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
                 return
+            }
+            if (adaptiveColourProofHold) {
+                handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
+                return
+            }
+            // In-use colour recheck of the displayed source. A mismatch
+            // can appear after acceptance as AE/AWB settle; sampling
+            // the 32x32 mean once a second hides the group immediately
+            // if it turns chroma-zero green and reports it so the
+            // engine can discard this transport for YUV/original.
+            displayedAdaptiveSource()?.let { displayedSource ->
+                val nowMs = SystemClock.elapsedRealtime()
+                if (displayedSource.uploadedFrameCount > 0L &&
+                    isAdaptiveSourceRecent(
+                        displayedSource,
+                        SystemClock.elapsedRealtimeNanos()
+                    ) &&
+                    nowMs - displayedSource.lastColourSampleMs >=
+                    AdaptiveColourProofPolicy.RECHECK_INTERVAL_MS
+                ) {
+                    sampleAdaptiveSourceColour(displayedSource, nowMs)
+                    if (displayedSource.greenDetected) {
+                        adaptiveColourProofHold = true
+                        Log.w(
+                            tag,
+                            "adaptive displayed source " +
+                                "${displayedSource.config.id} turned " +
+                                "chroma-zero green in use; hiding group"
+                        )
+                        emitAdaptiveStatus()
+                        handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
+                        return
+                    }
+                }
             }
             val nowNs = SystemClock.elapsedRealtimeNanos()
             val displayed = displayedAdaptiveSource()
@@ -1656,51 +1730,215 @@ class GlVideoPipeline(
         )
 
     /**
-     * Content proof for frame verification: ids of sources whose mean
-     * colour is chroma-zero green (G dominant, R/B near zero), the
-     * signature of a YUV/PRIVATE format mismatch on physical streams
-     * (Edge 60 Pro logical group: green below 3x). A real green scene
-     * can false-positive; the caller then tries the next format or
-     * the original route, which is the safe direction.
+     * One colour-proof sampling round over every configured source.
+     * Samples are accumulated per source; [GlAdaptiveColourProof.passed]
+     * is true only when every sensor has the repeated, advancing,
+     * recent-frame samples [AdaptiveColourProofPolicy] requires and
+     * none is chroma-zero green. Hidden YUV sources upload every frame
+     * while the proof hold is active, so their texture is current.
+     * Nothing renders to any output while sampling: the proof hold
+     * gates [renderCurrentFrame], and the temporary displayed-id swap
+     * inside the sampler never presents a frame.
      */
-    fun adaptiveGreenSourceIds(): List<String> {
-        if (!adaptiveConfigured || !thread.isAlive) return emptyList()
+    fun adaptiveColourProof(): GlAdaptiveColourProof {
+        if (!adaptiveConfigured || !thread.isAlive) {
+            return GlAdaptiveColourProof(
+                emptyList(), emptyList(), emptyList(), "not configured"
+            )
+        }
         return sync {
-            val previousDisplayed = adaptiveDisplayedId
+            val nowMs = SystemClock.elapsedRealtime()
+            val passed = mutableListOf<String>()
             val green = mutableListOf<String>()
-            val mean = FloatArray(3)
+            val incomplete = mutableListOf<String>()
+            val detail = StringBuilder()
             for (source in adaptiveSources) {
-                if (source.frameCount == 0L) continue
-                // Hidden YUV sources retain their latest image without
-                // uploading it; colour proof must upload that retained
-                // frame once, otherwise it would sample a black/stale
-                // texture and could pass a green PRIVATE/YUV mismatch.
-                if (source.retainedImage != null &&
-                    !uploadRetainedAdaptiveSource(source)
-                ) {
-                    continue
+                sampleAdaptiveSourceColour(source, nowMs)
+                when (AdaptiveColourProofPolicy.evaluate(source.colourSamples)) {
+                    AdaptiveColourVerdict.PASS -> passed += source.config.id
+                    AdaptiveColourVerdict.GREEN -> green += source.config.id
+                    AdaptiveColourVerdict.INCOMPLETE ->
+                        incomplete += source.config.id
                 }
-                if (source.uploadedFrameCount == 0L) continue
-                adaptiveDisplayedId = source.config.id
-                adaptiveDisplayedWidth = source.config.width
-                adaptiveDisplayedHeight = source.config.height
-                adaptiveDisplayedOrientation = source.orientationDegrees
-                if (meanOf(false, 1f, mean)) {
-                    Log.i(
-                        tag,
-                        "adaptive source ${source.config.id} meanRgb=" +
-                            "${mean[0]},${mean[1]},${mean[2]}"
+                if (detail.isNotEmpty()) detail.append(' ')
+                detail.append(source.config.id)
+                    .append(":samples=").append(source.colourSamples.size)
+                    .append(",mean=").append(
+                        source.meanRgb.joinToString(",") {
+                            "%.3f".format(it)
+                        }
                     )
-                    if (mean[1] > 0.20f && mean[1] > mean[0] * 2.2f &&
-                        mean[1] > mean[2] * 2.2f
-                    ) {
-                        green += source.config.id
+                    .append(",dataSpace=").append(source.dataSpace)
+                    .append(",ageMs=").append(
+                        adaptiveFrameAgeMs(
+                            source, SystemClock.elapsedRealtimeNanos()
+                        )
+                    )
+            }
+            GlAdaptiveColourProof(passed, green, incomplete, detail.toString())
+        } ?: GlAdaptiveColourProof(
+            emptyList(), emptyList(),
+            adaptiveSourceIds.toList(), "GL thread busy"
+        )
+    }
+
+    /** Legacy single-round green ids, kept for callers that only reject. */
+    fun adaptiveGreenSourceIds(): List<String> =
+        adaptiveColourProof().greenSourceIds
+
+    /** Hides the adaptive group behind colour proof again. */
+    fun beginAdaptiveColourProofHold() {
+        if (!thread.isAlive) {
+            adaptiveColourProofHold = true
+            return
+        }
+        sync {
+            adaptiveColourProofHold = true
+            emitAdaptiveStatus()
+            Unit
+        }
+    }
+
+    /**
+     * Reveals the group after colour proof passed and renders the
+     * displayed source's current frame at once.
+     */
+    fun endAdaptiveColourProofHold() {
+        if (!thread.isAlive) {
+            adaptiveColourProofHold = false
+            return
+        }
+        sync {
+            adaptiveColourProofHold = false
+            Log.i(
+                tag,
+                "adaptive colour proof passed; revealing group " +
+                    "displayed=$adaptiveDisplayedId"
+            )
+            emitAdaptiveStatus()
+            renderCurrentAdaptiveFrame()
+            Unit
+        }
+    }
+
+    /**
+     * Samples one source's mean colour into its proof history. GL
+     * thread only. A sample is recorded only on an advancing uploaded
+     * frame, so repeated calls on the same latched frame cannot fake
+     * the settling span. OES dataspace and transform are logged with
+     * the sample: they are the evidence that distinguishes a producer
+     * format/dataspace mismatch from a shader/transform error.
+     */
+    private fun sampleAdaptiveSourceColour(
+        source: AdaptiveSource,
+        nowMs: Long
+    ): Boolean {
+        if (source.retainedImage != null &&
+            !uploadRetainedAdaptiveSource(source)
+        ) {
+            return false
+        }
+        if (source.uploadedFrameCount == 0L) return false
+        if (source.lastColourProofFrameCount == source.uploadedFrameCount &&
+            source.colourSamples.isNotEmpty()
+        ) {
+            return true
+        }
+        val previousDisplayed = adaptiveDisplayedId
+        val previousWidth = adaptiveDisplayedWidth
+        val previousHeight = adaptiveDisplayedHeight
+        val previousOrientation = adaptiveDisplayedOrientation
+        val mean = FloatArray(3)
+        val ok = try {
+            adaptiveDisplayedId = source.config.id
+            adaptiveDisplayedWidth = source.config.width
+            adaptiveDisplayedHeight = source.config.height
+            adaptiveDisplayedOrientation = source.orientationDegrees
+            meanOf(false, 1f, mean)
+        } catch (e: Exception) {
+            Log.w(tag, "adaptive colour sample ${source.config.id}", e)
+            false
+        } finally {
+            adaptiveDisplayedId = previousDisplayed
+            adaptiveDisplayedWidth = previousWidth
+            adaptiveDisplayedHeight = previousHeight
+            adaptiveDisplayedOrientation = previousOrientation
+        }
+        if (!ok) return false
+        source.meanRgb = listOf(mean[0], mean[1], mean[2])
+        source.lastColourSampleMs = nowMs
+        source.lastColourProofFrameCount = source.uploadedFrameCount
+        source.dataSpace = if (!source.isYuv && Build.VERSION.SDK_INT >= 33) {
+            try {
+                source.surfaceTexture?.dataSpace ?: 0
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
+        val ageMs = adaptiveFrameAgeMs(
+            source, SystemClock.elapsedRealtimeNanos()
+        )
+        source.colourSamples += AdaptiveColourSample(
+            atMs = nowMs,
+            frameCount = source.uploadedFrameCount,
+            frameAgeMs = ageMs,
+            red = mean[0], green = mean[1], blue = mean[2]
+        )
+        while (source.colourSamples.size > 8) {
+            source.colourSamples.removeAt(0)
+        }
+        source.greenDetected = AdaptiveColourProofPolicy.isChromaZeroGreen(
+            mean[0], mean[1], mean[2]
+        )
+        Log.i(
+            tag,
+            "adaptive colour sample source=${source.config.id} " +
+                "kind=${source.config.kind} meanRgb=" +
+                "${"%.3f".format(mean[0])},${"%.3f".format(mean[1])}," +
+                "${"%.3f".format(mean[2])} dataSpace=${source.dataSpace} " +
+                "frame=${source.uploadedFrameCount} ageMs=$ageMs " +
+                "green=${source.greenDetected}" +
+                if (source.isYuv) {
+                    " yuvPath=${source.yuvUploadPath}"
+                } else {
+                    " transform=" + source.matrix.joinToString(",") {
+                        "%.3f".format(it)
                     }
                 }
-            }
-            adaptiveDisplayedId = previousDisplayed
-            green
-        } ?: emptyList()
+        )
+        return true
+    }
+
+    /**
+     * Switch-time colour gate: a hidden source is sampled on its
+     * fresh uploaded frame before it may become displayed, whenever
+     * its last proof is older than the recheck interval. The previous
+     * source keeps rendering meanwhile; a green source is never
+     * activated and is reported through the status sink.
+     */
+    private fun adaptiveSourceColourClearedForSwitch(
+        source: AdaptiveSource,
+        nowMs: Long
+    ): Boolean {
+        if (source.greenDetected) return false
+        val proofFresh = source.lastColourSampleMs > 0L &&
+            nowMs - source.lastColourSampleMs <
+            AdaptiveColourProofPolicy.RECHECK_INTERVAL_MS &&
+            source.colourSamples.isNotEmpty()
+        if (proofFresh) return true
+        if (!sampleAdaptiveSourceColour(source, nowMs)) return false
+        if (source.greenDetected) {
+            Log.w(
+                tag,
+                "adaptive switch to ${source.config.id} blocked: " +
+                    "chroma-zero green on fresh frame"
+            )
+            emitAdaptiveStatus()
+            return false
+        }
+        return true
     }
 
     private fun configureAdaptiveSourcesOnGl(
@@ -1717,6 +1955,10 @@ class GlVideoPipeline(
         }
         releaseAdaptiveSourcesOnGl()
         adaptiveConfigured = false
+        // Every new group starts hidden behind colour proof. The
+        // engine releases the hold only after repeated proof on every
+        // sensor; a rejected group is closed without ever rendering.
+        adaptiveColourProofHold = true
         adaptiveSourceIds = emptySet()
         adaptiveRequestedId = null
         adaptiveDisplayedId = null
@@ -1891,6 +2133,7 @@ class GlVideoPipeline(
         if (!adaptiveConfigured && adaptiveSources.isEmpty()) return
         releaseAdaptiveSourcesOnGl()
         adaptiveConfigured = false
+        adaptiveColourProofHold = false
         adaptiveSourceIds = emptySet()
         adaptiveRequestedId = null
         adaptiveDisplayedId = null
@@ -2009,7 +2252,11 @@ class GlVideoPipeline(
             adaptivePendingSinceNs = nowNs
         }
         if (isAdaptiveSourceUploadedRecent(source, nowNs)) {
-            if (source.uploadedFrameCount > 0L) {
+            if (source.uploadedFrameCount > 0L &&
+                adaptiveSourceColourClearedForSwitch(
+                    source, SystemClock.elapsedRealtime()
+                )
+            ) {
                 activateAdaptiveSource(source, nowNs, requestedSwitch = true)
                 renderCurrentAdaptiveFrame()
             } else {
@@ -2029,6 +2276,22 @@ class GlVideoPipeline(
     private fun adaptiveFrameAgeMs(source: AdaptiveSource, nowNs: Long): Long =
         if (source.lastFrameArrivalElapsedNs <= 0L) -1L
         else (nowNs - source.lastFrameArrivalElapsedNs) / 1_000_000L
+
+    /**
+     * Sensor-timestamp age, only when the timestamp is plausibly in
+     * the elapsed-realtime domain (REALTIME HALs). Arrival age alone
+     * can read 20 ms while the HAL queue holds a much older frame;
+     * this is the glass-to-glass evidence. -1 when not comparable.
+     */
+    private fun adaptiveSensorAgeMs(
+        source: AdaptiveSource,
+        nowNs: Long
+    ): Long {
+        val ts = source.lastFrameTimestampNs
+        if (ts <= 0L || ts > nowNs) return -1L
+        val ageMs = (nowNs - ts) / 1_000_000L
+        return if (ageMs in 0..5_000L) ageMs else -1L
+    }
 
     private fun isAdaptiveSourceRecent(source: AdaptiveSource, nowNs: Long): Boolean {
         val ageMs = adaptiveFrameAgeMs(source, nowNs)
@@ -2154,6 +2417,9 @@ class GlVideoPipeline(
             drawMsEma = adaptiveDrawMsEma,
             displayedSensorTimestampNs =
                 displayed?.lastFrameTimestampNs ?: 0L,
+            colourProofHold = adaptiveColourProofHold,
+            greenSourceIds = adaptiveSources
+                .filter { it.greenDetected }.map { it.config.id },
             sources = adaptiveSources.map { source ->
                 val ageMs = adaptiveFrameAgeMs(source, nowNs)
                 GlAdaptiveSourceStatus(
@@ -2185,7 +2451,12 @@ class GlVideoPipeline(
                         },
                     uploadMsEma = source.uploadMsEma,
                     uploadMsMax = source.uploadMsMax,
-                    yuvUploadPath = source.yuvUploadPath
+                    yuvUploadPath = source.yuvUploadPath,
+                    meanRgb = source.meanRgb,
+                    dataSpace = source.dataSpace,
+                    sensorAgeMs = adaptiveSensorAgeMs(source, nowNs),
+                    colourProofSamples = source.colourSamples.size,
+                    greenDetected = source.greenDetected
                 )
             }
         )
@@ -3091,7 +3362,8 @@ class GlVideoPipeline(
             // immediately; every older hidden frame is closed here.
             // Uploading/repacking every hidden 1920x1088 YUV stream on
             // the GL thread was the measured Edge collapse to 7-8 fps.
-            val shouldUpload = adaptiveDisplayedId == null ||
+            val shouldUpload = adaptiveColourProofHold ||
+                adaptiveDisplayedId == null ||
                 adaptiveRequestedId == sourceId ||
                 (!adaptiveHoldActive && adaptiveDisplayedId == sourceId) ||
                 displayedStale
@@ -3182,6 +3454,26 @@ class GlVideoPipeline(
      */
     private fun handleAdaptiveLatchedFrames(updated: List<AdaptiveSource>) {
         if (updated.isEmpty()) return
+        if (adaptiveColourProofHold && !adaptiveHoldActive) {
+            // Streaming hidden behind colour proof: track the
+            // requested source as displayed internally so reveal is
+            // instant, but render nothing to any output.
+            val requested = adaptiveSources.firstOrNull {
+                it.config.id == adaptiveRequestedId
+            }
+            val target = requested?.takeIf { it in updated }
+                ?: displayedAdaptiveSource()
+                ?: bestAdaptiveSource(
+                    updated, SystemClock.elapsedRealtimeNanos()
+                )
+            if (target != null && adaptiveDisplayedId != target.config.id) {
+                activateAdaptiveSource(
+                    target, SystemClock.elapsedRealtimeNanos(),
+                    requestedSwitch = target == requested
+                )
+            }
+            return
+        }
         if (adaptiveHoldActive) {
             // Frames are latched/counted (frame proof for the new
             // group) and the requested source may become displayed,
@@ -3209,8 +3501,17 @@ class GlVideoPipeline(
         when {
             requested != null && adaptiveDisplayedId != requested.config.id &&
                 requested in updated -> {
-                activateAdaptiveSource(requested, nowNs, requestedSwitch = true)
-                shouldRender = true
+                if (adaptiveSourceColourClearedForSwitch(
+                        requested, SystemClock.elapsedRealtime()
+                    )
+                ) {
+                    activateAdaptiveSource(
+                        requested, nowNs, requestedSwitch = true
+                    )
+                    shouldRender = true
+                }
+                // Green requested source: previous source keeps
+                // rendering; status already reported the green id.
             }
             displayed == null -> {
                 // Nothing on screen yet: show the best source that has
@@ -3671,6 +3972,13 @@ class GlVideoPipeline(
      * displayed source, so every output shows the selected lens.
      */
     private fun renderCurrentFrame(sensorTimestampNs: Long) {
+        if (adaptiveConfigured && adaptiveColourProofHold &&
+            !adaptiveHoldActive
+        ) {
+            // Hidden behind colour proof: no preview, recorder or
+            // live output may show this group yet.
+            return
+        }
         if (!adaptiveConfigured || adaptiveHoldActive) {
             renderCurrentFrameInternal(sensorTimestampNs)
             return
@@ -4958,10 +5266,12 @@ class GlVideoPipeline(
      */
     private fun runDenoisePass() {
         if (!dnEnabled) { dnValid = false; dnWasEnabled = false; return }
-        if (displayedAdaptiveSource()?.isYuv == true) {
-            // Denoise shader samples samplerExternalOES; a YUV source
-            // bypasses it (dnValid false, drawLive draws YUV directly)
-            // rather than feeding it a LUMINANCE texture as OES.
+        if (adaptiveConfigured) {
+            // Adaptive sources bypass temporal denoise: the YUV shader
+            // cannot feed the OES denoise program, and for OES the
+            // temporal blend (alpha up to 0.86) is perceived delay and
+            // ghosting on lens switches. Latency wins in this mode;
+            // drawLive draws the displayed source directly.
             dnValid = false
             dnHavePrev = false
             return
