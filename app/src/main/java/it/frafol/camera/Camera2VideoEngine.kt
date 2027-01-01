@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -4951,11 +4952,9 @@ class Camera2VideoEngine(private val context: Context) {
                         try {
                             setStreamUseCase(
                                 if (variant.withStillReaders) {
-                                    OutputConfiguration
-                                        .STREAM_USE_CASE_PREVIEW
+                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()
                                 } else {
-                                    OutputConfiguration
-                                        .STREAM_USE_CASE_VIDEO_RECORD
+                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()
                                 }
                             )
                         } catch (_: Exception) {}
@@ -4975,8 +4974,7 @@ class Camera2VideoEngine(private val context: Context) {
                         ) {
                             try {
                                 setStreamUseCase(
-                                    OutputConfiguration
-                                        .STREAM_USE_CASE_STILL_CAPTURE
+                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
                                 )
                             } catch (_: Exception) {}
                         }
