@@ -235,3 +235,18 @@ tasks.register('verifyReleaseDex') {
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
+
+// TEMPORARY CI DIAGNOSTIC - remove in fix push
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def messages = []
+        def cause = result.failure
+        while (cause != null && messages.size() < 8) {
+            messages << String.valueOf(cause.message)
+            cause = cause.cause
+        }
+        def text = messages.join(' | ').replace('%', '%25')
+            .replace('\r', ' ').replace('\n', ' ')
+        println "::error title=CI diagnostic::${text.take(3500)}"
+    }
+}
