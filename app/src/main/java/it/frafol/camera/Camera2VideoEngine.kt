@@ -42,6 +42,9 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Map key for the single logical JPEG reader of an adaptive group. */
+private const val ADAPTIVE_LOGICAL_JPEG_KEY = "__logical_jpeg__"
+
 /** Video configuration negotiated for a sensor. */
 data class VideoConfig(
     val res: VideoRes,
@@ -3502,7 +3505,8 @@ class Camera2VideoEngine(private val context: Context) {
     val adaptiveDisplayedLensId: String? get() = adaptiveStatus.displayedLensId
     val adaptiveStillReady: Boolean
         get() = adaptiveActive && adaptiveStatus.stillCaptureReady &&
-            adaptiveStillReaders.containsKey(adaptiveStatus.displayedLensId)
+            (adaptiveStillReaders.containsKey(adaptiveStatus.displayedLensId) ||
+                adaptiveStillReaders.containsKey(ADAPTIVE_LOGICAL_JPEG_KEY))
 
     private var adaptiveDevices: Map<String, CameraDevice> = emptyMap()
     private var adaptiveSessions: Map<String, CameraCaptureSession> = emptyMap()
@@ -3773,17 +3777,48 @@ class Camera2VideoEngine(private val context: Context) {
         ).toJson()
     }
 
+    private enum class AdaptiveStillMode { NONE, LOGICAL_JPEG, PHYSICAL_JPEG }
+
     private data class AdaptiveStreamVariant(
         val outputType: AdaptiveOutputType,
         val sizes: Map<String, Size>,
-        val withStillReaders: Boolean
+        val stillMode: AdaptiveStillMode
     ) {
+        val withStillReaders: Boolean get() = stillMode != AdaptiveStillMode.NONE
         val identity: String
             get() = outputType.name + ":" +
                 sizes.entries.sortedBy { it.key }
                     .joinToString(",") { "${it.key}=${it.value.width}x${it.value.height}" } +
-                if (withStillReaders) "+JPEG" else ""
+                when (stillMode) {
+                    AdaptiveStillMode.NONE -> ""
+                    AdaptiveStillMode.LOGICAL_JPEG -> "+logicalJPEG"
+                    AdaptiveStillMode.PHYSICAL_JPEG -> "+physicalJPEG"
+                }
+
+        /**
+         * Evidence order across strategies for one group size:
+         * logical YUV pair + one logical JPEG is the Android-guaranteed
+         * combination (one logical YUV/JPEG pair with the YUV stream
+         * replaced by two physical YUV streams); concurrent PRIVATE is
+         * the zero-copy independent-camera path; physical JPEG readers
+         * per lens are last because field logs show that combination
+         * serialising the HAL to about half rate.
+         */
+        fun rank(strategy: AdaptiveStrategy): Int = when {
+            strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
+                stillMode != AdaptiveStillMode.PHYSICAL_JPEG -> 0
+            strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
+                outputType == AdaptiveOutputType.PRIVATE -> 1
+            strategy == AdaptiveStrategy.LOGICAL_PHYSICAL -> 2
+            else -> 3
+        }
     }
+
+    private data class AdaptiveCandidate(
+        val attempt: AdaptiveAttempt,
+        val lenses: List<CameraLens>,
+        val variant: AdaptiveStreamVariant
+    )
 
     private fun adaptiveStreamVariants(
         attempt: AdaptiveAttempt,
@@ -3792,17 +3827,17 @@ class Camera2VideoEngine(private val context: Context) {
         enableStillCapture: Boolean,
         candidatesById: Map<String, AdaptiveLensCandidate>
     ): List<AdaptiveStreamVariant> {
-        // One size per group (Photo 1280x720, Video/Live negotiated),
-        // two transports in evidence order. PRIVATE SurfaceTexture/OES
-        // is the HAL-native zero-copy preview path and is tried first;
-        // it is never read as YUV. YUV_420_888 is the Android-guaranteed
-        // physical-stream replacement format and remains the fallback.
-        // Both must pass frame, colour and every-sensor fps proof in
-        // the stable all-targeted configuration before acceptance.
-        return listOf(
-            AdaptiveOutputType.PRIVATE,
-            AdaptiveOutputType.YUV_420_888
-        ).mapNotNull { outputType ->
+        // One size per group (Photo 1280x720, Video/Live negotiated).
+        // Transport order is strategy-specific (see
+        // AdaptiveTransportPolicy): logical-physical streams are
+        // YUV-only because PRIVATE physical buffers are
+        // implementation-defined and produced chroma-zero green in
+        // the field with a correct OES transform/shader; independent
+        // cameras try PRIVATE zero-copy first, then YUV. Every variant
+        // must pass hidden repeated colour proof and every-sensor fps
+        // proof in the stable all-targeted configuration.
+        val variants = mutableListOf<AdaptiveStreamVariant>()
+        for (outputType in AdaptiveTransportPolicy.outputTypes(attempt.strategy)) {
             val common = lenses.map { lens ->
                 candidatesById[lens.id]?.sizesFor(outputType)?.toSet()
                     .orEmpty()
@@ -3813,13 +3848,30 @@ class Camera2VideoEngine(private val context: Context) {
                     cfg.recordSize.width, cfg.recordSize.height
                 ),
                 commonSizes = common
-            ) ?: return@mapNotNull null
-            AdaptiveStreamVariant(
-                outputType,
-                lenses.associate { it.id to Size(size.width, size.height) },
-                enableStillCapture
-            )
+            ) ?: continue
+            val sizes = lenses.associate {
+                it.id to Size(size.width, size.height)
+            }
+            if (!enableStillCapture) {
+                variants += AdaptiveStreamVariant(
+                    outputType, sizes, AdaptiveStillMode.NONE
+                )
+            } else if (attempt.strategy ==
+                AdaptiveStrategy.LOGICAL_PHYSICAL
+            ) {
+                variants += AdaptiveStreamVariant(
+                    outputType, sizes, AdaptiveStillMode.LOGICAL_JPEG
+                )
+                variants += AdaptiveStreamVariant(
+                    outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
+                )
+            } else {
+                variants += AdaptiveStreamVariant(
+                    outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
+                )
+            }
         }
+        return variants.sortedBy { it.rank(attempt.strategy) }
     }
 
     private fun adaptiveFpsEvidence(
@@ -3934,6 +3986,53 @@ class Camera2VideoEngine(private val context: Context) {
             ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 1)
         } catch (e: Exception) {
             Log.w(tag, "Adaptive JPEG reader unavailable lens=${lens.id}", e)
+            null
+        }
+    }
+
+    /**
+     * The single logical JPEG reader for a logical-physical group.
+     * Two physical YUV streams plus this one logical JPEG stream is
+     * exactly the combination Android guarantees (a logical YUV+JPEG
+     * pair with the YUV stream replaced by two equal physical YUV
+     * streams). The previous combination — a full-resolution physical
+     * JPEG reader per lens on top of the physical previews — is
+     * outside that guarantee and field logs show the HAL serialising
+     * it to roughly half the requested rate, which is the preview
+     * delay users felt. Still capture requests the display zoom on
+     * this reader, so framing matches the preview; the HAL selects
+     * the sensor for that zoom as on the original logical route.
+     */
+    private fun createAdaptiveLogicalStillReader(
+        attempt: AdaptiveAttempt,
+        lenses: List<CameraLens>
+    ): ImageReader? {
+        val parentId = attempt.logicalParentId ?: return null
+        return try {
+            val sizes = streamSizesByFormat(parentId, ImageFormat.JPEG)
+            if (sizes.isEmpty()) return null
+            val matching = sizes.filter {
+                abs(it.width.toFloat() / it.height - stillAspectRatio) <= 0.03f
+            }
+            val pool = matching.ifEmpty { sizes }
+            val capMp = lenses.mapNotNull {
+                lensStill[it.id]?.maxMegapixels
+            }.filter { it > 0f }.maxOrNull() ?: 0f
+            val capped = if (capMp > 0f) {
+                pool.filter {
+                    it.width.toLong() * it.height <= capMp * 1_000_000f * 1.04f
+                }.ifEmpty { pool }
+            } else pool
+            val size = capped.maxByOrNull { it.width.toLong() * it.height }
+                ?: return null
+            Log.i(
+                tag,
+                "Adaptive logical JPEG reader parent=$parentId " +
+                    "${size.width}x${size.height} maxImages=1"
+            )
+            ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 1)
+        } catch (e: Exception) {
+            Log.w(tag, "Adaptive logical JPEG reader unavailable", e)
             null
         }
     }
@@ -4607,187 +4706,213 @@ class Camera2VideoEngine(private val context: Context) {
         val results = mutableListOf<String>()
         var openingDeadlineReached = false
         var sawTemporaryFailure = false
-        for (attempt in attempts) {
+        // Flatten attempt+variant into one evidence-ordered candidate
+        // list: adjacent pair before larger groups, and for a pair the
+        // guaranteed logical YUV+logical-JPEG combination, then the
+        // zero-copy concurrent PRIVATE pair, then physical-JPEG
+        // combinations. A slow logical combination therefore falls
+        // through to concurrent PRIVATE instead of to an even heavier
+        // logical variant.
+        val adaptiveCandidates = attempts.flatMap { attempt ->
+            val lenses = attempt.lensIds.mapNotNull { effectiveById[it] }
+                .sortedBy { it.zoomFactor }
+            if (lenses.size != attempt.lensIds.size) {
+                emptyList()
+            } else {
+                val variants = adaptiveStreamVariants(
+                    attempt, lenses, cfg, enableStillCapture, candidatesById
+                )
+                if (variants.isEmpty()) {
+                    results += "${attempt.identity}: no single-variant stream " +
+                        "(Photo requires common 1280x720, Video/Live the " +
+                        "negotiated size)"
+                }
+                variants.map { AdaptiveCandidate(attempt, lenses, it) }
+            }
+        }.sortedWith(
+            compareBy<AdaptiveCandidate> {
+                if (desired.id in it.attempt.lensIds) 0 else 1
+            }.thenBy {
+                AdaptivePerformancePolicy.groupRank(
+                    groupFactors = it.lenses.map { lens -> lens.zoomFactor }
+                        .sorted(),
+                    desiredFactor = desired.zoomFactor,
+                    displayZoom = displayZoom
+                )
+            }.thenBy { it.variant.rank(it.attempt.strategy) }
+                .thenBy { it.attempt.strategy.ordinal }
+        ).let { sorted ->
+            if (preserveRecording) {
+                sorted.filter { desired.id in it.attempt.lensIds }.take(3) +
+                    sorted.filter { desired.id !in it.attempt.lensIds }.take(1)
+            } else sorted
+        }
+        Log.i(
+            tag,
+            "Adaptive candidates=" + adaptiveCandidates.map {
+                "${it.attempt.identity} ${it.variant.identity}"
+            }
+        )
+        for (candidate in adaptiveCandidates) {
+            val attempt = candidate.attempt
+            val lenses = candidate.lenses
+            val variant = candidate.variant
             if (generation != adaptiveGeneration) return false
-            val remainingMs = openingDeadlineMs -
+            val variantRemainingMs = openingDeadlineMs -
                 SystemClock.elapsedRealtime()
-            if (!AdaptiveOpeningPolicy.canStartAttempt(remainingMs)) {
+            if (!AdaptiveOpeningPolicy.canStartAttempt(
+                    variantRemainingMs
+                )
+            ) {
                 results += "adaptive opening deadline timeout after " +
                     "${SystemClock.elapsedRealtime() - openingStartedAt} ms; " +
                     "showing original route"
                 openingDeadlineReached = true
                 break
             }
-            val lenses = attempt.lensIds.mapNotNull { effectiveById[it] }
-                .sortedBy { it.zoomFactor }
-            val variants = adaptiveStreamVariants(
-                attempt, lenses, cfg, enableStillCapture, candidatesById
+            val cacheKey = AdaptiveCacheKey.create(
+                fingerprint = Build.FINGERPRINT ?: "",
+                appVersion = BuildConfig.VERSION_NAME,
+                apiLevel = Build.VERSION.SDK_INT,
+                cameraIds = attempt.openCameraIds + attempt.lensIds,
+                mode = attempt.strategy.name + "|" + modeName,
+                resolution = variant.sizes.values.firstOrNull()?.let {
+                    AdaptiveStreamSize(it.width, it.height)
+                },
+                fps = cfg.targetFps,
+                outputType = variant.outputType
             )
-            if (variants.isEmpty()) {
-                results += "${attempt.identity}: no single-variant stream " +
-                    "(Photo requires common 1280x720, Video/Live the " +
-                    "negotiated size)"
+            // The variant identity is part of the deterministic key:
+            // a rejected 4-lens JPEG combination must not block the
+            // same group without still readers.
+            val variantKey = cacheKey.copy(
+                mode = modeName + "|stable-v4|" + variant.identity
+            )
+            when (adaptiveCache.decisionFor(
+                variantKey, SystemClock.elapsedRealtime()
+            )) {
+                AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE -> {
+                    results += "${attempt.identity} ${variant.identity}: " +
+                        "cached deterministic failure"
+                    continue
+                }
+                AdaptiveCacheDecision.SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY -> {
+                    sawTemporaryFailure = true
+                    results += "${attempt.identity} ${variant.identity}: " +
+                        "temporary failure cached briefly; will retry later"
+                    continue
+                }
+                else -> Unit
+            }
+            val fpsProblem = adaptiveFpsEvidence(
+                attempt, lenses, variant, cfg.targetFps, candidatesById
+            )
+            if (fpsProblem != null) {
+                results += "${attempt.identity} ${variant.identity}: $fpsProblem"
                 continue
             }
-            for (variant in variants) {
-                if (generation != adaptiveGeneration) return false
-                val variantRemainingMs = openingDeadlineMs -
-                    SystemClock.elapsedRealtime()
-                if (!AdaptiveOpeningPolicy.canStartAttempt(
-                        variantRemainingMs
-                    )
-                ) {
-                    results += "adaptive opening deadline timeout after " +
-                        "${SystemClock.elapsedRealtime() - openingStartedAt} ms; " +
-                        "showing original route"
-                    openingDeadlineReached = true
-                    break
-                }
-                val cacheKey = AdaptiveCacheKey.create(
-                    fingerprint = Build.FINGERPRINT ?: "",
-                    appVersion = BuildConfig.VERSION_NAME,
-                    apiLevel = Build.VERSION.SDK_INT,
-                    cameraIds = attempt.openCameraIds + attempt.lensIds,
-                    mode = attempt.strategy.name + "|" + modeName,
-                    resolution = variant.sizes.values.firstOrNull()?.let {
-                        AdaptiveStreamSize(it.width, it.height)
-                    },
-                    fps = cfg.targetFps,
-                    outputType = variant.outputType
+            if (!adaptiveMandatoryOk(
+                    attempt, lenses, variant, candidatesById
                 )
-                // The variant identity is part of the deterministic key:
-                // a rejected 4-lens JPEG combination must not block the
-                // same group without still readers.
-                val variantKey = cacheKey.copy(
-                    mode = modeName + "|stable-v3|" + variant.identity
-                )
-                when (adaptiveCache.decisionFor(
-                    variantKey, SystemClock.elapsedRealtime()
-                )) {
-                    AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE -> {
-                        results += "${attempt.identity} ${variant.identity}: " +
-                            "cached deterministic failure"
-                        continue
-                    }
-                    AdaptiveCacheDecision.SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY -> {
-                        sawTemporaryFailure = true
-                        results += "${attempt.identity} ${variant.identity}: " +
-                            "temporary failure cached briefly; will retry later"
-                        continue
-                    }
-                    else -> Unit
-                }
-                val fpsProblem = adaptiveFpsEvidence(
-                    attempt, lenses, variant, cfg.targetFps, candidatesById
-                )
-                if (fpsProblem != null) {
-                    results += "${attempt.identity} ${variant.identity}: $fpsProblem"
-                    continue
-                }
-                if (!adaptiveMandatoryOk(
-                        attempt, lenses, variant, candidatesById
-                    )
-                ) {
-                    results += "${attempt.identity} ${variant.identity}: " +
-                        "mandatory concurrent combination mismatch"
-                    continue
-                }
-                val attemptDesired = if (desired.id in attempt.lensIds) {
-                    desired
-                } else {
-                    restoreLens ?: desired
-                }
-                val outcome = tryAdaptiveAttempt(
-                    attempt = attempt,
-                    lenses = lenses,
-                    desired = attemptDesired,
-                    variant = variant,
-                    cfg = cfg,
-                    displayZoom = displayZoom,
-                    modeName = modeName,
-                    candidatesById = candidatesById,
-                    generation = generation,
-                    openingDeadlineMs = openingDeadlineMs
-                )
-                results += "${attempt.identity} ${variant.identity}: ${outcome.second}"
-                if (outcome.first) {
-                    adaptiveCache.recordSuccess(
-                        variantKey, SystemClock.elapsedRealtime()
-                    )
-                    saveAdaptiveCache()
-                    adaptiveCurrentCacheKey = variantKey
-                    clearAdaptiveUnsupported(unsupportedKey)
-                    adaptiveAttemptResults = results.toList()
-                    adaptiveBindContext = AdaptiveBindContext(
-                        preview, cfg, modeName, effectiveLenses,
-                        originalCameraId, torch, enableStillCapture,
-                        stillAspect
-                    )
-                    val restoredPrevious = attemptDesired.id != desired.id
-                    publishAdaptiveStatus(
-                        adaptiveStatus.copy(
-                            attemptSummary = results.toList(),
-                            fallbackReason = if (restoredPrevious) {
-                                "reconfigure to lens ${desired.id} failed; " +
-                                    "restored previous group, file " +
-                                    "continued on held frame"
-                            } else null
-                        )
-                    )
-                    Log.i(
-                        tag,
-                        "Adaptive accepted ${attempt.identity} " +
-                            "${variant.identity} results=$results"
-                    )
-                    return !restoredPrevious
-                }
-                val reason = AdaptiveMultiCamera.failureReasonForThrowable(
-                    IllegalStateException(outcome.second)
-                )
-                val failureReason = when {
-                    outcome.second.contains("performance below target", true) ->
-                        AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET
-                    // Timeout is temporary and distinct from a configure
-                    // callback failure, which is deterministic/permanent
-                    // for this build+combination until explicit retry.
-                    outcome.second.contains("timeout", true) ->
-                        AdaptiveFailureReason.TIMEOUT
-                    outcome.second.contains("configure failed", true) ->
-                        AdaptiveFailureReason.SESSION_CONFIGURATION_FAILED
-                    outcome.second.contains("not supported", true) ||
-                        outcome.second.contains("unsupported", true) ->
-                        AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
-                    outcome.second.contains("no frame", true) ->
-                        AdaptiveFailureReason.NO_FRAME
-                    outcome.second.contains("busy", true) ||
-                        outcome.second.contains("in use", true) ->
-                        AdaptiveFailureReason.CAMERA_IN_USE
-                    outcome.second.contains("green frame", true) ||
-                        outcome.second.contains("JPEG reader unavailable", true) ->
-                        AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
-                    else -> reason
-                }
-                if (failureReason.failureClass ==
-                    AdaptiveFailureClass.TEMPORARY ||
-                    outcome.second.contains("opening deadline timeout", true)
-                ) {
-                    sawTemporaryFailure = true
-                }
-                // A deadline expiry may only mean earlier attempts
-                // consumed the budget; do not cache this variant as a
-                // failure for that.
-                if (!outcome.second.contains(
-                        "opening deadline timeout", true
-                    )
-                ) {
-                    adaptiveCache.recordFailure(
-                        variantKey, failureReason,
-                        SystemClock.elapsedRealtime()
-                    )
-                    saveAdaptiveCache()
-                }
+            ) {
+                results += "${attempt.identity} ${variant.identity}: " +
+                    "mandatory concurrent combination mismatch"
+                continue
             }
-            if (openingDeadlineReached) break
+            val attemptDesired = if (desired.id in attempt.lensIds) {
+                desired
+            } else {
+                restoreLens ?: desired
+            }
+            val outcome = tryAdaptiveAttempt(
+                attempt = attempt,
+                lenses = lenses,
+                desired = attemptDesired,
+                variant = variant,
+                cfg = cfg,
+                displayZoom = displayZoom,
+                modeName = modeName,
+                candidatesById = candidatesById,
+                generation = generation,
+                openingDeadlineMs = openingDeadlineMs
+            )
+            results += "${attempt.identity} ${variant.identity}: ${outcome.second}"
+            if (outcome.first) {
+                adaptiveCache.recordSuccess(
+                    variantKey, SystemClock.elapsedRealtime()
+                )
+                saveAdaptiveCache()
+                adaptiveCurrentCacheKey = variantKey
+                clearAdaptiveUnsupported(unsupportedKey)
+                adaptiveAttemptResults = results.toList()
+                adaptiveBindContext = AdaptiveBindContext(
+                    preview, cfg, modeName, effectiveLenses,
+                    originalCameraId, torch, enableStillCapture,
+                    stillAspect
+                )
+                val restoredPrevious = attemptDesired.id != desired.id
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(
+                        attemptSummary = results.toList(),
+                        fallbackReason = if (restoredPrevious) {
+                            "reconfigure to lens ${desired.id} failed; " +
+                                "restored previous group, file " +
+                                "continued on held frame"
+                        } else null
+                    )
+                )
+                Log.i(
+                    tag,
+                    "Adaptive accepted ${attempt.identity} " +
+                        "${variant.identity} results=$results"
+                )
+                return !restoredPrevious
+            }
+            val reason = AdaptiveMultiCamera.failureReasonForThrowable(
+                IllegalStateException(outcome.second)
+            )
+            val failureReason = when {
+                outcome.second.contains("performance below target", true) ->
+                    AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET
+                // Timeout is temporary and distinct from a configure
+                // callback failure, which is deterministic/permanent
+                // for this build+combination until explicit retry.
+                outcome.second.contains("timeout", true) ->
+                    AdaptiveFailureReason.TIMEOUT
+                outcome.second.contains("configure failed", true) ->
+                    AdaptiveFailureReason.SESSION_CONFIGURATION_FAILED
+                outcome.second.contains("not supported", true) ||
+                    outcome.second.contains("unsupported", true) ->
+                    AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
+                outcome.second.contains("no frame", true) ->
+                    AdaptiveFailureReason.NO_FRAME
+                outcome.second.contains("busy", true) ||
+                    outcome.second.contains("in use", true) ->
+                    AdaptiveFailureReason.CAMERA_IN_USE
+                outcome.second.contains("green frame", true) ||
+                    outcome.second.contains("JPEG reader unavailable", true) ->
+                    AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
+                else -> reason
+            }
+            if (failureReason.failureClass ==
+                AdaptiveFailureClass.TEMPORARY ||
+                outcome.second.contains("opening deadline timeout", true)
+            ) {
+                sawTemporaryFailure = true
+            }
+            // A deadline expiry may only mean earlier attempts
+            // consumed the budget; do not cache this variant as a
+            // failure for that.
+            if (!outcome.second.contains(
+                    "opening deadline timeout", true
+                )
+            ) {
+                adaptiveCache.recordFailure(
+                    variantKey, failureReason,
+                    SystemClock.elapsedRealtime()
+                )
+                saveAdaptiveCache()
+            }
         }
         adaptiveAttemptResults = results.toList()
         val reason = results.lastOrNull()
@@ -4879,17 +5004,30 @@ class Camera2VideoEngine(private val context: Context) {
             try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
             return false to "GL source creation failed"
         }
-        val readers = if (variant.withStillReaders) {
-            val created = lenses.mapNotNull { lens ->
-                createAdaptiveStillReader(attempt, lens)?.let { lens.id to it }
-            }.toMap()
-            if (created.size != lenses.size) {
-                created.values.forEach { try { it.close() } catch (_: Exception) {} }
-                try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
-                return false to "JPEG reader unavailable for every lens"
+        val readers: Map<String, ImageReader> = when (variant.stillMode) {
+            AdaptiveStillMode.NONE -> emptyMap()
+            AdaptiveStillMode.LOGICAL_JPEG -> {
+                val reader = createAdaptiveLogicalStillReader(attempt, lenses)
+                if (reader == null) {
+                    try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
+                    return false to "JPEG reader unavailable for every lens"
+                }
+                mapOf(ADAPTIVE_LOGICAL_JPEG_KEY to reader)
             }
-            created
-        } else emptyMap()
+            AdaptiveStillMode.PHYSICAL_JPEG -> {
+                val created = lenses.mapNotNull { lens ->
+                    createAdaptiveStillReader(attempt, lens)?.let { lens.id to it }
+                }.toMap()
+                if (created.size != lenses.size) {
+                    created.values.forEach {
+                        try { it.close() } catch (_: Exception) {}
+                    }
+                    try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
+                    return false to "JPEG reader unavailable for every lens"
+                }
+                created
+            }
+        }
 
         // Concurrent independent sequence required by Android: close
         // configured cameras first (done by caller), open every device,
@@ -4961,7 +5099,8 @@ class Camera2VideoEngine(private val context: Context) {
                     }
                 }
             surfacesByDevice.getOrPut(deviceId) { mutableListOf() } += surface
-            readers[lens.id]?.let { reader ->
+            if (variant.stillMode == AdaptiveStillMode.PHYSICAL_JPEG) {
+                readers[lens.id]?.let { reader ->
                 outputsByDevice.getOrPut(deviceId) { mutableListOf() } +=
                     OutputConfiguration(reader.surface).apply {
                         if (attempt.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
@@ -4969,6 +5108,28 @@ class Camera2VideoEngine(private val context: Context) {
                         ) {
                             setPhysicalCameraId(lens.id)
                         }
+                        if (Build.VERSION.SDK_INT >=
+                            Build.VERSION_CODES.TIRAMISU
+                        ) {
+                            try {
+                                setStreamUseCase(
+                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
+                                )
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+        }
+        if (variant.stillMode == AdaptiveStillMode.LOGICAL_JPEG) {
+            val parentId = attempt.logicalParentId
+            val reader = readers[ADAPTIVE_LOGICAL_JPEG_KEY]
+            if (parentId != null && reader != null) {
+                // One logical JPEG output, no physical id: with the two
+                // physical YUV previews this is the guaranteed logical
+                // YUV+JPEG replacement combination.
+                outputsByDevice.getOrPut(parentId) { mutableListOf() } +=
+                    OutputConfiguration(reader.surface).apply {
                         if (Build.VERSION.SDK_INT >=
                             Build.VERSION_CODES.TIRAMISU
                         ) {
@@ -5131,7 +5292,7 @@ class Camera2VideoEngine(private val context: Context) {
         val frameDeadline = minOf(
             SystemClock.elapsedRealtime() + 1_400L,
             openingDeadlineMs -
-                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS - 450L
         )
         if (frameDeadline <= SystemClock.elapsedRealtime()) {
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
@@ -5169,15 +5330,53 @@ class Camera2VideoEngine(private val context: Context) {
                 false to "no frame from lens(es) ${missing.joinToString(",")}"
             }
         }
-        // Content proof on every sensor: PRIVATE is consumed as
-        // SurfaceTexture/OES (never as YUV), and any chroma-zero
-        // green source rejects this transport/group.
-        val green = gl.adaptiveGreenSourceIds()
-        if (green.isNotEmpty()) {
+        // Repeated colour proof on every sensor while the group is
+        // still hidden behind the GL proof hold: nothing has rendered
+        // to preview/recorder/live yet. One early sample passed in
+        // 1.12.6 and the picture turned green after AE/AWB settled,
+        // so proof needs advancing recent frames over a settling
+        // span on every sensor. Any chroma-zero green source rejects
+        // this transport/group without ever being shown; the caller
+        // then tries the next evidence-ordered candidate (YUV or
+        // concurrent PRIVATE) or the original route.
+        val colourDeadline = minOf(
+            SystemClock.elapsedRealtime() + 700L,
+            openingDeadlineMs -
+                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+        )
+        var colourProof = gl.adaptiveColourProof()
+        while (!colourProof.passed &&
+            colourProof.greenSourceIds.isEmpty() &&
+            SystemClock.elapsedRealtime() < colourDeadline
+        ) {
+            kotlinx.coroutines.delay(90)
+            colourProof = gl.adaptiveColourProof()
+        }
+        Log.i(
+            tag,
+            "Adaptive colour proof attempt=${attempt.identity} " +
+                "variant=${variant.identity} passed=${colourProof.passed} " +
+                "green=${colourProof.greenSourceIds} " +
+                "incomplete=${colourProof.incompleteSourceIds} " +
+                colourProof.detail
+        )
+        if (colourProof.greenSourceIds.isNotEmpty()) {
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "green frame content on lens(es) " +
-                "${green.joinToString(",")} with ${variant.outputType}; " +
-                "format mismatch, group unsupported"
+                "${colourProof.greenSourceIds.joinToString(",")} with " +
+                "${variant.outputType}; format mismatch, group unsupported"
+        }
+        if (!colourProof.passed) {
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return if (remainingMs() <=
+                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+            ) {
+                deadlineOutcome()
+            } else {
+                false to "colour proof incomplete on lens(es) " +
+                    colourProof.incompleteSourceIds.joinToString(",") +
+                    " with ${variant.outputType}; group unsupported"
+            }
         }
 
         if (generation != adaptiveGeneration || adaptiveLifecyclePaused) {
@@ -5197,10 +5396,34 @@ class Camera2VideoEngine(private val context: Context) {
             return deadlineOutcome()
         }
         gl.requestAdaptiveSource(desired.id)
+        // Colour proof passed on every sensor: reveal, then measure
+        // performance in the exact visible configuration. Colour is
+        // rechecked mid-window and at the end; a group that turns
+        // green is hidden again before it is closed.
+        gl.endAdaptiveColourProofHold()
         kotlinx.coroutines.delay(150)
         val perfStart = gl.adaptiveStatus()
         val perfStartMs = SystemClock.elapsedRealtime()
-        kotlinx.coroutines.delay(700)
+        kotlinx.coroutines.delay(350)
+        val midColour = gl.adaptiveColourProof()
+        if (midColour.greenSourceIds.isNotEmpty()) {
+            gl.beginAdaptiveColourProofHold()
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return false to "green frame content on lens(es) " +
+                "${midColour.greenSourceIds.joinToString(",")} with " +
+                "${variant.outputType} during performance proof; " +
+                "format mismatch, group unsupported"
+        }
+        kotlinx.coroutines.delay(350)
+        val endColour = gl.adaptiveColourProof()
+        if (endColour.greenSourceIds.isNotEmpty()) {
+            gl.beginAdaptiveColourProofHold()
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return false to "green frame content on lens(es) " +
+                "${endColour.greenSourceIds.joinToString(",")} with " +
+                "${variant.outputType} during performance proof; " +
+                "format mismatch, group unsupported"
+        }
         val perfEnd = gl.adaptiveStatus()
         val perfWindowMs =
             (SystemClock.elapsedRealtime() - perfStartMs).coerceAtLeast(1L)
@@ -5255,6 +5478,11 @@ class Camera2VideoEngine(private val context: Context) {
                     "/up=${source.uploadedFrameCount}" +
                     "/hiddenDropped=${source.hiddenDroppedFrameCount}" +
                     "/ageMs=${source.frameAgeMs}" +
+                    "/sensorAgeMs=${source.sensorAgeMs}" +
+                    "/meanRgb=" + source.meanRgb.joinToString(",") {
+                        "%.3f".format(it)
+                    } +
+                    "/dataSpace=${source.dataSpace}" +
                     "/uploadMs=${"%.2f".format(source.uploadMsEma)}" +
                     "/path=${source.yuvUploadPath}"
             } +
@@ -5267,6 +5495,7 @@ class Camera2VideoEngine(private val context: Context) {
             (lastAdaptivePerformance + perfLine).takeLast(12)
         Log.i(tag, "Adaptive performance $perfLine")
         if (!perfVerdict.accepted) {
+            gl.beginAdaptiveColourProofHold()
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to perfVerdict.reason +
                 "; group rejected at single variant"
@@ -5334,6 +5563,7 @@ class Camera2VideoEngine(private val context: Context) {
         activePhysicalId = desired.id
         camSurface = surfaces[desired.id]
         stillReader = readers[desired.id]
+            ?: readers[ADAPTIVE_LOGICAL_JPEG_KEY]
         stillSize = stillReader?.let { Size(it.width, it.height) }
         config = cfg.copy(zoomMin = 1f, zoomMax = 8f)
         stillCropRatio = (displayZoom / desired.zoomFactor).coerceAtLeast(1f)
@@ -5353,7 +5583,7 @@ class Camera2VideoEngine(private val context: Context) {
                     ?: cfg.recordSize.height,
                 fps = cfg.targetFps,
                 outputType = variant.outputType,
-                stillCaptureReady = readers.size == lenses.size,
+                stillCaptureReady = readers.isNotEmpty(),
                 sourceFps = glStatus.sources.associate { it.id to it.fps },
                 switchLatencyMs = glStatus.lastSwitchLatencyMs,
                 modeName = modeName,
@@ -5375,7 +5605,7 @@ class Camera2VideoEngine(private val context: Context) {
                 "${lenses.map { it.id }} displayed=${desired.id} " +
                 "size=${cfg.recordSize.width}x${cfg.recordSize.height} " +
                 "fps=${cfg.targetFps} output=${variant.outputType} " +
-                "still=${readers.size == lenses.size} " +
+                "still=${variant.stillMode} " +
                 "targeted=${lenses.map { it.id }} " +
                 "sensors=${lenses.size} stable=true " +
                 "sourceFps=${glStatus.sources.map { it.id to it.fps }}"
@@ -5445,6 +5675,27 @@ class Camera2VideoEngine(private val context: Context) {
 
     private fun onGlAdaptiveStatus(glStatus: GlAdaptivePipelineStatus) {
         if (!adaptiveActive || adaptiveReconfiguring) return
+        if (glStatus.greenSourceIds.isNotEmpty() &&
+            !adaptiveFailureNotified
+        ) {
+            // In-use/switch colour recheck found chroma-zero green.
+            // GL has already hidden the group (displayed) or blocked
+            // the switch (hidden source); discard this transport and
+            // restore the original route, remembered for this build.
+            val reason = "green frame content on lens(es) " +
+                glStatus.greenSourceIds.joinToString(",") +
+                " during use; format mismatch, original method restored"
+            adaptiveCurrentCacheKey?.let { key ->
+                adaptiveCache.recordFailure(
+                    key,
+                    AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED,
+                    SystemClock.elapsedRealtime()
+                )
+                saveAdaptiveCache()
+            }
+            fallbackAdaptiveUnsupported(reason)
+            return
+        }
         adaptiveLastGlStatus = glStatus
         val nowMs = SystemClock.elapsedRealtime()
         val displayed = glStatus.displayedSourceId
@@ -5459,6 +5710,7 @@ class Camera2VideoEngine(private val context: Context) {
             // Still capture always targets the visible sensor, never
             // a prewarmed/pending one.
             stillReader = adaptiveStillReaders[displayed]
+                ?: adaptiveStillReaders[ADAPTIVE_LOGICAL_JPEG_KEY]
             stillSize = stillReader?.let { Size(it.width, it.height) }
             val visibleLens = adaptiveLenses
                 .firstOrNull { it.id == displayed }
@@ -5529,6 +5781,11 @@ class Camera2VideoEngine(private val context: Context) {
                         "(up=${it.uploadedFrameCount}" +
                         ",hiddenDropped=${it.hiddenDroppedFrameCount}" +
                         ",ageMs=${it.frameAgeMs}" +
+                        ",sensorAgeMs=${it.sensorAgeMs}" +
+                        ",meanRgb=" + it.meanRgb.joinToString(",") { v ->
+                            "%.3f".format(v)
+                        } +
+                        ",dataSpace=${it.dataSpace}" +
                         ",sensorTs=${it.lastFrameTimestampNs}" +
                         ",uploadMs=${"%.2f".format(it.uploadMsEma)})"
                 } +
