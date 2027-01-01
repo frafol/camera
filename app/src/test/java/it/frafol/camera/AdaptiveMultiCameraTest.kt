@@ -792,6 +792,84 @@ class AdaptiveMultiCameraTest {
         assertNull(gate.finishBind("ultra"))
     }
 
+
+    @Test
+    fun rapidDestinationInsideCoalesceWindowIsNotDropped() {
+        // Tap A, then B inside A's coalesce window: A is scheduled,
+        // B is latest pending, and the coalesce job reads B as the
+        // target. Promoting B must succeed or B never enters.
+        val gate = AdaptiveSwitchBindGate()
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.SCHEDULE,
+            gate.request("tele")
+        )
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST,
+            gate.request("ultra")
+        )
+        assertTrue(gate.beginBind("ultra"))
+        assertEquals("ultra", gate.bindingLensId)
+        assertNull(gate.finishBind("ultra"))
+    }
+
+    @Test
+    fun queuedIntermediateSwapNeverExecutesAfterLatest() {
+        val coordinator = AdaptiveSwapCoordinator()
+        val first = coordinator.request("3", 3f, swapInFlight = false)
+        assertTrue(coordinator.shouldExecute(first))
+        // While first runs, intermediate then latest queue up.
+        val intermediate =
+            coordinator.request("2", 0.5f, swapInFlight = true)
+        val latest = coordinator.request("0", 1f, swapInFlight = true)
+        coordinator.markHandled(first)
+        val chained = coordinator.consumePendingAfter(first)
+        assertEquals(latest, chained)
+        coordinator.markHandled(latest)
+        // Queued intermediate caller acquires the mutex afterwards:
+        // superseded, its sensor is never opened.
+        assertFalse(coordinator.shouldExecute(intermediate))
+        assertFalse(coordinator.shouldExecute(latest))
+    }
+
+    @Test
+    fun teardownInvalidatesQueuedSwapTickets() {
+        val coordinator = AdaptiveSwapCoordinator()
+        val queued = coordinator.request("2", 0.5f, swapInFlight = true)
+        coordinator.invalidate()
+        assertFalse(coordinator.isCurrent(queued))
+        assertFalse(coordinator.shouldExecute(queued))
+        // A request after teardown belongs to the new generation.
+        val fresh = coordinator.request("0", 1f, swapInFlight = false)
+        assertTrue(coordinator.shouldExecute(fresh))
+    }
+
+    @Test
+    fun recoveryDedupeHandlesOnceThenEscalates() {
+        val dedupe = AdaptiveRecoveryDedupe()
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.HANDLE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        // Same tick while handling: suppressed, no cache rewrite loop.
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.SUPPRESS,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        dedupe.finish()
+        // Identical signature after recovery: escalate, not retry.
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.ESCALATE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        dedupe.finish()
+        // Healthy tick resets; a later failure handles again.
+        dedupe.clearIfHealthy(emptySet())
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.HANDLE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+    }
+
     @Test
     fun performanceAcceptanceRejectsEdgeGroupThroughput() {
         // Measured Edge Photo group: 30 requested, 7-8 delivered.

@@ -858,10 +858,20 @@ class AdaptiveSwitchBindGate {
         }
     }
 
-    /** Marks [lensId] as running; its reservation is success. */
+    /**
+     * Marks [lensId] as running. A rapid A -> B destination change
+     * inside A's coalesce window leaves A scheduled and B as the
+     * latest pending target; the coalesce job then reads B as the
+     * target to bind. That job must be able to promote B directly,
+     * otherwise finishBind(A) silently drops B and the selected
+     * lens (for example 0.5x) never actually enters.
+     */
     @Synchronized
     fun beginBind(lensId: String): Boolean {
-        if (bindingLensId != null && bindingLensId != lensId) return false
+        if (runningLensId != null && runningLensId != lensId) return false
+        if (scheduledLensId != null && scheduledLensId != lensId &&
+            pendingLensId != lensId
+        ) return false
         scheduledLensId = null
         runningLensId = lensId
         if (pendingLensId == lensId) pendingLensId = null
@@ -914,6 +924,134 @@ class AdaptiveSwitchBindGate {
     }
 }
 
+
+
+/**
+ * Latest-wins coordinator for engine partner swaps.
+ *
+ * Every swap request gets a monotonically increasing ticket. The
+ * caller that owns the swap mutex executes its own destination and
+ * then chains only the newest pending destination. Callers queued
+ * on the mutex behind it must not execute their intermediate
+ * destination afterwards: opening that third sensor after the
+ * latest destination already won is exactly the churn that stalls
+ * the HAL. Teardown invalidates every ticket issued so far, so a
+ * queued swap can never republish adaptive state on closed devices.
+ */
+class AdaptiveSwapCoordinator {
+    data class Ticket(
+        val sequence: Long,
+        val generation: Long,
+        val lensId: String,
+        val zoom: Float
+    )
+
+    private var nextSequence = 0L
+    private var latestSequence = 0L
+    private var handledSequence = 0L
+    private var generation = 0L
+    private var pending: Ticket? = null
+
+    @Synchronized
+    fun request(lensId: String, zoom: Float, swapInFlight: Boolean): Ticket {
+        val ticket = Ticket(++nextSequence, generation, lensId, zoom)
+        latestSequence = ticket.sequence
+        if (swapInFlight) pending = ticket
+        return ticket
+    }
+
+    /**
+     * True only for the newest unhandled ticket of the current
+     * generation. Superseded queued callers return without swapping.
+     */
+    @Synchronized
+    fun shouldExecute(ticket: Ticket): Boolean =
+        ticket.generation == generation &&
+            ticket.sequence > handledSequence &&
+            ticket.sequence == latestSequence
+
+    @Synchronized
+    fun markHandled(ticket: Ticket) {
+        if (ticket.sequence > handledSequence) {
+            handledSequence = ticket.sequence
+        }
+        if (pending?.sequence?.let { it <= handledSequence } == true) {
+            pending = null
+        }
+    }
+
+    /** Newest pending destination newer than [handled], if any. */
+    @Synchronized
+    fun consumePendingAfter(handled: Ticket): Ticket? {
+        val next = pending
+        pending = null
+        return next?.takeIf {
+            it.generation == generation &&
+                it.sequence > handled.sequence &&
+                it.sequence == latestSequence
+        }
+    }
+
+    /** Teardown: no ticket issued before this point may execute. */
+    @Synchronized
+    fun invalidate() {
+        generation++
+        handledSequence = latestSequence
+        pending = null
+    }
+
+    @Synchronized
+    fun isCurrent(ticket: Ticket): Boolean =
+        ticket.generation == generation
+}
+
+/**
+ * Dedupe for stale/green recovery. GL status arrives about twice a
+ * second; the same bad-sensor signature must be handled once, not
+ * looped with a cache rewrite on every tick. If the identical
+ * signature returns after a recovery attempt (the group did not
+ * change), the caller escalates to the original route instead of
+ * retrying forever. A cleared signature resets the attempt count.
+ */
+class AdaptiveRecoveryDedupe {
+    enum class Decision { HANDLE, SUPPRESS, ESCALATE }
+
+    private var signature: String? = null
+    private var attempts = 0
+    private var handling = false
+
+    @Synchronized
+    fun begin(nextSignature: String): Decision {
+        if (handling) return Decision.SUPPRESS
+        if (nextSignature != signature) {
+            signature = nextSignature
+            attempts = 0
+        }
+        attempts++
+        handling = true
+        return if (attempts > 1) Decision.ESCALATE else Decision.HANDLE
+    }
+
+    @Synchronized
+    fun finish() {
+        handling = false
+    }
+
+    @Synchronized
+    fun clearIfHealthy(badLensIds: Set<String>) {
+        if (badLensIds.isEmpty() && !handling) {
+            signature = null
+            attempts = 0
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        signature = null
+        attempts = 0
+        handling = false
+    }
+}
 
 /** Measured adaptive throughput over one acceptance/monitoring window. */
 data class AdaptivePerformanceSample(

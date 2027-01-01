@@ -2111,13 +2111,32 @@ class Camera2VideoEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Teardown waits for a running partner swap (and any recovery
+     * that may chain one) instead of closing devices underneath it.
+     * Queued swap tickets are invalidated first, so an intermediate
+     * destination waiting on the mutex can never execute afterwards
+     * and republish adaptive state on closed devices. Mode/flip/bind
+     * all reach teardown through here.
+     */
     private suspend fun closeCamera(closeWaitMs: Long = 1500L) {
+        adaptiveTeardownInFlight = true
+        adaptiveSwapCoordinator.invalidate()
+        while (adaptiveRecoveryInFlight) {
+            kotlinx.coroutines.delay(10)
+        }
+        adaptiveSwapMutex.withLock {
+            closeCameraLocked(closeWaitMs)
+        }
+    }
+
+    private suspend fun closeCameraLocked(closeWaitMs: Long = 1500L) {
         adaptiveAcceptanceGeneration++
         adaptiveAcceptanceJob?.cancel()
         adaptiveAcceptanceJob = null
         adaptiveAcceptancePending = false
         adaptiveSwapGeneration++
-        adaptivePendingSwapLensId = null
+        adaptiveRecoveryDedupe.reset()
         adaptiveRecoveryInFlight = false
         adaptiveGroupRevealedAtMs = 0L
         adaptiveSwapInFlight = false
@@ -3544,8 +3563,9 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var adaptiveGroupRevealedAtMs: Long = 0L
     @Volatile private var adaptiveSwapGeneration: Long = 0L
     private val adaptiveSwapMutex = Mutex()
-    @Volatile private var adaptivePendingSwapLensId: String? = null
-    @Volatile private var adaptivePendingSwapZoom: Float = 1f
+    private val adaptiveSwapCoordinator = AdaptiveSwapCoordinator()
+    private val adaptiveRecoveryDedupe = AdaptiveRecoveryDedupe()
+    @Volatile private var adaptiveTeardownInFlight: Boolean = false
     @Volatile private var adaptiveRecoveryInFlight: Boolean = false
     /** Sensors removed from targets in this session: never re-added. */
     @Volatile private var adaptiveSpentLensIds: Set<String> = emptySet()
@@ -4704,6 +4724,8 @@ class Camera2VideoEngine(private val context: Context) {
         adaptiveFailureNotified = false
         val generation = ++adaptiveGeneration
         closeCamera()
+        adaptiveTeardownInFlight = false
+        adaptiveRecoveryDedupe.reset()
         forcedPhysicalCameraId = null
         lastSessionFailureReason = null
         stillCaptureEnabled = enableStillCapture
@@ -5867,8 +5889,41 @@ class Camera2VideoEngine(private val context: Context) {
         reason: String
     ) {
         if (adaptiveRecoveryInFlight || adaptiveSwapInFlight ||
-            adaptiveReconfiguring || !adaptiveActive
+            adaptiveReconfiguring || !adaptiveActive ||
+            adaptiveTeardownInFlight
         ) return
+        val badIds = glStatus.greenSourceIds.toSet() +
+            AdaptiveRecoveryPolicy.staleLensIds(
+                glStatus.sources.associate { it.id to it.frameAgeMs },
+                groupAgeMs = SystemClock.elapsedRealtime() -
+                    adaptiveGroupRevealedAtMs
+            )
+        adaptiveRecoveryDedupe.clearIfHealthy(badIds)
+        if (badIds.isEmpty()) return
+        // GL status ticks about twice a second. Handle each bad
+        // signature once; an identical signature after recovery
+        // means the group did not change, so escalate to the
+        // original route instead of looping (and rewriting the
+        // failure cache) on every tick.
+        val signature = "group=${adaptiveLensIds.sorted()} " +
+            "bad=${badIds.sorted()} " +
+            "destination=${adaptiveDestinationLensId()} " +
+            "displayed=${glStatus.displayedSourceId}"
+        when (adaptiveRecoveryDedupe.begin(signature)) {
+            AdaptiveRecoveryDedupe.Decision.SUPPRESS -> return
+            AdaptiveRecoveryDedupe.Decision.ESCALATE -> {
+                try {
+                    fallbackAdaptiveUnsupported(
+                        "$reason; adaptive recovery made no progress " +
+                            "($signature), original method restored"
+                    )
+                } finally {
+                    adaptiveRecoveryDedupe.finish()
+                }
+                return
+            }
+            AdaptiveRecoveryDedupe.Decision.HANDLE -> Unit
+        }
         adaptiveRecoveryInFlight = true
         adaptiveScope.launch {
             try {
@@ -5877,6 +5932,7 @@ class Camera2VideoEngine(private val context: Context) {
                 Log.w(tag, "Adaptive stale recovery failed", e)
             } finally {
                 adaptiveRecoveryInFlight = false
+                adaptiveRecoveryDedupe.finish()
             }
         }
     }
@@ -5978,6 +6034,19 @@ class Camera2VideoEngine(private val context: Context) {
             )
             return
         }
+        if (adaptiveLenses.size == 1) {
+            val sole = adaptiveLenses.first()
+            if (sole.id in badIds) {
+                // Anchor-only group whose only sensor is stale/green:
+                // nothing valid remains to display, so restore the
+                // original route instead of black/green forever.
+                fallbackAdaptiveUnsupported(
+                    "$reason; sole adaptive sensor ${sole.id} " +
+                        "stale/green, original method restored"
+                )
+            }
+            return
+        }
         if (adaptiveLenses.size == 2) {
             val anchor = adaptiveLenses.minByOrNull {
                 abs(it.zoomFactor - 1f)
@@ -6011,6 +6080,42 @@ class Camera2VideoEngine(private val context: Context) {
                         tag,
                         "Adaptive partner ${partner.id} removed; " +
                             "anchor ${anchor.id} only, destination=" +
+                            "$destinationId"
+                    )
+                    return
+                }
+            }
+            val partnerStatus = glStatus.sources
+                .firstOrNull { it.id == partner.id }
+            val partnerValid = partner.id !in badIds &&
+                partnerStatus?.recent == true
+            if (anchor.id in badIds && partnerValid &&
+                destinationId != anchor.id
+            ) {
+                // Bad anchor, valid partner serving the destination:
+                // remove the anchor and keep the partner streaming
+                // instead of poisoning a working pair in the failure
+                // cache or falling back while a valid sensor shows.
+                adaptiveAcceptanceGeneration++
+                adaptiveAcceptanceJob?.cancel()
+                adaptiveAcceptancePending = false
+                if (removeAdaptivePartnerInternal(anchor.id, partner.id)) {
+                    adaptiveGroupRevealedAtMs =
+                        SystemClock.elapsedRealtime()
+                    publishAdaptiveStatus(
+                        adaptiveStatus.copy(
+                            activeLensIds = listOf(partner.id),
+                            targetLensIds = listOf(partner.id),
+                            requestedLensId = partner.id,
+                            displayedLensId = partner.id,
+                            fallbackReason = "anchor ${anchor.id} " +
+                                "stale/green removed; partner streaming"
+                        )
+                    )
+                    Log.i(
+                        tag,
+                        "Adaptive anchor ${anchor.id} removed; " +
+                            "partner ${partner.id} only, destination=" +
                             "$destinationId"
                     )
                     return
@@ -6584,30 +6689,50 @@ class Camera2VideoEngine(private val context: Context) {
         // the UI gate. Acceptance, recording and spring callbacks can
         // otherwise invoke a third camera while a swap is closing /
         // opening the partner, which stalls the HAL and blacks the
-        // preview. Latest destination wins and is chained once.
-        if (adaptiveSwapInFlight) {
-            adaptivePendingSwapLensId = desiredLensId
-            adaptivePendingSwapZoom = displayZoom
-        }
+        // preview. Latest destination wins: queued intermediate
+        // callers are superseded and never execute their stale swap
+        // after the newest destination has already been handled.
+        val ticket = adaptiveSwapCoordinator.request(
+            desiredLensId, displayZoom, adaptiveSwapInFlight
+        )
         return adaptiveSwapMutex.withLock {
-            var targetId = desiredLensId
-            var targetZoom = displayZoom
+            if (adaptiveTeardownInFlight ||
+                !adaptiveSwapCoordinator.isCurrent(ticket)
+            ) {
+                return@withLock false
+            }
+            if (!adaptiveSwapCoordinator.shouldExecute(ticket)) {
+                Log.i(
+                    tag,
+                    "Adaptive pair swap to $desiredLensId superseded " +
+                        "by latest destination; intermediate sensor " +
+                        "never opened"
+                )
+                // Superseded, not failed: the latest destination is
+                // being handled by the swap owner.
+                return@withLock true
+            }
+            var current = ticket
             var result = false
             while (true) {
                 result = swapAdaptivePartnerInternal(
-                    targetId, targetZoom, restore
+                    current.lensId, current.zoom, restore
                 )
-                val pendingId = adaptivePendingSwapLensId
-                adaptivePendingSwapLensId = null
-                if (pendingId == null || pendingId == targetId ||
-                    pendingId in adaptiveLensIds
-                ) break
-                targetId = pendingId
-                targetZoom = adaptivePendingSwapZoom
+                adaptiveSwapCoordinator.markHandled(current)
+                val pending =
+                    adaptiveSwapCoordinator.consumePendingAfter(current)
+                        ?: break
+                if (pending.lensId == current.lensId ||
+                    pending.lensId in adaptiveLensIds
+                ) {
+                    adaptiveSwapCoordinator.markHandled(pending)
+                    break
+                }
+                current = pending
                 Log.i(
                     tag,
                     "Adaptive pair swap chaining latest destination " +
-                        "$targetId zoom=$targetZoom"
+                        "${current.lensId} zoom=${current.zoom}"
                 )
             }
             result
@@ -7138,14 +7263,11 @@ class Camera2VideoEngine(private val context: Context) {
             val reason = "green frame content on lens(es) " +
                 glStatus.greenSourceIds.joinToString(",") +
                 " during use"
-            adaptiveCurrentCacheKey?.let { key ->
-                adaptiveCache.recordFailure(
-                    key,
-                    AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED,
-                    SystemClock.elapsedRealtime()
-                )
-                saveAdaptiveCache()
-            }
+            // No failure-cache write here: a green hidden partner or
+            // a bad anchor with a valid partner must not poison a
+            // working pair, and this tick repeats about twice a
+            // second. Recovery records only a large-group downgrade;
+            // fallback records the unsupported verdict once.
             scheduleAdaptiveStaleRecovery(glStatus, reason)
             // Fall through so displayed/status stay reconciled with
             // the rescue anchor instead of stale green state.
