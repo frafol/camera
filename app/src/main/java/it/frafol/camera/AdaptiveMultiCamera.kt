@@ -609,6 +609,146 @@ class AdaptiveAttemptCache(
     }
 }
 
+/**
+ * Runtime-failure retry gate for the adaptive experiment.
+ *
+ * A successful bind after a runtime failure does **not** clear the
+ * failure count: that was a retry loop (fail -> bind succeeds -> count
+ * reset -> fail -> ...). The count clears only on the explicit user
+ * Retry, or after the experiment has then run stably for
+ * [stableResetMs]. [onBindSuccess] merely starts/continues the stable
+ * clock; callers may also call [onStableTick] from status updates so a
+ * long stable run clears the count without needing another bind.
+ */
+class AdaptiveRuntimeRetryGate(
+    private val stableResetMs: Long = DEFAULT_STABLE_RESET_MS
+) {
+    var failureCount: Int = 0
+        private set
+    private var stableSinceMs: Long = 0L
+
+    enum class Decision { RETRY_ONCE, SUSPEND_SESSION }
+
+    /** A bind succeeded: start the stable clock, never reset outright. */
+    @Synchronized
+    fun onBindSuccess(nowMs: Long) {
+        if (failureCount > 0 && stableSinceMs == 0L) stableSinceMs = nowMs
+        onStableTick(nowMs)
+    }
+
+    /** Returns true when a long stable run cleared the failure count. */
+    @Synchronized
+    fun onStableTick(nowMs: Long): Boolean {
+        if (failureCount > 0 && stableSinceMs > 0L &&
+            nowMs - stableSinceMs >= stableResetMs
+        ) {
+            failureCount = 0
+            stableSinceMs = 0L
+            return true
+        }
+        return false
+    }
+
+    /**
+     * One runtime failure. The first may retry once; a second one —
+     * even with a successful bind in between — suspends the experiment
+     * for the session. Recording never retries in place.
+     */
+    @Synchronized
+    fun onRuntimeFailure(nowMs: Long, recording: Boolean): Decision {
+        onStableTick(nowMs)
+        stableSinceMs = 0L
+        failureCount += 1
+        return if (failureCount < 2 && !recording) {
+            Decision.RETRY_ONCE
+        } else {
+            Decision.SUSPEND_SESSION
+        }
+    }
+
+    /** Explicit user Retry: the only immediate reset. */
+    @Synchronized
+    fun resetExplicit() {
+        failureCount = 0
+        stableSinceMs = 0L
+    }
+
+    companion object {
+        const val DEFAULT_STABLE_RESET_MS = 5 * 60 * 1000L
+    }
+}
+
+/**
+ * Bind-in-flight gate for adaptive lens switches.
+ *
+ * During a long zoom animation the spring keeps publishing frames for
+ * the same destination after the coalesce job has fired and the bind
+ * is already running. Those frames must not schedule a second bind
+ * for the lens already being bound. A different destination while a
+ * bind runs becomes the single latest pending request, chained once
+ * when the running bind finishes.
+ */
+class AdaptiveSwitchBindGate {
+    var bindingLensId: String? = null
+        private set
+    var pendingLensId: String? = null
+        private set
+
+    enum class RequestDecision {
+        /** Schedule the coalesce/bind for this lens. */
+        SCHEDULE,
+
+        /** Same lens already binding: update zoom only, bind nothing. */
+        IGNORE_ALREADY_BINDING,
+
+        /** Different lens while binding: keep as latest pending only. */
+        PENDING_LATEST
+    }
+
+    @Synchronized
+    fun request(lensId: String): RequestDecision = when {
+        bindingLensId == lensId -> RequestDecision.IGNORE_ALREADY_BINDING
+        bindingLensId != null -> {
+            pendingLensId = lensId
+            RequestDecision.PENDING_LATEST
+        }
+        else -> RequestDecision.SCHEDULE
+    }
+
+    /** Marks [lensId] as binding; returns false if it already was. */
+    @Synchronized
+    fun beginBind(lensId: String): Boolean {
+        if (bindingLensId == lensId) return false
+        bindingLensId = lensId
+        if (pendingLensId == lensId) pendingLensId = null
+        return true
+    }
+
+    /**
+     * Bind for [lensId] finished. Returns the latest different pending
+     * lens to chain, or null. A pending request for the lens that just
+     * bound is dropped, never rebound.
+     */
+    @Synchronized
+    fun finishBind(lensId: String): String? {
+        if (bindingLensId == lensId) bindingLensId = null
+        val next = pendingLensId
+        pendingLensId = null
+        return next?.takeIf { it != lensId }
+    }
+
+    @Synchronized
+    fun cancelPending() {
+        pendingLensId = null
+    }
+
+    @Synchronized
+    fun reset() {
+        bindingLensId = null
+        pendingLensId = null
+    }
+}
+
 object AdaptiveMultiCamera {
 
     /** Crossing back down needs zoom below active factor times this ratio. */
@@ -654,9 +794,11 @@ object AdaptiveMultiCamera {
     /**
      * Groups to attempt for factor-sorted [lenses]: the all-lenses group
      * first (when there are more than two), then adjacent triples, then
-     * every adjacent pair in factor order. Recording prefers all lenses
-     * or a triple so a switch during the file stays inside the group;
-     * pairs are the last simultaneous resort. A two-lens list yields
+     * every adjacent pair in factor order. Recording prefers the
+     * largest group, but partial groups are allowed: a switch outside
+     * the group reconfigures the sessions under a GL hold frame while
+     * encoder/muxer/audio/file continue, so a tele never becomes a
+     * crop of the previous lens. A two-lens list yields
      * just that pair; fewer than two yields nothing.
      */
     fun adjacentGroups(

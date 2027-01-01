@@ -991,7 +991,7 @@ private class CameraInterfaceUiState {
     lateinit var adaptiveActiveState: MutableState<Boolean>
     lateinit var adaptiveStatusState: MutableState<String?>
     lateinit var adaptiveFallbackStatusForMode: () -> String?
-    lateinit var adaptiveRuntimeRetryRef: IntArray
+    lateinit var adaptiveRuntimeRetryGate: AdaptiveRuntimeRetryGate
     lateinit var adaptiveSessionDisabledRef: BooleanArray
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
@@ -1381,8 +1381,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     // Runtime adaptive failure: suspend the session and retry adaptive
     // once; a second failure disables adaptive for this app session
-    // (preference kept) and the original route takes over.
-    val adaptiveRuntimeRetryRef = remember { intArrayOf(0) }
+    // (preference kept) and the original route takes over. A successful
+    // bind does not clear the count (that looped forever): only the
+    // explicit Retry or a long stable run does.
+    val adaptiveRuntimeRetryGate = remember { AdaptiveRuntimeRetryGate() }
     val adaptiveSessionDisabledRef = remember { booleanArrayOf(false) }
     // True while an alternative<->native crossing rebind is in flight:
     // spring/gesture frames must not launch a second competing bind.
@@ -1940,6 +1942,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     val switchRequestedIdsRef = remember { mutableListOf<String>() }
     val switchRequestStartedAtRef = remember { longArrayOf(0L) }
     val switchGenerationRef = remember { longArrayOf(0L) }
+    // Adaptive bind already running for a lens: long-animation spring
+    // frames for that same lens must not schedule a second bind.
+    val adaptiveSwitchBindGate = remember { AdaptiveSwitchBindGate() }
     var activePhysicalId by remember { mutableStateOf<String?>(null) }
     // Latest fresh capture result on the logical route (CameraX session
     // callback and Camera2 engine both feed it). Chip calibration waits on
@@ -2227,6 +2232,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             adaptiveActive = status.active
             adaptiveStatusText = status.describe()
             if (status.active) {
+                adaptiveRuntimeRetryGate.onStableTick(
+                    android.os.SystemClock.elapsedRealtime()
+                )
+            }
+            if (status.active) {
                 status.displayedLensId?.let { displayedId ->
                     effectiveLenses().firstOrNull { it.id == displayedId }
                         ?.let { lens ->
@@ -2241,10 +2251,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     camera2Engine.onAdaptiveFailure = { reason ->
         runOnMain {
             adaptiveActive = false
-            val retry = adaptiveRuntimeRetryRef[0] < 1 &&
-                !recordingActive()
+            val retry = adaptiveRuntimeRetryGate.onRuntimeFailure(
+                android.os.SystemClock.elapsedRealtime(),
+                recordingActive()
+            ) == AdaptiveRuntimeRetryGate.Decision.RETRY_ONCE
             if (retry) {
-                adaptiveRuntimeRetryRef[0] += 1
                 adaptiveStatusText =
                     "adaptive session suspended; retrying once: $reason"
             } else {
@@ -2817,6 +2828,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         pendingSwitchTargetRef[0] = null
         pendingZoomRef[0] = 0f
         switchCoalescingRef[0] = false
+        adaptiveSwitchBindGate.cancelPending()
         if (wasCoalescing) isSwitchingLens = false
         switchRequestedIdsRef.clear()
         chipCalibrationGenerationRef[0] += 1L
@@ -2845,29 +2857,78 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ) {
         if (captureAcquisitionActive()) return
         val id = targetId ?: cameraPlan.lensIds[targetLens]
+        if (id != null && adaptiveSwitchBindGate.bindingLensId != null) {
+            // A bind/reconfigure is already running (adaptive status
+            // may briefly read inactive while sessions swap). Same
+            // lens: zoom only, never a second bind. Different lens:
+            // latest pending, chained once when the bind finishes.
+            when (adaptiveSwitchBindGate.request(id)) {
+                AdaptiveSwitchBindGate.RequestDecision
+                    .IGNORE_ALREADY_BINDING -> {
+                    pendingZoomRef[0] = startDisplayZoom
+                    zoomTargetRef[0] = startDisplayZoom
+                    applyDisplayZoom(startDisplayZoom, true)
+                }
+                AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST -> {
+                    pendingSwitchTargetRef[0] =
+                        Triple(targetLens, startDisplayZoom, id)
+                    pendingZoomRef[0] = startDisplayZoom
+                    zoomTargetRef[0] = startDisplayZoom
+                    applyDisplayZoom(startDisplayZoom, true)
+                }
+                AdaptiveSwitchBindGate.RequestDecision.SCHEDULE -> Unit
+            }
+            return
+        }
         if (adaptiveActive && camera2Active && id != null) {
             if (camera2Engine.adaptiveContains(id)) {
+                if (adaptiveSwitchBindGate.bindingLensId != null &&
+                    adaptiveSwitchBindGate.bindingLensId != id
+                ) {
+                    // A bind/reconfigure to an outside lens is already
+                    // running and cannot be cancelled safely; returning
+                    // inside the group becomes the latest pending
+                    // destination, chained once when that bind finishes.
+                    adaptiveSwitchBindGate.request(id)
+                    pendingSwitchTargetRef[0] =
+                        Triple(targetLens, startDisplayZoom, id)
+                    pendingZoomRef[0] = startDisplayZoom
+                    applyDisplayZoom(startDisplayZoom, true)
+                    return
+                }
                 cancelPendingLensSwitch()
+                adaptiveSwitchBindGate.cancelPending()
                 isSwitchingLens = false
                 selectedLens = targetLens
                 selectedLensId = id
                 applyDisplayZoom(startDisplayZoom, true)
-            } else if (recordingActive()) {
-                // Never interrupt the file for a lens outside the
-                // simultaneous group: keep the current source cropped.
-                // The next bind (after recording) tries a group that
-                // contains the destination, else the original route.
-                cancelPendingLensSwitch()
-                applyDisplayZoom(startDisplayZoom, true)
-                adaptiveStatusText = camera2Engine.adaptiveStatus.describe() +
-                    "; lens $id is outside the simultaneous group, " +
-                    "keeping current source while recording"
             } else {
-                // Coalesce rapid destinations: only the final lens
-                // binds a new group; returning inside the active group
-                // cancels the pending bind (see pushZoom/switchLens
-                // in-group branch). Uses the pure coalescing policy so
-                // obsolete generations never bind.
+                // Outside the simultaneous group, including while
+                // recording: coalesce to the final destination, then
+                // bind a group containing it. During recording the
+                // engine reconfigures only the camera sessions under
+                // a GL hold frame; encoder/muxer/audio/file continue
+                // and the tele is never left as a crop of the old lens.
+                when (adaptiveSwitchBindGate.request(id)) {
+                    AdaptiveSwitchBindGate.RequestDecision
+                        .IGNORE_ALREADY_BINDING -> {
+                        // Long animation: spring frames for the lens
+                        // already being bound update zoom only.
+                        pendingZoomRef[0] = startDisplayZoom
+                        zoomTargetRef[0] = startDisplayZoom
+                        applyDisplayZoom(startDisplayZoom, true)
+                        return
+                    }
+                    AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST -> {
+                        pendingSwitchTargetRef[0] =
+                            Triple(targetLens, startDisplayZoom, id)
+                        pendingZoomRef[0] = startDisplayZoom
+                        zoomTargetRef[0] = startDisplayZoom
+                        applyDisplayZoom(startDisplayZoom, true)
+                        return
+                    }
+                    AdaptiveSwitchBindGate.RequestDecision.SCHEDULE -> Unit
+                }
                 val pendingId = pendingSwitchTargetRef[0]?.third
                 switchGenerationRef[0] =
                     AdaptiveMultiCamera.nextSwitchGeneration(
@@ -2877,9 +2938,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (pendingId == id && switchCoalesceJobRef[0] != null &&
                     !immediate
                 ) {
-                    // Repeated same destination inside the window: keep
-                    // generation and scheduled job, update zoom only.
-                    // Exactly one bind fires after 180 ms.
                     pendingSwitchTargetRef[0] =
                         Triple(targetLens, startDisplayZoom, id)
                     pendingZoomRef[0] = startDisplayZoom
@@ -2919,16 +2977,62 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             AdaptiveMultiCamera.isObsolete(
                                 generation, switchGenerationRef[0]
                             )
-                        ) return@launch
+                        ) {
+                            switchCoalesceJobRef[0] = null
+                            return@launch
+                        }
                         val pending = pendingSwitchTargetRef[0]
-                            ?: return@launch
+                            ?: run {
+                                switchCoalesceJobRef[0] = null
+                                return@launch
+                            }
                         pendingSwitchTargetRef[0] = null
-                        pendingZoomRef[0] = 0f
                         switchCoalesceJobRef[0] = null
-                        bindRef[0]?.invoke(
-                            pending.first, isFrontCamera,
-                            pending.second, pending.third
-                        )
+                        if (!adaptiveSwitchBindGate.beginBind(pending.third)) {
+                            return@launch
+                        }
+                        try {
+                            if (recordingActive()) {
+                                val reached = camera2Engine
+                                    .reconfigureAdaptiveRecording(
+                                        pending.third, pending.second
+                                    )
+                                adaptiveStatusText =
+                                    camera2Engine.adaptiveStatus.describe()
+                                if (reached) {
+                                    selectedLens = pending.first
+                                    selectedLensId = pending.third
+                                    activePhysicalId = pending.third
+                                }
+                                val latestZoom = pendingZoomRef[0]
+                                    .takeIf { it > 0f } ?: pending.second
+                                pendingZoomRef[0] = 0f
+                                applyDisplayZoom(latestZoom, true)
+                            } else {
+                                bindRef[0]?.invoke(
+                                    pending.first, isFrontCamera,
+                                    pending.second, pending.third
+                                )
+                                val latestZoom = pendingZoomRef[0]
+                                pendingZoomRef[0] = 0f
+                                if (latestZoom > 0f) {
+                                    applyDisplayZoom(latestZoom, true)
+                                }
+                            }
+                        } finally {
+                            val nextId = adaptiveSwitchBindGate
+                                .finishBind(pending.third)
+                            val next = pendingSwitchTargetRef[0]
+                            if (nextId != null && next != null &&
+                                next.third == nextId
+                            ) {
+                                pendingSwitchTargetRef[0] = null
+                                switchLens(
+                                    next.first, next.second, next.third,
+                                    immediate = true
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3100,14 +3204,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             val dest = desiredCameraLens(decisionZoom)
             zoomTargetRef[0] = decisionZoom
             if (publishToUi) zoomDisplayState.floatValue = displayZoom
-            if (dest != null && !camera2Engine.adaptiveContains(dest.id)) {
-                if (recordingActive()) {
-                    applyDisplayZoom(displayZoom, publishToUi)
-                } else {
-                    // Coalesce through switchLens: rapid pinch across
-                    // several lenses opens only the final group.
-                    switchLens(dest.type, decisionZoom, dest.id)
-                }
+            if (dest != null &&
+                (adaptiveSwitchBindGate.bindingLensId != null ||
+                    !camera2Engine.adaptiveContains(dest.id))
+            ) {
+                // Coalesce through switchLens, recording included:
+                // rapid pinch opens only the final group, and during
+                // recording the sessions reconfigure under a GL hold
+                // frame instead of cropping the current source.
+                switchLens(dest.type, decisionZoom, dest.id)
                 return
             }
             if (dest != null) {
@@ -5607,7 +5712,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             return false
         }
         adaptiveActive = true
-        adaptiveRuntimeRetryRef[0] = 0
+        // Successful bind starts the stable clock; it must not clear
+        // the runtime-failure count or a recurring error retries
+        // forever. Only explicit Retry / long stability clears it.
+        adaptiveRuntimeRetryGate.onBindSuccess(
+            android.os.SystemClock.elapsedRealtime()
+        )
         uwAlternativeActive = false
         selectedLens = desired.type
         selectedLensId = desired.id
@@ -9593,7 +9703,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.adaptiveActiveState = adaptiveActiveState
     ui.adaptiveStatusState = adaptiveStatusState
     ui.adaptiveFallbackStatusForMode = ::adaptiveFallbackStatusForMode
-    ui.adaptiveRuntimeRetryRef = adaptiveRuntimeRetryRef
+    ui.adaptiveRuntimeRetryGate = adaptiveRuntimeRetryGate
     ui.adaptiveSessionDisabledRef = adaptiveSessionDisabledRef
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
@@ -12045,7 +12155,7 @@ micChooserOptions?.let { options ->
                     // failures so it actually re-attempts the groups.
                     camera2Engine.clearAdaptiveCache()
                     ui.adaptiveSessionDisabledRef[0] = false
-                    ui.adaptiveRuntimeRetryRef[0] = 0
+                    ui.adaptiveRuntimeRetryGate.resetExplicit()
                     rebindIfNotRecording()
                 },
                 onExportAdaptiveDiagnostics = {
