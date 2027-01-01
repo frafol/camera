@@ -4018,6 +4018,9 @@ class Camera2VideoEngine(private val context: Context) {
             if (targets.size == 1) {
                 adaptiveSingleTargetSinceMs =
                     SystemClock.elapsedRealtime()
+                // Old target gone: a later prewarm may be kept while
+                // zoom is stationary inside its band.
+                adaptiveDisplayedSwitchAtMs = 0L
             }
         }
         val added = targets - previous

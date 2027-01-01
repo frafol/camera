@@ -1065,7 +1065,9 @@ object AdaptiveVisibleTargetPolicy {
             val keepAt = threshold * (1f - margin - hysteresis)
             val alreadyTargeted = next in currentTargetIndices
             if (displayZoom >= addAt && displayZoom < threshold &&
-                direction >= 0
+                (direction > 0 ||
+                    (direction == 0 && alreadyTargeted &&
+                        displayedSwitchAtMs <= 0L))
             ) {
                 candidate = next
                 reason = "prewarm next sensor approaching threshold"
@@ -1087,7 +1089,9 @@ object AdaptiveVisibleTargetPolicy {
             val keepAt = downThreshold * (1f + margin + hysteresis)
             val alreadyTargeted = previous in currentTargetIndices
             if (displayZoom <= addAt && displayZoom >= downThreshold &&
-                direction <= 0
+                (direction < 0 ||
+                    (direction == 0 && alreadyTargeted &&
+                        displayedSwitchAtMs <= 0L))
             ) {
                 candidate = previous
                 reason = "prewarm previous sensor approaching threshold"
