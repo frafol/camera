@@ -1119,4 +1119,88 @@ class AdaptiveMultiCameraTest {
             )
         )
     }
+
+    @Test
+    fun targetWatchdogBoundsDesiredSensorThatNeverDelivers() {
+        // Edge 1.12.3: tele targeted at 3x, zero frames, GL crop kept
+        // deepening on main forever. One reissue, then fallback.
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.NONE,
+            AdaptiveTargetWatchdogPolicy.decide(300L, 0L, true, 0)
+        )
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.REISSUE,
+            AdaptiveTargetWatchdogPolicy.decide(700L, 0L, true, 0)
+        )
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.NONE,
+            AdaptiveTargetWatchdogPolicy.decide(900L, 0L, true, 1)
+        )
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.FALLBACK,
+            AdaptiveTargetWatchdogPolicy.decide(1_600L, 0L, true, 1)
+        )
+        // A recent delivered frame clears the watchdog...
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.NONE,
+            AdaptiveTargetWatchdogPolicy.decide(
+                5_000L, 1L, true, 1, lastFrameAgeMs = 20L
+            )
+        )
+        // ...but a sensor that delivered then died is still caught.
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.FALLBACK,
+            AdaptiveTargetWatchdogPolicy.decide(
+                5_000L, 12L, true, 1, lastFrameAgeMs = 1_600L
+            )
+        )
+    }
+
+    @Test
+    fun targetWatchdogDropsDeadPrewarmWithoutFailingGroup() {
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.REISSUE,
+            AdaptiveTargetWatchdogPolicy.decide(1_000L, 0L, false, 0)
+        )
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.DROP_PREWARM,
+            AdaptiveTargetWatchdogPolicy.decide(2_100L, 0L, false, 1)
+        )
+        assertEquals(
+            AdaptiveTargetWatchdogPolicy.Action.NONE,
+            AdaptiveTargetWatchdogPolicy.decide(2_100L, 3L, false, 1)
+        )
+    }
+
+    @Test
+    fun captureFailureAggregatorThrottlesPerFrameFailures() {
+        val aggregator = AdaptiveCaptureFailureAggregator()
+        var summaries = 0
+        // 30 failures in one second (one per frame): one summary.
+        for (i in 0 until 30) {
+            if (aggregator.record(
+                    nowMs = 1_000L + i * 33L, reason = 0,
+                    physicalId = "3", wasImageCaptured = true
+                ) != null
+            ) summaries++
+        }
+        assertEquals(1, summaries)
+        val next = aggregator.record(2_100L, 0, "3", true)
+        assertEquals(31L, next?.total)
+        assertEquals(30L, next?.sinceLastLog)
+        assertEquals(31L, next?.byPhysicalId?.get("3"))
+    }
+
+    @Test
+    fun targetCoalescerOnlyLatestPendingSetApplies() {
+        val coalescer = AdaptiveTargetCoalescer()
+        val first = coalescer.next()
+        val second = coalescer.next()
+        val third = coalescer.next()
+        assertFalse(coalescer.isLatest(first))
+        assertFalse(coalescer.isLatest(second))
+        assertTrue(coalescer.isLatest(third))
+        coalescer.invalidate()
+        assertFalse(coalescer.isLatest(third))
+    }
 }

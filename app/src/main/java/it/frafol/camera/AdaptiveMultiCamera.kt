@@ -1150,6 +1150,147 @@ object AdaptiveVisibleTargetPolicy {
     }
 }
 
+
+/**
+ * Runtime proof that a targeted neighbour actually delivers frames.
+ *
+ * Field evidence (Edge 60 Pro, 1.12.3): a group can be accepted on the
+ * visible sensor, prewarm targets can be added correctly, and the HAL
+ * can still deliver zero frames from the neighbour while reporting a
+ * capture failure for it on every frame. The old code then stayed on
+ * the visible sensor with ever-deeper GL crop forever (0.6x framed
+ * like 1x, 3x never reached). This policy bounds that state: one
+ * fresh-builder reissue, then — if the sensor the user actually asked
+ * for still has not delivered — fallback to the original route, which
+ * is remembered as unsupported for this build + app version. A mere
+ * prewarm that never delivers is dropped instead of failing the group
+ * while the visible sensor is still the desired one.
+ */
+object AdaptiveTargetWatchdogPolicy {
+    enum class Action { NONE, REISSUE, DROP_PREWARM, FALLBACK }
+
+    const val DESIRED_REISSUE_MS = 600L
+    const val DESIRED_FALLBACK_MS = 1_500L
+    const val PREWARM_REISSUE_MS = 900L
+    const val PREWARM_DROP_MS = 2_000L
+
+    fun decide(
+        targetedAgeMs: Long,
+        framesSinceTargeted: Long,
+        isDesiredSensor: Boolean,
+        reissueCount: Int,
+        lastFrameAgeMs: Long = -1L
+    ): Action {
+        if (targetedAgeMs < 0L) return Action.NONE
+        // Silence is measured from targeting when nothing arrived, or
+        // from the last delivered frame when a sensor delivered a few
+        // frames and then died (tele in the field log).
+        val silenceMs = if (framesSinceTargeted > 0L) {
+            if (lastFrameAgeMs in 0..250L) return Action.NONE
+            lastFrameAgeMs
+        } else targetedAgeMs
+        if (silenceMs < 0L) return Action.NONE
+        return if (isDesiredSensor) {
+            when {
+                silenceMs >= DESIRED_FALLBACK_MS -> Action.FALLBACK
+                silenceMs >= DESIRED_REISSUE_MS &&
+                    reissueCount == 0 -> Action.REISSUE
+                else -> Action.NONE
+            }
+        } else {
+            when {
+                silenceMs >= PREWARM_DROP_MS -> Action.DROP_PREWARM
+                silenceMs >= PREWARM_REISSUE_MS &&
+                    reissueCount == 0 -> Action.REISSUE
+                else -> Action.NONE
+            }
+        }
+    }
+}
+
+/**
+ * Aggregates per-frame physical capture failures.
+ *
+ * A logical multi-camera can report a failure for an inactive
+ * physical camera on every frame while the logical result completes
+ * normally. Logging (and synchronously querying GL status) for each
+ * one flooded the camera handler in 1.12.3 — 1,726 lines in one
+ * session — delaying target changes behind failure handling. Count
+ * instead, log at most one summary per second, and never let a
+ * completed logical result reset the physical-failure evidence.
+ */
+class AdaptiveCaptureFailureAggregator(
+    private val logIntervalMs: Long = 1_000L
+) {
+    data class Summary(
+        val total: Long,
+        val sinceLastLog: Long,
+        val byPhysicalId: Map<String, Long>,
+        val lastReason: Int,
+        val lastPhysicalId: String?,
+        val lastWasImageCaptured: Boolean
+    )
+
+    private var total = 0L
+    private var sinceLastLog = 0L
+    private var lastLogMs = 0L
+    private val byPhysicalId = mutableMapOf<String, Long>()
+
+    /** Returns a summary to log, or null when throttled. */
+    fun record(
+        nowMs: Long,
+        reason: Int,
+        physicalId: String?,
+        wasImageCaptured: Boolean
+    ): Summary? {
+        total++
+        sinceLastLog++
+        val key = physicalId ?: "logical"
+        byPhysicalId[key] = (byPhysicalId[key] ?: 0L) + 1L
+        if (lastLogMs > 0L && nowMs - lastLogMs < logIntervalMs) {
+            return null
+        }
+        lastLogMs = nowMs
+        val summary = Summary(
+            total = total,
+            sinceLastLog = sinceLastLog,
+            byPhysicalId = byPhysicalId.toMap(),
+            lastReason = reason,
+            lastPhysicalId = physicalId,
+            lastWasImageCaptured = wasImageCaptured
+        )
+        sinceLastLog = 0L
+        return summary
+    }
+
+    fun reset() {
+        total = 0L
+        sinceLastLog = 0L
+        lastLogMs = 0L
+        byPhysicalId.clear()
+    }
+}
+
+/**
+ * Coalesces rapid repeating-request target changes: only the latest
+ * pending target set may be applied. Applying every intermediate set
+ * queued on the camera handler (chip tap: [0] -> [0,3] -> [0,2] ->
+ * [0] within 66 ms in the field log) churns HAL physical streams and
+ * can leave the builder targeting a stale set.
+ */
+class AdaptiveTargetCoalescer {
+    private var sequence = 0L
+
+    /** Token for a newly requested target set; invalidates older ones. */
+    fun next(): Long = ++sequence
+
+    fun isLatest(token: Long): Boolean = token == sequence
+
+    fun invalidate() {
+        sequence++
+    }
+}
+
 /**
  * Persistent "this device/group does not work" marker identity. The
  * build fingerprint and app version are part of the key, so an OS or
