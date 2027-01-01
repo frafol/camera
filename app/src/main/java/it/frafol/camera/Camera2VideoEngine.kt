@@ -3388,15 +3388,29 @@ class Camera2VideoEngine(private val context: Context) {
     ): List<AdaptiveStreamVariant> {
         val exact = cfg.recordSize
         val variants = mutableListOf<AdaptiveStreamVariant>()
-        // PRIVATE (SurfaceTexture/OES) first because it feeds the existing
-        // GL pipeline directly; YUV equal-size is the Android-guaranteed
-        // logical substitution and is tried next when the GL pipeline
-        // exposes YUV sources. Still readers are attempted before
-        // preview-only so Photo does not silently lose full-res capture.
-        for (outputType in listOf(
-            AdaptiveOutputType.PRIVATE,
-            AdaptiveOutputType.YUV_420_888
-        )) {
+        // Logical-physical: YUV_420_888 first. PRIVATE physical
+        // streams are implementation-defined and on Edge 60 Pro they
+        // delivered chroma-zero green frames below the tele factor
+        // while frame proof passed; YUV is the Android-guaranteed
+        // logical substitution with an explicit format our shader
+        // converts. Concurrent independent cameras keep PRIVATE
+        // first (ordinary listed-camera streams). Still readers are
+        // attempted before preview-only so Photo does not silently
+        // lose full-res capture.
+        val outputOrder = if (attempt.strategy ==
+            AdaptiveStrategy.LOGICAL_PHYSICAL
+        ) {
+            listOf(
+                AdaptiveOutputType.YUV_420_888,
+                AdaptiveOutputType.PRIVATE
+            )
+        } else {
+            listOf(
+                AdaptiveOutputType.PRIVATE,
+                AdaptiveOutputType.YUV_420_888
+            )
+        }
+        for (outputType in outputOrder) {
             val sizeMaps = mutableListOf<Map<String, Size>>()
             fun addSizeMap(map: Map<String, Size>) {
                 if (map.size == lenses.size && map !in sizeMaps) sizeMaps += map
@@ -4359,6 +4373,16 @@ class Camera2VideoEngine(private val context: Context) {
         if (missing.isNotEmpty()) {
             closeAdaptiveAttempt(devices, sessions, readers)
             return false to "no frame from lens(es) ${missing.joinToString(",")}"
+        }
+        // Content proof: frames arriving is not enough if a physical
+        // stream's format is misread as chroma-zero green. Reject the
+        // variant so the next format (or the original route) is used.
+        val green = gl.adaptiveGreenSourceIds()
+        if (green.isNotEmpty()) {
+            closeAdaptiveAttempt(devices, sessions, readers)
+            return false to "green frame content on lens(es) " +
+                "${green.joinToString(",")} with ${variant.outputType}; " +
+                "format mismatch, trying next variant/fallback"
         }
 
         adaptiveDevices = devices

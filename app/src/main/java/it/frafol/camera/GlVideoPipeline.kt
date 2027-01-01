@@ -1553,6 +1553,44 @@ class GlVideoPipeline(
             sources = emptyList()
         )
 
+    /**
+     * Content proof for frame verification: ids of sources whose mean
+     * colour is chroma-zero green (G dominant, R/B near zero), the
+     * signature of a YUV/PRIVATE format mismatch on physical streams
+     * (Edge 60 Pro logical group: green below 3x). A real green scene
+     * can false-positive; the caller then tries the next format or
+     * the original route, which is the safe direction.
+     */
+    fun adaptiveGreenSourceIds(): List<String> {
+        if (!adaptiveConfigured || !thread.isAlive) return emptyList()
+        return sync {
+            val previousDisplayed = adaptiveDisplayedId
+            val green = mutableListOf<String>()
+            val mean = FloatArray(3)
+            for (source in adaptiveSources) {
+                if (source.frameCount == 0L) continue
+                adaptiveDisplayedId = source.config.id
+                adaptiveDisplayedWidth = source.config.width
+                adaptiveDisplayedHeight = source.config.height
+                adaptiveDisplayedOrientation = source.orientationDegrees
+                if (meanOf(false, 1f, mean)) {
+                    Log.i(
+                        tag,
+                        "adaptive source ${source.config.id} meanRgb=" +
+                            "${mean[0]},${mean[1]},${mean[2]}"
+                    )
+                    if (mean[1] > 0.20f && mean[1] > mean[0] * 2.2f &&
+                        mean[1] > mean[2] * 2.2f
+                    ) {
+                        green += source.config.id
+                    }
+                }
+            }
+            adaptiveDisplayedId = previousDisplayed
+            green
+        } ?: emptyList()
+    }
+
     private fun configureAdaptiveSourcesOnGl(
         configs: List<GlAdaptiveSourceConfig>,
         initialSourceId: String?
@@ -4367,7 +4405,12 @@ class GlVideoPipeline(
             // (preview/recorder/live/cinematic scene/hold) is shared.
             drawYuv(adaptive, rot, effectiveScale, alpha,
                 applyHorizon, horizonAspect, horizonCrop)
-        } else if (dnEnabled && dnValid && dnTex[dnCur] != 0) {
+        } else if (!adaptiveConfigured && dnEnabled && dnValid &&
+            dnTex[dnCur] != 0
+        ) {
+            // Denoise history/texture belong to the single-source
+            // pipeline; adaptive sources draw directly so a stale
+            // denoise texture can never tint/replace a lens frame.
             val p = texProg ?: return
             // dnTex is already upright (rotation baked in by the denoise pass), like holdTex.
             draw(p, GLES20.GL_TEXTURE_2D, dnTex[dnCur], identity, 0, effectiveScale, alpha,
