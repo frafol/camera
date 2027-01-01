@@ -1376,6 +1376,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var adaptiveActive by adaptiveActiveState
     val adaptiveStatusState = remember { mutableStateOf<String?>(null) }
     var adaptiveStatusText by adaptiveStatusState
+    val adaptiveStatusUiRef = remember {
+        arrayOf<Any?>(null, 0L, null)
+    }
     val adaptiveSettingSeenRef = remember {
         booleanArrayOf(settings.experimentalAdaptiveMultiCamera)
     }
@@ -2230,7 +2233,19 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     camera2Engine.onAdaptiveStatus = { status ->
         runOnMain {
             adaptiveActive = status.active
-            adaptiveStatusText = status.describe()
+            // Status emits carry FPS/metrics and arrive every 500 ms;
+            // rewriting the text recomposed the whole camera UI and
+            // added preview delay. Refresh text on active/displayed
+            // change, otherwise at most every 2 s.
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val uiKey = status.active to status.displayedLensId
+            if (uiKey != adaptiveStatusUiRef[0] ||
+                nowMs - (adaptiveStatusUiRef[1] as Long) >= 2_000L
+            ) {
+                adaptiveStatusUiRef[0] = uiKey
+                adaptiveStatusUiRef[1] = nowMs
+                adaptiveStatusText = status.describe()
+            }
             if (status.active) {
                 adaptiveRuntimeRetryGate.onStableTick(
                     android.os.SystemClock.elapsedRealtime()

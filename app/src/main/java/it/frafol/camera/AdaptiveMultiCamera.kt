@@ -1302,6 +1302,128 @@ class AdaptiveTargetCoalescer {
 }
 
 
+
+/**
+ * Field-of-view mapping for logical-physical streams.
+ *
+ * Android requires non-RAW physical streams to have the same FOV as
+ * the logical stream, clamped to the physical camera's own maximum /
+ * minimum FOV. With CONTROL_ZOOM_RATIO=1 the ultra-wide physical
+ * stream is therefore cropped to the main (1x) FOV: showing it with
+ * a GL crop of displayZoom/0.5 made 0.6x look like ~1x, and switching
+ * back to main at 1x appeared to de-zoom. Requesting the logical
+ * zoom ratio at the widest lens factor in the group gives the
+ * ultra-wide its full FOV while main/tele clamp to their native
+ * full FOV, which is exactly the per-sensor framing GL crop assumes.
+ *
+ * [effectiveFactor] verifies that from capture-result metadata
+ * (physical crop region + physical zoom ratio + focal length +
+ * sensor size + active array, per the Android FOV equation), with
+ * the stream aspect applied to the crop region, so a HAL that crops
+ * differently is mapped by its real FOV instead of the optical
+ * estimate and switches do not jump.
+ */
+data class AdaptiveSensorFov(
+    val lensId: String,
+    val focalMm: Float,
+    val sensorWidthMm: Float,
+    val sensorHeightMm: Float,
+    val activeWidth: Int,
+    val activeHeight: Int
+)
+
+object AdaptiveFovPolicy {
+    /** Logical zoom ratio that leaves every group lens at native FOV. */
+    fun logicalZoomRatioForGroup(
+        lensFactors: List<Float>,
+        logicalMinZoom: Float,
+        logicalMaxZoom: Float
+    ): Float {
+        val widest = lensFactors.filter { it.isFinite() && it > 0f }
+            .minOrNull() ?: 1f
+        val low = if (logicalMinZoom.isFinite() && logicalMinZoom > 0f) {
+            logicalMinZoom
+        } else {
+            widest
+        }
+        val high = if (logicalMaxZoom.isFinite() &&
+            logicalMaxZoom >= low
+        ) {
+            logicalMaxZoom
+        } else {
+            maxOf(low, widest)
+        }
+        return widest.coerceIn(low, high)
+    }
+
+    private fun tanHalfFov(
+        sensor: AdaptiveSensorFov,
+        cropWidth: Int,
+        cropHeight: Int,
+        physicalZoomRatio: Float,
+        streamWidth: Int,
+        streamHeight: Int
+    ): Pair<Double, Double>? {
+        if (sensor.focalMm <= 0f || sensor.sensorWidthMm <= 0f ||
+            sensor.sensorHeightMm <= 0f || sensor.activeWidth <= 0 ||
+            sensor.activeHeight <= 0 || cropWidth <= 0 ||
+            cropHeight <= 0 || streamWidth <= 0 || streamHeight <= 0
+        ) return null
+        val zoom = if (physicalZoomRatio.isFinite() &&
+            physicalZoomRatio > 0f
+        ) physicalZoomRatio.toDouble() else 1.0
+        // The stream further crops the crop region to its aspect.
+        val streamAspect = streamWidth.toDouble() / streamHeight
+        val cropAspect = cropWidth.toDouble() / cropHeight
+        val visibleW: Double
+        val visibleH: Double
+        if (cropAspect > streamAspect) {
+            visibleH = cropHeight.toDouble()
+            visibleW = visibleH * streamAspect
+        } else {
+            visibleW = cropWidth.toDouble()
+            visibleH = visibleW / streamAspect
+        }
+        val tanH = visibleW * sensor.sensorWidthMm /
+            (2.0 * zoom * sensor.activeWidth * sensor.focalMm)
+        val tanV = visibleH * sensor.sensorHeightMm /
+            (2.0 * zoom * sensor.activeHeight * sensor.focalMm)
+        if (tanH <= 0.0 || tanV <= 0.0) return null
+        return tanH to tanV
+    }
+
+    /**
+     * Effective magnification of [sensor]'s stream relative to the
+     * [reference] lens at full FOV (the 1x main), from its physical
+     * capture-result crop region and zoom ratio. Null when metadata
+     * is incomplete; caller keeps the optical factor then.
+     */
+    fun effectiveFactor(
+        sensor: AdaptiveSensorFov,
+        reference: AdaptiveSensorFov,
+        cropWidth: Int,
+        cropHeight: Int,
+        physicalZoomRatio: Float,
+        streamWidth: Int,
+        streamHeight: Int
+    ): Float? {
+        val actual = tanHalfFov(
+            sensor, cropWidth, cropHeight, physicalZoomRatio,
+            streamWidth, streamHeight
+        ) ?: return null
+        val ref = tanHalfFov(
+            reference, reference.activeWidth, reference.activeHeight,
+            1f, streamWidth, streamHeight
+        ) ?: return null
+        val factor = kotlin.math.sqrt(
+            (ref.first / actual.first) * (ref.second / actual.second)
+        )
+        return factor.toFloat().takeIf {
+            it.isFinite() && it in 0.05f..100f
+        }
+    }
+}
+
 /**
  * Anti-churn gate for repeating-request target sets.
  *

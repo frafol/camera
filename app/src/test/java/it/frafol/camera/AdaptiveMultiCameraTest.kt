@@ -1195,6 +1195,70 @@ class AdaptiveMultiCameraTest {
     }
 
 
+
+    @Test
+    fun fovMappingUsesLogicalZoomAndPhysicalCropMetadata() {
+        // Same sensor size/active array, focal 3/6/18 mm = 0.5/1/3x.
+        fun sensor(id: String, focal: Float) = AdaptiveSensorFov(
+            lensId = id, focalMm = focal,
+            sensorWidthMm = 7.2f, sensorHeightMm = 5.4f,
+            activeWidth = 4000, activeHeight = 3000
+        )
+        val uw = sensor("2", 3f)
+        val main = sensor("0", 6f)
+        val tele = sensor("3", 18f)
+        // Logical zoom at the widest factor: UW full FOV, main/tele
+        // clamp to native full FOV. Zoom=1 cropped UW to main FOV.
+        assertEquals(
+            0.5f,
+            AdaptiveFovPolicy.logicalZoomRatioForGroup(
+                listOf(0.5f, 1f, 3f), 0.5f, 10f
+            ), 0.001f
+        )
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.logicalZoomRatioForGroup(
+                listOf(1f, 3f), 0.5f, 10f
+            ), 0.001f
+        )
+        // Full crop regions at physical zoom 1 map to native factors
+        // in a 16:9 stream (aspect crop applied to every sensor).
+        assertEquals(
+            0.5f,
+            AdaptiveFovPolicy.effectiveFactor(
+                uw, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.effectiveFactor(
+                main, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        assertEquals(
+            3f,
+            AdaptiveFovPolicy.effectiveFactor(
+                tele, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        // UW cropped by the HAL to the main FOV (half crop width)
+        // maps to 1x, so GL does not crop it again and switching to
+        // main does not de-zoom.
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.effectiveFactor(
+                uw, main, 2000, 1500, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        // Physical zoom ratio in the result is honoured.
+        assertEquals(
+            2f,
+            AdaptiveFovPolicy.effectiveFactor(
+                main, main, 4000, 3000, 2f, 1280, 720
+            )!!, 0.01f
+        )
+    }
+
     @Test
     fun targetChurnGateCoalescesDestinationAndSustainsPrewarm() {
         val gate = AdaptiveTargetChurnGate()

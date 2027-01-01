@@ -775,6 +775,18 @@ class GlVideoPipeline(
     private val tag = "GlVideoPipeline"
     private val thread = HandlerThread("GlVideoPipeline").apply { start() }
     private val handler = Handler(thread.looper)
+    /**
+     * Lightweight listener thread for adaptive frame-available
+     * callbacks. Registering them directly on the GL handler queued
+     * one runnable per produced frame behind renders; each then
+     * acquired the latest image and the rest were no-ops, adding
+     * preview delay. Here callbacks only coalesce: at most one
+     * queued GL runnable per source, acquiring the latest frame.
+     */
+    private val adaptiveListenerThread =
+        HandlerThread("AdaptiveFrameListener").apply { start() }
+    private val adaptiveListenerHandler =
+        Handler(adaptiveListenerThread.looper)
 
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -800,7 +812,7 @@ class GlVideoPipeline(
     // All AdaptiveSource state is confined to the GL handler thread;
     // only the @Volatile snapshots are read from caller threads.
     private class AdaptiveSource(
-        val config: GlAdaptiveSourceConfig,
+        var config: GlAdaptiveSourceConfig,
         /** OES texture, or the Y-plane texture for YUV sources. */
         val texture: Int,
         /** UV-plane texture for YUV sources, 0 for OES. */
@@ -818,6 +830,8 @@ class GlVideoPipeline(
         // top-first, GL v=0 is the first uploaded row).
         val matrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         var pendingFrame = false
+        /** At most one queued frame callback per source on GL handler. */
+        val frameCallbackQueued = AtomicBoolean(false)
         /** Received frames (producer proof), uploaded or retained. */
         var frameCount = 0L
         var uploadedFrameCount = 0L
@@ -1441,6 +1455,39 @@ class GlVideoPipeline(
      * frame arrives, however long that takes. Progress and switch
      * latency are reported via [adaptiveStatusSink]/[adaptiveStatus].
      */
+
+    /**
+     * Updates a source's effective FOV factor from capture-result
+     * metadata (physical crop region / zoom ratio / focal / sensor /
+     * active array). GL crop then maps the stream's real FOV, so a
+     * HAL-cropped ultra-wide does not jump framing at a switch.
+     */
+    fun setAdaptiveSourceEffectiveFactor(sourceId: String, factor: Float) {
+        if (!adaptiveConfigured || !factor.isFinite() ||
+            factor !in 0.05f..100f || !thread.isAlive
+        ) return
+        handler.post {
+            val source = adaptiveSources.firstOrNull {
+                it.config.id == sourceId
+            } ?: return@post
+            if (kotlin.math.abs(source.config.lensFactor - factor) <=
+                factor * 0.01f
+            ) {
+                return@post
+            }
+            Log.i(
+                tag,
+                "adaptive source $sourceId effective factor " +
+                    "${source.config.lensFactor} -> $factor"
+            )
+            source.config = source.config.copy(lensFactor = factor)
+            if (adaptiveDisplayedId == sourceId) {
+                renderCurrentAdaptiveFrame()
+            }
+            emitAdaptiveStatus()
+        }
+    }
+
     fun requestAdaptiveSource(sourceId: String): Boolean {
         if (!adaptiveConfigured || sourceId !in adaptiveSourceIds ||
             !thread.isAlive
@@ -1720,16 +1767,28 @@ class GlVideoPipeline(
                         ImageFormat.YUV_420_888, config.yuvMaxImages
                     )
                     pendingImageReader = reader
-                    reader.setOnImageAvailableListener(
-                        { onAdaptiveYuvImageAvailable(generation, sourceId) },
-                        handler
-                    )
                     // Surface belongs to the reader: never release it
                     // separately, close() owns it.
-                    created += AdaptiveSource(
+                    val source = AdaptiveSource(
                         config, yTexture, uvTexture, null, reader,
                         reader.surface
                     )
+                    reader.setOnImageAvailableListener(
+                        {
+                            if (source.frameCallbackQueued
+                                    .compareAndSet(false, true)
+                            ) {
+                                handler.post {
+                                    source.frameCallbackQueued.set(false)
+                                    onAdaptiveYuvImageAvailable(
+                                        generation, sourceId
+                                    )
+                                }
+                            }
+                        },
+                        adaptiveListenerHandler
+                    )
+                    created += source
                 } else {
                     val texture =
                         createAdaptiveTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
@@ -1739,15 +1798,27 @@ class GlVideoPipeline(
                     surfaceTexture.setDefaultBufferSize(
                         config.width, config.height
                     )
-                    surfaceTexture.setOnFrameAvailableListener(
-                        { onAdaptiveFrameAvailable(generation, sourceId) },
-                        handler
-                    )
                     val surface = Surface(surfaceTexture)
                     pendingSurface = surface
-                    created += AdaptiveSource(
+                    val source = AdaptiveSource(
                         config, texture, 0, surfaceTexture, null, surface
                     )
+                    surfaceTexture.setOnFrameAvailableListener(
+                        {
+                            if (source.frameCallbackQueued
+                                    .compareAndSet(false, true)
+                            ) {
+                                handler.post {
+                                    source.frameCallbackQueued.set(false)
+                                    onAdaptiveFrameAvailable(
+                                        generation, sourceId
+                                    )
+                                }
+                            }
+                        },
+                        adaptiveListenerHandler
+                    )
+                    created += source
                 }
                 pendingTextures.clear()
                 pendingSurfaceTexture = null
@@ -2182,6 +2253,15 @@ class GlVideoPipeline(
                 invalidateCinematicMask()
             }
             camMag = safe
+            // No sub-frame zoom interpolation in adaptive mode: the
+            // MainActivity spring already animates display zoom, and
+            // the 120 Hz ticker re-rendered stale frames on the GL
+            // handler ahead of new YUV frames, adding preview delay.
+            smoothRenderMag = safe
+            if (zoomSubFrameRunning) {
+                zoomSubFrameRunning = false
+                handler.removeCallbacks(zoomSubFrameTicker)
+            }
         }
         trackMag = safe
         if (!TransitionTuning.zoomInterpolationEnabled) {
@@ -2660,6 +2740,7 @@ class GlVideoPipeline(
 
     fun release() {
         sync { teardown(); Unit }
+        adaptiveListenerThread.quitSafely()
         thread.quitSafely()
     }
 

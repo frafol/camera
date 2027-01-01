@@ -1791,6 +1791,7 @@ class Camera2VideoEngine(private val context: Context) {
             }
             latestAeState = result.get(CaptureResult.CONTROL_AE_STATE)
             aeResultSeq++
+            if (adaptiveActive) updateAdaptiveEffectiveFactors(result)
             // Threshold measurement needs CONTROL_ZOOM_RATIO (API 30+);
             // below that chips keep the optical estimate. In adaptive
             // mode the HAL zoom is pinned at 1 and several physical
@@ -2138,6 +2139,9 @@ class Camera2VideoEngine(private val context: Context) {
             adaptivePendingRestart = null
             adaptiveRestartPending = false
             adaptiveFailureRecoveryTriggered.clear()
+            adaptiveLogicalZoomRatio = 1f
+            adaptiveStreamSizes = emptyMap()
+            adaptiveEffectiveFactors.clear()
             adaptiveTargetAddedAtMs.clear()
             adaptiveTargetBaselineFrames.clear()
             adaptiveInactiveChecks.clear()
@@ -2613,41 +2617,74 @@ class Camera2VideoEngine(private val context: Context) {
                         applyStillQualityOptions(this, characteristics, activeId)
                         if (adaptiveActive) {
                             // Still goes on the visible sensor only:
-                            // its JPEG output is physical, and zoom is
-                            // our centred crop on that sensor. A logical
-                            // CONTROL_ZOOM_RATIO above 1 could let the
-                            // HAL choose a different sensor instead.
+                            // its JPEG output is physical. Physical
+                            // streams are FOV-matched to the logical
+                            // request, so the logical zoom ratio must
+                            // be the display zoom itself: zoom 1 with
+                            // a crop region cropped the UW JPEG to the
+                            // main FOV, and under-cropped main/tele
+                            // beyond their native factor. The physical
+                            // target forces the visible sensor; the
+                            // crop region stays full.
+                            val logicalPhysical = adaptiveStatus
+                                .strategy ==
+                                AdaptiveStrategy.LOGICAL_PHYSICAL
                             if (Build.VERSION.SDK_INT >=
                                 Build.VERSION_CODES.R
                             ) {
-                                set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+                                set(
+                                    CaptureRequest.CONTROL_ZOOM_RATIO,
+                                    if (logicalPhysical) {
+                                        adaptiveLastZoom
+                                            .coerceAtLeast(0.05f)
+                                    } else {
+                                        stillCropRatio.coerceAtLeast(1f)
+                                    }
+                                )
                             }
                             val activeArray = characteristics.get(
                                 CameraCharacteristics
                                     .SENSOR_INFO_ACTIVE_ARRAY_SIZE
                             )
                             if (activeArray != null) {
-                                val crop = ZoomCropMath.centeredCrop(
-                                    activeArray.width(),
-                                    activeArray.height(),
-                                    stillCropRatio.coerceAtLeast(1f)
-                                )
-                                set(
-                                    CaptureRequest.SCALER_CROP_REGION,
-                                    android.graphics.Rect(
-                                        activeArray.left + crop.left,
-                                        activeArray.top + crop.top,
-                                        activeArray.left + crop.left +
-                                            crop.width,
-                                        activeArray.top + crop.top +
-                                            crop.height
+                                if (logicalPhysical) {
+                                    set(
+                                        CaptureRequest.SCALER_CROP_REGION,
+                                        android.graphics.Rect(
+                                            activeArray.left,
+                                            activeArray.top,
+                                            activeArray.right,
+                                            activeArray.bottom
+                                        )
                                     )
-                                )
+                                } else {
+                                    val crop =
+                                        ZoomCropMath.centeredCrop(
+                                            activeArray.width(),
+                                            activeArray.height(),
+                                            stillCropRatio
+                                                .coerceAtLeast(1f)
+                                        )
+                                    set(
+                                        CaptureRequest
+                                            .SCALER_CROP_REGION,
+                                        android.graphics.Rect(
+                                            activeArray.left + crop.left,
+                                            activeArray.top + crop.top,
+                                            activeArray.left + crop.left +
+                                                crop.width,
+                                            activeArray.top + crop.top +
+                                                crop.height
+                                        )
+                                    )
+                                }
                             }
                             Log.i(
                                 tag,
                                 "Adaptive still visible lens=$activeId " +
+                                    "displayZoom=$adaptiveLastZoom " +
                                     "crop=$stillCropRatio " +
+                                    "logicalZoom=$adaptiveLogicalZoomRatio " +
                                     "targets=$adaptiveTargetLensIds"
                             )
                         }
@@ -3494,6 +3531,12 @@ class Camera2VideoEngine(private val context: Context) {
     private var adaptiveCleanRestartCount = 0
     private var adaptiveSensorDeathCount = 0
     private val adaptiveFailureRecoveryTriggered = mutableSetOf<String>()
+    /** Logical zoom ratio leaving every group lens at native FOV. */
+    @Volatile private var adaptiveLogicalZoomRatio = 1f
+    private var adaptiveStreamSizes: Map<String, Size> = emptyMap()
+    private val adaptiveEffectiveFactors = mutableMapOf<String, Float>()
+    private val adaptiveSensorFovCache =
+        mutableMapOf<String, AdaptiveSensorFov?>()
     private var adaptiveDisplayedSwitchAtMs: Long = 0L
     private var adaptiveTargetAddedAtMs: MutableMap<String, Long> =
         mutableMapOf()
@@ -4004,11 +4047,121 @@ class Camera2VideoEngine(private val context: Context) {
         return session
     }
 
+
+    private fun adaptiveLogicalZoomRatioFor(
+        lenses: List<CameraLens>,
+        logicalParentId: String?
+    ): Float {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            logicalParentId == null
+        ) {
+            return 1f
+        }
+        val range = try {
+            manager.getCameraCharacteristics(logicalParentId)
+                .get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        } catch (_: Exception) {
+            null
+        }
+        return AdaptiveFovPolicy.logicalZoomRatioForGroup(
+            lensFactors = lenses.map { it.zoomFactor },
+            logicalMinZoom = range?.lower ?: lenses.minOf { it.zoomFactor },
+            logicalMaxZoom = range?.upper ?: 1f
+        )
+    }
+
+    private fun adaptiveSensorFov(lensId: String): AdaptiveSensorFov? =
+        adaptiveSensorFovCache.getOrPut(lensId) {
+            try {
+                val c = manager.getCameraCharacteristics(lensId)
+                val focal = c.get(
+                    CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
+                )?.firstOrNull { it > 0f } ?: return@getOrPut null
+                val size = c.get(
+                    CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE
+                ) ?: return@getOrPut null
+                val active = c.get(
+                    CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
+                ) ?: return@getOrPut null
+                AdaptiveSensorFov(
+                    lensId = lensId, focalMm = focal,
+                    sensorWidthMm = size.width,
+                    sensorHeightMm = size.height,
+                    activeWidth = active.width(),
+                    activeHeight = active.height()
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /**
+     * Verify per-sensor stream FOV from physical capture-result
+     * metadata and feed the real effective factor to GL crop. This
+     * catches a HAL that crops a physical stream differently from
+     * the optical factor, so framing does not jump at a switch.
+     */
+    private fun updateAdaptiveEffectiveFactors(result: TotalCaptureResult) {
+        if (!adaptiveActive || adaptiveLenses.isEmpty() ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        ) return
+        val physicalResults = try {
+            result.physicalCameraResults
+        } catch (_: Exception) {
+            return
+        }
+        if (physicalResults.isEmpty()) return
+        val referenceLens = adaptiveLenses.minByOrNull {
+            kotlin.math.abs(it.zoomFactor - 1f)
+        } ?: return
+        val reference = adaptiveSensorFov(referenceLens.id) ?: return
+        for (lens in adaptiveLenses) {
+            val physical = physicalResults[lens.id] ?: continue
+            val crop = physical.get(CaptureResult.SCALER_CROP_REGION)
+                ?: continue
+            val zoom = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.R
+            ) {
+                physical.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 1f
+            } else {
+                1f
+            }
+            val stream = adaptiveStreamSizes[lens.id] ?: continue
+            val sensor = adaptiveSensorFov(lens.id) ?: continue
+            val effective = AdaptiveFovPolicy.effectiveFactor(
+                sensor = sensor, reference = reference,
+                cropWidth = crop.width(), cropHeight = crop.height(),
+                physicalZoomRatio = zoom,
+                streamWidth = stream.width, streamHeight = stream.height
+            ) ?: continue
+            val previous = adaptiveEffectiveFactors[lens.id]
+            if (previous == null ||
+                kotlin.math.abs(effective - previous) >
+                    previous * 0.02f
+            ) {
+                adaptiveEffectiveFactors[lens.id] = effective
+                Log.i(
+                    tag,
+                    "Adaptive FOV lens=${lens.id} optical=" +
+                        "${lens.zoomFactor} effective=$effective " +
+                        "crop=${crop.width()}x${crop.height()}@" +
+                        "${crop.left},${crop.top} physicalZoom=$zoom " +
+                        "logicalZoom=$adaptiveLogicalZoomRatio " +
+                        "stream=${stream.width}x${stream.height} " +
+                        "active=${sensor.activeWidth}x" +
+                        "${sensor.activeHeight} focal=${sensor.focalMm}"
+                )
+                gl.setAdaptiveSourceEffectiveFactor(lens.id, effective)
+            }
+        }
+    }
+
     private fun adaptiveRequestBuilder(
         dev: CameraDevice,
         deviceId: String,
         surfaces: List<Surface>,
-        cfg: VideoConfig
+        cfg: VideoConfig,
+        logicalZoomRatio: Float = 1f
     ): CaptureRequest.Builder {
         val b = dev.createCaptureRequest(
             if (stillCaptureEnabled && !photoPreviewVideoStyle) {
@@ -4026,11 +4179,15 @@ class Camera2VideoEngine(private val context: Context) {
                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             } else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
         )
-        // No HAL zoom inside an adaptive group: each physical stream is
-        // full-FOV and GL crops by displayZoom / lensFactor. This is what
-        // removes HAL threshold warping from the experiment.
+        // Physical streams are FOV-matched to the logical stream,
+        // clamped to each sensor's native FOV. Zoom ratio 1 therefore
+        // crops the ultra-wide physical stream to the main FOV (0.6x
+        // looked like 1x, then main at 1x de-zoomed). Requesting the
+        // widest lens factor leaves UW full-FOV and main/tele clamped
+        // to native full FOV; GL crops by displayZoom / lensFactor.
+        // Concurrent independent devices are native at zoom 1.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, logicalZoomRatio)
         }
         if (torchOn) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         val previousCameraId = cameraId
@@ -4198,7 +4355,8 @@ class Camera2VideoEngine(private val context: Context) {
                     }
                     if (surfaces.size != targets.size) return@post
                     val builder = adaptiveRequestBuilder(
-                        device, deviceId, surfaces, cfg
+                        device, deviceId, surfaces, cfg,
+                        logicalZoomRatio = adaptiveLogicalZoomRatio
                     )
                     adaptiveBuilders =
                         adaptiveBuilders + (deviceId to builder)
@@ -5322,6 +5480,19 @@ class Camera2VideoEngine(private val context: Context) {
             }
             sessions[deviceId] = session
         }
+        val logicalZoomRatio = if (attempt.strategy ==
+            AdaptiveStrategy.LOGICAL_PHYSICAL
+        ) {
+            adaptiveLogicalZoomRatioFor(lenses, attempt.logicalParentId)
+        } else {
+            1f
+        }
+        Log.i(
+            tag,
+            "Adaptive logical zoom ratio=$logicalZoomRatio " +
+                "group=${lenses.map { "${it.id}:${it.zoomFactor}" }} " +
+                "strategy=${attempt.strategy}"
+        )
         val builders = LinkedHashMap<String, CaptureRequest.Builder>()
         try {
             for ((deviceId, session) in sessions) {
@@ -5339,7 +5510,8 @@ class Camera2VideoEngine(private val context: Context) {
                     devices[deviceId]!!,
                     deviceId,
                     targetSurfaces,
-                    cfg
+                    cfg,
+                    logicalZoomRatio = logicalZoomRatio
                 )
                 builders[deviceId] = builder
                 val desiredDeviceId = lensDeviceIds[desired.id]
@@ -5512,6 +5684,11 @@ class Camera2VideoEngine(private val context: Context) {
         adaptiveLenses = lenses.sortedBy { it.zoomFactor }
         adaptiveStillReaders = readers
         adaptiveSurfaces = surfaces
+        adaptiveLogicalZoomRatio = logicalZoomRatio
+        adaptiveStreamSizes = variant.sizes.mapValues {
+            Size(it.value.width, it.value.height)
+        }
+        adaptiveEffectiveFactors.clear()
         adaptiveTargetLensIds = setOf(desired.id)
         adaptiveVisibleLensId = desired.id
         adaptivePrewarmLensId = null
