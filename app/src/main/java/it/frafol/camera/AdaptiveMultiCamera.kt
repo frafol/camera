@@ -220,7 +220,10 @@ data class AdaptiveDiscovery(
 ) {
     fun diagnostics(
         plan: AdaptivePlan? = null,
-        generatedAtMs: Long = System.currentTimeMillis()
+        generatedAtMs: Long = System.currentTimeMillis(),
+        engineStatus: String? = null,
+        currentEngineStatus: String? = null,
+        performance: List<String> = emptyList()
     ): AdaptiveDiagnostics = AdaptiveDiagnostics(
         apiLevel = apiLevel,
         buildFingerprint = buildFingerprint,
@@ -233,7 +236,10 @@ data class AdaptiveDiscovery(
         attempts = plan?.attempts.orEmpty(),
         desiredLensId = plan?.desiredLensId,
         notes = notes + plan?.notes.orEmpty(),
-        generatedAtMs = generatedAtMs
+        generatedAtMs = generatedAtMs,
+        engineStatus = engineStatus,
+        currentEngineStatus = currentEngineStatus,
+        performance = performance
     )
 }
 
@@ -248,7 +254,13 @@ data class AdaptiveDiagnostics(
     val attempts: List<AdaptiveAttempt> = emptyList(),
     val desiredLensId: String? = null,
     val notes: List<String> = emptyList(),
-    val generatedAtMs: Long = 0L
+    val generatedAtMs: Long = 0L,
+    /** Last active engine status, retained after pause/close for export. */
+    val engineStatus: String? = null,
+    /** Current (possibly inactive/paused) engine status at export time. */
+    val currentEngineStatus: String? = null,
+    /** Measured adaptive performance lines (FPS, GL ms, age, CPU, thermal). */
+    val performance: List<String> = emptyList()
 ) {
     fun toJson(): String = AdaptiveMultiCamera.diagnosticsToJson(this)
 }
@@ -272,6 +284,7 @@ enum class AdaptiveFailureReason(val failureClass: AdaptiveFailureClass) {
     CAMERA_ERROR(AdaptiveFailureClass.TEMPORARY),
     TIMEOUT(AdaptiveFailureClass.TEMPORARY),
     NO_FRAME(AdaptiveFailureClass.TEMPORARY),
+    PERFORMANCE_BELOW_TARGET(AdaptiveFailureClass.TEMPORARY),
     SESSION_CONFIGURATION_FAILED(AdaptiveFailureClass.DETERMINISTIC),
     STREAM_CONFIGURATION_UNSUPPORTED(AdaptiveFailureClass.DETERMINISTIC),
     ILLEGAL_ARGUMENT(AdaptiveFailureClass.DETERMINISTIC),
@@ -746,6 +759,216 @@ class AdaptiveSwitchBindGate {
     fun reset() {
         bindingLensId = null
         pendingLensId = null
+    }
+}
+
+
+/** Measured adaptive throughput over one acceptance/monitoring window. */
+data class AdaptivePerformanceSample(
+    val requestedFps: Int,
+    val displayedSourceFps: Float,
+    val drawnFps: Float,
+    val frameAgeMs: Long,
+    val frameAgeStartMs: Long = frameAgeMs,
+    val windowMs: Long = 0L,
+    val uploadMs: Float = 0f,
+    val drawMs: Float = 0f
+) {
+    val frameAgeTrendMs: Long get() = frameAgeMs - frameAgeStartMs
+    fun describe(): String =
+        "requestedFps=$requestedFps displayedFps=${"%.1f".format(displayedSourceFps)} " +
+            "drawnFps=${"%.1f".format(drawnFps)} frameAgeMs=$frameAgeMs " +
+            "frameAgeTrendMs=$frameAgeTrendMs windowMs=$windowMs " +
+            "uploadMs=${"%.2f".format(uploadMs)} drawMs=${"%.2f".format(drawMs)}"
+}
+
+data class AdaptivePerformanceVerdict(
+    val accepted: Boolean,
+    val reason: String,
+    val requiredFps: Float
+)
+
+/**
+ * Acceptance is throughput, not merely "a frame arrived". A group must
+ * sustain about 90% of the requested rate on both the displayed source
+ * and the drawn output, without the displayed frame getting older over
+ * the measurement window. The age ceiling is deliberately looser than
+ * the FPS test (three frame intervals, at least 150 ms) so ordinary HAL
+ * jitter does not reject a healthy 30/60 fps group, while the measured
+ * Edge failure mode (30 requested, 7-8 delivered, commands lagging) is
+ * rejected and the caller tries a smaller preview/group, then original.
+ */
+object AdaptivePerformancePolicy {
+    const val REQUIRED_FRACTION = 0.90f
+
+    fun evaluate(sample: AdaptivePerformanceSample): AdaptivePerformanceVerdict {
+        val requested = sample.requestedFps.coerceAtLeast(1)
+        val required = requested * REQUIRED_FRACTION
+        val maxAgeMs = maxOf(150L, (3_000L / requested))
+        val reasons = mutableListOf<String>()
+        if (!sample.displayedSourceFps.isFinite() ||
+            sample.displayedSourceFps < required
+        ) {
+            reasons += "displayed source ${"%.1f".format(sample.displayedSourceFps)} fps " +
+                "below ${"%.1f".format(required)} required"
+        }
+        if (!sample.drawnFps.isFinite() || sample.drawnFps < required) {
+            reasons += "drawn ${"%.1f".format(sample.drawnFps)} fps " +
+                "below ${"%.1f".format(required)} required"
+        }
+        if (sample.frameAgeMs < 0L || sample.frameAgeMs > maxAgeMs) {
+            reasons += "displayed frame age ${sample.frameAgeMs} ms exceeds $maxAgeMs ms"
+        }
+        // Age may wobble by about one frame interval; a larger rise over
+        // the window means the queue is accumulating delay.
+        val maxTrendMs = maxOf(50L, 1_500L / requested)
+        if (sample.frameAgeTrendMs > maxTrendMs) {
+            reasons += "displayed frame age growing by " +
+                "${sample.frameAgeTrendMs} ms over ${sample.windowMs} ms"
+        }
+        return AdaptivePerformanceVerdict(
+            accepted = reasons.isEmpty(),
+            reason = if (reasons.isEmpty()) {
+                "performance accepted: ${sample.describe()}"
+            } else {
+                "performance below target: ${reasons.joinToString("; ")}; " +
+                    sample.describe()
+            },
+            requiredFps = required
+        )
+    }
+
+    /**
+     * Photo preview sizes, smallest adequate first. Still capture keeps
+     * its own full-resolution JPEG reader, so the simultaneous preview
+     * streams do not need to be 1920 wide: cap the long edge at 1280
+     * (720p-class) and prefer the smallest common size that reaches that
+     * target, then progressively smaller/larger fallbacks. Aspect must
+     * match the negotiated Photo preview aspect.
+     */
+    fun photoPreviewSizeOrder(
+        commonSizes: Collection<AdaptiveStreamSize>,
+        exact: AdaptiveStreamSize,
+        maxLongEdge: Int = 1280
+    ): List<AdaptiveStreamSize> {
+        if (exact.width <= 0 || exact.height <= 0) return emptyList()
+        val exactAspect = exact.width.toFloat() / exact.height.toFloat()
+        val scale = minOf(1f, maxLongEdge.toFloat() /
+            maxOf(exact.width, exact.height).toFloat())
+        val targetPixels = exact.pixels * scale * scale
+        val matching = commonSizes.distinct().filter {
+            it.width > 0 && it.height > 0 &&
+                abs(it.width.toFloat() / it.height.toFloat() - exactAspect) < 0.02f
+        }
+        val adequate = matching.filter { it.pixels >= targetPixels * 0.92 }
+            .sortedBy { it.pixels }
+        val smaller = matching.filter { it.pixels < targetPixels * 0.92 }
+            .sortedByDescending { it.pixels }
+        return (adequate + smaller).distinct()
+    }
+}
+
+/**
+ * Perceived opening budget for the experiment. A valid group must be
+ * found quickly; otherwise the caller shows the original route instead
+ * of leaving the user waiting while every group/variant is explored.
+ * The budget covers device open, session configure, frame proof and
+ * the 850 ms performance-acceptance window. Recording reconfiguration
+ * keeps its existing slightly longer hold budget.
+ */
+object AdaptiveOpeningPolicy {
+    const val NON_RECORDING_BUDGET_MS = 3_500L
+    const val RECORDING_BUDGET_MS = 4_000L
+
+    /** Do not start another attempt unless acceptance can still fit. */
+    const val MIN_ATTEMPT_REMAINING_MS = 1_150L
+
+    /** Warmup + measurement window used by performance acceptance. */
+    const val PERFORMANCE_ACCEPTANCE_MS = 850L
+
+    fun budgetMs(preserveRecording: Boolean): Long =
+        if (preserveRecording) RECORDING_BUDGET_MS
+        else NON_RECORDING_BUDGET_MS
+
+    fun canStartAttempt(remainingMs: Long): Boolean =
+        remainingMs >= MIN_ATTEMPT_REMAINING_MS
+
+    /**
+     * Timeout for one opening stage, capped by both its normal cap and
+     * the time that must remain for later stages (configure / frame
+     * proof / acceptance). Zero means the deadline has effectively
+     * passed for that stage.
+     */
+    fun stageTimeoutMs(
+        remainingMs: Long,
+        capMs: Long,
+        reserveMs: Long
+    ): Long = minOf(capMs, remainingMs - reserveMs).coerceAtLeast(0L)
+}
+
+/**
+ * Whether a YUV_420_888 image can be uploaded without a per-pixel CPU
+ * repack. Direct means: Y is one byte per sample (texture width is the
+ * row stride, shader scales x by [yScaleX]) and chroma is semi-planar
+ * with two bytes per sample starting at the U plane (one
+ * LUMINANCE_ALPHA texture whose width is rowStride/2, shader scales x
+ * by [uvScaleX]). Anything else falls back to the bounded repack.
+ */
+data class AdaptiveYuvUploadLayout(
+    val direct: Boolean,
+    val yTextureWidth: Int,
+    val uvTextureWidth: Int,
+    val yScaleX: Float,
+    val uvScaleX: Float,
+    val yOffsetX: Float = 0f,
+    val uvOffsetX: Float = 0f,
+    val reason: String
+)
+
+object AdaptiveYuvLayoutPolicy {
+    fun decide(
+        width: Int,
+        height: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vRowStride: Int,
+        vPixelStride: Int
+    ): AdaptiveYuvUploadLayout {
+        val chromaW = (width + 1) / 2
+        val yDirect = width > 0 && height > 0 && yPixelStride == 1 &&
+            yRowStride >= width
+        val uvDirect = chromaW > 0 && uPixelStride == 2 &&
+            vPixelStride == 2 && uRowStride == vRowStride &&
+            uRowStride >= chromaW * 2 && uRowStride % 2 == 0
+        return if (yDirect && uvDirect) {
+            AdaptiveYuvUploadLayout(
+                direct = true,
+                yTextureWidth = yRowStride,
+                uvTextureWidth = uRowStride / 2,
+                // Texel-centre mapping into the padded texture.
+                yScaleX = (width - 1).coerceAtLeast(0).toFloat() /
+                    yRowStride.toFloat(),
+                uvScaleX = (chromaW - 1).coerceAtLeast(0).toFloat() /
+                    (uRowStride / 2).toFloat(),
+                yOffsetX = 0.5f / yRowStride.toFloat(),
+                uvOffsetX = 0.5f / (uRowStride / 2).toFloat(),
+                reason = "direct planes yRowStride=$yRowStride " +
+                    "uvRowStride=$uRowStride"
+            )
+        } else {
+            AdaptiveYuvUploadLayout(
+                direct = false,
+                yTextureWidth = width,
+                uvTextureWidth = chromaW,
+                yScaleX = 1f,
+                uvScaleX = 1f,
+                reason = "repack fallback yStride=$yRowStride/$yPixelStride " +
+                    "uStride=$uRowStride/$uPixelStride " +
+                    "vStride=$vRowStride/$vPixelStride"
+            )
+        }
     }
 }
 
@@ -1384,6 +1607,11 @@ object AdaptiveMultiCamera {
         }
         out.append(']')
 
+        out.append(",\"engineStatus\":").append(jsonString(diagnostics.engineStatus))
+        out.append(",\"currentEngineStatus\":")
+            .append(jsonString(diagnostics.currentEngineStatus))
+        out.append(",\"performance\":")
+            .append(jsonStringArray(diagnostics.performance))
         out.append(",\"notes\":").append(jsonStringArray(diagnostics.notes))
         out.append('}')
         return out.toString()
