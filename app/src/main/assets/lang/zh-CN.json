@@ -1122,7 +1122,8 @@
   "App interface size": "应用界面大小",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% 为标准大小，会忽略手机的字体和显示大小。如有需要，可在此放大。",
   "Multi-Camera Switch (experimental)": "多摄像头切换（实验性）",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "尝试同时保持多个镜头处于活动状态，以便更快地在镜头之间切换。它是否有效以及效果如何取决于手机硬件；当无法使用时，将改用原来的切换方法。",
   "Multi-Camera Switch status": "多摄像头切换状态",
-  "Export diagnostics": "导出诊断信息"
+  "Export diagnostics": "导出诊断信息",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "此设备不支持多摄像头切换。将使用原始切换方法；点按“重试”可再次尝试。",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "保持一个镜头处于活动状态，并在接近变焦阈值时短暂预热下一个镜头，以加快切换。能否工作取决于手机硬件；无法使用时会使用原始切换方法。"
 }

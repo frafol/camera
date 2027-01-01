@@ -118,6 +118,7 @@ fun FullProSettingsScreen(
     // reason) supplied by the caller; null hides the status section.
     // The callbacks are optional: null hides the matching button.
     adaptiveStatus: String? = null,
+    adaptiveUnsupportedReason: String? = null,
     onAdaptiveRetry: (() -> Unit)? = null,
     onExportAdaptiveDiagnostics: (() -> String)? = null,
     onProParametersChanged: () -> Unit,
@@ -361,7 +362,7 @@ fun FullProSettingsScreen(
                             // text below.
                             ProSwitchRow(
                                 title = tr("Multi-Camera Switch (experimental)"),
-                                subtitle = tr("Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.") +
+                                subtitle = tr("Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.") +
                                     if (ultraWideFailureReason != null) {
                                         "\n" + tr(
                                             "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
@@ -383,10 +384,20 @@ fun FullProSettingsScreen(
                             )
                             if (settings.experimentalAdaptiveMultiCamera &&
                                 (adaptiveStatus != null ||
+                                    adaptiveUnsupportedReason != null ||
                                     onAdaptiveRetry != null ||
                                     onExportAdaptiveDiagnostics != null)
                             ) {
                                 SettingsGroupLabel(tr("Multi-Camera Switch status"))
+                                if (adaptiveUnsupportedReason != null) {
+                                    Text(
+                                        tr("This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.") +
+                                            "\n" + adaptiveUnsupportedReason,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
                                 if (adaptiveStatus != null) {
                                     Text(
                                         adaptiveStatus,

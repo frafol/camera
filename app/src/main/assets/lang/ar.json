@@ -1122,7 +1122,8 @@
   "App interface size": "حجم واجهة التطبيق",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100٪ هو الحجم القياسي ويتجاهل خط الهاتف وحجم العرض. كبّره هنا عند الحاجة.",
   "Multi-Camera Switch (experimental)": "تبديل الكاميرات المتعددة (تجريبي)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "يحاول إبقاء عدة عدسات نشطة في الوقت نفسه للتبديل بينها بسرعة أكبر. يعتمد نجاحه ومدى فائدته على عتاد الهاتف؛ وعندما لا يمكن استخدامه، تُستخدم طريقة التبديل الأصلية بدلاً من ذلك.",
   "Multi-Camera Switch status": "حالة تبديل الكاميرات المتعددة",
-  "Export diagnostics": "تصدير التشخيصات"
+  "Export diagnostics": "تصدير التشخيصات",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "هذا الجهاز غير مدعوم لتبديل الكاميرات المتعددة. يتم استخدام طريقة التبديل الأصلية؛ اضغط إعادة المحاولة للمحاولة مرة أخرى.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "يبقي عدسة واحدة نشطة ويسخّن العدسة التالية لفترة قصيرة قرب حد التكبير للتبديل بسرعة أكبر. يعتمد عمله على عتاد الهاتف؛ وعندما لا يمكن استخدامه، يتم استخدام طريقة التبديل الأصلية."
 }

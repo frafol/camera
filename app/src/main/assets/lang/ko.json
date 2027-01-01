@@ -1122,7 +1122,8 @@
   "App interface size": "앱 인터페이스 크기",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100%는 표준 크기이며 휴대폰 글꼴 및 디스플레이 크기를 무시합니다. 필요하면 여기서 키우세요.",
   "Multi-Camera Switch (experimental)": "멀티 카메라 전환(실험적)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "여러 렌즈를 동시에 활성 상태로 유지해 렌즈 간 전환을 더 빠르게 하려고 시도합니다. 작동 여부와 효과는 휴대폰 하드웨어에 따라 다르며, 사용할 수 없을 때는 원래 전환 방식이 대신 사용됩니다.",
   "Multi-Camera Switch status": "멀티 카메라 전환 상태",
-  "Export diagnostics": "진단 정보 내보내기"
+  "Export diagnostics": "진단 정보 내보내기",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "이 기기는 멀티 카메라 전환을 지원하지 않습니다. 원래 전환 방식이 사용됩니다. 다시 시도하려면 다시 시도를 탭하세요.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "렌즈 하나를 활성 상태로 유지하고 줌 임계값 근처에서 다음 렌즈를 잠시 미리 준비해 더 빠르게 전환합니다. 작동 여부는 휴대폰 하드웨어에 따라 다르며, 사용할 수 없을 때는 원래 전환 방식이 사용됩니다."
 }

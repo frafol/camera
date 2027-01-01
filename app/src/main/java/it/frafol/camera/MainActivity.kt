@@ -12155,6 +12155,12 @@ micChooserOptions?.let { options ->
                     ui.uwAlternativeFailureReasonState.value = null
                 },
                 adaptiveStatus = adaptiveFallbackStatusForMode(),
+                adaptiveUnsupportedReason =
+                    if (settings.experimentalAdaptiveMultiCamera) {
+                        camera2Engine.adaptiveUnsupportedReason()
+                    } else {
+                        null
+                    },
                 onAdaptiveRetry = {
                     ui.uwAlternativeFailedState.value = false
                     ui.uwAlternativeFailureReasonState.value = null

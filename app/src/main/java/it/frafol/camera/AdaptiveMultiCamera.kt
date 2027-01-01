@@ -10,9 +10,13 @@ import kotlin.math.abs
 /**
  * Experimental Adaptive Multi-Camera: pure policy plus Android discovery.
  *
- * Goal: keep several rear lenses streaming (or ready to stream) so zooming
- * across optical factors does not pay a close/open/session-configure cycle
- * for every lens. This file only *decides and discovers*; it never opens a
+ * Goal: keep one rear lens streaming, with at most one neighbouring
+ * lens prewarmed near a threshold, so zooming across optical factors
+ * does not pay a close/open/session-configure cycle for every lens.
+ * The session contains every lens output, but the repeating request
+ * targets only the visible sensor (plus the prewarm sensor briefly):
+ * streaming every sensor at once collapsed Edge 60 Pro Photo to
+ * 12 fps at 720p and 8 fps at 1080p. This file only *decides and discovers*; it never opens a
  * camera. The engine that consumes a plan is responsible for opening,
  * session configuration, and falling back when an attempt fails at runtime.
  *
@@ -283,8 +287,13 @@ enum class AdaptiveFailureReason(val failureClass: AdaptiveFailureClass) {
     CAMERA_DISCONNECTED(AdaptiveFailureClass.TEMPORARY),
     CAMERA_ERROR(AdaptiveFailureClass.TEMPORARY),
     TIMEOUT(AdaptiveFailureClass.TEMPORARY),
-    NO_FRAME(AdaptiveFailureClass.TEMPORARY),
-    PERFORMANCE_BELOW_TARGET(AdaptiveFailureClass.TEMPORARY),
+    // A configured group that delivers no frame, or cannot sustain
+    // the requested rate with only the visible sensor targeted, is a
+    // property of this build/app version/group: remember it until
+    // explicit Retry or an app/OS update instead of re-exploring it
+    // (and lagging the preview) at every opening.
+    NO_FRAME(AdaptiveFailureClass.DETERMINISTIC),
+    PERFORMANCE_BELOW_TARGET(AdaptiveFailureClass.DETERMINISTIC),
     SESSION_CONFIGURATION_FAILED(AdaptiveFailureClass.DETERMINISTIC),
     STREAM_CONFIGURATION_UNSUPPORTED(AdaptiveFailureClass.DETERMINISTIC),
     ILLEGAL_ARGUMENT(AdaptiveFailureClass.DETERMINISTIC),
@@ -343,6 +352,7 @@ enum class AdaptiveCacheDecision {
  */
 data class AdaptiveCacheKey(
     val fingerprint: String,
+    val appVersion: String = "",
     val apiLevel: Int,
     val cameraIds: List<String>,
     val mode: String,
@@ -352,8 +362,12 @@ data class AdaptiveCacheKey(
 ) {
     /** Stable single-line encoding, safe as a preferences key/value. */
     fun encode(): String = listOf(
-        "v1",
+        // v2: visible-target-only schema. v1 entries describe the old
+        // all-sensors-streaming experiment and are deliberately not
+        // decoded, so its failures cannot block this schema.
+        "v2",
         escapeComponent(fingerprint),
+        escapeComponent(appVersion),
         apiLevel.toString(),
         cameraIds.joinToString(",") { escapeComponent(it) },
         escapeComponent(mode),
@@ -365,6 +379,7 @@ data class AdaptiveCacheKey(
     companion object {
         fun create(
             fingerprint: String,
+            appVersion: String = "",
             apiLevel: Int,
             cameraIds: Collection<String>,
             mode: String,
@@ -373,6 +388,7 @@ data class AdaptiveCacheKey(
             outputType: AdaptiveOutputType
         ): AdaptiveCacheKey = AdaptiveCacheKey(
             fingerprint = fingerprint.trim(),
+            appVersion = appVersion.trim(),
             apiLevel = apiLevel,
             // Pair/group identity must not depend on caller ordering.
             cameraIds = cameraIds.map { it.trim() }.filter { it.isNotEmpty() }
@@ -385,6 +401,7 @@ data class AdaptiveCacheKey(
 
         fun forAttempt(
             fingerprint: String,
+            appVersion: String = "",
             apiLevel: Int,
             attempt: AdaptiveAttempt,
             resolution: AdaptiveStreamSize?,
@@ -392,6 +409,7 @@ data class AdaptiveCacheKey(
             outputType: AdaptiveOutputType
         ): AdaptiveCacheKey = create(
             fingerprint = fingerprint,
+            appVersion = appVersion,
             apiLevel = apiLevel,
             // Lens ids distinguish physical groups under one logical parent.
             cameraIds = attempt.openCameraIds + attempt.lensIds,
@@ -465,20 +483,20 @@ data class AdaptiveCacheEntry(
             val parts = encoded.split("~")
             if (parts.size != 5) return null
             val keyParts = parts[0].split("|")
-            if (keyParts.size != 8 || keyParts[0] != "v1") return null
-            val apiLevel = keyParts[2].toIntOrNull() ?: return null
-            val resolution = if (keyParts[5] == "-") {
+            if (keyParts.size != 9 || keyParts[0] != "v2") return null
+            val apiLevel = keyParts[3].toIntOrNull() ?: return null
+            val resolution = if (keyParts[6] == "-") {
                 null
             } else {
-                val wh = keyParts[5].split("x")
+                val wh = keyParts[6].split("x")
                 if (wh.size != 2) return null
                 val w = wh[0].toIntOrNull() ?: return null
                 val h = wh[1].toIntOrNull() ?: return null
                 AdaptiveStreamSize(w, h)
             }
-            val fps = keyParts[6].toIntOrNull() ?: return null
+            val fps = keyParts[7].toIntOrNull() ?: return null
             val outputType = AdaptiveOutputType.entries
-                .firstOrNull { it.name == keyParts[7] } ?: return null
+                .firstOrNull { it.name == keyParts[8] } ?: return null
             val outcome = AdaptiveCacheOutcome.entries
                 .firstOrNull { it.name == parts[1] } ?: return null
             val reason = if (parts[2] == "-") {
@@ -493,14 +511,15 @@ data class AdaptiveCacheEntry(
             return AdaptiveCacheEntry(
                 key = AdaptiveCacheKey(
                     fingerprint = AdaptiveCacheKey.unescapeComponent(keyParts[1]),
+                    appVersion = AdaptiveCacheKey.unescapeComponent(keyParts[2]),
                     apiLevel = apiLevel,
-                    cameraIds = if (keyParts[3].isEmpty()) {
+                    cameraIds = if (keyParts[4].isEmpty()) {
                         emptyList()
                     } else {
-                        keyParts[3].split(",")
+                        keyParts[4].split(",")
                             .map { AdaptiveCacheKey.unescapeComponent(it) }
                     },
-                    mode = AdaptiveCacheKey.unescapeComponent(keyParts[4]),
+                    mode = AdaptiveCacheKey.unescapeComponent(keyParts[5]),
                     resolution = resolution,
                     fps = fps,
                     outputType = outputType
@@ -839,6 +858,26 @@ object AdaptivePerformancePolicy {
     }
 
     /**
+     * The single stream variant tried for one group. Photo uses
+     * exactly 1280x720 preview streams (still capture keeps its own
+     * full-resolution JPEG reader); Video/Live use exactly the
+     * negotiated size. If that variant is rejected for fps the group
+     * is not retried at other resolutions.
+     */
+    fun singleVariantSize(
+        enableStillCapture: Boolean,
+        exact: AdaptiveStreamSize,
+        commonSizes: Collection<AdaptiveStreamSize>
+    ): AdaptiveStreamSize? {
+        val wanted = if (enableStillCapture) {
+            AdaptiveStreamSize(1280, 720)
+        } else {
+            exact
+        }
+        return wanted.takeIf { it in commonSizes }
+    }
+
+    /**
      * Photo preview sizes, smallest adequate first. Still capture keeps
      * its own full-resolution JPEG reader, so the simultaneous preview
      * streams do not need to be 1920 wide: cap the long edge at 1280
@@ -904,6 +943,232 @@ object AdaptiveOpeningPolicy {
         capMs: Long,
         reserveMs: Long
     ): Long = minOf(capMs, remainingMs - reserveMs).coerceAtLeast(0L)
+}
+
+
+/**
+ * The one place adaptive switch thresholds are configured. A lens
+ * threshold defaults to its optical factor: the app, not the HAL,
+ * decides which sensor is shown and GL crop provides the zoom between
+ * sensors. [thresholdOverrides] exists for a future measured/profile
+ * value per lens id; empty means optical everywhere.
+ */
+data class AdaptiveThresholdConfig(
+    val prewarmMarginFraction: Float = 0.10f,
+    val hysteresisFraction: Float = 0.03f,
+    val oldTargetDwellMs: Long = 300L,
+    val thresholdOverrides: Map<String, Float> = emptyMap()
+) {
+    fun thresholdFor(lensId: String, opticalFactor: Float): Float =
+        thresholdOverrides[lensId]?.takeIf { it.isFinite() && it > 0f }
+            ?: opticalFactor
+}
+
+data class AdaptiveVisibleTargetDecision(
+    val desiredIndex: Int,
+    val prewarmIndex: Int?,
+    val targetIndices: Set<Int>,
+    /** Source GL should display once it has a fresh frame. */
+    val requestIndex: Int,
+    val reason: String
+)
+
+/**
+ * Visible-target-only repeating-request policy.
+ *
+ * The session is configured with every lens output, but at most two
+ * sensors are ever targeted by the repeating request: the visible one
+ * and, briefly, one neighbour. The neighbour is added when zoom
+ * approaches its threshold (about 10% margin, direction-aware, with
+ * hysteresis on the way back), or immediately when zoom has crossed
+ * the threshold (including a fast gesture that skips a sensor: the
+ * destination is targeted directly, never the skipped intermediate).
+ * GL keeps showing the visible sensor, digitally cropped, until a
+ * fresh frame from the destination arrives; only then does the
+ * displayed source change. After that switch the old sensor stays
+ * targeted only through a short dwell / hysteresis band, then its
+ * target is removed. No camera or session is closed or reconfigured
+ * for any of this: the caller only calls setRepeatingRequest.
+ */
+object AdaptiveVisibleTargetPolicy {
+    val config = AdaptiveThresholdConfig()
+
+    fun desiredIndex(
+        thresholds: List<Float>,
+        displayZoom: Float,
+        visibleIndex: Int,
+        config: AdaptiveThresholdConfig = this.config
+    ): Int {
+        if (thresholds.isEmpty() || !displayZoom.isFinite()) return -1
+        var index = thresholds.indexOfLast { displayZoom >= it }
+            .coerceAtLeast(0)
+        if (visibleIndex in thresholds.indices && index < visibleIndex &&
+            displayZoom >= thresholds[visibleIndex] *
+                (1f - config.hysteresisFraction)
+        ) {
+            index = visibleIndex
+        }
+        return index
+    }
+
+    fun decide(
+        thresholds: List<Float>,
+        displayZoom: Float,
+        previousZoom: Float,
+        visibleIndex: Int,
+        currentTargetIndices: Set<Int>,
+        displayedSwitchAtMs: Long = 0L,
+        nowMs: Long = 0L,
+        config: AdaptiveThresholdConfig = this.config
+    ): AdaptiveVisibleTargetDecision {
+        require(thresholds.isNotEmpty()) { "at least one lens threshold" }
+        val desired = desiredIndex(thresholds, displayZoom, visibleIndex, config)
+        if (visibleIndex !in thresholds.indices) {
+            return AdaptiveVisibleTargetDecision(
+                desiredIndex = desired,
+                prewarmIndex = null,
+                targetIndices = setOf(desired),
+                requestIndex = desired,
+                reason = "initial visible sensor"
+            )
+        }
+        if (desired != visibleIndex) {
+            return AdaptiveVisibleTargetDecision(
+                desiredIndex = desired,
+                prewarmIndex = desired,
+                // Fast zoom skipping a sensor goes straight to the
+                // destination; the visible sensor stays targeted (and
+                // cropped) until the destination frame is fresh.
+                targetIndices = setOf(visibleIndex, desired),
+                requestIndex = desired,
+                reason = if (abs(desired - visibleIndex) > 1) {
+                    "fast zoom skips intermediate sensor"
+                } else {
+                    "zoom crossed threshold"
+                }
+            )
+        }
+        val direction = when {
+            displayZoom > previousZoom * 1.001f -> 1
+            displayZoom < previousZoom * 0.999f -> -1
+            else -> 0
+        }
+        val margin = config.prewarmMarginFraction
+        val hysteresis = config.hysteresisFraction
+        var candidate: Int? = null
+        var reason = "visible sensor only"
+        // Approaching the next threshold from below.
+        val next = visibleIndex + 1
+        if (next in thresholds.indices) {
+            val threshold = thresholds[next]
+            val addAt = threshold * (1f - margin)
+            val keepAt = threshold * (1f - margin - hysteresis)
+            val alreadyTargeted = next in currentTargetIndices
+            if (displayZoom >= addAt && displayZoom < threshold &&
+                direction >= 0
+            ) {
+                candidate = next
+                reason = "prewarm next sensor approaching threshold"
+            } else if (alreadyTargeted && direction < 0 &&
+                displayZoom >= keepAt && displayZoom < threshold &&
+                displayedSwitchAtMs <= 0L
+            ) {
+                // Zoom reversed inside the hysteresis band: keep the
+                // prewarm briefly instead of flapping the target.
+                candidate = next
+                reason = "prewarm kept through hysteresis after reversal"
+            }
+        }
+        // Approaching the switch-down threshold from above.
+        val previous = visibleIndex - 1
+        if (candidate == null && previous in thresholds.indices) {
+            val downThreshold = thresholds[visibleIndex] * (1f - hysteresis)
+            val addAt = downThreshold * (1f + margin)
+            val keepAt = downThreshold * (1f + margin + hysteresis)
+            val alreadyTargeted = previous in currentTargetIndices
+            if (displayZoom <= addAt && displayZoom >= downThreshold &&
+                direction <= 0
+            ) {
+                candidate = previous
+                reason = "prewarm previous sensor approaching threshold"
+            } else if (alreadyTargeted && direction > 0 &&
+                displayZoom <= keepAt && displayZoom >= downThreshold &&
+                displayedSwitchAtMs <= 0L
+            ) {
+                candidate = previous
+                reason = "prewarm kept through hysteresis after reversal"
+            }
+        }
+        if (candidate != null) {
+            return AdaptiveVisibleTargetDecision(
+                desiredIndex = desired,
+                prewarmIndex = candidate,
+                targetIndices = setOf(visibleIndex, candidate),
+                requestIndex = visibleIndex,
+                reason = reason
+            )
+        }
+        // Just switched: retain the old target through the dwell /
+        // hysteresis band so an immediate reversal does not need a
+        // cold sensor, then remove it. Moving decisively beyond the
+        // band removes it at once.
+        val old = currentTargetIndices.firstOrNull { it != visibleIndex }
+        if (old != null && old in thresholds.indices &&
+            displayedSwitchAtMs > 0L &&
+            nowMs - displayedSwitchAtMs < config.oldTargetDwellMs
+        ) {
+            val beyondBand = when {
+                old < visibleIndex ->
+                    displayZoom >= thresholds[visibleIndex] *
+                        (1f + hysteresis)
+                old > visibleIndex ->
+                    displayZoom <= thresholds[visibleIndex] *
+                        (1f - hysteresis) * (1f - hysteresis)
+                else -> true
+            }
+            if (!beyondBand) {
+                return AdaptiveVisibleTargetDecision(
+                    desiredIndex = desired,
+                    prewarmIndex = old,
+                    targetIndices = setOf(visibleIndex, old),
+                    requestIndex = visibleIndex,
+                    reason = "old sensor retained through switch hysteresis"
+                )
+            }
+        }
+        return AdaptiveVisibleTargetDecision(
+            desiredIndex = desired,
+            prewarmIndex = null,
+            targetIndices = setOf(visibleIndex),
+            requestIndex = visibleIndex,
+            reason = reason
+        )
+    }
+}
+
+/**
+ * Persistent "this device/group does not work" marker identity. The
+ * build fingerprint and app version are part of the key, so an OS or
+ * app update retries the experiment; until then (or explicit Retry)
+ * opening goes straight to the original route with no attempts.
+ */
+object AdaptiveUnsupportedPolicy {
+    fun key(
+        fingerprint: String,
+        appVersion: String,
+        modeName: String,
+        resolution: AdaptiveStreamSize?,
+        fps: Int,
+        stillCapture: Boolean
+    ): String = listOf(
+        "unsupported-v2",
+        AdaptiveCacheKey.escapeComponent(fingerprint),
+        AdaptiveCacheKey.escapeComponent(appVersion),
+        AdaptiveCacheKey.escapeComponent(modeName.uppercase()),
+        resolution?.toString() ?: "-",
+        fps.toString(),
+        if (stillCapture) "still" else "stream"
+    ).joinToString("|")
 }
 
 /**

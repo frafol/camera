@@ -1122,7 +1122,8 @@
   "App interface size": "Dimensiunea interfeței aplicației",
   "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% este dimensiunea standard și ignoră fontul și dimensiunea afișajului telefonului. Mărește aici dacă este necesar.",
   "Multi-Camera Switch (experimental)": "Comutare multi-cameră (experimental)",
-  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Încearcă să mențină mai multe obiective active în același timp pentru o comutare mai rapidă între ele. Dacă funcționează și cât de mult ajută depinde de hardware-ul telefonului; atunci când nu poate fi folosit, se folosește în schimb metoda originală de comutare.",
   "Multi-Camera Switch status": "Starea comutării multi-cameră",
-  "Export diagnostics": "Exportă diagnosticul"
+  "Export diagnostics": "Exportă diagnosticul",
+  "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Acest dispozitiv nu este acceptat pentru comutarea multi-cameră. Se folosește metoda originală de comutare; atinge Reîncearcă pentru a încerca din nou.",
+  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Menține un obiectiv activ și preîncălzește scurt următorul obiectiv lângă un prag de zoom pentru comutare mai rapidă. Funcționarea depinde de hardware-ul telefonului; când nu poate fi folosit, se folosește metoda originală de comutare."
 }
