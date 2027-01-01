@@ -6877,11 +6877,13 @@ class Camera2VideoEngine(private val context: Context) {
                 return false
             }
             glReplaced = true
+            val openedSurface = newSurface
             partner = openAdaptivePartner(
-                desired, newSurface, newReader,
+                desired, openedSurface, newReader,
                 destinationVariant, bindCtx.cfg
             )
-            if (partner == null) {
+            val openedPartner = partner
+            if (openedPartner == null) {
                 restoreOldPartner()
                 return false
             }
@@ -6916,17 +6918,19 @@ class Camera2VideoEngine(private val context: Context) {
                 return false
             }
             if (swapGeneration != adaptiveSwapGeneration) {
-                try { partner.session.close() } catch (_: Exception) {}
-                try { partner.device.close() } catch (_: Exception) {}
+                try { openedPartner.session.close() }
+                catch (_: Exception) {}
+                try { openedPartner.device.close() }
+                catch (_: Exception) {}
                 return false
             }
             // Commit destination pair; anchor entries untouched.
             adaptiveDevices = adaptiveDevices.filterKeys { it != oldPartnerId } +
-                (desiredLensId to partner.device)
+                (desiredLensId to openedPartner.device)
             adaptiveSessions = adaptiveSessions.filterKeys { it != oldPartnerId } +
-                (desiredLensId to partner.session)
+                (desiredLensId to openedPartner.session)
             adaptiveBuilders = adaptiveBuilders.filterKeys { it != oldPartnerId } +
-                (desiredLensId to partner.builder)
+                (desiredLensId to openedPartner.builder)
             adaptiveLensDeviceIds =
                 adaptiveLensDeviceIds.filterKeys { it != oldPartnerId } +
                     (desiredLensId to desiredLensId)
@@ -6936,7 +6940,7 @@ class Camera2VideoEngine(private val context: Context) {
                         mapOf(desiredLensId to newReader)
                     } else emptyMap()
             adaptiveSurfaces = adaptiveSurfaces.filterKeys { it != oldPartnerId } +
-                (desiredLensId to newSurface)
+                (desiredLensId to openedSurface)
             adaptiveLenses = destinationPair
             adaptiveStreamSizes = destinationVariant.sizes.mapValues {
                 Size(it.value.width, it.value.height)
