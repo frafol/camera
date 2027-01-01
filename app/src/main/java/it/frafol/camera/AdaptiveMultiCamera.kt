@@ -893,7 +893,7 @@ class AdaptiveSwitchBindGate {
      * bound is dropped, never rebound.
      */
     @Synchronized
-    fun finishBind(lensId: String): String? {
+    fun finishBind(lensId: String?): String? {
         if (scheduledLensId == lensId) scheduledLensId = null
         if (runningLensId == lensId) runningLensId = null
         val next = pendingLensId

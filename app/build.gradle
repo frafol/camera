@@ -236,28 +236,3 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
-// TEMPORARY CI DIAGNOSTIC (remove after reading exact Kotlin errors)
-def diagMessages = []
-try {
-    def lm = gradle.services.get(org.gradle.internal.logging.LoggingManagerInternal)
-    lm.addOutputEventListener({ event ->
-        try {
-            def m = event.message
-            if (m && (m.contains('e: ') || m.contains('error:'))) {
-                diagMessages << m.toString()
-            }
-        } catch (Exception ignored) {}
-    } as org.gradle.internal.logging.events.OutputEventListener)
-} catch (Exception e) {
-    println "::warning::diag listener failed ${e}"
-}
-gradle.buildFinished { result ->
-    if (result.failure) {
-        diagMessages.take(30).each {
-            println "::error::DIAG ${it.replace('\n', ' | ')}"
-        }
-        if (diagMessages.isEmpty()) {
-            println "::error::DIAG no compiler messages captured failure=${result.failure}"
-        }
-    }
-}
