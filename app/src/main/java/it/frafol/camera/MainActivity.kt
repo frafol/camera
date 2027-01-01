@@ -9363,6 +9363,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     val keepTimelapse = timelapseRecording
                     needsCameraRefreshOnResume = !keepLiveStream && !keepTimelapse
                     if (!keepLiveStream && !keepTimelapse) {
+                        // Invalidate an in-flight adaptive bind right
+                        // now, not when the bind-mutex queue below
+                        // reaches closeAll: a group finishing its open
+                        // after ON_PAUSE must not keep streaming in
+                        // background with a stale displayed source.
+                        camera2Engine.noteAdaptiveLifecyclePaused()
                         if (captureMode == CaptureMode.LIVE) {
                             liveController.stop()
                             camera2Engine.setLiveFrameSink(null)
@@ -9431,6 +9437,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    camera2Engine.noteAdaptiveLifecycleResumed()
                     // Returning from background with the Activity still
                     // alive never re-runs LaunchedEffect(Unit).
                     SlowMotionInterpolationService.resumePending(context)

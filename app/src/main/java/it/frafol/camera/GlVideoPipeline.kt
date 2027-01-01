@@ -231,11 +231,11 @@ internal object GlVideoShaders {
         fun fragmentYuv(tenBit: Boolean): String {
             val precision = if (tenBit) "precision highp float; " else "precision mediump float; "
             val colorUniform = "uniform float uColorTransform; "
-            return precision + "uniform sampler2D uTexY; uniform sampler2D uTexUv; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
+            return precision + "uniform sampler2D uTexY; uniform sampler2D uTexUv; uniform vec2 uYuvYTransform; uniform vec2 uYuvUvTransform; uniform float uAlpha; uniform float uBlur; uniform vec3 uGain; uniform float uSharpen; uniform vec2 uTexelStep; $lookUniforms$cineUniforms$colorUniform" +
                 "varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;\n" +
                 "vec3 sampleCamera(vec2 uv) {" +
-                " float y = 1.16438356 * (texture2D(uTexY, uv).r - 0.0625);" +
-                " vec2 chroma = texture2D(uTexUv, uv).ra - vec2(0.5);" +
+                " float y = 1.16438356 * (texture2D(uTexY, vec2(uv.x * uYuvYTransform.x + uYuvYTransform.y, uv.y)).r - 0.0625);" +
+                " vec2 chroma = texture2D(uTexUv, vec2(uv.x * uYuvUvTransform.x + uYuvUvTransform.y, uv.y)).ra - vec2(0.5);" +
                 " return clamp(vec3(y + 1.59602679 * chroma.y," +
                 " y - 0.39176229 * chroma.x - 0.81296765 * chroma.y," +
                 " y + 2.01723214 * chroma.x), 0.0, 1.0); }\n" + blurBody
@@ -290,12 +290,14 @@ internal object GlVideoShaders {
             precision mediump float;
             uniform sampler2D uTexY;
             uniform sampler2D uTexUv;
+            uniform vec2 uYuvYTransform;
+            uniform vec2 uYuvUvTransform;
             uniform float uAlpha;
             uniform vec3 uGain;
             varying vec2 vTex; varying vec2 vCenter; varying vec2 vUv;
             void main() {
-                float y = 1.16438356 * (texture2D(uTexY, vTex).r - 0.0625);
-                vec2 chroma = texture2D(uTexUv, vTex).ra - vec2(0.5);
+                float y = 1.16438356 * (texture2D(uTexY, vec2(vTex.x * uYuvYTransform.x + uYuvYTransform.y, vTex.y)).r - 0.0625);
+                vec2 chroma = texture2D(uTexUv, vec2(vTex.x * uYuvUvTransform.x + uYuvUvTransform.y, vTex.y)).ra - vec2(0.5);
                 vec3 c = clamp(vec3(y + 1.59602679 * chroma.y,
                     y - 0.39176229 * chroma.x - 0.81296765 * chroma.y,
                     y + 2.01723214 * chroma.x), 0.0, 1.0);
@@ -659,7 +661,17 @@ data class GlAdaptiveSourceStatus(
     val recent: Boolean,
     val displayed: Boolean,
     val requested: Boolean,
-    val kind: GlAdaptiveSourceKind
+    val kind: GlAdaptiveSourceKind,
+    /** Frames acquired from the producer (hidden YUV included). */
+    val receivedFrameCount: Long = frameCount,
+    /** Frames actually uploaded/latched into a texture. */
+    val uploadedFrameCount: Long = frameCount,
+    /** Hidden frames superseded in the one-image retain slot. */
+    val hiddenDroppedFrameCount: Long = 0L,
+    val retainedFrameAgeMs: Long = -1L,
+    val uploadMsEma: Float = 0f,
+    val uploadMsMax: Float = 0f,
+    val yuvUploadPath: String = ""
 )
 
 /**
@@ -689,7 +701,13 @@ data class GlAdaptivePipelineStatus(
     val lastSwitchFromId: String?,
     val lastSwitchToId: String?,
     val pendingAgeMs: Long,
-    val sources: List<GlAdaptiveSourceStatus>
+    val sources: List<GlAdaptiveSourceStatus>,
+    val drawnFrameCount: Long = 0L,
+    val drawnFps: Float = 0f,
+    val glFrameMsEma: Float = 0f,
+    val glFrameMsMax: Float = 0f,
+    val drawMsEma: Float = 0f,
+    val displayedSensorTimestampNs: Long = 0L
 )
 
 /**
@@ -747,6 +765,8 @@ class GlVideoPipeline(
         // YUV adaptive program only; -1 on the OES/2D programs.
         val uTexY = GLES20.glGetUniformLocation(id, "uTexY")
         val uTexUv = GLES20.glGetUniformLocation(id, "uTexUv")
+        val uYuvYTransform = GLES20.glGetUniformLocation(id, "uYuvYTransform")
+        val uYuvUvTransform = GLES20.glGetUniformLocation(id, "uYuvUvTransform")
     }
 
     private data class StreamLook(val matrix: FloatArray, val vignette: Float, val grain: Float)
@@ -797,10 +817,31 @@ class GlVideoPipeline(
         // top-first, GL v=0 is the first uploaded row).
         val matrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         var pendingFrame = false
+        /** Received frames (producer proof), uploaded or retained. */
         var frameCount = 0L
+        var uploadedFrameCount = 0L
+        var hiddenDroppedFrameCount = 0L
         var lastFrameTimestampNs = 0L
         var lastFrameArrivalElapsedNs = 0L
+        var lastUploadedTimestampNs = 0L
         var fpsEma = 0f
+        var uploadMsEma = 0f
+        var uploadMsMax = 0f
+        var yuvUploadPath = ""
+        var yuvYScaleX = 1f
+        var yuvUvScaleX = 1f
+        var yuvYOffsetX = 0f
+        var yuvUvOffsetX = 0f
+        /**
+         * Latest hidden YUV image, retained un-uploaded so a switch can
+         * show it immediately. Exactly one per hidden source; replaced
+         * (and the old one closed) on every newer hidden frame. This is
+         * the fix for the Edge 7-8 fps group: hidden sources used to be
+         * repacked byte-by-byte and uploaded on the GL thread at full
+         * rate even though nobody was looking at them.
+         */
+        var retainedImage: Image? = null
+        var retainedArrivalElapsedNs = 0L
         // YUV upload scratch, reused across frames (GL thread only).
         // Texture storage is allocated once per size and updated with
         // glTexSubImage2D; the byte arrays are only for stride repacking.
@@ -835,6 +876,12 @@ class GlVideoPipeline(
     private var adaptiveLastSwitchToId: String? = null
     private var adaptiveStaleReported = false
     private var adaptiveLastStatusEmitNs = 0L
+    private var adaptiveDrawnFrameCount = 0L
+    private var adaptiveDrawnFpsEma = 0f
+    private var adaptiveLastDrawnElapsedNs = 0L
+    private var adaptiveGlFrameMsEma = 0f
+    private var adaptiveGlFrameMsMax = 0f
+    private var adaptiveDrawMsEma = 0f
     // Recording group reconfiguration hold: while cameras are closed
     // and a new partial group is configured, the last displayed frame
     // (captured into holdTex) is re-rendered to preview/recorder/live
@@ -891,11 +938,20 @@ class GlVideoPipeline(
                     )
                 }
                 if (fallback != null) {
-                    activateAdaptiveSource(
-                        fallback, nowNs,
-                        requestedSwitch = fallback.config.id == adaptiveRequestedId
-                    )
-                    renderCurrentAdaptiveFrame()
+                    if (fallback.retainedImage != null) {
+                        uploadRetainedAdaptiveSource(fallback)
+                    }
+                    if (fallback.uploadedFrameCount > 0L) {
+                        activateAdaptiveSource(
+                            fallback, nowNs,
+                            requestedSwitch =
+                                fallback.config.id == adaptiveRequestedId
+                        )
+                        renderCurrentAdaptiveFrame()
+                    } else if (!adaptiveStaleReported) {
+                        adaptiveStaleReported = true
+                        emitAdaptiveStatus(nowNs)
+                    }
                 } else if (!adaptiveStaleReported) {
                     adaptiveStaleReported = true
                     Log.w(
@@ -1407,7 +1463,7 @@ class GlVideoPipeline(
         if (!adaptiveConfigured || !thread.isAlive) return false
         return sync {
             val displayed = displayedAdaptiveSource()
-            if (displayed == null || displayed.frameCount == 0L) {
+            if (displayed == null || displayed.uploadedFrameCount == 0L) {
                 false
             } else {
                 adaptiveHoldLensFactor =
@@ -1569,6 +1625,16 @@ class GlVideoPipeline(
             val mean = FloatArray(3)
             for (source in adaptiveSources) {
                 if (source.frameCount == 0L) continue
+                // Hidden YUV sources retain their latest image without
+                // uploading it; colour proof must upload that retained
+                // frame once, otherwise it would sample a black/stale
+                // texture and could pass a green PRIVATE/YUV mismatch.
+                if (source.retainedImage != null &&
+                    !uploadRetainedAdaptiveSource(source)
+                ) {
+                    continue
+                }
+                if (source.uploadedFrameCount == 0L) continue
                 adaptiveDisplayedId = source.config.id
                 adaptiveDisplayedWidth = source.config.width
                 adaptiveDisplayedHeight = source.config.height
@@ -1616,6 +1682,12 @@ class GlVideoPipeline(
         adaptiveLastSwitchFromId = null
         adaptiveLastSwitchToId = null
         adaptiveStaleReported = false
+        adaptiveDrawnFrameCount = 0L
+        adaptiveDrawnFpsEma = 0f
+        adaptiveLastDrawnElapsedNs = 0L
+        adaptiveGlFrameMsEma = 0f
+        adaptiveGlFrameMsMax = 0f
+        adaptiveDrawMsEma = 0f
         if (!adaptiveHoldActive) {
             mode = Mode.NORMAL
             gotFirstFrame = false
@@ -1797,6 +1869,7 @@ class GlVideoPipeline(
 
     private fun releaseAdaptiveSourceObjects(sources: List<AdaptiveSource>) {
         for (source in sources) {
+            closeRetainedAdaptiveImage(source)
             if (source.isYuv) {
                 // Detach first, then close: queued images are discarded
                 // by close(), the surface dies with the reader.
@@ -1818,6 +1891,38 @@ class GlVideoPipeline(
         }
     }
 
+
+    private fun closeRetainedAdaptiveImage(source: AdaptiveSource) {
+        try { source.retainedImage?.close() } catch (_: Exception) {}
+        source.retainedImage = null
+        source.retainedArrivalElapsedNs = 0L
+    }
+
+    /**
+     * Uploads the retained latest hidden YUV frame (switch, watchdog
+     * rescue, colour proof). GL thread; makes EGL current itself.
+     * Returns false when there is nothing retained or upload failed;
+     * the retained image is closed either way once attempted.
+     */
+    private fun uploadRetainedAdaptiveSource(source: AdaptiveSource): Boolean {
+        val image = source.retainedImage ?: return false
+        source.retainedImage = null
+        source.retainedArrivalElapsedNs = 0L
+        return try {
+            if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+                Log.w(tag, "adaptive retained upload: eglMakeCurrent failed")
+                false
+            } else {
+                uploadYuvImage(source, image)
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "adaptive retained upload ${source.config.id}", e)
+            false
+        } finally {
+            try { image.close() } catch (_: Exception) {}
+        }
+    }
+
     private fun requestAdaptiveSourceOnGl(sourceId: String) {
         if (!adaptiveConfigured || !started) return
         val source = adaptiveSources.firstOrNull { it.config.id == sourceId }
@@ -1834,8 +1939,18 @@ class GlVideoPipeline(
             adaptivePendingSinceNs = nowNs
         }
         if (isAdaptiveSourceRecent(source, nowNs)) {
-            activateAdaptiveSource(source, nowNs, requestedSwitch = true)
-            renderCurrentAdaptiveFrame()
+            // Hidden YUV: the recent frame may only be retained, not
+            // uploaded. Upload it now so the switch shows that frame
+            // immediately instead of a stale/black texture.
+            if (source.retainedImage != null) {
+                uploadRetainedAdaptiveSource(source)
+            }
+            if (source.uploadedFrameCount > 0L) {
+                activateAdaptiveSource(source, nowNs, requestedSwitch = true)
+                renderCurrentAdaptiveFrame()
+            } else {
+                emitAdaptiveStatus(nowNs)
+            }
         } else {
             // Keep rendering the previous valid source; activation
             // happens on this source's next frame (see frame handler).
@@ -1883,7 +1998,7 @@ class GlVideoPipeline(
         adaptiveDisplayedWidth = source.config.width
         adaptiveDisplayedHeight = source.config.height
         adaptiveDisplayedOrientation = source.orientationDegrees
-        gotFirstFrame = source.frameCount > 0L
+        gotFirstFrame = source.uploadedFrameCount > 0L
         // Temporal denoise history and the cinematic mask belong to the
         // previous source's framing; never apply them to the new one.
         dnHavePrev = false
@@ -1915,7 +2030,7 @@ class GlVideoPipeline(
     /** Renders the displayed source's latest latched frame to all outputs once. */
     private fun renderCurrentAdaptiveFrame() {
         val active = displayedAdaptiveSource() ?: return
-        if (!gotFirstFrame || active.frameCount == 0L) return
+        if (!gotFirstFrame || active.uploadedFrameCount == 0L) return
         frameSensorTimestampNs = active.lastFrameTimestampNs
         renderCurrentFrame(frameSensorTimestampNs)
     }
@@ -1950,6 +2065,18 @@ class GlVideoPipeline(
             } else {
                 0L
             },
+            drawnFrameCount = adaptiveDrawnFrameCount,
+            drawnFps = if (displayedAgeMs in 0..1_000L) {
+                adaptiveDrawnFpsEma
+            } else {
+                0f
+            },
+            glFrameMsEma = adaptiveDrawMsEma +
+                (displayed?.uploadMsEma ?: 0f),
+            glFrameMsMax = adaptiveGlFrameMsMax,
+            drawMsEma = adaptiveDrawMsEma,
+            displayedSensorTimestampNs =
+                displayed?.lastFrameTimestampNs ?: 0L,
             sources = adaptiveSources.map { source ->
                 val ageMs = adaptiveFrameAgeMs(source, nowNs)
                 GlAdaptiveSourceStatus(
@@ -1966,7 +2093,22 @@ class GlVideoPipeline(
                     recent = ageMs in 0..ADAPTIVE_RECENT_FRAME_MS,
                     displayed = source.config.id == adaptiveDisplayedId,
                     requested = source.config.id == adaptiveRequestedId,
-                    kind = source.config.kind
+                    kind = source.config.kind,
+                    receivedFrameCount = source.frameCount,
+                    uploadedFrameCount = source.uploadedFrameCount,
+                    hiddenDroppedFrameCount = source.hiddenDroppedFrameCount,
+                    retainedFrameAgeMs =
+                        if (source.retainedImage != null &&
+                            source.retainedArrivalElapsedNs > 0L
+                        ) {
+                            (nowNs - source.retainedArrivalElapsedNs) /
+                                1_000_000L
+                        } else {
+                            -1L
+                        },
+                    uploadMsEma = source.uploadMsEma,
+                    uploadMsMax = source.uploadMsMax,
+                    yuvUploadPath = source.yuvUploadPath
                 )
             }
         )
@@ -2810,7 +2952,8 @@ class GlVideoPipeline(
                 surfaceTexture.getTransformMatrix(source.matrix)
                 if (noteAdaptiveFrame(
                         source, surfaceTexture.timestamp,
-                        SystemClock.elapsedRealtimeNanos()
+                        SystemClock.elapsedRealtimeNanos(),
+                        uploaded = true
                     )
                 ) {
                     updated += source
@@ -2849,16 +2992,42 @@ class GlVideoPipeline(
             ) {
                 return // Duplicate sensor frame; finally closes it.
             }
+            val nowNs = SystemClock.elapsedRealtimeNanos()
+            val displayed = displayedAdaptiveSource()
+            val displayedStale = displayed != null &&
+                adaptiveFrameAgeMs(displayed, nowNs) >
+                    ADAPTIVE_RECENT_FRAME_MS
+            // Only the shown/requested source (or a rescue source for a
+            // stale displayed one, or the first source when nothing is
+            // shown) pays upload cost. Hidden sources retain exactly
+            // their latest image, un-uploaded, so a switch can show it
+            // immediately; every older hidden frame is closed here.
+            // Uploading/repacking every hidden 1920x1088 YUV stream on
+            // the GL thread was the measured Edge collapse to 7-8 fps.
+            val shouldUpload = adaptiveDisplayedId == null ||
+                adaptiveRequestedId == sourceId ||
+                (!adaptiveHoldActive && adaptiveDisplayedId == sourceId) ||
+                displayedStale
+            if (!shouldUpload) {
+                if (noteAdaptiveFrame(source, timestampNs, nowNs)) {
+                    if (source.retainedImage != null) {
+                        source.hiddenDroppedFrameCount++
+                    }
+                    closeRetainedAdaptiveImage(source)
+                    source.retainedImage = image
+                    source.retainedArrivalElapsedNs = nowNs
+                    image = null // Ownership moved to the retain slot.
+                }
+                return
+            }
             if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
                 Log.w(tag, "adaptive YUV frame: eglMakeCurrent failed")
                 return
             }
+            // A retained older frame is superseded by this shown one.
+            closeRetainedAdaptiveImage(source)
             if (!uploadYuvImage(source, image)) return
-            if (noteAdaptiveFrame(
-                    source, timestampNs,
-                    SystemClock.elapsedRealtimeNanos()
-                )
-            ) {
+            if (noteAdaptiveFrame(source, timestampNs, nowNs)) {
                 handleAdaptiveLatchedFrames(listOf(source))
             }
         } catch (e: Exception) {
@@ -2879,7 +3048,8 @@ class GlVideoPipeline(
     private fun noteAdaptiveFrame(
         source: AdaptiveSource,
         timestampNs: Long,
-        nowNs: Long
+        nowNs: Long,
+        uploaded: Boolean = false
     ): Boolean {
         if (timestampNs > 0L &&
             timestampNs == source.lastFrameTimestampNs &&
@@ -2903,6 +3073,10 @@ class GlVideoPipeline(
             }
         }
         source.frameCount++
+        if (uploaded) {
+            source.uploadedFrameCount++
+            source.lastUploadedTimestampNs = timestampNs
+        }
         source.lastFrameTimestampNs = timestampNs
         source.lastFrameArrivalElapsedNs = nowNs
         return true
@@ -3010,6 +3184,24 @@ class GlVideoPipeline(
      * The caller closes the image. GL thread, EGL current.
      */
     private fun uploadYuvImage(source: AdaptiveSource, image: Image): Boolean {
+        val startNs = SystemClock.elapsedRealtimeNanos()
+        val ok = uploadYuvImageInternal(source, image)
+        val uploadMs =
+            (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000f
+        source.uploadMsEma = if (source.uploadMsEma <= 0f) {
+            uploadMs
+        } else {
+            source.uploadMsEma * 0.8f + uploadMs * 0.2f
+        }
+        if (uploadMs > source.uploadMsMax) source.uploadMsMax = uploadMs
+        if (ok) {
+            source.uploadedFrameCount++
+            source.lastUploadedTimestampNs = image.timestamp
+        }
+        return ok
+    }
+
+    private fun uploadYuvImageInternal(source: AdaptiveSource, image: Image): Boolean {
         if (image.format != ImageFormat.YUV_420_888 ||
             image.width <= 0 || image.height <= 0
         ) {
@@ -3058,58 +3250,114 @@ class GlVideoPipeline(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
 
-        // Y plane.
-        ensurePlaneTexture(
-            source.texture, source.yTexW, source.yTexH,
-            width, height, GLES20.GL_LUMINANCE
+        val layout = AdaptiveYuvLayoutPolicy.decide(
+            width, height,
+            yPlane.rowStride, yPlane.pixelStride,
+            uPlane.rowStride, uPlane.pixelStride,
+            vPlane.rowStride, vPlane.pixelStride
         )
-        source.yTexW = width
-        source.yTexH = height
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.texture)
-        if (yPlane.pixelStride == 1 && yPlane.rowStride == width) {
-            val buffer = yPlane.buffer.duplicate()
-            buffer.position(0)
-            buffer.limit(width * height)
-            GLES20.glTexSubImage2D(
-                GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
-                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer
+        if (source.yuvUploadPath != layout.reason) {
+            source.yuvUploadPath = layout.reason
+            Log.i(
+                tag,
+                "adaptive YUV ${source.config.id} upload ${layout.reason} " +
+                    "${width}x$height"
+            )
+        }
+        source.yuvYScaleX = layout.yScaleX
+        source.yuvUvScaleX = layout.uvScaleX
+        source.yuvYOffsetX = layout.yOffsetX
+        source.yuvUvOffsetX = layout.uvOffsetX
+
+        if (layout.direct) {
+            // No CPU repack at all: Y uploads straight from its plane
+            // into a texture as wide as the row stride, and semi-planar
+            // chroma uploads straight from the U plane (bytes U,V,U,V
+            // are exactly LUMINANCE_ALPHA r=U,a=V) into a texture as
+            // wide as rowStride/2. The shader x-transform maps image
+            // coordinates onto the valid texels, ignoring padding.
+            // This removes the per-pixel Kotlin deinterleave that ran
+            // for every shown (and previously every hidden) frame.
+            ensurePlaneTexture(
+                source.texture, source.yTexW, source.yTexH,
+                layout.yTextureWidth, height, GLES20.GL_LUMINANCE
+            )
+            source.yTexW = layout.yTextureWidth
+            source.yTexH = height
+            uploadDirectPlaneRows(
+                source.texture, GLES20.GL_LUMINANCE,
+                layout.yTextureWidth, height, width,
+                yPlane.buffer, yPlane.rowStride, 1
+            )
+            ensurePlaneTexture(
+                source.uvTexture, source.uvTexW, source.uvTexH,
+                layout.uvTextureWidth, chromaH,
+                GLES20.GL_LUMINANCE_ALPHA
+            )
+            source.uvTexW = layout.uvTextureWidth
+            source.uvTexH = chromaH
+            uploadDirectPlaneRows(
+                source.uvTexture, GLES20.GL_LUMINANCE_ALPHA,
+                layout.uvTextureWidth, chromaH, chromaW,
+                uPlane.buffer, uPlane.rowStride, 2
             )
         } else {
-            if (source.yBytes.size != width * height) {
-                source.yBytes = ByteArray(width * height)
+            // Fallback for planar/odd layouts only: bounded repack of
+            // the shown source. Hidden sources never reach here.
+            ensurePlaneTexture(
+                source.texture, source.yTexW, source.yTexH,
+                width, height, GLES20.GL_LUMINANCE
+            )
+            source.yTexW = width
+            source.yTexH = height
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.texture)
+            if (yPlane.pixelStride == 1 && yPlane.rowStride == width) {
+                val buffer = yPlane.buffer.duplicate()
+                buffer.position(0)
+                buffer.limit(width * height)
+                GLES20.glTexSubImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer
+                )
+            } else {
+                if (source.yBytes.size != width * height) {
+                    source.yBytes = ByteArray(width * height)
+                }
+                repackPlaneRows(
+                    yPlane, width, height, source, source.yBytes, 1, 0
+                )
+                GLES20.glTexSubImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE,
+                    directBuffer(source.yBytes, source.yUploadBuffer).also {
+                        source.yUploadBuffer = it
+                    }
+                )
+            }
+            ensurePlaneTexture(
+                source.uvTexture, source.uvTexW, source.uvTexH,
+                chromaW, chromaH, GLES20.GL_LUMINANCE_ALPHA
+            )
+            source.uvTexW = chromaW
+            source.uvTexH = chromaH
+            if (source.uvBytes.size != chromaW * chromaH * 2) {
+                source.uvBytes = ByteArray(chromaW * chromaH * 2)
             }
             repackPlaneRows(
-                yPlane, width, height, source, source.yBytes, 1, 0
+                uPlane, chromaW, chromaH, source, source.uvBytes, 2, 0
             )
+            repackPlaneRows(
+                vPlane, chromaW, chromaH, source, source.uvBytes, 2, 1
+            )
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.uvTexture)
             GLES20.glTexSubImage2D(
-                GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
-                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE,
-                directBuffer(source.yBytes, source.yUploadBuffer).also {
-                    source.yUploadBuffer = it
+                GLES20.GL_TEXTURE_2D, 0, 0, 0, chromaW, chromaH,
+                GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE,
+                directBuffer(source.uvBytes, source.uvUploadBuffer).also {
+                    source.uvUploadBuffer = it
                 }
             )
         }
-
-        // UV plane, deinterleaved from the U/V planes.
-        ensurePlaneTexture(
-            source.uvTexture, source.uvTexW, source.uvTexH,
-            chromaW, chromaH, GLES20.GL_LUMINANCE_ALPHA
-        )
-        source.uvTexW = chromaW
-        source.uvTexH = chromaH
-        if (source.uvBytes.size != chromaW * chromaH * 2) {
-            source.uvBytes = ByteArray(chromaW * chromaH * 2)
-        }
-        repackPlaneRows(uPlane, chromaW, chromaH, source, source.uvBytes, 2, 0)
-        repackPlaneRows(vPlane, chromaW, chromaH, source, source.uvBytes, 2, 1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source.uvTexture)
-        GLES20.glTexSubImage2D(
-            GLES20.GL_TEXTURE_2D, 0, 0, 0, chromaW, chromaH,
-            GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE,
-            directBuffer(source.uvBytes, source.uvUploadBuffer).also {
-                source.uvUploadBuffer = it
-            }
-        )
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
 
@@ -3150,6 +3398,51 @@ class GlVideoPipeline(
         matrix[12] = cropLeft.toFloat() / width
         matrix[13] = (cropTop + cropHeight).toFloat() / height
         return true
+    }
+
+
+    /**
+     * Uploads a strided plane directly: full padded rows for all but
+     * the last row, then only the valid texels of the last row (whose
+     * padding may not exist in the plane buffer). [textureWidth] *
+     * [bytesPerTexel] must equal [rowStride]. GL thread, EGL current,
+     * unpack alignment 1.
+     */
+    private fun uploadDirectPlaneRows(
+        texture: Int,
+        format: Int,
+        textureWidth: Int,
+        textureHeight: Int,
+        validWidth: Int,
+        planeBuffer: ByteBuffer,
+        rowStride: Int,
+        bytesPerTexel: Int
+    ) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        val buffer = planeBuffer.duplicate()
+        if (textureHeight > 1) {
+            buffer.position(0)
+            buffer.limit(
+                min(buffer.capacity(), rowStride * (textureHeight - 1))
+            )
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, 0,
+                textureWidth, textureHeight - 1,
+                format, GLES20.GL_UNSIGNED_BYTE, buffer
+            )
+        }
+        val lastRowStart = rowStride * (textureHeight - 1)
+        buffer.position(lastRowStart)
+        buffer.limit(
+            min(
+                buffer.capacity(),
+                lastRowStart + validWidth * bytesPerTexel
+            )
+        )
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D, 0, 0, textureHeight - 1,
+            validWidth, 1, format, GLES20.GL_UNSIGNED_BYTE, buffer
+        )
     }
 
     /** True when [plane] really holds [width]x[height] samples. */
@@ -3240,6 +3533,46 @@ class GlVideoPipeline(
      * displayed source, so every output shows the selected lens.
      */
     private fun renderCurrentFrame(sensorTimestampNs: Long) {
+        if (!adaptiveConfigured || adaptiveHoldActive) {
+            renderCurrentFrameInternal(sensorTimestampNs)
+            return
+        }
+        val startNs = SystemClock.elapsedRealtimeNanos()
+        renderCurrentFrameInternal(sensorTimestampNs)
+        val drawMs =
+            (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000f
+        adaptiveDrawMsEma = if (adaptiveDrawMsEma <= 0f) {
+            drawMs
+        } else {
+            adaptiveDrawMsEma * 0.8f + drawMs * 0.2f
+        }
+        val displayed = displayedAdaptiveSource()
+        val glMs = drawMs + (displayed?.uploadMsEma ?: 0f)
+        adaptiveGlFrameMsEma = if (adaptiveGlFrameMsEma <= 0f) {
+            glMs
+        } else {
+            adaptiveGlFrameMsEma * 0.8f + glMs * 0.2f
+        }
+        if (glMs > adaptiveGlFrameMsMax) adaptiveGlFrameMsMax = glMs
+        if (displayed != null) {
+            if (adaptiveLastDrawnElapsedNs > 0L) {
+                val intervalMs =
+                    (startNs - adaptiveLastDrawnElapsedNs) / 1_000_000f
+                if (intervalMs in 1f..1_000f) {
+                    val instantFps = 1_000f / intervalMs
+                    adaptiveDrawnFpsEma = if (adaptiveDrawnFpsEma <= 0f) {
+                        instantFps
+                    } else {
+                        adaptiveDrawnFpsEma * 0.8f + instantFps * 0.2f
+                    }
+                }
+            }
+            adaptiveLastDrawnElapsedNs = startNs
+            adaptiveDrawnFrameCount++
+        }
+    }
+
+    private fun renderCurrentFrameInternal(sensorTimestampNs: Long) {
         if (adaptiveHoldActive) {
             // Hold frame only: no denoise/cinematic pass may draw the
             // stale single-source texture over it. Live outputs draw
@@ -4221,7 +4554,8 @@ class GlVideoPipeline(
     private fun draw(
         p: Prog, target: Int, tex: Int, matrix: FloatArray, rotDeg: Int, scale: Float, alpha: Float,
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f,
-        uvTex: Int = 0
+        uvTex: Int = 0, yuvYScaleX: Float = 1f, yuvUvScaleX: Float = 1f,
+        yuvYOffsetX: Float = 0f, yuvUvOffsetX: Float = 0f
     ) {
         val blur = if (mode == Mode.NORMAL || statPass || cinematicFinalPass) 0f else curBlur
         val profileActive = videoColorProfile != VideoColorProfile.OFF &&
@@ -4243,6 +4577,14 @@ class GlVideoPipeline(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, uvTex)
             if (p.uTexUv >= 0) GLES20.glUniform1i(p.uTexUv, 1)
+            if (p.uYuvYTransform >= 0) {
+                GLES20.glUniform2f(p.uYuvYTransform, yuvYScaleX, yuvYOffsetX)
+            }
+            if (p.uYuvUvTransform >= 0) {
+                GLES20.glUniform2f(
+                    p.uYuvUvTransform, yuvUvScaleX, yuvUvOffsetX
+                )
+            }
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         }
         GLES20.glUniformMatrix4fv(p.uStm, 1, false, matrix, 0)
@@ -4386,10 +4728,14 @@ class GlVideoPipeline(
         applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
     ) {
         val p = yuvProg ?: return
-        if (source.frameCount == 0L || source.uvTexture == 0) return
+        if (source.uploadedFrameCount == 0L || source.uvTexture == 0) return
         draw(p, GLES20.GL_TEXTURE_2D, source.texture, source.matrix,
             rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop,
-            uvTex = source.uvTexture)
+            uvTex = source.uvTexture,
+            yuvYScaleX = source.yuvYScaleX,
+            yuvUvScaleX = source.yuvUvScaleX,
+            yuvYOffsetX = source.yuvYOffsetX,
+            yuvUvOffsetX = source.yuvUvOffsetX)
     }
 
     /** Live camera frame: the denoised copy when available, otherwise the raw OES texture. */

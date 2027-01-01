@@ -760,4 +760,118 @@ class AdaptiveMultiCameraTest {
         gate.cancelPending()
         assertNull(gate.finishBind("ultra"))
     }
+
+    @Test
+    fun performanceAcceptanceRejectsEdgeGroupThroughput() {
+        // Measured Edge Photo group: 30 requested, 7-8 delivered.
+        val verdict = AdaptivePerformancePolicy.evaluate(
+            AdaptivePerformanceSample(
+                requestedFps = 30,
+                displayedSourceFps = 8.0f,
+                drawnFps = 7.5f,
+                frameAgeMs = 120L,
+                frameAgeStartMs = 40L,
+                windowMs = 700L
+            )
+        )
+        assertFalse(verdict.accepted)
+        assertTrue(verdict.reason.contains("performance below target"))
+        assertEquals(27f, verdict.requiredFps, 0.01f)
+    }
+
+    @Test
+    fun performanceAcceptanceRequiresNinetyPercentAndStableAge() {
+        assertTrue(
+            AdaptivePerformancePolicy.evaluate(
+                AdaptivePerformanceSample(30, 29.5f, 29.0f, 40L, 38L, 700L)
+            ).accepted
+        )
+        // Source fine but drawn output lagging is still a reject.
+        assertFalse(
+            AdaptivePerformancePolicy.evaluate(
+                AdaptivePerformanceSample(30, 30f, 20f, 40L, 38L, 700L)
+            ).accepted
+        )
+        // Growing displayed-frame age means accumulating delay.
+        assertFalse(
+            AdaptivePerformancePolicy.evaluate(
+                AdaptivePerformanceSample(30, 29f, 29f, 140L, 30L, 700L)
+            ).accepted
+        )
+        // 60 fps groups use the same fraction.
+        assertTrue(
+            AdaptivePerformancePolicy.evaluate(
+                AdaptivePerformanceSample(60, 55f, 54.5f, 30L, 28L, 700L)
+            ).accepted
+        )
+        assertFalse(
+            AdaptivePerformancePolicy.evaluate(
+                AdaptivePerformanceSample(60, 50f, 55f, 30L, 28L, 700L)
+            ).accepted
+        )
+        // Performance failure is temporary, never a permanent verdict.
+        assertEquals(
+            AdaptiveFailureClass.TEMPORARY,
+            AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET.failureClass
+        )
+    }
+
+    @Test
+    fun photoPreviewOrderPrefersSmallestAdequateSize() {
+        val ordered = AdaptivePerformancePolicy.photoPreviewSizeOrder(
+            commonSizes = listOf(
+                AdaptiveStreamSize(1920, 1088),
+                AdaptiveStreamSize(1280, 720),
+                AdaptiveStreamSize(640, 360),
+                AdaptiveStreamSize(1600, 904),
+                AdaptiveStreamSize(1280, 960) // wrong aspect
+            ),
+            exact = AdaptiveStreamSize(1920, 1088)
+        )
+        assertEquals(AdaptiveStreamSize(1280, 720), ordered.first())
+        assertFalse(ordered.contains(AdaptiveStreamSize(1280, 960)))
+        assertTrue(
+            ordered.indexOf(AdaptiveStreamSize(1920, 1088)) >
+                ordered.indexOf(AdaptiveStreamSize(1280, 720))
+        )
+    }
+
+    @Test
+    fun yuvLayoutDirectForSemiPlanarPaddedPlanes() {
+        val layout = AdaptiveYuvLayoutPolicy.decide(
+            width = 1920, height = 1088,
+            yRowStride = 2048, yPixelStride = 1,
+            uRowStride = 2048, uPixelStride = 2,
+            vRowStride = 2048, vPixelStride = 2
+        )
+        assertTrue(layout.direct)
+        assertEquals(2048, layout.yTextureWidth)
+        assertEquals(1024, layout.uvTextureWidth)
+        assertEquals(1919f / 2048f, layout.yScaleX, 0.0001f)
+        assertEquals(959f / 1024f, layout.uvScaleX, 0.0001f)
+        // Planar chroma cannot upload as one LA texture: repack.
+        val planar = AdaptiveYuvLayoutPolicy.decide(
+            width = 1920, height = 1088,
+            yRowStride = 1920, yPixelStride = 1,
+            uRowStride = 960, uPixelStride = 1,
+            vRowStride = 960, vPixelStride = 1
+        )
+        assertFalse(planar.direct)
+    }
+
+    @Test
+    fun diagnosticsJsonKeepsLastActiveEngineAndPerformance() {
+        val json = AdaptiveMultiCamera.diagnosticsToJson(
+            AdaptiveDiagnostics(
+                apiLevel = 37,
+                buildFingerprint = "test",
+                engineStatus = "logical multi-camera; active sensors 2, 0, 3",
+                currentEngineStatus = "original method; fallback: paused",
+                performance = listOf("displayedFps=29.5 drawnFps=29.0")
+            )
+        )
+        assertTrue(json.contains("\"engineStatus\":\"logical multi-camera"))
+        assertTrue(json.contains("\"currentEngineStatus\":\"original method"))
+        assertTrue(json.contains("\"performance\":[\"displayedFps=29.5"))
+    }
 }
