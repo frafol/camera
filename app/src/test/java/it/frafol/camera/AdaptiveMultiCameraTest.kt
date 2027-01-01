@@ -767,6 +767,13 @@ class AdaptiveMultiCameraTest {
             AdaptiveSwitchBindGate.RequestDecision.SCHEDULE,
             gate.request("tele")
         )
+        // Reservation is synchronous: a second schedule attempt for
+        // the same lens before the coroutine runs is ignored, and a
+        // different lens is pending, never a second concurrent swap.
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.IGNORE_ALREADY_BINDING,
+            gate.request("tele")
+        )
         assertTrue(gate.beginBind("tele"))
         assertEquals(
             AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST,
@@ -783,6 +790,84 @@ class AdaptiveMultiCameraTest {
         gate.request("wide")
         gate.cancelPending()
         assertNull(gate.finishBind("ultra"))
+    }
+
+
+    @Test
+    fun rapidDestinationInsideCoalesceWindowIsNotDropped() {
+        // Tap A, then B inside A's coalesce window: A is scheduled,
+        // B is latest pending, and the coalesce job reads B as the
+        // target. Promoting B must succeed or B never enters.
+        val gate = AdaptiveSwitchBindGate()
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.SCHEDULE,
+            gate.request("tele")
+        )
+        assertEquals(
+            AdaptiveSwitchBindGate.RequestDecision.PENDING_LATEST,
+            gate.request("ultra")
+        )
+        assertTrue(gate.beginBind("ultra"))
+        assertEquals("ultra", gate.bindingLensId)
+        assertNull(gate.finishBind("ultra"))
+    }
+
+    @Test
+    fun queuedIntermediateSwapNeverExecutesAfterLatest() {
+        val coordinator = AdaptiveSwapCoordinator()
+        val first = coordinator.request("3", 3f, swapInFlight = false)
+        assertTrue(coordinator.shouldExecute(first))
+        // While first runs, intermediate then latest queue up.
+        val intermediate =
+            coordinator.request("2", 0.5f, swapInFlight = true)
+        val latest = coordinator.request("0", 1f, swapInFlight = true)
+        coordinator.markHandled(first)
+        val chained = coordinator.consumePendingAfter(first)
+        assertEquals(latest, chained)
+        coordinator.markHandled(latest)
+        // Queued intermediate caller acquires the mutex afterwards:
+        // superseded, its sensor is never opened.
+        assertFalse(coordinator.shouldExecute(intermediate))
+        assertFalse(coordinator.shouldExecute(latest))
+    }
+
+    @Test
+    fun teardownInvalidatesQueuedSwapTickets() {
+        val coordinator = AdaptiveSwapCoordinator()
+        val queued = coordinator.request("2", 0.5f, swapInFlight = true)
+        coordinator.invalidate()
+        assertFalse(coordinator.isCurrent(queued))
+        assertFalse(coordinator.shouldExecute(queued))
+        // A request after teardown belongs to the new generation.
+        val fresh = coordinator.request("0", 1f, swapInFlight = false)
+        assertTrue(coordinator.shouldExecute(fresh))
+    }
+
+    @Test
+    fun recoveryDedupeHandlesOnceThenEscalates() {
+        val dedupe = AdaptiveRecoveryDedupe()
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.HANDLE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        // Same tick while handling: suppressed, no cache rewrite loop.
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.SUPPRESS,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        dedupe.finish()
+        // Identical signature after recovery: escalate, not retry.
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.ESCALATE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
+        dedupe.finish()
+        // Healthy tick resets; a later failure handles again.
+        dedupe.clearIfHealthy(emptySet())
+        assertEquals(
+            AdaptiveRecoveryDedupe.Decision.HANDLE,
+            dedupe.begin("group=[0] bad=[0]")
+        )
     }
 
     @Test
@@ -961,12 +1046,12 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun undeclaredConcurrentTripleBeforePairsAndLogical() {
+    fun undeclaredConcurrentPairBeforeTripleAndLogical() {
         // Edge shape: logical 4 with physical 2/0/3, concurrent sets
-        // only front+rear. Three independent PRIVATE devices are
-        // tried first (never tested before 1.12.8), then pairs;
-        // logical-physical YUV (cached green) is only a later
-        // fallback and is never retried before concurrent.
+        // only front+rear. Adjacent pairs work in the field while
+        // invoking a third sensor blacks/stalls, so candidate rank
+        // puts pairs before the triple; logical-physical YUV
+        // (cached green) is only a later fallback.
         val candidates = listOf(
             logicalParent("4", listOf("2", "0", "3")),
             lens("2", 0.5f, listed = true, physicalChild = true, parent = "4"),
@@ -994,12 +1079,19 @@ class AdaptiveMultiCameraTest {
             it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
         }
         assertTrue(tripleIndex >= 0)
-        assertTrue(pairIndex > tripleIndex)
+        assertTrue(pairIndex >= 0)
         assertTrue(logicalIndex > pairIndex)
+        assertTrue(
+            AdaptivePerformancePolicy.groupRank(
+                listOf(1f, 3f), 1f, 1f
+            ) < AdaptivePerformancePolicy.groupRank(
+                listOf(0.5f, 1f, 3f), 1f, 1f
+            )
+        )
     }
 
     @Test
-    fun tripleRanksBeforePairsAndPairsFollowZoomDirection() {
+    fun pairsRankBeforeTripleAndFollowZoomDirection() {
         val pairUp = AdaptivePerformancePolicy.groupRank(
             listOf(1f, 3f), desiredFactor = 1f, displayZoom = 1f
         )
@@ -1009,7 +1101,7 @@ class AdaptiveMultiCameraTest {
         val triple = AdaptivePerformancePolicy.groupRank(
             listOf(0.5f, 1f, 3f), desiredFactor = 1f, displayZoom = 1f
         )
-        assertTrue(triple < pairUp)
+        assertTrue(pairUp < triple)
         assertTrue(pairUp < pairDown)
         assertTrue(
             AdaptivePerformancePolicy.groupRank(
@@ -1621,6 +1713,72 @@ class AdaptiveMultiCameraTest {
         assertEquals(
             AdaptiveAcceptancePolicy.Decision.REJECT,
             AdaptiveAcceptancePolicy.decide(slow, measurement = 1)
+        )
+    }
+
+    @Test
+    fun largeGroupProofRequiresEverySensorSustained() {
+        assertTrue(
+            AdaptiveLargeGroupProofPolicy.evaluate(
+                requestedFps = 30,
+                windowMs = 800L,
+                framesByLensId = mapOf("2" to 22L, "0" to 24L, "3" to 22L),
+                recentLensIds = setOf("2", "0", "3")
+            )
+        )
+        // Third sensor delivered proof frames then stalled.
+        assertFalse(
+            AdaptiveLargeGroupProofPolicy.evaluate(
+                requestedFps = 30,
+                windowMs = 800L,
+                framesByLensId = mapOf("2" to 2L, "0" to 24L, "3" to 24L),
+                recentLensIds = setOf("0", "3")
+            )
+        )
+        assertFalse(
+            AdaptiveLargeGroupProofPolicy.evaluate(
+                requestedFps = 30,
+                windowMs = 300L,
+                framesByLensId = mapOf("2" to 9L, "0" to 9L, "3" to 9L),
+                recentLensIds = setOf("2", "0", "3")
+            )
+        )
+    }
+
+    @Test
+    fun recoveryKeepsDestinationPairAndDetectsStaleThirdSensor() {
+        val factors = mapOf("2" to 0.5f, "0" to 1f, "3" to 3f)
+        assertEquals(
+            listOf("2", "0"),
+            AdaptiveRecoveryPolicy.pairContaining(
+                effectiveLensIds = listOf("2", "0", "3"),
+                groupLensIds = listOf("2", "0", "3"),
+                destinationLensId = "2",
+                factorById = factors
+            )
+        )
+        assertTrue(
+            AdaptiveRecoveryPolicy.needsChainSwap(
+                listOf("0", "3"), "2"
+            )
+        )
+        assertFalse(
+            AdaptiveRecoveryPolicy.needsChainSwap(
+                listOf("2", "0"), "2"
+            )
+        )
+        assertEquals(
+            setOf("2"),
+            AdaptiveRecoveryPolicy.staleLensIds(
+                mapOf("2" to 1_500L, "0" to 20L, "3" to 30L),
+                groupAgeMs = 2_000L
+            )
+        )
+        assertTrue(
+            AdaptiveRecoveryPolicy.staleLensIds(
+                mapOf("2" to 1_500L, "0" to 20L),
+                groupAgeMs = 500L
+            ).isEmpty()
         )
     }
 

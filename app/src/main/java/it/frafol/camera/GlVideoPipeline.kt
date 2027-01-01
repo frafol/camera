@@ -998,13 +998,42 @@ class GlVideoPipeline(
                 ) {
                     sampleAdaptiveSourceColour(displayedSource, nowMs)
                     if (displayedSource.greenDetected) {
-                        adaptiveColourProofHold = true
-                        Log.w(
-                            tag,
-                            "adaptive displayed source " +
-                                "${displayedSource.config.id} turned " +
-                                "chroma-zero green in use; hiding group"
-                        )
+                        // Never black the preview for one bad sensor
+                        // while another recent, colour-valid source
+                        // (the anchor) can keep streaming. Only hold
+                        // when nothing valid remains.
+                        val rescue = adaptiveSources.firstOrNull {
+                            it != displayedSource && !it.greenDetected &&
+                                isAdaptiveSourceUploadedRecent(
+                                    it,
+                                    SystemClock.elapsedRealtimeNanos()
+                                )
+                        }
+                        if (rescue != null) {
+                            adaptiveRequestedId = rescue.config.id
+                            activateAdaptiveSource(
+                                rescue,
+                                SystemClock.elapsedRealtimeNanos(),
+                                requestedSwitch = false
+                            )
+                            renderCurrentAdaptiveFrame()
+                            Log.w(
+                                tag,
+                                "adaptive displayed source " +
+                                    "${displayedSource.config.id} turned " +
+                                    "chroma-zero green in use; anchor " +
+                                    "${rescue.config.id} keeps preview"
+                            )
+                        } else {
+                            adaptiveColourProofHold = true
+                            Log.w(
+                                tag,
+                                "adaptive displayed source " +
+                                    "${displayedSource.config.id} turned " +
+                                    "chroma-zero green in use; no valid " +
+                                    "source, hiding group"
+                            )
+                        }
                         emitAdaptiveStatus()
                         handler.postDelayed(this, ADAPTIVE_WATCHDOG_MS)
                         return
@@ -1536,6 +1565,44 @@ class GlVideoPipeline(
     }
 
     /**
+     * Adds one partner source beside a proven displayed anchor
+     * (anchor-only recovery -> pair) without touching the anchor
+     * device/session/surface or blacking the preview.
+     */
+    suspend fun awaitAddAdaptiveSource(
+        config: GlAdaptiveSourceConfig,
+        keepDisplayedSourceId: String
+    ): Surface? {
+        validateAdaptiveConfigs(listOf(config), config.id)
+        if (!thread.isAlive || !adaptiveConfigured) return null
+        return sync {
+            if (adaptiveSources.any { it.config.id == config.id } ||
+                !EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context) ||
+                !keepAdaptiveDisplayedOnGl(keepDisplayedSourceId)
+            ) {
+                null
+            } else {
+                val created = createAdaptiveSourceOnGl(config)
+                if (created == null) {
+                    null
+                } else {
+                    adaptiveSources.add(created)
+                    adaptiveSourceIds =
+                        adaptiveSources.map { it.config.id }.toSet()
+                    Log.i(
+                        tag,
+                        "adaptive source added ${config.id} " +
+                            "keptDisplayed=$keepDisplayedSourceId " +
+                            "sources=$adaptiveSourceIds"
+                    )
+                    emitAdaptiveStatus()
+                    created.surface
+                }
+            }
+        }
+    }
+
+    /**
      * Removes one adaptive source (triple -> pair downgrade) while the
      * kept source keeps streaming/displaying. No other source, texture
      * or drawn-frame state is reset.
@@ -1661,18 +1728,45 @@ class GlVideoPipeline(
     private fun keepAdaptiveDisplayedOnGl(keepSourceId: String): Boolean {
         val keep = adaptiveSources.firstOrNull { it.config.id == keepSourceId }
             ?: return false
+        // Invariant: a partner may only be removed/replaced once the
+        // anchor texture actually holds a recent frame. Returning
+        // true for a stale/never-uploaded anchor while the displayed
+        // partner is released leaves displayedId pointing at a dead
+        // source and the preview black for seconds.
+        if (keep.greenDetected ||
+            !isAdaptiveSourceUploadedRecent(
+                keep, SystemClock.elapsedRealtimeNanos()
+            )
+        ) {
+            Log.w(
+                tag,
+                "adaptive keep-displayed refused anchor=$keepSourceId " +
+                    "uploaded=${keep.uploadedFrameCount} " +
+                    "ageMs=${adaptiveFrameAgeMs(keep, SystemClock.elapsedRealtimeNanos())} " +
+                    "green=${keep.greenDetected} displayed=$adaptiveDisplayedId"
+            )
+            return false
+        }
         adaptiveRequestedId = keepSourceId
         adaptivePendingSinceNs = 0L
-        if (adaptiveDisplayedId != keepSourceId &&
-            keep.uploadedFrameCount > 0L
-        ) {
+        if (adaptiveDisplayedId != keepSourceId) {
             activateAdaptiveSource(
                 keep, SystemClock.elapsedRealtimeNanos(),
                 requestedSwitch = false
             )
-            renderCurrentAdaptiveFrame()
         }
-        return true
+        renderCurrentAdaptiveFrame()
+        return adaptiveDisplayedId == keepSourceId
+    }
+
+    /**
+     * Synchronously makes [sourceId] the displayed anchor if it has a
+     * recent uploaded frame. Partner swap calls this before closing
+     * the old partner, so the anchor is proven on screen first.
+     */
+    suspend fun awaitKeepAdaptiveDisplayed(sourceId: String): Boolean {
+        if (!thread.isAlive || !adaptiveConfigured) return false
+        return sync { keepAdaptiveDisplayedOnGl(sourceId) } ?: false
     }
 
     private fun replaceAdaptiveSourceOnGl(
@@ -3749,9 +3843,15 @@ class GlVideoPipeline(
                 // Nothing on screen yet: show the best source that has
                 // actually delivered instead of waiting black for the
                 // requested one. The pending request stays in force.
-                val first = bestAdaptiveSource(updated, nowNs) ?: updated.first()
-                activateAdaptiveSource(first, nowNs, requestedSwitch = false)
-                shouldRender = true
+                val first = bestAdaptiveSource(
+                    updated.filter { !it.greenDetected }, nowNs
+                ) ?: updated.firstOrNull { !it.greenDetected }
+                if (first != null) {
+                    activateAdaptiveSource(
+                        first, nowNs, requestedSwitch = false
+                    )
+                    shouldRender = true
+                }
             }
             adaptiveFrameAgeMs(displayed, nowNs) > ADAPTIVE_RECENT_FRAME_MS &&
                 requested != null && requested != displayed &&

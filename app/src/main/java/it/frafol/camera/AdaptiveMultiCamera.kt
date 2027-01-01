@@ -820,8 +820,12 @@ class AdaptiveRuntimeRetryGate(
  * when the running bind finishes.
  */
 class AdaptiveSwitchBindGate {
-    var bindingLensId: String? = null
-        private set
+    private var scheduledLensId: String? = null
+    private var runningLensId: String? = null
+
+    /** Scheduled or running destination; both block a second swap. */
+    val bindingLensId: String?
+        @Synchronized get() = runningLensId ?: scheduledLensId
     var pendingLensId: String? = null
         private set
 
@@ -843,14 +847,52 @@ class AdaptiveSwitchBindGate {
             pendingLensId = lensId
             RequestDecision.PENDING_LATEST
         }
-        else -> RequestDecision.SCHEDULE
+        else -> {
+            // Reserve synchronously. The caller schedules the bind
+            // in a coroutine; without this reservation every spring
+            // frame before that coroutine runs could schedule another
+            // partner swap, and concurrent third-camera opens stall
+            // the HAL even though each individual swap is sequential.
+            scheduledLensId = lensId
+            RequestDecision.SCHEDULE
+        }
     }
 
-    /** Marks [lensId] as binding; returns false if it already was. */
+    /**
+     * Marks [lensId] as running. A rapid A -> B destination change
+     * inside A's coalesce window leaves A scheduled and B as the
+     * latest pending target; the coalesce job then reads B as the
+     * target to bind. That job must be able to promote B directly,
+     * otherwise finishBind(A) silently drops B and the selected
+     * lens (for example 0.5x) never actually enters.
+     */
     @Synchronized
     fun beginBind(lensId: String): Boolean {
-        if (bindingLensId == lensId) return false
-        bindingLensId = lensId
+        if (runningLensId != null && runningLensId != lensId) return false
+        if (scheduledLensId != null && scheduledLensId != lensId &&
+            pendingLensId != lensId
+        ) return false
+        scheduledLensId = null
+        runningLensId = lensId
+        if (pendingLensId == lensId) pendingLensId = null
+        return true
+    }
+
+    fun isRunning(lensId: String): Boolean =
+        synchronized(this) { runningLensId == lensId }
+
+    /**
+     * Cancels only a scheduled-but-not-started bind. A running
+     * partner swap must never be coroutine-cancelled halfway through
+     * closing/opening devices; the latest destination is chained
+     * after it instead.
+     */
+    @Synchronized
+    fun cancelScheduled(lensId: String?): Boolean {
+        if (lensId == null || scheduledLensId != lensId ||
+            runningLensId != null
+        ) return false
+        scheduledLensId = null
         if (pendingLensId == lensId) pendingLensId = null
         return true
     }
@@ -861,8 +903,9 @@ class AdaptiveSwitchBindGate {
      * bound is dropped, never rebound.
      */
     @Synchronized
-    fun finishBind(lensId: String): String? {
-        if (bindingLensId == lensId) bindingLensId = null
+    fun finishBind(lensId: String?): String? {
+        if (scheduledLensId == lensId) scheduledLensId = null
+        if (runningLensId == lensId) runningLensId = null
         val next = pendingLensId
         pendingLensId = null
         return next?.takeIf { it != lensId }
@@ -875,11 +918,140 @@ class AdaptiveSwitchBindGate {
 
     @Synchronized
     fun reset() {
-        bindingLensId = null
+        scheduledLensId = null
+        runningLensId = null
         pendingLensId = null
     }
 }
 
+
+
+/**
+ * Latest-wins coordinator for engine partner swaps.
+ *
+ * Every swap request gets a monotonically increasing ticket. The
+ * caller that owns the swap mutex executes its own destination and
+ * then chains only the newest pending destination. Callers queued
+ * on the mutex behind it must not execute their intermediate
+ * destination afterwards: opening that third sensor after the
+ * latest destination already won is exactly the churn that stalls
+ * the HAL. Teardown invalidates every ticket issued so far, so a
+ * queued swap can never republish adaptive state on closed devices.
+ */
+class AdaptiveSwapCoordinator {
+    data class Ticket(
+        val sequence: Long,
+        val generation: Long,
+        val lensId: String,
+        val zoom: Float
+    )
+
+    private var nextSequence = 0L
+    private var latestSequence = 0L
+    private var handledSequence = 0L
+    private var generation = 0L
+    private var pending: Ticket? = null
+
+    @Synchronized
+    fun request(lensId: String, zoom: Float, swapInFlight: Boolean): Ticket {
+        val ticket = Ticket(++nextSequence, generation, lensId, zoom)
+        latestSequence = ticket.sequence
+        if (swapInFlight) pending = ticket
+        return ticket
+    }
+
+    /**
+     * True only for the newest unhandled ticket of the current
+     * generation. Superseded queued callers return without swapping.
+     */
+    @Synchronized
+    fun shouldExecute(ticket: Ticket): Boolean =
+        ticket.generation == generation &&
+            ticket.sequence > handledSequence &&
+            ticket.sequence == latestSequence
+
+    @Synchronized
+    fun markHandled(ticket: Ticket) {
+        if (ticket.sequence > handledSequence) {
+            handledSequence = ticket.sequence
+        }
+        if (pending?.sequence?.let { it <= handledSequence } == true) {
+            pending = null
+        }
+    }
+
+    /** Newest pending destination newer than [handled], if any. */
+    @Synchronized
+    fun consumePendingAfter(handled: Ticket): Ticket? {
+        val next = pending
+        pending = null
+        return next?.takeIf {
+            it.generation == generation &&
+                it.sequence > handled.sequence &&
+                it.sequence == latestSequence
+        }
+    }
+
+    /** Teardown: no ticket issued before this point may execute. */
+    @Synchronized
+    fun invalidate() {
+        generation++
+        handledSequence = latestSequence
+        pending = null
+    }
+
+    @Synchronized
+    fun isCurrent(ticket: Ticket): Boolean =
+        ticket.generation == generation
+}
+
+/**
+ * Dedupe for stale/green recovery. GL status arrives about twice a
+ * second; the same bad-sensor signature must be handled once, not
+ * looped with a cache rewrite on every tick. If the identical
+ * signature returns after a recovery attempt (the group did not
+ * change), the caller escalates to the original route instead of
+ * retrying forever. A cleared signature resets the attempt count.
+ */
+class AdaptiveRecoveryDedupe {
+    enum class Decision { HANDLE, SUPPRESS, ESCALATE }
+
+    private var signature: String? = null
+    private var attempts = 0
+    private var handling = false
+
+    @Synchronized
+    fun begin(nextSignature: String): Decision {
+        if (handling) return Decision.SUPPRESS
+        if (nextSignature != signature) {
+            signature = nextSignature
+            attempts = 0
+        }
+        attempts++
+        handling = true
+        return if (attempts > 1) Decision.ESCALATE else Decision.HANDLE
+    }
+
+    @Synchronized
+    fun finish() {
+        handling = false
+    }
+
+    @Synchronized
+    fun clearIfHealthy(badLensIds: Set<String>) {
+        if (badLensIds.isEmpty() && !handling) {
+            signature = null
+            attempts = 0
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        signature = null
+        attempts = 0
+        handling = false
+    }
+}
 
 /** Measured adaptive throughput over one acceptance/monitoring window. */
 data class AdaptivePerformanceSample(
@@ -1020,9 +1192,15 @@ object AdaptivePerformancePolicy {
         desiredFactor: Float,
         displayZoom: Float
     ): Int {
+        // Field evidence: adjacent pairs sustain the rate, while
+        // invoking a third concurrent sensor can stall/black the
+        // preview and force the original route. A working pair is
+        // therefore always preferred; a larger group is only a
+        // later candidate and must pass sustained proof on every
+        // sensor before it is revealed.
         val sizeRank = when {
-            groupFactors.size > 2 -> 0
-            groupFactors.size == 2 -> 10
+            groupFactors.size == 2 -> 0
+            groupFactors.size > 2 -> 10
             else -> 100
         }
         val desiredIndex = groupFactors.indexOfFirst {
@@ -1197,6 +1375,83 @@ object AdaptiveSwapPolicy {
         activeLensIds: List<String>,
         desiredLensId: String
     ): Boolean = desiredLensId in activeLensIds
+}
+
+/**
+ * Sustained proof required before a group larger than a pair may be
+ * revealed. Frame/colour proof alone is not enough: field devices
+ * delivered one frame from a third sensor, then stalled when it was
+ * invoked. Every sensor must keep delivering at about 90% of the
+ * requested rate for the whole proof window; otherwise the larger
+ * group is remembered as failed and the adjacent pair is used.
+ */
+object AdaptiveLargeGroupProofPolicy {
+    const val PROOF_MS = 800L
+    const val MIN_PROOF_MS = 500L
+
+    fun evaluate(
+        requestedFps: Int,
+        windowMs: Long,
+        framesByLensId: Map<String, Long>,
+        recentLensIds: Set<String>
+    ): Boolean {
+        if (requestedFps <= 0 || windowMs < MIN_PROOF_MS ||
+            framesByLensId.size <= 2
+        ) return false
+        val requiredFrames =
+            requestedFps * AdaptivePerformancePolicy.REQUIRED_FRACTION *
+                windowMs / 1_000f
+        return framesByLensId.all { (id, frames) ->
+            id in recentLensIds && frames >= requiredFrames
+        }
+    }
+}
+
+/**
+ * Destination-aware recovery choices. Acceptance/downgrade must not
+ * strand the user on a pair that no longer contains the lens their
+ * zoom destination selected (the 0.5x chip shown while the ultra-wide
+ * had just been removed), and a stale/dead sensor must be detected
+ * from frame age long before the 2 s acceptance verdict.
+ */
+object AdaptiveRecoveryPolicy {
+    const val STALE_SENSOR_MS = 900L
+
+    fun staleLensIds(
+        frameAgeMsByLensId: Map<String, Long>,
+        groupAgeMs: Long
+    ): Set<String> =
+        if (groupAgeMs < STALE_SENSOR_MS) emptySet()
+        else frameAgeMsByLensId.filterValues {
+            it < 0L || it > STALE_SENSOR_MS
+        }.keys
+
+    /** Adjacent pair containing [destinationLensId], anchor-closest. */
+    fun pairContaining(
+        effectiveLensIds: List<String>,
+        groupLensIds: List<String>,
+        destinationLensId: String?,
+        factorById: Map<String, Float>
+    ): List<String>? {
+        if (destinationLensId == null) return null
+        return effectiveLensIds.zipWithNext()
+            .map { listOf(it.first, it.second) }
+            .filter { pair ->
+                destinationLensId in pair &&
+                    pair.all { it in groupLensIds }
+            }
+            .minByOrNull { pair ->
+                pair.minOf {
+                    kotlin.math.abs((factorById[it] ?: 1f) - 1f)
+                }
+            }
+    }
+
+    fun needsChainSwap(
+        activeLensIds: List<String>,
+        destinationLensId: String?
+    ): Boolean =
+        destinationLensId != null && destinationLensId !in activeLensIds
 }
 
 /**
