@@ -389,6 +389,10 @@ enum class AdaptiveFailureReason(val failureClass: AdaptiveFailureClass) {
     // (and lagging the preview) at every opening.
     NO_FRAME(AdaptiveFailureClass.DETERMINISTIC),
     PERFORMANCE_BELOW_TARGET(AdaptiveFailureClass.DETERMINISTIC),
+    // Just below the 90% line (for example 26 fps at a requested 30):
+    // a second measurement decides, and even a repeated borderline
+    // result is temporary, never a permanent unsupported verdict.
+    PERFORMANCE_BORDERLINE(AdaptiveFailureClass.TEMPORARY),
     SESSION_CONFIGURATION_FAILED(AdaptiveFailureClass.DETERMINISTIC),
     STREAM_CONFIGURATION_UNSUPPORTED(AdaptiveFailureClass.DETERMINISTIC),
     ILLEGAL_ARGUMENT(AdaptiveFailureClass.DETERMINISTIC),
@@ -899,7 +903,9 @@ data class AdaptivePerformanceSample(
 data class AdaptivePerformanceVerdict(
     val accepted: Boolean,
     val reason: String,
-    val requiredFps: Float
+    val requiredFps: Float,
+    /** Just below target: measure once more instead of falling back. */
+    val borderline: Boolean = false
 )
 
 /**
@@ -914,6 +920,9 @@ data class AdaptivePerformanceVerdict(
  */
 object AdaptivePerformancePolicy {
     const val REQUIRED_FRACTION = 0.90f
+
+    /** 26 fps at a requested 30 (27 required) is borderline, not a reject. */
+    const val BORDERLINE_TOLERANCE_FPS = 1.5f
 
     fun evaluate(sample: AdaptivePerformanceSample): AdaptivePerformanceVerdict {
         val requested = sample.requestedFps.coerceAtLeast(1)
@@ -940,15 +949,24 @@ object AdaptivePerformancePolicy {
             reasons += "displayed frame age growing by " +
                 "${sample.frameAgeTrendMs} ms over ${sample.windowMs} ms"
         }
+        val slowest = minOf(sample.displayedSourceFps, sample.drawnFps)
+        val borderline = reasons.isNotEmpty() && slowest.isFinite() &&
+            slowest >= required - BORDERLINE_TOLERANCE_FPS &&
+            sample.frameAgeMs in 0..maxAgeMs &&
+            sample.frameAgeTrendMs <= maxTrendMs
         return AdaptivePerformanceVerdict(
             accepted = reasons.isEmpty(),
             reason = if (reasons.isEmpty()) {
                 "performance accepted: ${sample.describe()}"
+            } else if (borderline) {
+                "performance borderline: ${reasons.joinToString("; ")}; " +
+                    sample.describe()
             } else {
                 "performance below target: ${reasons.joinToString("; ")}; " +
                     sample.describe()
             },
-            requiredFps = required
+            requiredFps = required,
+            borderline = borderline
         )
     }
 
@@ -973,19 +991,29 @@ object AdaptivePerformancePolicy {
         val detail = slow.joinToString(",") { (id, fps) ->
             "$id=${"%.1f".format(fps)}fps"
         }
+        val borderline = (base.accepted || base.borderline) &&
+            slow.all { (_, fps) ->
+                fps.isFinite() && fps >= required - BORDERLINE_TOLERANCE_FPS
+            }
         return AdaptivePerformanceVerdict(
             accepted = false,
-            reason = "performance below target: stable group source(s) " +
-                "$detail below ${"%.1f".format(required)} required; " +
+            reason = (if (borderline) {
+                "performance borderline: stable group source(s) "
+            } else {
+                "performance below target: stable group source(s) "
+            }) + "$detail below ${"%.1f".format(required)} required; " +
                 sample.describe(),
-            requiredFps = required
+            requiredFps = required,
+            borderline = borderline
         )
     }
 
     /**
-     * Attempt order rank: adjacent pairs before larger groups, and
-     * for the desired lens prefer the pair in the zoom direction.
-     * Lower is tried earlier.
+     * Attempt order rank: the largest concurrent group first (three
+     * independent PRIVATE devices were never actually tried before
+     * 1.12.8; the earlier three-sensor test was logical-physical YUV).
+     * If it sustains the rate no pair swap is ever needed. Pairs then
+     * follow in the zoom direction. Lower is tried earlier.
      */
     fun groupRank(
         groupFactors: List<Float>,
@@ -993,8 +1021,8 @@ object AdaptivePerformancePolicy {
         displayZoom: Float
     ): Int {
         val sizeRank = when {
-            groupFactors.size == 2 -> 0
-            groupFactors.size > 2 -> 10 + groupFactors.size
+            groupFactors.size > 2 -> 0
+            groupFactors.size == 2 -> 10
             else -> 100
         }
         val desiredIndex = groupFactors.indexOfFirst {
@@ -1071,11 +1099,16 @@ object AdaptiveOpeningPolicy {
     const val NON_RECORDING_BUDGET_MS = 3_500L
     const val RECORDING_BUDGET_MS = 4_000L
 
-    /** Do not start another attempt unless acceptance can still fit. */
-    const val MIN_ATTEMPT_REMAINING_MS = 1_150L
+    /** Do not start another attempt unless frame/colour proof can fit. */
+    const val MIN_ATTEMPT_REMAINING_MS = 900L
 
-    /** Warmup + measurement window used by performance acceptance. */
-    const val PERFORMANCE_ACCEPTANCE_MS = 850L
+    /**
+     * Reserve for frame + repeated colour proof before a group is
+     * revealed. Performance acceptance itself is measured afterwards
+     * in the background (see [AdaptiveAcceptancePolicy]) and never
+     * blocks the preview, so it is not part of the opening reserve.
+     */
+    const val PERFORMANCE_ACCEPTANCE_MS = 700L
 
     fun budgetMs(preserveRecording: Boolean): Long =
         if (preserveRecording) RECORDING_BUDGET_MS
@@ -1097,6 +1130,74 @@ object AdaptiveOpeningPolicy {
     ): Long = minOf(capMs, remainingMs - reserveMs).coerceAtLeast(0L)
 }
 
+
+/**
+ * Non-blocking performance acceptance. After warmup the group is
+ * already revealed (colour proof passed); throughput is measured for
+ * at least [MEASUREMENT_MS] in the background while the preview keeps
+ * running. A borderline result earns exactly one second measurement
+ * instead of an immediate fallback, and a repeated borderline result
+ * is temporary, never a permanent failure.
+ */
+object AdaptiveAcceptancePolicy {
+    const val WARMUP_MS = 250L
+    const val MEASUREMENT_MS = 2_000L
+    const val MAX_MEASUREMENTS = 2
+
+    enum class Decision { ACCEPT, MEASURE_AGAIN, REJECT }
+
+    fun decide(verdict: AdaptivePerformanceVerdict, measurement: Int): Decision =
+        when {
+            verdict.accepted -> Decision.ACCEPT
+            verdict.borderline && measurement < MAX_MEASUREMENTS ->
+                Decision.MEASURE_AGAIN
+            else -> Decision.REJECT
+        }
+}
+
+/**
+ * Pair-swap planning: the main (anchor) lens common to the current
+ * and destination pairs stays open and streaming; only the other
+ * device is replaced. The anchor is the common lens closest to 1x.
+ */
+object AdaptiveSwapPolicy {
+    fun anchorLensId(
+        currentLensIds: List<String>,
+        destinationLensIds: List<String>,
+        factorById: Map<String, Float>
+    ): String? = currentLensIds.intersect(destinationLensIds.toSet())
+        .minByOrNull { id ->
+            kotlin.math.abs((factorById[id] ?: 1f) - 1f)
+        }
+
+    /** Lens to close when swapping [currentLensIds] to [destinationLensIds]. */
+    fun partnerToReplace(
+        currentLensIds: List<String>,
+        destinationLensIds: List<String>,
+        factorById: Map<String, Float>
+    ): String? {
+        val anchor = anchorLensId(currentLensIds, destinationLensIds, factorById)
+            ?: return null
+        return currentLensIds.firstOrNull { it != anchor }
+    }
+
+    /** Lens to open when swapping [currentLensIds] to [destinationLensIds]. */
+    fun partnerToOpen(
+        currentLensIds: List<String>,
+        destinationLensIds: List<String>,
+        factorById: Map<String, Float>
+    ): String? {
+        val anchor = anchorLensId(currentLensIds, destinationLensIds, factorById)
+            ?: return null
+        return destinationLensIds.firstOrNull { it != anchor }
+    }
+
+    /** Already-active group must never be reopened for a lens inside it. */
+    fun isSameActiveGroup(
+        activeLensIds: List<String>,
+        desiredLensId: String
+    ): Boolean = desiredLensId in activeLensIds
+}
 
 /**
  * The one place adaptive switch thresholds are configured. A lens
@@ -2006,10 +2107,9 @@ object AdaptiveMultiCamera {
     // ------------------------------------------------------------------
 
     /**
-     * Builds the ordered attempt list. Logical-physical attempts come
-     * first (best-covering logical parent first; all-lenses group before
-     * adjacent pairs), then concurrent-independent attempts for declared
-     * rear+rear sets only, then the original-camera fallback.
+     * Builds the ordered attempt list. Concurrent-independent groups
+     * come first, largest first (three PRIVATE devices before pairs),
+     * then logical-physical attempts, then the original fallback.
      */
     fun plan(
         candidates: List<AdaptiveLensCandidate>,
@@ -2056,15 +2156,19 @@ object AdaptiveMultiCamera {
                 )
             }
         }
-        // Best coverage first (more lenses, then wider factor span), but the
-        // all-lenses-before-pairs order inside one parent is preserved by
-        // the stable sort on group size within equal coverage.
-        attempts += logicalAttempts.sortedWith(
+        val orderedLogicalAttempts = logicalAttempts.sortedWith(
             compareByDescending<AdaptiveAttempt> { it.lensIds.size }
                 .thenBy { it.logicalParentId ?: "" }
         ).distinctBy { it.identity }
 
-        // 2. Concurrent independent: listed rear lenses, declared sets only.
+        // 2. Concurrent independent first: field evidence (1.12.7) is
+        // that independent PRIVATE pairs sustain ~30 fps while
+        // logical-physical YUV delivers chroma-zero green on the same
+        // phone, so a cached-green logical group must not be retried
+        // before (or instead of) the concurrent experiment. Logical
+        // attempts remain as a later fallback for phones where
+        // concurrent opening is impossible.
+        val concurrentPlanAttempts = mutableListOf<AdaptiveAttempt>()
         val openableRear = rearLenses.filter { it.listed && it.openable }
         if (concurrentSets.isEmpty() &&
             !allowUndeclaredConcurrentExperiment
@@ -2096,21 +2200,22 @@ object AdaptiveMultiCamera {
                 notes += "declared concurrent sets contain no adjacent rear+rear " +
                     "lens group; front+rear sets are not used for rear zoom"
             }
-            attempts += concurrentAttempts.distinctBy { it.identity }
-            if (concurrentAttempts.isEmpty() &&
-                allowUndeclaredConcurrentExperiment
-            ) {
-                // Isolated experiment (adaptive opt-in only): no declared
-                // rear+rear set. Adjacent listed rear pairs are appended
-                // after the logical attempts: the logical YUV pair is
-                // tried first, and only if it cannot sustain the rate
-                // (the field failure: two physical YUV streams plus
-                // physical JPEG readers serialised by the HAL) does the
-                // zero-copy PRIVATE concurrent pair get its proof. A
-                // failure is cached; success is only claimed from
-                // simultaneous frames with correct colour.
+            concurrentPlanAttempts += concurrentAttempts.distinctBy { it.identity }
+            if (allowUndeclaredConcurrentExperiment) {
+                // Isolated experiment (adaptive opt-in only): adjacent
+                // listed rear groups, largest first. Three independent
+                // PRIVATE devices are tried before any pair: that
+                // combination was never tested before 1.12.8 (the old
+                // three-sensor test was logical-physical YUV). A clear
+                // failure is remembered and pair swapping takes over;
+                // success is only claimed from simultaneous frames
+                // with correct colour at the requested rate.
+                val declaredIds = concurrentPlanAttempts
+                    .map { it.lensIds.toSet() }.toSet()
                 val undeclared = adjacentGroups(openableRear)
-                    .filter { it.size == 2 }
+                    .filter { group ->
+                        group.map { it.id }.toSet() !in declaredIds
+                    }
                     .map { group ->
                         AdaptiveAttempt(
                             strategy =
@@ -2118,7 +2223,7 @@ object AdaptiveMultiCamera {
                             openCameraIds = group.map { it.id },
                             lensIds = group.map { it.id },
                             reason = "undeclared concurrent experiment: " +
-                                "adjacent rear pair, real-frame proof " +
+                                "adjacent rear group, real-frame proof " +
                                 "required, original fallback on failure",
                             notes = listOf(
                                 "undeclared",
@@ -2127,13 +2232,19 @@ object AdaptiveMultiCamera {
                         )
                     }
                 if (undeclared.isNotEmpty()) {
-                    notes += "no declared rear+rear concurrent set; " +
-                        "trying undeclared concurrent pairs as an " +
-                        "isolated experiment with frame proof"
-                    attempts += undeclared.distinctBy { it.identity }
+                    notes += "trying undeclared concurrent groups " +
+                        "(largest first) as an isolated experiment " +
+                        "with frame proof"
+                    concurrentPlanAttempts +=
+                        undeclared.distinctBy { it.identity }
                 }
             }
         }
+
+        attempts += concurrentPlanAttempts
+            .sortedByDescending { it.lensIds.size }
+            .distinctBy { it.identity }
+        attempts += orderedLogicalAttempts
 
         // 2b. Hidden experiments (adaptive opt-in only): a hidden logical
         // camera that actually opens can serve physical outputs; hidden

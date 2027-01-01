@@ -30,7 +30,11 @@ import it.frafol.camera.AppLog as Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2106,6 +2110,13 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     private suspend fun closeCamera(closeWaitMs: Long = 1500L) {
+        adaptiveAcceptanceGeneration++
+        adaptiveAcceptanceJob?.cancel()
+        adaptiveAcceptanceJob = null
+        adaptiveAcceptancePending = false
+        adaptiveSwapInFlight = false
+        adaptiveCurrentAttempt = null
+        adaptiveCurrentVariant = null
         if (adaptiveDevices.isNotEmpty() || adaptiveSessions.isNotEmpty() ||
             adaptiveStillReaders.isNotEmpty() || adaptiveActive
         ) {
@@ -3397,17 +3408,17 @@ class Camera2VideoEngine(private val context: Context) {
     //
     // This path is entered only from MainActivity when the user enabled the
     // experiment and the mode is Photo / normal Video / LIVE. It tries, in
-    // order, logical-physical streams and declared concurrent independent
-    // cameras. A stable adjacent pair is preferred; every sensor in
-    // the group is targeted from the first repeating request and
-    // targets never change during use. PRIVATE/OES is tried before
-    // YUV. An attempt must deliver recent, correctly coloured frames
-    // from every sensor at ~90% of the requested rate while all
-    // stream; otherwise it is closed, the failure is remembered for
-    // this build+app version, and the caller rebinds the exact
-    // original route. Lens changes inside an accepted group are GL
-    // source selections only: no HAL target/session change and no
-    // recorder restart.
+    // order, concurrent independent cameras (largest group first:
+    // three PRIVATE devices before pairs) and then logical-physical
+    // streams. Every sensor in the group is targeted from the first
+    // repeating request and targets never change during use. A group
+    // is revealed after recent, correctly coloured frames from every
+    // sensor; ~90% throughput acceptance is then measured for at
+    // least 2 s in the background without blocking the preview, with
+    // a second measurement for a borderline result. Pair changes keep
+    // the anchor/main device, session and surface streaming and
+    // replace only the other device. Lens changes inside a group are
+    // GL source selections only, with no recorder restart.
     // ---------------------------------------------------------------------
 
     data class AdaptiveEngineStatus(
@@ -3590,6 +3601,26 @@ class Camera2VideoEngine(private val context: Context) {
     private var adaptiveBindContext: AdaptiveBindContext? = null
     private var adaptiveCacheLoaded = false
     @Volatile private var adaptiveGeneration = 0L
+    private val adaptiveScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile private var adaptiveAcceptanceJob: Job? = null
+    @Volatile private var adaptiveAcceptanceGeneration = 0L
+    @Volatile private var adaptiveAcceptancePending = false
+    @Volatile private var adaptiveSwapInFlight = false
+    private var adaptiveCurrentAttempt: AdaptiveAttempt? = null
+    private var adaptiveCurrentVariant: AdaptiveStreamVariant? = null
+    private data class AdaptiveAcceptanceContext(
+        val attempt: AdaptiveAttempt,
+        val lenses: List<CameraLens>,
+        val desired: CameraLens,
+        val variant: AdaptiveStreamVariant,
+        val cfg: VideoConfig,
+        val modeName: String,
+        val cacheKey: AdaptiveCacheKey,
+        val unsupportedKey: String,
+        val preserveRecording: Boolean,
+        val previousPartnerLensId: String? = null
+    )
 
     private fun adaptiveCachePrefs() =
         context.getSharedPreferences("adaptive_multi_camera_cache", Context.MODE_PRIVATE)
@@ -3805,11 +3836,14 @@ class Camera2VideoEngine(private val context: Context) {
          * serialising the HAL to about half rate.
          */
         fun rank(strategy: AdaptiveStrategy): Int = when {
-            strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
-                stillMode != AdaptiveStillMode.PHYSICAL_JPEG -> 0
+            // Concurrent PRIVATE first: it is the field-proven ~30 fps
+            // path. Logical-physical YUV (cached chroma-zero green on
+            // Edge) is only a later fallback, never retried first.
             strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
-                outputType == AdaptiveOutputType.PRIVATE -> 1
-            strategy == AdaptiveStrategy.LOGICAL_PHYSICAL -> 2
+                outputType == AdaptiveOutputType.PRIVATE -> 0
+            strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT -> 1
+            strategy == AdaptiveStrategy.LOGICAL_PHYSICAL &&
+                stillMode != AdaptiveStillMode.PHYSICAL_JPEG -> 2
             else -> 3
         }
     }
@@ -4380,6 +4414,26 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     /**
+     * Temporary (borderline) failure: restore the original route for
+     * now without a permanent unsupported verdict. The temporary
+     * cache entry prevents an immediate retry of the same candidate.
+     */
+    private fun fallbackAdaptiveTemporary(reason: String) {
+        if (adaptiveFailureNotified) return
+        adaptiveFailureNotified = true
+        adaptiveRestartPending = false
+        Log.w(tag, reason)
+        publishAdaptiveStatus(
+            adaptiveStatus.copy(
+                active = false, fallbackReason = reason,
+                unsupported = false
+            )
+        )
+        try { onAdaptiveFailure?.invoke(reason) }
+        catch (_: Exception) {}
+    }
+
+    /**
      * Try to open an adaptive group containing the lens wanted at
      * [displayZoom]. Returns true only after every lens in the accepted
      * group delivered a recent frame. On false, everything experimental is
@@ -4428,6 +4482,25 @@ class Camera2VideoEngine(private val context: Context) {
             ?: adaptiveStatus.requestedLensId
         val recorderBefore = recorder
         val startedAt = SystemClock.elapsedRealtime()
+        // Concurrent pair: replace only the partner while the anchor
+        // keeps streaming into the recorder. No hold frame, no
+        // closeAll, encoder/muxer/audio/file untouched.
+        if (!forceCleanRestart &&
+            adaptiveCurrentAttempt?.strategy ==
+                AdaptiveStrategy.CONCURRENT_INDEPENDENT &&
+            adaptiveLenses.size == 2
+        ) {
+            val swapped = swapAdaptivePartner(desiredLensId, displayZoom)
+            Log.i(
+                tag,
+                "Adaptive recording pair swap desired=$desiredLensId " +
+                    "reached=$swapped durationMs=" +
+                    "${SystemClock.elapsedRealtime() - startedAt} " +
+                    "hold=false recorderUntouched=" +
+                    "${recorder === recorderBefore} recording=$recording"
+            )
+            return swapped
+        }
         if (!gl.beginAdaptiveHold(context.cfg.targetFps)) {
             publishAdaptiveStatus(
                 adaptiveStatus.copy(
@@ -4543,6 +4616,43 @@ class Camera2VideoEngine(private val context: Context) {
         // route, with no discovery, camera close or attempts, until
         // explicit Retry or an update changes the key.
         loadAdaptiveCache()
+        // Never reopen the pair/group that is already active and
+        // healthy for a lens inside it (field log 17:41:05-17:41:11
+        // rebuilt [2,0] three times at zoom 0.5). A same-mode,
+        // same-configuration rebind only updates zoom/crop.
+        val sameContext = adaptiveBindContext?.let { ctx ->
+            ctx.cfg == cfg && ctx.modeName == modeName &&
+                ctx.enableStillCapture == enableStillCapture &&
+                ctx.stillAspect == stillAspect && ctx.torch == torch &&
+                ctx.effectiveLenses.map { it.id } ==
+                    effectiveLenses.map { it.id }
+        } == true
+        if (adaptiveActive && sameContext && !preserveRecording &&
+            desiredLensIdOverride == null
+        ) {
+            val desiredHere = effectiveLenses
+                .filter { it.zoomFactor <= displayZoom + 0.001f }
+                .maxByOrNull { it.zoomFactor }
+                ?: effectiveLenses.minByOrNull { it.zoomFactor }
+            if (desiredHere != null &&
+                AdaptiveSwapPolicy.isSameActiveGroup(
+                    adaptiveLensIds, desiredHere.id
+                )
+            ) {
+                if (preview != null && preview.isValid) {
+                    gl.setPreview(preview)
+                    previewSurface = preview
+                }
+                requestAdaptiveZoom(displayZoom, displayZoom)
+                Log.i(
+                    tag,
+                    "Adaptive same active group ${adaptiveLensIds} " +
+                        "desired=${desiredHere.id} zoom=$displayZoom: " +
+                        "no reopen"
+                )
+                return true
+            }
+        }
         val unsupportedKey = adaptiveUnsupportedKey(
             modeName, cfg, enableStillCapture
         )
@@ -4707,12 +4817,11 @@ class Camera2VideoEngine(private val context: Context) {
         var openingDeadlineReached = false
         var sawTemporaryFailure = false
         // Flatten attempt+variant into one evidence-ordered candidate
-        // list: adjacent pair before larger groups, and for a pair the
-        // guaranteed logical YUV+logical-JPEG combination, then the
-        // zero-copy concurrent PRIVATE pair, then physical-JPEG
-        // combinations. A slow logical combination therefore falls
-        // through to concurrent PRIVATE instead of to an even heavier
-        // logical variant.
+        // list: concurrent PRIVATE first (largest group first, so a
+        // three-device PRIVATE group is tried before pairs), then
+        // concurrent YUV, then logical-physical variants. The
+        // logical YUV group with cached chroma-zero green is skipped
+        // by its cache entry and is never retried before concurrent.
         val adaptiveCandidates = attempts.flatMap { attempt ->
             val lenses = attempt.lensIds.mapNotNull { effectiveById[it] }
                 .sortedBy { it.zoomFactor }
@@ -4732,14 +4841,16 @@ class Camera2VideoEngine(private val context: Context) {
         }.sortedWith(
             compareBy<AdaptiveCandidate> {
                 if (desired.id in it.attempt.lensIds) 0 else 1
-            }.thenBy {
-                AdaptivePerformancePolicy.groupRank(
-                    groupFactors = it.lenses.map { lens -> lens.zoomFactor }
-                        .sorted(),
-                    desiredFactor = desired.zoomFactor,
-                    displayZoom = displayZoom
-                )
             }.thenBy { it.variant.rank(it.attempt.strategy) }
+                .thenBy {
+                    AdaptivePerformancePolicy.groupRank(
+                        groupFactors = it.lenses.map { lens ->
+                            lens.zoomFactor
+                        }.sorted(),
+                        desiredFactor = desired.zoomFactor,
+                        displayZoom = displayZoom
+                    )
+                }
                 .thenBy { it.attempt.strategy.ordinal }
         ).let { sorted ->
             if (preserveRecording) {
@@ -4785,8 +4896,16 @@ class Camera2VideoEngine(private val context: Context) {
             // The variant identity is part of the deterministic key:
             // a rejected 4-lens JPEG combination must not block the
             // same group without still readers.
+            // Logical entries keep the v4 schema so a cached green
+            // logical-physical YUV failure stays remembered across
+            // this update; concurrent acceptance semantics changed
+            // (2 s background measurement), so concurrent uses v5.
             val variantKey = cacheKey.copy(
-                mode = modeName + "|stable-v4|" + variant.identity
+                mode = modeName + "|" +
+                    if (attempt.strategy ==
+                        AdaptiveStrategy.LOGICAL_PHYSICAL
+                    ) "stable-v4" else "stable-v5" +
+                    "|" + variant.identity
             )
             when (adaptiveCache.decisionFor(
                 variantKey, SystemClock.elapsedRealtime()
@@ -4834,16 +4953,21 @@ class Camera2VideoEngine(private val context: Context) {
                 modeName = modeName,
                 candidatesById = candidatesById,
                 generation = generation,
-                openingDeadlineMs = openingDeadlineMs
+                openingDeadlineMs = openingDeadlineMs,
+                cacheKey = variantKey,
+                unsupportedKey = unsupportedKey,
+                preserveRecording = preserveRecording
             )
             results += "${attempt.identity} ${variant.identity}: ${outcome.second}"
             if (outcome.first) {
-                adaptiveCache.recordSuccess(
-                    variantKey, SystemClock.elapsedRealtime()
-                )
-                saveAdaptiveCache()
                 adaptiveCurrentCacheKey = variantKey
-                clearAdaptiveUnsupported(unsupportedKey)
+                if (!adaptiveAcceptancePending) {
+                    adaptiveCache.recordSuccess(
+                        variantKey, SystemClock.elapsedRealtime()
+                    )
+                    saveAdaptiveCache()
+                    clearAdaptiveUnsupported(unsupportedKey)
+                }
                 adaptiveAttemptResults = results.toList()
                 adaptiveBindContext = AdaptiveBindContext(
                     preview, cfg, modeName, effectiveLenses,
@@ -4854,17 +4978,26 @@ class Camera2VideoEngine(private val context: Context) {
                 publishAdaptiveStatus(
                     adaptiveStatus.copy(
                         attemptSummary = results.toList(),
-                        fallbackReason = if (restoredPrevious) {
-                            "reconfigure to lens ${desired.id} failed; " +
-                                "restored previous group, file " +
-                                "continued on held frame"
-                        } else null
+                        fallbackReason = when {
+                            restoredPrevious ->
+                                "reconfigure to lens ${desired.id} " +
+                                    "failed; restored previous group, " +
+                                    "file continued"
+                            adaptiveAcceptancePending ->
+                                "performance acceptance measuring in " +
+                                    "background"
+                            else -> null
+                        }
                     )
                 )
                 Log.i(
                     tag,
-                    "Adaptive accepted ${attempt.identity} " +
-                        "${variant.identity} results=$results"
+                    "Adaptive " +
+                        if (adaptiveAcceptancePending) {
+                            "revealed, acceptance measuring"
+                        } else "accepted" +
+                        " ${attempt.identity} ${variant.identity} " +
+                        "results=$results"
                 )
                 return !restoredPrevious
             }
@@ -4951,7 +5084,10 @@ class Camera2VideoEngine(private val context: Context) {
         modeName: String,
         candidatesById: Map<String, AdaptiveLensCandidate>,
         generation: Long,
-        openingDeadlineMs: Long
+        openingDeadlineMs: Long,
+        cacheKey: AdaptiveCacheKey,
+        unsupportedKey: String,
+        preserveRecording: Boolean
     ): Pair<Boolean, String> {
         fun remainingMs(): Long =
             openingDeadlineMs - SystemClock.elapsedRealtime()
@@ -5383,128 +5519,21 @@ class Camera2VideoEngine(private val context: Context) {
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "adaptive bind aborted by lifecycle pause"
         }
-        // Performance acceptance in the exact stable configuration
-        // used for switching: all sensors targeted/streaming. Every
-        // source plus drawn output must sustain about 90% of the
-        // requested rate without growing frame age. No resolution
-        // retries: a slow group/transport is rejected and the next
-        // evidence-ordered attempt, or the original route, is used.
-        if (remainingMs() <
-            AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
-        ) {
-            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
-            return deadlineOutcome()
-        }
+        // Colour proof passed on every sensor: reveal now and
+        // measure performance acceptance in the background for at
+        // least 2 s after warmup (see launchAdaptiveAcceptance).
+        // The preview is never blocked by the measurement; a
+        // borderline result gets a second measurement instead of an
+        // immediate fallback, and only a clear failure downgrades
+        // (triple -> pair keeping the anchor) or restores original.
         gl.requestAdaptiveSource(desired.id)
-        // Colour proof passed on every sensor: reveal, then measure
-        // performance in the exact visible configuration. Colour is
-        // rechecked mid-window and at the end; a group that turns
-        // green is hidden again before it is closed.
         gl.endAdaptiveColourProofHold()
-        kotlinx.coroutines.delay(150)
-        val perfStart = gl.adaptiveStatus()
-        val perfStartMs = SystemClock.elapsedRealtime()
-        kotlinx.coroutines.delay(350)
-        val midColour = gl.adaptiveColourProof()
-        if (midColour.greenSourceIds.isNotEmpty()) {
-            gl.beginAdaptiveColourProofHold()
-            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
-            return false to "green frame content on lens(es) " +
-                "${midColour.greenSourceIds.joinToString(",")} with " +
-                "${variant.outputType} during performance proof; " +
-                "format mismatch, group unsupported"
-        }
-        kotlinx.coroutines.delay(350)
-        val endColour = gl.adaptiveColourProof()
-        if (endColour.greenSourceIds.isNotEmpty()) {
-            gl.beginAdaptiveColourProofHold()
-            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
-            return false to "green frame content on lens(es) " +
-                "${endColour.greenSourceIds.joinToString(",")} with " +
-                "${variant.outputType} during performance proof; " +
-                "format mismatch, group unsupported"
-        }
-        val perfEnd = gl.adaptiveStatus()
-        val perfWindowMs =
-            (SystemClock.elapsedRealtime() - perfStartMs).coerceAtLeast(1L)
-        val perfDisplayedId = perfEnd.displayedSourceId ?: desired.id
-        val perfStartSource = perfStart.sources
-            .firstOrNull { it.id == perfDisplayedId }
-        val perfEndSource = perfEnd.sources
-            .firstOrNull { it.id == perfDisplayedId }
-        val displayedFps = if (perfStartSource != null &&
-            perfEndSource != null
-        ) {
-            (perfEndSource.receivedFrameCount -
-                perfStartSource.receivedFrameCount).coerceAtLeast(0L) *
-                1_000f / perfWindowMs
-        } else {
-            perfEndSource?.fps ?: 0f
-        }
-        val drawnFps = if (gl.isAdaptiveHoldActive) {
-            displayedFps
-        } else {
-            (perfEnd.drawnFrameCount - perfStart.drawnFrameCount)
-                .coerceAtLeast(0L) * 1_000f / perfWindowMs
-        }
-        val perfSample = AdaptivePerformanceSample(
-            requestedFps = cfg.targetFps,
-            displayedSourceFps = displayedFps,
-            drawnFps = drawnFps,
-            frameAgeMs = perfEnd.displayedFrameAgeMs,
-            frameAgeStartMs = perfStart.displayedFrameAgeMs,
-            windowMs = perfWindowMs,
-            uploadMs = perfEndSource?.uploadMsEma ?: 0f,
-            drawMs = perfEnd.drawMsEma
-        )
-        val sourceFps = lenses.associate { lens ->
-            val start = perfStart.sources.firstOrNull { it.id == lens.id }
-            val end = perfEnd.sources.firstOrNull { it.id == lens.id }
-            lens.id to if (start != null && end != null) {
-                (end.receivedFrameCount - start.receivedFrameCount)
-                    .coerceAtLeast(0L) * 1_000f / perfWindowMs
-            } else {
-                0f
-            }
-        }
-        val perfVerdict = AdaptivePerformancePolicy
-            .evaluateStableGroup(perfSample, sourceFps)
+        glStatus = gl.adaptiveStatus()
+        val perfEndSource = glStatus.sources
+            .firstOrNull { it.id == desired.id }
+        val drawnFps = glStatus.drawnFps
         val cpuPercent = sampleProcessCpuPercent()
         val thermal = thermalStatusName()
-        val perfLine = "attempt=${attempt.identity} variant=${variant.identity} " +
-            perfSample.describe() +
-            " sources=" + perfEnd.sources.joinToString(",") { source ->
-                "${source.id}:rx=${"%.1f".format(source.fps)}" +
-                    "/up=${source.uploadedFrameCount}" +
-                    "/hiddenDropped=${source.hiddenDroppedFrameCount}" +
-                    "/ageMs=${source.frameAgeMs}" +
-                    "/sensorAgeMs=${source.sensorAgeMs}" +
-                    "/meanRgb=" + source.meanRgb.joinToString(",") {
-                        "%.3f".format(it)
-                    } +
-                    "/dataSpace=${source.dataSpace}" +
-                    "/uploadMs=${"%.2f".format(source.uploadMsEma)}" +
-                    "/path=${source.yuvUploadPath}"
-            } +
-            " switchLatencyMs=${perfEnd.lastSwitchLatencyMs}" +
-            " cpu=" + (if (cpuPercent >= 0f) {
-                "${"%.0f".format(cpuPercent)}%"
-            } else "unknown") +
-            " thermal=$thermal verdict=${perfVerdict.reason}"
-        lastAdaptivePerformance =
-            (lastAdaptivePerformance + perfLine).takeLast(12)
-        Log.i(tag, "Adaptive performance $perfLine")
-        if (!perfVerdict.accepted) {
-            gl.beginAdaptiveColourProofHold()
-            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
-            return false to perfVerdict.reason +
-                "; group rejected at single variant"
-        }
-        if (generation != adaptiveGeneration || adaptiveLifecyclePaused) {
-            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
-            return false to "adaptive bind aborted by lifecycle pause"
-        }
-        glStatus = perfEnd
 
         adaptiveDevices = devices
         adaptiveSessions = sessions
@@ -5594,10 +5623,14 @@ class Camera2VideoEngine(private val context: Context) {
                 frameAgeMs = glStatus.displayedFrameAgeMs,
                 processCpuPercent = cpuPercent,
                 thermalStatus = thermal,
-                targetLensIds = lenses.map { it.id }
+                targetLensIds = lenses.map { it.id },
+                fallbackReason = "performance acceptance measuring " +
+                    "in background"
             )
         )
-        adaptiveAcceptedAtMs = SystemClock.elapsedRealtime()
+        adaptiveCurrentAttempt = attempt
+        adaptiveCurrentVariant = variant
+        adaptiveAcceptedAtMs = 0L
         adaptiveLowPerformanceSinceMs = 0L
         Log.i(
             tag,
@@ -5610,7 +5643,922 @@ class Camera2VideoEngine(private val context: Context) {
                 "sensors=${lenses.size} stable=true " +
                 "sourceFps=${glStatus.sources.map { it.id to it.fps }}"
         )
-        return true to "accepted, stable-group frames, colour and every-sensor performance verified"
+        launchAdaptiveAcceptance(
+            AdaptiveAcceptanceContext(
+                attempt = attempt,
+                lenses = lenses.sortedBy { it.zoomFactor },
+                desired = desired,
+                variant = variant,
+                cfg = cfg,
+                modeName = modeName,
+                cacheKey = cacheKey,
+                unsupportedKey = unsupportedKey,
+                preserveRecording = preserveRecording
+            )
+        )
+        return true to "revealed after frame and colour proof; " +
+            "performance acceptance measuring in background"
+    }
+
+
+
+    private fun adaptiveAttemptForGroup(
+        lenses: List<CameraLens>,
+        reason: String
+    ): AdaptiveAttempt = AdaptiveAttempt(
+        strategy = AdaptiveStrategy.CONCURRENT_INDEPENDENT,
+        lensIds = lenses.map { it.id },
+        openCameraIds = lenses.map { it.id },
+        logicalParentId = null,
+        reason = reason,
+        notes = listOf("undeclared concurrent experiment: $reason")
+    )
+
+    private fun adaptiveVariantForGroup(
+        attempt: AdaptiveAttempt,
+        lenses: List<CameraLens>,
+        base: AdaptiveStreamVariant,
+        cfg: VideoConfig,
+        enableStillCapture: Boolean
+    ): AdaptiveStreamVariant {
+        val candidatesById = adaptiveDiscovery?.candidates
+            ?.associateBy { it.id }.orEmpty()
+        val variants = adaptiveStreamVariants(
+            attempt, lenses, cfg, enableStillCapture, candidatesById
+        )
+        return variants.firstOrNull {
+            it.outputType == base.outputType &&
+                it.stillMode == base.stillMode
+        } ?: variants.firstOrNull() ?: base.copy(
+            sizes = lenses.associate { lens ->
+                lens.id to (base.sizes[lens.id]
+                    ?: base.sizes.values.first())
+            }
+        )
+    }
+
+    private fun adaptiveCacheKeyFor(
+        attempt: AdaptiveAttempt,
+        variant: AdaptiveStreamVariant,
+        modeName: String,
+        cfg: VideoConfig
+    ): AdaptiveCacheKey = AdaptiveCacheKey.create(
+        fingerprint = Build.FINGERPRINT ?: "",
+        appVersion = BuildConfig.VERSION_NAME,
+        apiLevel = Build.VERSION.SDK_INT,
+        cameraIds = attempt.openCameraIds + attempt.lensIds,
+        mode = attempt.strategy.name + "|" + modeName,
+        resolution = variant.sizes.values.firstOrNull()?.let {
+            AdaptiveStreamSize(it.width, it.height)
+        },
+        fps = cfg.targetFps,
+        outputType = variant.outputType
+    ).copy(
+        mode = modeName + "|" +
+            if (attempt.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL) {
+                "stable-v4"
+            } else "stable-v5" +
+            "|" + variant.identity
+    )
+
+    /**
+     * Background performance acceptance: warmup, then at least 2 s
+     * of measurement while the preview (already revealed after
+     * colour proof) keeps running. Borderline earns a second
+     * measurement; it never becomes a permanent failure.
+     */
+    private fun launchAdaptiveAcceptance(ctx: AdaptiveAcceptanceContext) {
+        val generation = ++adaptiveAcceptanceGeneration
+        adaptiveAcceptanceJob?.cancel()
+        adaptiveAcceptancePending = true
+        adaptiveCurrentCacheKey = ctx.cacheKey
+        adaptiveCurrentUnsupportedKey = ctx.unsupportedKey
+        Log.i(
+            tag,
+            "Adaptive acceptance measuring attempt=${ctx.attempt.identity} " +
+                "variant=${ctx.variant.identity} warmupMs=" +
+                "${AdaptiveAcceptancePolicy.WARMUP_MS} measurementMs=" +
+                "${AdaptiveAcceptancePolicy.MEASUREMENT_MS} " +
+                "nonBlocking=true"
+        )
+        adaptiveAcceptanceJob = adaptiveScope.launch {
+            try {
+                var measurement = 1
+                while (true) {
+                    val verdict = measureAdaptiveAcceptance(
+                        ctx, measurement, generation
+                    ) ?: return@launch
+                    if (generation != adaptiveAcceptanceGeneration) {
+                        return@launch
+                    }
+                    when (AdaptiveAcceptancePolicy.decide(
+                        verdict, measurement
+                    )) {
+                        AdaptiveAcceptancePolicy.Decision.ACCEPT -> {
+                            adaptiveAcceptancePending = false
+                            adaptiveAcceptedAtMs =
+                                SystemClock.elapsedRealtime()
+                            adaptiveLowPerformanceSinceMs = 0L
+                            adaptiveCache.recordSuccess(
+                                ctx.cacheKey,
+                                SystemClock.elapsedRealtime()
+                            )
+                            saveAdaptiveCache()
+                            clearAdaptiveUnsupported(ctx.unsupportedKey)
+                            publishAdaptiveStatus(
+                                adaptiveStatus.copy(fallbackReason = null)
+                            )
+                            Log.i(
+                                tag,
+                                "Adaptive acceptance accepted " +
+                                    "attempt=${ctx.attempt.identity} " +
+                                    "measurement=$measurement " +
+                                    verdict.reason
+                            )
+                            return@launch
+                        }
+                        AdaptiveAcceptancePolicy.Decision.MEASURE_AGAIN -> {
+                            Log.i(
+                                tag,
+                                "Adaptive acceptance borderline; " +
+                                    "second measurement instead of " +
+                                    "fallback, no permanent failure: " +
+                                    verdict.reason
+                            )
+                            measurement++
+                        }
+                        AdaptiveAcceptancePolicy.Decision.REJECT -> {
+                            handleAdaptiveAcceptanceReject(
+                                ctx, verdict, generation
+                            )
+                            return@launch
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (generation == adaptiveAcceptanceGeneration) {
+                    adaptiveAcceptancePending = false
+                    Log.w(tag, "Adaptive acceptance aborted", e)
+                }
+            }
+        }
+    }
+
+    private suspend fun measureAdaptiveAcceptance(
+        ctx: AdaptiveAcceptanceContext,
+        measurement: Int,
+        generation: Long
+    ): AdaptivePerformanceVerdict? {
+        if (measurement == 1) {
+            kotlinx.coroutines.delay(AdaptiveAcceptancePolicy.WARMUP_MS)
+        }
+        if (generation != adaptiveAcceptanceGeneration ||
+            !adaptiveActive ||
+            adaptiveLensIds.toSet() != ctx.lenses.map { it.id }.toSet()
+        ) return null
+        val start = gl.adaptiveStatus()
+        val startMs = SystemClock.elapsedRealtime()
+        kotlinx.coroutines.delay(AdaptiveAcceptancePolicy.MEASUREMENT_MS)
+        if (generation != adaptiveAcceptanceGeneration ||
+            !adaptiveActive ||
+            adaptiveLensIds.toSet() != ctx.lenses.map { it.id }.toSet()
+        ) return null
+        val colour = gl.adaptiveColourProof()
+        val end = gl.adaptiveStatus()
+        val windowMs =
+            (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+        val displayedId = end.displayedSourceId ?: ctx.desired.id
+        fun sourceFps(id: String): Float {
+            val s = start.sources.firstOrNull { it.id == id }
+            val e = end.sources.firstOrNull { it.id == id }
+            return if (s != null && e != null) {
+                (e.receivedFrameCount - s.receivedFrameCount)
+                    .coerceAtLeast(0L) * 1_000f / windowMs
+            } else 0f
+        }
+        val drawnFps = (end.drawnFrameCount - start.drawnFrameCount)
+            .coerceAtLeast(0L) * 1_000f / windowMs
+        val sample = AdaptivePerformanceSample(
+            requestedFps = ctx.cfg.targetFps,
+            displayedSourceFps = sourceFps(displayedId),
+            drawnFps = drawnFps,
+            frameAgeMs = end.displayedFrameAgeMs,
+            frameAgeStartMs = start.displayedFrameAgeMs,
+            windowMs = windowMs,
+            uploadMs = end.sources.firstOrNull { it.id == displayedId }
+                ?.uploadMsEma ?: 0f,
+            drawMs = end.drawMsEma
+        )
+        val sourceFps = ctx.lenses.associate { it.id to sourceFps(it.id) }
+        val verdict = if (colour.greenSourceIds.isNotEmpty()) {
+            AdaptivePerformanceVerdict(
+                accepted = false,
+                reason = "green frame content on lens(es) " +
+                    colour.greenSourceIds.joinToString(",") +
+                    " during acceptance; group unsupported",
+                requiredFps = ctx.cfg.targetFps *
+                    AdaptivePerformancePolicy.REQUIRED_FRACTION
+            )
+        } else {
+            AdaptivePerformancePolicy.evaluateStableGroup(
+                sample, sourceFps
+            )
+        }
+        val line = "attempt=${ctx.attempt.identity} " +
+            "variant=${ctx.variant.identity} measurement=$measurement " +
+            "windowMs=$windowMs " + sample.describe() +
+            " sources=" + sourceFps.entries.joinToString(",") {
+                "${it.key}:${"%.1f".format(it.value)}fps"
+            } + " verdict=${verdict.reason} " +
+            "borderline=${verdict.borderline}"
+        lastAdaptivePerformance =
+            (lastAdaptivePerformance + line).takeLast(12)
+        Log.i(tag, "Adaptive acceptance $line")
+        return verdict
+    }
+
+    private suspend fun handleAdaptiveAcceptanceReject(
+        ctx: AdaptiveAcceptanceContext,
+        verdict: AdaptivePerformanceVerdict,
+        generation: Long
+    ) {
+        if (generation != adaptiveAcceptanceGeneration) return
+        adaptiveAcceptancePending = false
+        val failureReason = when {
+            verdict.borderline ->
+                AdaptiveFailureReason.PERFORMANCE_BORDERLINE
+            verdict.reason.contains("green frame", true) ->
+                AdaptiveFailureReason.STREAM_CONFIGURATION_UNSUPPORTED
+            else -> AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET
+        }
+        adaptiveCache.recordFailure(
+            ctx.cacheKey, failureReason, SystemClock.elapsedRealtime()
+        )
+        saveAdaptiveCache()
+        Log.w(
+            tag,
+            "Adaptive acceptance rejected attempt=${ctx.attempt.identity} " +
+                "borderline=${verdict.borderline} " +
+                "permanent=${!verdict.borderline}: ${verdict.reason}"
+        )
+        // Triple -> pair: close only the extra partner, keep the
+        // anchor (and the other partner) streaming, then measure
+        // the pair. The triple failure stays remembered.
+        if (ctx.lenses.size > 2 &&
+            ctx.attempt.strategy ==
+                AdaptiveStrategy.CONCURRENT_INDEPENDENT
+        ) {
+            val bindCtx = adaptiveBindContext
+            val effective = bindCtx?.effectiveLenses
+                ?.sortedBy { it.zoomFactor }.orEmpty()
+            val focusId = adaptiveStatus.displayedLensId ?: ctx.desired.id
+            val pair = effective.zipWithNext()
+                .map { listOf(it.first, it.second) }
+                .filter { pair ->
+                    focusId in pair.map { it.id } &&
+                        pair.all { lens ->
+                            lens.id in ctx.lenses.map { it.id }
+                        }
+                }
+                .minByOrNull { pair ->
+                    pair.minOf { kotlin.math.abs(it.zoomFactor - 1f) }
+                }
+            val extra = pair?.let { chosen ->
+                ctx.lenses.firstOrNull { lens ->
+                    lens.id !in chosen.map { it.id }
+                }
+            }
+            if (bindCtx != null && pair != null && extra != null) {
+                val keepId = pair.minByOrNull {
+                    kotlin.math.abs(it.zoomFactor - 1f)
+                }!!.id
+                if (removeAdaptivePartnerInternal(extra.id, keepId)) {
+                    val pairAttempt = adaptiveAttemptForGroup(
+                        pair, "triple downgrade pair"
+                    )
+                    val pairVariant = adaptiveVariantForGroup(
+                        pairAttempt, pair, ctx.variant, ctx.cfg,
+                        bindCtx.enableStillCapture
+                    )
+                    adaptiveCurrentAttempt = pairAttempt
+                    adaptiveCurrentVariant = pairVariant
+                    Log.i(
+                        tag,
+                        "Adaptive triple downgraded to pair " +
+                            "${pair.map { it.id }}; removed=${extra.id} " +
+                            "keptAnchor=$keepId streaming"
+                    )
+                    launchAdaptiveAcceptance(
+                        ctx.copy(
+                            attempt = pairAttempt,
+                            lenses = pair,
+                            desired = pair.firstOrNull {
+                                it.id == focusId
+                            } ?: pair.first(),
+                            variant = pairVariant,
+                            cacheKey = adaptiveCacheKeyFor(
+                                pairAttempt, pairVariant,
+                                ctx.modeName, ctx.cfg
+                            ),
+                            previousPartnerLensId = null
+                        )
+                    )
+                    return
+                }
+            }
+        }
+        // Pair swap that cannot sustain the rate: swap back keeping
+        // the anchor streaming. Restored pair is measured again.
+        val previousPartner = ctx.previousPartnerLensId
+        if (previousPartner != null && adaptiveActive) {
+            val restored = swapAdaptivePartnerInternal(
+                previousPartner, adaptiveLastDestinationZoom,
+                restore = true
+            )
+            if (restored) return
+        }
+        if (recording || ctx.preserveRecording) {
+            // Never interrupt the file for acceptance.
+            adaptiveAcceptedAtMs = SystemClock.elapsedRealtime()
+            if (!verdict.borderline) {
+                markAdaptiveUnsupported(
+                    ctx.unsupportedKey, verdict.reason
+                )
+            }
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    fallbackReason = "performance acceptance failed " +
+                        "while recording; file continued: " +
+                        verdict.reason,
+                    unsupported = !verdict.borderline
+                )
+            )
+            Log.w(
+                tag,
+                "Adaptive acceptance failed while recording; " +
+                    "encoder/muxer/audio/file untouched"
+            )
+            return
+        }
+        if (verdict.borderline) {
+            fallbackAdaptiveTemporary(
+                verdict.reason +
+                    "; temporary borderline failure, original route"
+            )
+        } else {
+            fallbackAdaptiveUnsupported(verdict.reason)
+        }
+    }
+
+    /**
+     * Closes only [extraLensId] (session/device/reader/GL source)
+     * while [keepLensId] keeps streaming and displaying.
+     */
+    private suspend fun removeAdaptivePartnerInternal(
+        extraLensId: String,
+        keepLensId: String
+    ): Boolean {
+        val startMs = SystemClock.elapsedRealtime()
+        val keepBefore = gl.adaptiveStatus().sources
+            .firstOrNull { it.id == keepLensId }
+        gl.requestAdaptiveSource(keepLensId)
+        try { adaptiveSessions[extraLensId]?.stopRepeating() }
+        catch (_: Exception) {}
+        try { adaptiveSessions[extraLensId]?.close() }
+        catch (_: Exception) {}
+        try {
+            adaptiveStillReaders[extraLensId]
+                ?.setOnImageAvailableListener(null, null)
+        } catch (_: Exception) {}
+        try { adaptiveStillReaders[extraLensId]?.close() }
+        catch (_: Exception) {}
+        try { adaptiveDevices[extraLensId]?.close() }
+        catch (_: Exception) {}
+        withTimeoutOrNull(700L) {
+            while (extraLensId in busy) kotlinx.coroutines.delay(10)
+        }
+        val removed = gl.awaitRemoveAdaptiveSource(extraLensId, keepLensId)
+        if (!removed) return false
+        adaptiveDevices = adaptiveDevices - extraLensId
+        adaptiveSessions = adaptiveSessions - extraLensId
+        adaptiveBuilders = adaptiveBuilders - extraLensId
+        adaptiveLensDeviceIds = adaptiveLensDeviceIds - extraLensId
+        adaptiveStillReaders = adaptiveStillReaders - extraLensId
+        adaptiveSurfaces = adaptiveSurfaces - extraLensId
+        adaptiveLenses = adaptiveLenses.filter { it.id != extraLensId }
+        adaptiveStreamSizes = adaptiveStreamSizes - extraLensId
+        adaptiveTargetLensIds = adaptiveLenses.map { it.id }.toSet()
+        adaptiveVisibleLensId = keepLensId
+        val keepAfter = gl.adaptiveStatus().sources
+            .firstOrNull { it.id == keepLensId }
+        val keepFrames = if (keepBefore != null && keepAfter != null) {
+            (keepAfter.receivedFrameCount -
+                keepBefore.receivedFrameCount).coerceAtLeast(0L)
+        } else 0L
+        publishAdaptiveStatus(
+            adaptiveStatus.copy(
+                activeLensIds = adaptiveLenses.map { it.id },
+                targetLensIds = adaptiveLenses.map { it.id },
+                requestedLensId = keepLensId,
+                displayedLensId = keepLensId
+            )
+        )
+        Log.i(
+            tag,
+            "Adaptive partner removed extra=$extraLensId " +
+                "keep=$keepLensId durationMs=" +
+                "${SystemClock.elapsedRealtime() - startMs} " +
+                "keepFramesDuringRemove=$keepFrames " +
+                "keepContinued=${keepFrames > 0L}"
+        )
+        return true
+    }
+
+    private data class AdaptivePartnerSession(
+        val device: CameraDevice,
+        val session: CameraCaptureSession,
+        val builder: CaptureRequest.Builder
+    )
+
+    private suspend fun openAdaptivePartner(
+        lens: CameraLens,
+        surface: Surface,
+        reader: ImageReader?,
+        variant: AdaptiveStreamVariant,
+        cfg: VideoConfig
+    ): AdaptivePartnerSession? {
+        awaitIdleFor(lens.id, 700L)
+        val dev = openDevice(lens.id, timeoutMs = 1_800L) ?: return null
+        val outputs = mutableListOf(
+            OutputConfiguration(surface).apply {
+                if (Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.TIRAMISU
+                ) {
+                    try {
+                        setStreamUseCase(
+                            if (variant.withStillReaders) {
+                                CameraMetadata
+                                    .SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW
+                                    .toLong()
+                            } else {
+                                CameraMetadata
+                                    .SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD
+                                    .toLong()
+                            }
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+        )
+        if (reader != null) {
+            outputs += OutputConfiguration(reader.surface).apply {
+                if (Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.TIRAMISU
+                ) {
+                    try {
+                        setStreamUseCase(
+                            CameraMetadata
+                                .SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE
+                                .toLong()
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        val sessionConfig = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            outputs,
+            { command -> handler.post(command) },
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {}
+                override fun onConfigureFailed(s: CameraCaptureSession) {}
+            }
+        )
+        if (cfg.aeFpsRangeAdvertised) {
+            try {
+                val params = dev.createCaptureRequest(
+                    CameraDevice.TEMPLATE_RECORD
+                )
+                params.set(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    cfg.fpsRange
+                )
+                sessionConfig.setSessionParameters(params.build())
+            } catch (_: Exception) {}
+        }
+        val session = createAdaptiveSession(
+            dev, sessionConfig, timeoutMs = 1_500L
+        )
+        if (session == null) {
+            try { dev.close() } catch (_: Exception) {}
+            return null
+        }
+        return try {
+            val builder = adaptiveRequestBuilder(
+                dev, lens.id, listOf(surface), cfg,
+                logicalZoomRatio = 1f
+            )
+            session.setRepeatingRequest(
+                builder.build(), captureCallback, handler
+            )
+            AdaptivePartnerSession(dev, session, builder)
+        } catch (e: Exception) {
+            Log.w(tag, "Adaptive partner repeating failed", e)
+            try { session.close() } catch (_: Exception) {}
+            try { dev.close() } catch (_: Exception) {}
+            null
+        }
+    }
+
+    /**
+     * Concurrent pair swap keeping the anchor/main device, session
+     * and surface open and streaming (GL crop follows the spring
+     * zoom) while only the other device is replaced. Switches to
+     * the new sensor only on its first recent, colour-cleared frame
+     * and only when the zoom threshold has been crossed. No
+     * closeAll, no hold frame; recording file is untouched.
+     */
+    suspend fun swapAdaptivePartner(
+        desiredLensId: String,
+        displayZoom: Float
+    ): Boolean = swapAdaptivePartnerInternal(
+        desiredLensId, displayZoom, restore = false
+    )
+
+    private suspend fun swapAdaptivePartnerInternal(
+        desiredLensId: String,
+        displayZoom: Float,
+        restore: Boolean
+    ): Boolean {
+        val bindCtx = adaptiveBindContext ?: return false
+        val currentAttempt = adaptiveCurrentAttempt ?: return false
+        val currentVariant = adaptiveCurrentVariant ?: return false
+        if (!adaptiveActive || adaptiveSwapInFlight ||
+            currentAttempt.strategy !=
+                AdaptiveStrategy.CONCURRENT_INDEPENDENT ||
+            adaptiveLenses.size != 2
+        ) return false
+        if (desiredLensId in adaptiveLensIds) {
+            requestAdaptiveZoom(displayZoom, displayZoom)
+            return true
+        }
+        val effective = bindCtx.effectiveLenses
+            .sortedBy { it.zoomFactor }
+        val desired = effective.firstOrNull { it.id == desiredLensId }
+            ?: return false
+        val destinationPair = effective.zipWithNext()
+            .map { listOf(it.first, it.second) }
+            .filter { pair ->
+                desiredLensId in pair.map { it.id } &&
+                    pair.any { it.id in adaptiveLensIds }
+            }
+            .minByOrNull { pair ->
+                pair.filter { it.id in adaptiveLensIds }
+                    .minOf { kotlin.math.abs(it.zoomFactor - 1f) }
+            } ?: return false
+        val factorById = effective.associate { it.id to it.zoomFactor }
+        val anchorId = AdaptiveSwapPolicy.anchorLensId(
+            adaptiveLensIds, destinationPair.map { it.id }, factorById
+        ) ?: return false
+        val oldPartnerId = AdaptiveSwapPolicy.partnerToReplace(
+            adaptiveLensIds, destinationPair.map { it.id }, factorById
+        ) ?: return false
+        val anchor = effective.first { it.id == anchorId }
+        val oldPartner = effective.first { it.id == oldPartnerId }
+        val destinationAttempt = adaptiveAttemptForGroup(
+            destinationPair, "concurrent pair swap"
+        )
+        val destinationVariant = adaptiveVariantForGroup(
+            destinationAttempt, destinationPair, currentVariant,
+            bindCtx.cfg, bindCtx.enableStillCapture
+        )
+        // A destination pair already remembered as failed (clear
+        // failure persistently, borderline temporarily) is not
+        // swapped to again on every zoom crossing.
+        val destinationCacheKey = adaptiveCacheKeyFor(
+            destinationAttempt, destinationVariant,
+            bindCtx.modeName, bindCtx.cfg
+        )
+        when (adaptiveCache.decisionFor(
+            destinationCacheKey, SystemClock.elapsedRealtime()
+        )) {
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE,
+            AdaptiveCacheDecision.SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY -> {
+                if (!restore) {
+                    Log.i(
+                        tag,
+                        "Adaptive pair swap to $desiredLensId skipped: " +
+                            "destination pair failure remembered; " +
+                            "anchor keeps streaming with GL crop"
+                    )
+                    gl.setDisplayMag(displayZoom)
+                    gl.requestAdaptiveSource(anchorId)
+                    return false
+                }
+            }
+            else -> Unit
+        }
+        val newReader = if (
+            destinationVariant.stillMode ==
+                AdaptiveStillMode.PHYSICAL_JPEG
+        ) {
+            createAdaptiveStillReader(destinationAttempt, desired)
+                ?: return false
+        } else null
+
+        adaptiveSwapInFlight = true
+        adaptiveReconfiguring = true
+        adaptiveAcceptanceGeneration++
+        adaptiveAcceptanceJob?.cancel()
+        adaptiveAcceptancePending = false
+        val swapStartMs = SystemClock.elapsedRealtime()
+        val recorderBefore = recorder
+        val beforeStatus = gl.adaptiveStatus()
+        val anchorBefore = beforeStatus.sources
+            .firstOrNull { it.id == anchorId }
+        // Anchor streams with GL crop toward the destination while
+        // the partner is replaced.
+        gl.setDisplayMag(displayZoom)
+        gl.requestAdaptiveSource(anchorId)
+        adaptiveVisibleLensId = anchorId
+        Log.i(
+            tag,
+            "Adaptive pair swap start ${adaptiveLensIds} -> " +
+                "${destinationPair.map { it.id }} anchor=$anchorId " +
+                "replace=$oldPartnerId open=$desiredLensId " +
+                "zoom=$displayZoom recording=$recording " +
+                "closeAll=false hold=false"
+        )
+        var newSurface: Surface? = null
+        var partner: AdaptivePartnerSession? = null
+        var glReplaced = false
+        suspend fun restoreOldPartner(): Boolean {
+            // Anchor never closed; reopen only the old partner.
+            try { partner?.session?.stopRepeating() }
+            catch (_: Exception) {}
+            try { partner?.session?.close() } catch (_: Exception) {}
+            try { partner?.device?.close() } catch (_: Exception) {}
+            try {
+                newReader?.setOnImageAvailableListener(null, null)
+            } catch (_: Exception) {}
+            try { newReader?.close() } catch (_: Exception) {}
+            withTimeoutOrNull(700L) {
+                while (desiredLensId in busy) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+            val oldSize = currentVariant.sizes[oldPartnerId]
+                ?: currentVariant.sizes.values.first()
+            val restoredSurface = if (glReplaced) {
+                gl.awaitReplaceAdaptiveSource(
+                    desiredLensId,
+                    GlAdaptiveSourceConfig(
+                        id = oldPartnerId,
+                        lensFactor = oldPartner.zoomFactor,
+                        sensorOrientationDegrees =
+                            sensorOrientationOf(oldPartnerId),
+                        width = oldSize.width,
+                        height = oldSize.height,
+                        kind = if (currentVariant.outputType ==
+                            AdaptiveOutputType.YUV_420_888
+                        ) GlAdaptiveSourceKind.YUV_420_888
+                        else GlAdaptiveSourceKind.OES
+                    ),
+                    anchorId
+                )
+            } else {
+                adaptiveSurfaces[oldPartnerId]
+            } ?: return false
+            val restoredReader = if (
+                currentVariant.stillMode ==
+                    AdaptiveStillMode.PHYSICAL_JPEG
+            ) {
+                createAdaptiveStillReader(
+                    currentAttempt, oldPartner
+                )
+            } else null
+            val restored = openAdaptivePartner(
+                oldPartner, restoredSurface, restoredReader,
+                currentVariant, bindCtx.cfg
+            )
+            if (restored == null) {
+                try { restoredReader?.close() } catch (_: Exception) {}
+                return false
+            }
+            adaptiveDevices = adaptiveDevices +
+                (oldPartnerId to restored.device)
+            adaptiveSessions = adaptiveSessions +
+                (oldPartnerId to restored.session)
+            adaptiveBuilders = adaptiveBuilders +
+                (oldPartnerId to restored.builder)
+            adaptiveSurfaces = adaptiveSurfaces +
+                (oldPartnerId to restoredSurface)
+            if (restoredReader != null) {
+                adaptiveStillReaders = adaptiveStillReaders +
+                    (oldPartnerId to restoredReader)
+            }
+            Log.i(
+                tag,
+                "Adaptive pair swap restored old partner " +
+                    "$oldPartnerId; anchor $anchorId kept streaming"
+            )
+            return true
+        }
+        try {
+            // Close only the old partner.
+            try { adaptiveSessions[oldPartnerId]?.stopRepeating() }
+            catch (_: Exception) {}
+            try { adaptiveSessions[oldPartnerId]?.close() }
+            catch (_: Exception) {}
+            try {
+                adaptiveStillReaders[oldPartnerId]
+                    ?.setOnImageAvailableListener(null, null)
+            } catch (_: Exception) {}
+            try { adaptiveStillReaders[oldPartnerId]?.close() }
+            catch (_: Exception) {}
+            try { adaptiveDevices[oldPartnerId]?.close() }
+            catch (_: Exception) {}
+            withTimeoutOrNull(700L) {
+                while (oldPartnerId in busy) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+            val newSize = destinationVariant.sizes[desiredLensId]
+                ?: destinationVariant.sizes.values.first()
+            newSurface = gl.awaitReplaceAdaptiveSource(
+                oldPartnerId,
+                GlAdaptiveSourceConfig(
+                    id = desiredLensId,
+                    lensFactor = desired.zoomFactor,
+                    sensorOrientationDegrees =
+                        sensorOrientationOf(desiredLensId),
+                    width = newSize.width,
+                    height = newSize.height,
+                    kind = if (destinationVariant.outputType ==
+                        AdaptiveOutputType.YUV_420_888
+                    ) GlAdaptiveSourceKind.YUV_420_888
+                    else GlAdaptiveSourceKind.OES
+                ),
+                anchorId
+            )
+            if (newSurface == null) {
+                restoreOldPartner()
+                return false
+            }
+            glReplaced = true
+            partner = openAdaptivePartner(
+                desired, newSurface, newReader,
+                destinationVariant, bindCtx.cfg
+            )
+            if (partner == null) {
+                restoreOldPartner()
+                return false
+            }
+            // First valid frame: recent + colour-cleared, while the
+            // anchor keeps feeding preview/recorder.
+            val deadline = SystemClock.elapsedRealtime() + 1_800L
+            var firstValidMs = -1L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val status = gl.adaptiveStatus()
+                val source = status.sources
+                    .firstOrNull { it.id == desiredLensId }
+                val colour = gl.adaptiveColourProof()
+                if (colour.greenSourceIds.isNotEmpty()) break
+                if (source != null && source.frameCount > 0L &&
+                    source.recent &&
+                    desiredLensId in colour.passedSourceIds
+                ) {
+                    firstValidMs =
+                        SystemClock.elapsedRealtime() - swapStartMs
+                    break
+                }
+                kotlinx.coroutines.delay(30)
+            }
+            if (firstValidMs < 0L) {
+                Log.w(
+                    tag,
+                    "Adaptive pair swap new partner $desiredLensId " +
+                        "no valid frame/colour; restoring " +
+                        "$oldPartnerId, anchor kept streaming"
+                )
+                restoreOldPartner()
+                return false
+            }
+            // Commit destination pair; anchor entries untouched.
+            adaptiveDevices = (adaptiveDevices - oldPartnerId) +
+                (desiredLensId to partner.device)
+            adaptiveSessions = (adaptiveSessions - oldPartnerId) +
+                (desiredLensId to partner.session)
+            adaptiveBuilders = (adaptiveBuilders - oldPartnerId) +
+                (desiredLensId to partner.builder)
+            adaptiveLensDeviceIds =
+                (adaptiveLensDeviceIds - oldPartnerId) +
+                    (desiredLensId to desiredLensId)
+            adaptiveStillReaders =
+                (adaptiveStillReaders - oldPartnerId) +
+                    if (newReader != null) {
+                        mapOf(desiredLensId to newReader)
+                    } else emptyMap()
+            adaptiveSurfaces = (adaptiveSurfaces - oldPartnerId) +
+                (desiredLensId to newSurface)
+            adaptiveLenses = destinationPair
+            adaptiveStreamSizes = destinationVariant.sizes.mapValues {
+                Size(it.value.width, it.value.height)
+            }
+            adaptiveTargetLensIds =
+                destinationPair.map { it.id }.toSet()
+            adaptiveCurrentAttempt = destinationAttempt
+            adaptiveCurrentVariant = destinationVariant
+            device = adaptiveDevices[anchorId]
+            session = adaptiveSessions[anchorId]
+            requestBuilder = adaptiveBuilders[anchorId]
+            cameraId = anchorId
+            // Switch sensor only if the spring zoom has crossed the
+            // threshold; otherwise the new partner stays ready and
+            // the anchor crop keeps following the animation.
+            val crossed = if (desired.zoomFactor > anchor.zoomFactor) {
+                displayZoom >= desired.zoomFactor
+            } else {
+                displayZoom <= desired.zoomFactor
+            }
+            gl.setDisplayMag(displayZoom)
+            gl.requestAdaptiveSource(
+                if (crossed) desiredLensId else anchorId
+            )
+            adaptiveVisibleLensId =
+                if (crossed) desiredLensId else anchorId
+            activePhysicalId = adaptiveVisibleLensId
+            camSurface = adaptiveSurfaces[adaptiveVisibleLensId]
+            stillReader = adaptiveStillReaders[adaptiveVisibleLensId]
+            stillSize = stillReader?.let { Size(it.width, it.height) }
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    active = true,
+                    activeLensIds = destinationPair.map { it.id },
+                    targetLensIds = destinationPair.map { it.id },
+                    requestedLensId = adaptiveVisibleLensId,
+                    displayedLensId = anchorId,
+                    fallbackReason = "performance acceptance " +
+                        "measuring in background"
+                )
+            )
+            val afterStatus = gl.adaptiveStatus()
+            val anchorAfter = afterStatus.sources
+                .firstOrNull { it.id == anchorId }
+            val durationMs =
+                SystemClock.elapsedRealtime() - swapStartMs
+            val anchorFrames = if (anchorBefore != null &&
+                anchorAfter != null
+            ) {
+                (anchorAfter.receivedFrameCount -
+                    anchorBefore.receivedFrameCount).coerceAtLeast(0L)
+            } else 0L
+            val drawnFrames =
+                (afterStatus.drawnFrameCount -
+                    beforeStatus.drawnFrameCount).coerceAtLeast(0L)
+            Log.i(
+                tag,
+                "Adaptive pair swap done ${destinationPair.map { it.id }} " +
+                    "anchor=$anchorId durationMs=$durationMs " +
+                    "firstValidMs=$firstValidMs " +
+                    "anchorFramesDuringSwap=$anchorFrames " +
+                    "anchorFpsDuringSwap=" +
+                    if (durationMs > 0L) {
+                        "%.1f".format(
+                            anchorFrames * 1_000f / durationMs
+                        )
+                    } else "0.0" +
+                    " drawnFramesDuringSwap=$drawnFrames " +
+                    "mainContinued=${anchorFrames > 0L} " +
+                    "crossedThreshold=$crossed recording=$recording " +
+                    "recorderUntouched=${recorder === recorderBefore}"
+            )
+            launchAdaptiveAcceptance(
+                AdaptiveAcceptanceContext(
+                    attempt = destinationAttempt,
+                    lenses = destinationPair,
+                    desired = desired,
+                    variant = destinationVariant,
+                    cfg = bindCtx.cfg,
+                    modeName = bindCtx.modeName,
+                    cacheKey = adaptiveCacheKeyFor(
+                        destinationAttempt, destinationVariant,
+                        bindCtx.modeName, bindCtx.cfg
+                    ),
+                    unsupportedKey = adaptiveUnsupportedKey(
+                        bindCtx.modeName, bindCtx.cfg,
+                        bindCtx.enableStillCapture
+                    ),
+                    preserveRecording = recording,
+                    previousPartnerLensId =
+                        if (restore) null else oldPartnerId
+                )
+            )
+            return true
+        } finally {
+            adaptiveSwapInFlight = false
+            adaptiveReconfiguring = false
+        }
     }
 
 
@@ -5811,7 +6759,7 @@ class Camera2VideoEngine(private val context: Context) {
         val requestedFps = adaptiveStatus.fps
         if (requestedFps > 0 && adaptiveAcceptedAtMs > 0L &&
             nowMs - adaptiveAcceptedAtMs > 2_500L &&
-            !adaptiveReconfiguring
+            !adaptiveReconfiguring && !adaptiveAcceptancePending
         ) {
             val verdict = AdaptivePerformancePolicy.evaluateStableGroup(
                 AdaptivePerformanceSample(
@@ -5917,16 +6865,13 @@ class Camera2VideoEngine(private val context: Context) {
         val destinationIndex = AdaptiveVisibleTargetPolicy.desiredIndex(
             thresholds, destinationZoom, visibleIndex
         )
-        // A destination beyond this pair/group is handled by the
-        // caller's pair-shift bind, not by cropping forever.
-        if ((destinationZoom < thresholds.first() * 0.97f &&
-                visibleIndex != 0) ||
-            (destinationIndex == lenses.lastIndex &&
-                destinationZoom >= thresholds.last() &&
-                adaptiveStatus.activeLensIds.size < 2)
-        ) {
-            return AdaptiveZoomResult.OUTSIDE_GROUP
-        }
+        // Crop follows the current spring frame even when the
+        // destination is outside this pair: the anchor keeps
+        // streaming with GL crop toward the destination while the
+        // partner swap runs, and the sensor switches at the
+        // threshold during the animation.
+        val outsideBelow = destinationZoom < thresholds.first() * 0.97f &&
+            visibleIndex != 0
         adaptiveLastZoom = displayZoom
         adaptiveLastDestinationZoom = destinationZoom
         gl.setDisplayMag(displayZoom)
@@ -5944,7 +6889,11 @@ class Camera2VideoEngine(private val context: Context) {
                 )
             )
         }
-        return AdaptiveZoomResult.IN_GROUP
+        return if (outsideBelow) {
+            AdaptiveZoomResult.OUTSIDE_GROUP
+        } else {
+            AdaptiveZoomResult.IN_GROUP
+        }
     }
 
     /** True when [lensId] is streaming in the active adaptive group. */

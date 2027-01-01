@@ -1502,6 +1502,238 @@ class GlVideoPipeline(
         }
     }
 
+
+    /**
+     * Replaces one adaptive source while every other source (in
+     * particular the displayed main/anchor) keeps streaming and
+     * rendering. Used for concurrent pair swapping: the anchor device,
+     * session and SurfaceTexture are untouched, only the partner
+     * source is recreated. The new source starts hidden behind its
+     * own colour proof; it is never requested by this call.
+     * Returns the new source surface, or null on failure (the old
+     * source is then left in place).
+     */
+    suspend fun awaitReplaceAdaptiveSource(
+        removeSourceId: String,
+        config: GlAdaptiveSourceConfig,
+        keepDisplayedSourceId: String
+    ): Surface? {
+        validateAdaptiveConfigs(listOf(config), config.id)
+        if (!thread.isAlive || !adaptiveConfigured) return null
+        return suspendCancellableCoroutine { cont ->
+            handler.post {
+                val result = try {
+                    replaceAdaptiveSourceOnGl(
+                        removeSourceId, config, keepDisplayedSourceId
+                    )
+                } catch (e: Throwable) {
+                    Log.e(tag, "adaptive source replace failed", e)
+                    null
+                }
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+    }
+
+    /**
+     * Removes one adaptive source (triple -> pair downgrade) while the
+     * kept source keeps streaming/displaying. No other source, texture
+     * or drawn-frame state is reset.
+     */
+    suspend fun awaitRemoveAdaptiveSource(
+        removeSourceId: String,
+        keepDisplayedSourceId: String
+    ): Boolean {
+        if (!thread.isAlive || !adaptiveConfigured) return false
+        return suspendCancellableCoroutine { cont ->
+            handler.post {
+                val result = try {
+                    removeAdaptiveSourceOnGl(
+                        removeSourceId, keepDisplayedSourceId
+                    )
+                } catch (e: Throwable) {
+                    Log.e(tag, "adaptive source remove failed", e)
+                    false
+                }
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+    }
+
+    private fun createAdaptiveSourceOnGl(
+        config: GlAdaptiveSourceConfig
+    ): AdaptiveSource? {
+        val generation = adaptiveGeneration
+        var pendingTextures = mutableListOf<Int>()
+        var pendingSurfaceTexture: SurfaceTexture? = null
+        var pendingImageReader: ImageReader? = null
+        var pendingSurface: Surface? = null
+        return try {
+            val source = if (config.kind == GlAdaptiveSourceKind.YUV_420_888) {
+                val yTexture = createAdaptiveTexture(GLES20.GL_TEXTURE_2D)
+                pendingTextures += yTexture
+                val uvTexture = createAdaptiveTexture(GLES20.GL_TEXTURE_2D)
+                pendingTextures += uvTexture
+                val reader = ImageReader.newInstance(
+                    config.width, config.height,
+                    ImageFormat.YUV_420_888, config.yuvMaxImages
+                )
+                pendingImageReader = reader
+                AdaptiveSource(
+                    config, yTexture, uvTexture, null, reader, reader.surface
+                ).also { created ->
+                    reader.setOnImageAvailableListener(
+                        {
+                            if (created.frameCallbackQueued
+                                    .compareAndSet(false, true)
+                            ) {
+                                handler.post {
+                                    created.frameCallbackQueued.set(false)
+                                    onAdaptiveYuvImageAvailable(
+                                        generation, config.id
+                                    )
+                                }
+                            }
+                        },
+                        adaptiveListenerHandler
+                    )
+                }
+            } else {
+                val texture =
+                    createAdaptiveTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+                pendingTextures += texture
+                val surfaceTexture = SurfaceTexture(texture)
+                pendingSurfaceTexture = surfaceTexture
+                surfaceTexture.setDefaultBufferSize(config.width, config.height)
+                val surface = Surface(surfaceTexture)
+                pendingSurface = surface
+                AdaptiveSource(
+                    config, texture, 0, surfaceTexture, null, surface
+                ).also { created ->
+                    surfaceTexture.setOnFrameAvailableListener(
+                        {
+                            if (created.frameCallbackQueued
+                                    .compareAndSet(false, true)
+                            ) {
+                                handler.post {
+                                    created.frameCallbackQueued.set(false)
+                                    onAdaptiveFrameAvailable(
+                                        generation, config.id
+                                    )
+                                }
+                            }
+                        },
+                        adaptiveListenerHandler
+                    )
+                }
+            }
+            pendingTextures = mutableListOf()
+            pendingSurfaceTexture = null
+            pendingImageReader = null
+            pendingSurface = null
+            source
+        } catch (e: Throwable) {
+            Log.e(tag, "adaptive source creation failed ${config.id}", e)
+            try { pendingSurface?.release() } catch (_: Exception) {}
+            try { pendingSurfaceTexture?.release() } catch (_: Exception) {}
+            try {
+                pendingImageReader?.setOnImageAvailableListener(null, handler)
+            } catch (_: Exception) {}
+            try { pendingImageReader?.close() } catch (_: Exception) {}
+            if (pendingTextures.isNotEmpty()) {
+                GLES20.glDeleteTextures(
+                    pendingTextures.size, pendingTextures.toIntArray(), 0
+                )
+            }
+            null
+        }
+    }
+
+    private fun releaseOneAdaptiveSourceOnGl(source: AdaptiveSource) {
+        releaseAdaptiveSourceObjects(listOf(source))
+        val textures = listOf(source.texture, source.uvTexture)
+            .filter { it != 0 }
+        if (textures.isNotEmpty()) {
+            GLES20.glDeleteTextures(textures.size, textures.toIntArray(), 0)
+        }
+    }
+
+    private fun keepAdaptiveDisplayedOnGl(keepSourceId: String): Boolean {
+        val keep = adaptiveSources.firstOrNull { it.config.id == keepSourceId }
+            ?: return false
+        adaptiveRequestedId = keepSourceId
+        adaptivePendingSinceNs = 0L
+        if (adaptiveDisplayedId != keepSourceId &&
+            keep.uploadedFrameCount > 0L
+        ) {
+            activateAdaptiveSource(
+                keep, SystemClock.elapsedRealtimeNanos(),
+                requestedSwitch = false
+            )
+            renderCurrentAdaptiveFrame()
+        }
+        return true
+    }
+
+    private fun replaceAdaptiveSourceOnGl(
+        removeSourceId: String,
+        config: GlAdaptiveSourceConfig,
+        keepDisplayedSourceId: String
+    ): Surface? {
+        if (!adaptiveConfigured || removeSourceId == keepDisplayedSourceId) {
+            return null
+        }
+        val old = adaptiveSources.firstOrNull { it.config.id == removeSourceId }
+            ?: return null
+        if (adaptiveSources.any {
+                it.config.id == config.id && it.config.id != removeSourceId
+            }
+        ) return null
+        if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+            return null
+        }
+        if (!keepAdaptiveDisplayedOnGl(keepDisplayedSourceId)) return null
+        val created = createAdaptiveSourceOnGl(config) ?: return null
+        adaptiveSources.remove(old)
+        adaptiveSources.add(created)
+        adaptiveSourceIds = adaptiveSources.map { it.config.id }.toSet()
+        releaseOneAdaptiveSourceOnGl(old)
+        Log.i(
+            tag,
+            "adaptive source replaced $removeSourceId -> ${config.id} " +
+                "keptDisplayed=$keepDisplayedSourceId " +
+                "displayed=$adaptiveDisplayedId sources=$adaptiveSourceIds"
+        )
+        emitAdaptiveStatus()
+        return created.surface
+    }
+
+    private fun removeAdaptiveSourceOnGl(
+        removeSourceId: String,
+        keepDisplayedSourceId: String
+    ): Boolean {
+        if (!adaptiveConfigured || removeSourceId == keepDisplayedSourceId) {
+            return false
+        }
+        val old = adaptiveSources.firstOrNull { it.config.id == removeSourceId }
+            ?: return false
+        if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+            return false
+        }
+        if (!keepAdaptiveDisplayedOnGl(keepDisplayedSourceId)) return false
+        adaptiveSources.remove(old)
+        adaptiveSourceIds = adaptiveSources.map { it.config.id }.toSet()
+        releaseOneAdaptiveSourceOnGl(old)
+        Log.i(
+            tag,
+            "adaptive source removed $removeSourceId " +
+                "keptDisplayed=$keepDisplayedSourceId " +
+                "displayed=$adaptiveDisplayedId sources=$adaptiveSourceIds"
+        )
+        emitAdaptiveStatus()
+        return true
+    }
+
     /** Surface for one configured adaptive source, or null if unknown/cleared. */
     fun adaptiveSourceSurface(sourceId: String): Surface? {
         if (!thread.isAlive) return null
