@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "Dual-Aufnahme erfordert Android 11 oder neuer für gleichzeitige Kameras",
   "INTERFACE SIZE": "OBERFLÄCHENGRÖSSE",
   "App interface size": "Größe der App-Oberfläche",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100 % ist die Standardgröße und ignoriert Schrift- und Anzeigegröße des Telefons. Hier bei Bedarf erhöhen."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100 % ist die Standardgröße und ignoriert Schrift- und Anzeigegröße des Telefons. Hier bei Bedarf erhöhen.",
+  "Multi-Camera Switch (experimental)": "Multi-Kamera-Wechsel (experimentell)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Versucht, mehrere Objektive gleichzeitig aktiv zu halten, um schneller zwischen ihnen zu wechseln. Ob es funktioniert und wie viel es hilft, hängt von der Hardware des Telefons ab; wenn es nicht genutzt werden kann, wird stattdessen die ursprüngliche Wechselmethode verwendet.",
+  "Multi-Camera Switch status": "Status des Multi-Kamera-Wechsels",
+  "Export diagnostics": "Diagnose exportieren"
 }

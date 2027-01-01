@@ -16,8 +16,8 @@ android {
         minSdk 28
         targetSdk 34
         // Increment versionCode so Android recognizes this as an in-place update.
-        versionCode 108
-        versionName "1.11.1"
+        versionCode 109
+        versionName "1.12.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -85,9 +85,12 @@ android {
     }
 }
 
-// Run the API lint gate in CI (which builds assembleDebug) without
-// needing a workflow change.
-tasks.matching { it.name == 'assembleDebug' }.configureEach {
+// Run the API lint gate in CI without needing a workflow change:
+// the PR workflow builds assembleRelease (not assembleDebug), so both
+// assemble tasks depend on lintDebug (NewApi/InlinedApi, minSdk 28).
+tasks.matching {
+    it.name == 'assembleDebug' || it.name == 'assembleRelease'
+}.configureEach {
     dependsOn 'lintDebug'
 }
 
@@ -232,6 +235,7 @@ tasks.register('verifyReleaseDex') {
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
+
 
 
 

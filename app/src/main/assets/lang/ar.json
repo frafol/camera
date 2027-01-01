@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "يتطلب التسجيل المزدوج Android 11 أو أحدث للكاميرات المتزامنة",
   "INTERFACE SIZE": "حجم الواجهة",
   "App interface size": "حجم واجهة التطبيق",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100٪ هو الحجم القياسي ويتجاهل خط الهاتف وحجم العرض. كبّره هنا عند الحاجة."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100٪ هو الحجم القياسي ويتجاهل خط الهاتف وحجم العرض. كبّره هنا عند الحاجة.",
+  "Multi-Camera Switch (experimental)": "تبديل الكاميرات المتعددة (تجريبي)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "يحاول إبقاء عدة عدسات نشطة في الوقت نفسه للتبديل بينها بسرعة أكبر. يعتمد نجاحه ومدى فائدته على عتاد الهاتف؛ وعندما لا يمكن استخدامه، تُستخدم طريقة التبديل الأصلية بدلاً من ذلك.",
+  "Multi-Camera Switch status": "حالة تبديل الكاميرات المتعددة",
+  "Export diagnostics": "تصدير التشخيصات"
 }

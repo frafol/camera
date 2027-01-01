@@ -223,10 +223,57 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
     var ultraHdr by mutableStateOf(prefs.getBoolean("ultraHdr", profile.defBool("ultraHdr", true)))
     /** Motion Photo: ~1.5 s of video before/after the shot appended to the JPEG (Photo mode). */
     var motionPhoto by mutableStateOf(prefs.getBoolean("motionPhoto", false))
-    /** Experimental: below 1x, GL-crop the ultra-wide instead of HAL zoom. Default off. */
+    /**
+     * Legacy experiment (up to 1.11.1): below 1x, GL-crop the ultra-wide
+     * instead of HAL zoom. Superseded by [experimentalAdaptiveMultiCamera];
+     * there is no separate UI switch for it any more. The stored value is
+     * kept readable for migration (below) and for rollback: [save] writes
+     * this property back unchanged, so downgrading to 1.11.1 restores the
+     * ultra-wide experiment exactly as the user had it. It is only ever
+     * cleared here when the user turns the multi-camera switch off (see
+     * [updateExperimentalAdaptiveMultiCamera]) or resets all settings; turning
+     * the multi-camera switch on deliberately does NOT mirror true into
+     * this key, so a rollback never enables an experiment the user had
+     * not already opted into on the old version.
+     */
     var experimentalUltraWideGlCrop by mutableStateOf(
         prefs.getBoolean("experimentalUltraWideGlCrop", false)
     )
+
+    /**
+     * Experimental multi-camera switch: tries to keep multiple lenses
+     * active at the same time for faster switching between them. Whether
+     * it works, and how much it helps, depends on the phone's hardware;
+     * when it cannot be used the original switching method is the
+     * fallback. Default off.
+     *
+     * Migration: if the new key is absent but the legacy ultra-wide GL
+     * crop experiment was on, this starts on, so users who had opted
+     * into the old experiment keep an experimental fast-switch path
+     * instead of silently losing it. The migrated value is persisted by
+     * the next [save]; until then the derivation is idempotent because
+     * the legacy key is left untouched.
+     */
+    var experimentalAdaptiveMultiCamera by mutableStateOf(
+        if (prefs.contains("experimentalAdaptiveMultiCamera")) {
+            prefs.getBoolean("experimentalAdaptiveMultiCamera", false)
+        } else {
+            experimentalUltraWideGlCrop
+        }
+    )
+
+    /**
+     * Single entry point for toggling [experimentalAdaptiveMultiCamera]
+     * (settings UI and config import), so the legacy key stays coherent:
+     * turning the switch off also clears the legacy ultra-wide experiment
+     * (otherwise a rollback to 1.11.1 would re-enable an experiment the
+     * user just turned off), while turning it on leaves the legacy key
+     * as it was (see [experimentalUltraWideGlCrop]).
+     */
+    fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
+        experimentalAdaptiveMultiCamera = enabled
+        if (!enabled) experimentalUltraWideGlCrop = false
+    }
     /** RAW + JPEG (DNG) in Photo and Pro, only where the camera exposes RAW. */
     var rawJpeg by mutableStateOf(prefs.getBoolean("rawJpeg", false))
     var highResolution by mutableStateOf(prefs.getBoolean("highResolution", profile.defBool("highResolution", false)))
@@ -402,7 +449,10 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("shadingCorrection", shadingCorrection)
             .putBoolean("ultraHdr", ultraHdr)
             .putBoolean("motionPhoto", motionPhoto)
+            // Legacy key written back unchanged (rollback, see property doc);
+            // only cleared by updateExperimentalAdaptiveMultiCamera(false)/reset.
             .putBoolean("experimentalUltraWideGlCrop", experimentalUltraWideGlCrop)
+            .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
@@ -491,6 +541,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         ultraHdr = profile.defBool("ultraHdr", true)
         motionPhoto = false
         experimentalUltraWideGlCrop = false
+        experimentalAdaptiveMultiCamera = false
         rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0

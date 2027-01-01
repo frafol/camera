@@ -113,6 +113,13 @@ fun FullProSettingsScreen(
     onSupportsFps: (Int) -> Boolean,
     ultraWideFailureReason: String? = null,
     onUltraWideRetry: () -> Unit = {},
+    // Experimental multi-camera switch: already-localized/plain status
+    // text (engine, active sensors/pairs, resolution/FPS, fallback
+    // reason) supplied by the caller; null hides the status section.
+    // The callbacks are optional: null hides the matching button.
+    adaptiveStatus: String? = null,
+    onAdaptiveRetry: (() -> Unit)? = null,
+    onExportAdaptiveDiagnostics: (() -> String)? = null,
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
@@ -128,6 +135,24 @@ fun FullProSettingsScreen(
     ) { uri ->
         if (uri != null) {
             val saved = AppLog.exportTo(context, uri)
+            Toast.makeText(
+                context,
+                tr(if (saved) "Diagnostic log saved." else "Could not save diagnostic log."),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+    val exportAdaptiveDiagnostics = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val saved = try {
+                val json = onExportAdaptiveDiagnostics?.invoke()
+                json != null &&
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } != null
+            } catch (_: Exception) { false }
             Toast.makeText(
                 context,
                 tr(if (saved) "Diagnostic log saved." else "Could not save diagnostic log."),
@@ -325,36 +350,70 @@ fun FullProSettingsScreen(
                                 checked = settings.ultraHdr,
                                 onCheckedChange = { settings.ultraHdr = it; settings.save(); onProParametersChanged() }
                             )
-                            // Experimental UW GL crop: native logical zoom
-                            // below 1x warps/blocks on some HALs. Unsupported
-                            // phones keep native zoom and see the reason.
-                            val ultraWideLens = cameraPlan.lenses.firstOrNull {
-                                it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f
-                            }
-                            val ultraWideSupported =
-                                cameraPlan.ultraWideAlternativeReady
+                            // Experimental multi-camera switch. This single
+                            // switch replaces the old ultra-wide GL crop
+                            // experiment (migrated in CameraSettingsState);
+                            // it is not gated on a detected ultra-wide lens
+                            // because the engine itself decides per phone
+                            // whether multiple lenses can stay active and
+                            // falls back to the original switching method
+                            // when they cannot, reporting why in the status
+                            // text below.
                             ProSwitchRow(
-                                title = tr("Experimental ultra-wide GL crop"),
-                                subtitle = if (ultraWideFailureReason != null) {
-                                    tr(
-                                        "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
-                                        ultraWideFailureReason
-                                    )
-                                } else if (ultraWideSupported) {
-                                    tr("Below 1x, crop the ultra-wide image in GL instead of HAL zoom. At 1x and above the main camera is used. Same field of view in photo and video.")
-                                } else {
-                                    tr("Not available: no ultra-wide lens below 1x was detected on this phone, so native zoom is used.")
-                                },
-                                checked = settings.experimentalUltraWideGlCrop && ultraWideSupported,
+                                title = tr("Multi-Camera Switch (experimental)"),
+                                subtitle = tr("Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.") +
+                                    if (ultraWideFailureReason != null) {
+                                        "\n" + tr(
+                                            "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",
+                                            ultraWideFailureReason
+                                        )
+                                    } else {
+                                        ""
+                                    },
+                                checked = settings.experimentalAdaptiveMultiCamera,
                                 onCheckedChange = {
-                                    if (ultraWideSupported) {
-                                        settings.experimentalUltraWideGlCrop = it
-                                        settings.save()
-                                        if (it) onUltraWideRetry()
-                                        onProParametersChanged()
+                                    settings.updateExperimentalAdaptiveMultiCamera(it)
+                                    settings.save()
+                                    if (it) {
+                                        onAdaptiveRetry?.invoke()
+                                        onUltraWideRetry()
                                     }
+                                    onProParametersChanged()
                                 }
                             )
+                            if (settings.experimentalAdaptiveMultiCamera &&
+                                (adaptiveStatus != null ||
+                                    onAdaptiveRetry != null ||
+                                    onExportAdaptiveDiagnostics != null)
+                            ) {
+                                SettingsGroupLabel(tr("Multi-Camera Switch status"))
+                                if (adaptiveStatus != null) {
+                                    Text(
+                                        adaptiveStatus,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                if (onAdaptiveRetry != null || onExportAdaptiveDiagnostics != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (onAdaptiveRetry != null) {
+                                            TextButton(onClick = onAdaptiveRetry) {
+                                                Text(tr("Retry"))
+                                            }
+                                        }
+                                        if (onExportAdaptiveDiagnostics != null) {
+                                            TextButton(onClick = {
+                                                exportAdaptiveDiagnostics.launch(
+                                                    "adaptive-multi-camera-diagnostics.json"
+                                                )
+                                            }) {
+                                                Text(tr("Export diagnostics"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (caps.motionPhotoSupported) {
                                 ProSwitchRow(
                                     title = tr("Motion Photo"),

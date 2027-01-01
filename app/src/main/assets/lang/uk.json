@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "Подвійний запис потребує Android 11 або новішої версії для одночасних камер",
   "INTERFACE SIZE": "РОЗМІР ІНТЕРФЕЙСУ",
   "App interface size": "Розмір інтерфейсу застосунку",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% — стандартний розмір, що ігнорує шрифт і розмір дисплея телефона. За потреби збільште тут."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% — стандартний розмір, що ігнорує шрифт і розмір дисплея телефона. За потреби збільште тут.",
+  "Multi-Camera Switch (experimental)": "Перемикання кількох камер (експериментально)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Намагається тримати кілька об'єктивів активними одночасно, щоб швидше перемикатися між ними. Чи працює це і наскільки допомагає, залежить від апаратного забезпечення телефона; коли це не можна використати, замість цього застосовується початковий метод перемикання.",
+  "Multi-Camera Switch status": "Стан перемикання кількох камер",
+  "Export diagnostics": "Експортувати діагностику"
 }

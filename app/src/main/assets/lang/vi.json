@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "Ghi hình kép cần Android 11 trở lên cho camera đồng thời",
   "INTERFACE SIZE": "KÍCH THƯỚC GIAO DIỆN",
   "App interface size": "Kích thước giao diện ứng dụng",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% là kích thước tiêu chuẩn và bỏ qua phông chữ cùng kích thước hiển thị của điện thoại. Tăng tại đây nếu cần."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% là kích thước tiêu chuẩn và bỏ qua phông chữ cùng kích thước hiển thị của điện thoại. Tăng tại đây nếu cần.",
+  "Multi-Camera Switch (experimental)": "Chuyển đổi đa camera (thử nghiệm)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Cố gắng giữ nhiều ống kính hoạt động cùng lúc để chuyển đổi giữa chúng nhanh hơn. Việc nó có hoạt động hay không và hiệu quả đến đâu phụ thuộc vào phần cứng của điện thoại; khi không thể sử dụng, phương pháp chuyển đổi gốc sẽ được dùng thay thế.",
+  "Multi-Camera Switch status": "Trạng thái chuyển đổi đa camera",
+  "Export diagnostics": "Xuất chẩn đoán"
 }

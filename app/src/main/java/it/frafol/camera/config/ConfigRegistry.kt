@@ -196,6 +196,15 @@ object ConfigRegistry {
             get = { t -> ConfigValue.Bool(t.settings.ultraHdr) }, set = { t, it -> t.settings.ultraHdr = (it as ConfigValue.Bool).value }),
         entry("photo", "motionPhoto", "Motion Photo", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.motionPhoto) }, set = { t, it -> t.settings.motionPhoto = (it as ConfigValue.Bool).value }),
+        // Experimental multi-camera switch (default off). Hardware
+        // dependent, hence deviceSpecific: it is not preselected when a
+        // config from another phone is imported. The legacy ultra-wide
+        // GL crop key is deliberately not exported; it only exists for
+        // migration/rollback inside CameraSettingsState. Setting goes
+        // through updateExperimentalAdaptiveMultiCamera so importing "off"
+        // also clears the legacy experiment, like the settings switch.
+        entry("photo", "experimentalAdaptiveMultiCamera", "Multi-Camera Switch (experimental)", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,
+            get = { t -> ConfigValue.Bool(t.settings.experimentalAdaptiveMultiCamera) }, set = { t, it -> t.settings.updateExperimentalAdaptiveMultiCamera((it as ConfigValue.Bool).value) }),
         entry("photo", "rawJpeg", "RAW + JPEG", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.rawJpeg) }, set = { t, it -> t.settings.rawJpeg = (it as ConfigValue.Bool).value }),
         entry("photo", "highResolution", "High resolution", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,

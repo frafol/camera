@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "双摄录制需要 Android 11 或更高版本才能同时使用摄像头",
   "INTERFACE SIZE": "界面大小",
   "App interface size": "应用界面大小",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% 为标准大小，会忽略手机的字体和显示大小。如有需要，可在此放大。"
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% 为标准大小，会忽略手机的字体和显示大小。如有需要，可在此放大。",
+  "Multi-Camera Switch (experimental)": "多摄像头切换（实验性）",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "尝试同时保持多个镜头处于活动状态，以便更快地在镜头之间切换。它是否有效以及效果如何取决于手机硬件；当无法使用时，将改用原来的切换方法。",
+  "Multi-Camera Switch status": "多摄像头切换状态",
+  "Export diagnostics": "导出诊断信息"
 }

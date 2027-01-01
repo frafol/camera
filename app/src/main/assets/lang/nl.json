@@ -1120,5 +1120,9 @@
   "Dual recording needs Android 11 or newer for concurrent cameras": "Dubbele opname vereist Android 11 of nieuwer voor gelijktijdige camera's",
   "INTERFACE SIZE": "INTERFACEGROOTTE",
   "App interface size": "Grootte van app-interface",
-  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% is de standaardgrootte en negeert lettertype- en weergavegrootte van de telefoon. Vergroot hier indien nodig."
+  "100% is the standard size and ignores the phone's font and display size. Increase it here if needed.": "100% is de standaardgrootte en negeert lettertype- en weergavegrootte van de telefoon. Vergroot hier indien nodig.",
+  "Multi-Camera Switch (experimental)": "Multi-camera wisselen (experimenteel)",
+  "Tries to keep multiple lenses active at the same time for faster switching between them. Whether it works, and how much it helps, depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Probeert meerdere lenzen tegelijk actief te houden om sneller tussen lenzen te wisselen. Of het werkt, en hoeveel het helpt, hangt af van de hardware van de telefoon; als het niet gebruikt kan worden, wordt in plaats daarvan de oorspronkelijke wisselmethode gebruikt.",
+  "Multi-Camera Switch status": "Status van multi-camera wisselen",
+  "Export diagnostics": "Diagnostiek exporteren"
 }

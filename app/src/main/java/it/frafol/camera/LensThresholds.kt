@@ -44,7 +44,15 @@ object LensThresholdPolicy {
         val exposureNs: Long,
         val focusDiopters: Float,
         val sequence: Long = 0L,
-        val consecutiveActiveResults: Int = 0
+        val consecutiveActiveResults: Int = 0,
+        // Results since the HAL last reported a non-null active ID.
+        // Intermittent nulls must neither reset a stable run nor let a
+        // stale ID confirm a later step.
+        val activeIdStaleResults: Int = 0,
+        // Last non-null active IDs, oldest first. Some HALs flap between
+        // the two sensors while fusing at the switch point; a majority
+        // window confirms activation without accepting one stray result.
+        val recentActiveIds: List<String> = emptyList()
     )
 
     /** Zoom bracket must be tight: a chip jump proves nothing about the threshold. */
@@ -155,15 +163,122 @@ object LensThresholdPolicy {
         return abs(observation.zoomRatio - requestedZoom) / requestedZoom <= 0.02f
     }
 
-    /** One result can flap during a switch; require a short stable run. */
-    fun activationConfirmed(observation: Observation?, expectedId: String): Boolean =
-        observation?.activeId == expectedId && observation.consecutiveActiveResults >= 3
+    /**
+     * One result can flap during a switch; require a short stable run or
+     * a majority of the recent non-null results ending on the target.
+     * A stale (null-omitted) active ID never confirms a step.
+     */
+    fun activationConfirmed(observation: Observation?, expectedId: String): Boolean {
+        if (observation == null || observation.activeId != expectedId ||
+            observation.activeIdStaleResults > 0
+        ) return false
+        if (observation.consecutiveActiveResults >= 3) return true
+        val recent = observation.recentActiveIds.takeLast(5)
+        return recent.size >= 3 && recent.count { it == expectedId } >= 3
+    }
 
     /**
-     * A filtered activation sample is not proof that calibration cannot
+     * Repeated fresh sightings of the target at distinct calibration
+     * steps. A HAL that reports the active ID only intermittently (or
+     * flaps it during fusion) may never produce a stable run at one
+     * step, yet sighting the target again at the next stepped request,
+     * after a proven inactive bracket lower bound, is repeated
+     * active-ID proof. One sighting alone is never proof.
+     */
+    fun repeatedActivationProof(
+        sightingZooms: List<Float>,
+        requestedZoom: Float
+    ): Boolean {
+        if (requestedZoom <= 0f) return false
+        val distinct = sightingZooms.filter {
+            it >= requestedZoom * 0.99f &&
+                it <= requestedZoom * 1.15f * 1.001f
+        }.distinct()
+        return distinct.size >= 2
+    }
+
+    /** Stable absence of the target, for a confirmation re-cross. */
+    fun inactiveConfirmed(observation: Observation?, expectedId: String): Boolean {
+        if (observation == null || observation.activeId == null ||
+            observation.activeId == expectedId ||
+            observation.activeIdStaleResults > 0
+        ) return false
+        val recent = observation.recentActiveIds.takeLast(5)
+        return observation.consecutiveActiveResults >= 3 &&
+            (recent.size < 3 || recent.none { it == expectedId })
+    }
+
+    /**
+     * Threshold proven by a controlled chip-calibration bracket: the
+     * target was stably inactive at [previousInactiveZoom], then stably
+     * active at [activationZoom] inside the +15% search cap. This is
+     * stronger evidence than a passive transition sample, whose
+     * low-light / close-focus / missing-metadata filters exist to reject
+     * unattributed switches during normal zooming. Applying those
+     * filters here discarded a sensor the user could see switch at
+     * ~10x and sent the chip back to its 9.7x estimate, every tap.
+     * The returned activation zoom is an upper bound on the switch:
+     * tapping the latched chip is guaranteed to activate the sensor,
+     * and the fine re-cross narrows it when the HAL lets it deactivate.
+     * Optical sanity and the search cap still apply, so a macro/fusion
+     * activation far from the lens factor is never latched.
+     */
+    fun controlledThreshold(
+        requestedZoom: Float,
+        opticalFactor: Float,
+        previousInactiveZoom: Float,
+        activationZoom: Float,
+        inactiveConfirmed: Boolean,
+        activationConfirmed: Boolean
+    ): Float? {
+        if (requestedZoom <= 0f || opticalFactor <= 0f || activationZoom <= 0f) {
+            return null
+        }
+        if (!activationConfirmed) return null
+        if (activationZoom < requestedZoom * 0.99f ||
+            activationZoom > requestedZoom * 1.15f * 1.001f
+        ) return null
+        if (abs(activationZoom - opticalFactor) / opticalFactor > 0.35f) {
+            return null
+        }
+        val bracketProven = inactiveConfirmed &&
+            previousInactiveZoom > 0f && previousInactiveZoom < activationZoom
+        val activeAtEstimate = activationZoom <= requestedZoom * 1.001f
+        return if (bracketProven || activeAtEstimate) activationZoom else null
+    }
+
+    /**
+     * Next reset zoom when the target is still active below the bracket.
+     * Downward hysteresis can be far wider than the first reset; after
+     * two shallow drops, go decisively below it (bounded by the previous
+     * lens) instead of giving up and unlatching the chip. Returns null
+     * when no lower reset exists above the previous lens.
+     */
+    fun nextCalibrationResetZoom(
+        currentReset: Float,
+        requestedZoom: Float,
+        previousLensFactor: Float,
+        dropAttempt: Int
+    ): Float? {
+        if (currentReset <= 0f || requestedZoom <= 0f) return null
+        val floor = max(previousLensFactor * 1.08f, requestedZoom * 0.55f)
+        // Previous lens too close below: no reset can clear hysteresis
+        // without landing on it, so the coarse bracket latches instead.
+        if (floor >= requestedZoom * 0.99f) return null
+        if (currentReset <= floor * 1.001f) return null
+        val next = when {
+            dropAttempt <= 0 -> currentReset * 0.98f
+            dropAttempt == 1 -> currentReset * 0.94f
+            else -> max(floor, min(currentReset * 0.86f, requestedZoom * 0.78f))
+        }
+        return next.coerceAtLeast(floor).takeIf { it < currentReset * 0.999f }
+    }
+
+    /**
+     * A filtered passive sample is not proof that calibration cannot
      * work: bracket width, transient AE/focus and missing metadata can all
-     * clear on a controlled re-cross. The filters themselves are not
-     * relaxed; only the measurement is retried once.
+     * clear on a controlled re-cross. Passive filters stay as they are;
+     * a proven controlled bracket latches via [controlledThreshold].
      */
     fun shouldRetryAfterDiscard(discard: Discard?): Boolean = when (discard) {
         Discard.JUMP, Discard.LOW_LIGHT, Discard.CLOSE_FOCUS,
@@ -194,5 +309,66 @@ class LensThresholdStore(context: Context) {
 
     fun save(logicalCameraId: String?, physicalId: String, threshold: Float) {
         prefs.edit().putFloat(key(logicalCameraId, physicalId), threshold).apply()
+    }
+}
+
+/**
+ * Display-zoom ceiling derived from hardware capability, never a fixed
+ * number. The most zoomed sensor's factor is only its optical start:
+ * beyond it, zoom continues proportionally by the digital allowance the
+ * HAL advertises (logical range upper bound, or the per-lens zoom-ratio
+ * range of the other sensors applied to the most zoomed one). A phone
+ * whose telephoto physical ID reports a 1x..1x range therefore does not
+ * collapse the slider/pinch ceiling to the telephoto factor (~10x)
+ * after switching to it, and a phone with a smaller HAL range does not
+ * inherit another phone's ceiling.
+ */
+object ZoomRangePolicy {
+    /**
+     * @param lenses (optical factor, HAL max zoom ratio for that lens
+     * ID, whether that ID is the logical camera itself). A logical ID
+     * reports the absolute logical range; a physical ID reports its own
+     * digital allowance.
+     * @param logicalMaxZoom logical camera CONTROL_ZOOM_RATIO_RANGE upper
+     * @param liveMaxZoom live session max when it is an absolute display
+     * zoom (logical route), else 0
+     */
+    fun displayMaxZoom(
+        lenses: List<Triple<Float, Float, Boolean>>,
+        logicalMaxZoom: Float,
+        liveMaxZoom: Float = 0f
+    ): Float {
+        val valid = lenses.filter { it.first > 0f && it.first.isFinite() }
+        val mostFactor = valid.maxOfOrNull { it.first } ?: 1f
+        val logical = logicalMaxZoom.takeIf { it > 0f && it.isFinite() } ?: 0f
+        val live = liveMaxZoom.takeIf { it > 0f && it.isFinite() } ?: 0f
+        // Proportional digital allowance beyond the most zoomed sensor:
+        // its own HAL range, the other physical sensors' digital ranges,
+        // or the logical range expressed relative to the most zoomed
+        // sensor. The logical camera's own absolute range is not a
+        // per-sensor allowance (it is already the logical candidate).
+        var allowance = 1f
+        for ((factor, halMax, isLogicalId) in valid) {
+            if (halMax <= 1f || !halMax.isFinite() || isLogicalId) continue
+            allowance = maxOf(allowance, halMax)
+        }
+        if (logical > mostFactor && mostFactor > 0f) {
+            allowance = maxOf(allowance, logical / mostFactor)
+        }
+        val proportional = mostFactor * allowance
+        return maxOf(proportional, logical, live, mostFactor)
+            .coerceAtMost(1000f)
+    }
+
+    /** Software (GL/post) crop needed beyond the HAL ratio, capped. */
+    fun softwareCropBeyondHal(
+        wantedRatio: Float,
+        halRatio: Float,
+        maxSoftwareCrop: Float
+    ): Float {
+        if (wantedRatio <= 0f || halRatio <= 0f) return 1f
+        return (wantedRatio / halRatio).coerceIn(
+            1f, maxSoftwareCrop.coerceAtLeast(1f)
+        )
     }
 }
