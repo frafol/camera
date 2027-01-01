@@ -945,14 +945,13 @@ class GlVideoPipeline(
                 val requested = adaptiveSources.firstOrNull {
                     it.config.id == adaptiveRequestedId
                 }
-                val fallback = if (requested != null && requested != displayed &&
-                    isAdaptiveSourceRecent(requested, nowNs)
-                ) {
-                    requested
-                } else {
-                    bestAdaptiveSource(
-                        adaptiveSources.filter { it != displayed }, nowNs
-                    )
+                // Only the requested source may replace a stale
+                // displayed one. Falling back to any recent sensor
+                // caused visible flicker between lenses; holding
+                // the last frame until the requested source (or
+                // the engine's original-route fallback) is honest.
+                val fallback = requested?.takeIf {
+                    it != displayed && isAdaptiveSourceRecent(it, nowNs)
                 }
                 if (fallback != null) {
                     if (isAdaptiveSourceUploadedRecent(fallback, nowNs)) {
@@ -3222,10 +3221,9 @@ class GlVideoPipeline(
                 shouldRender = true
             }
             adaptiveFrameAgeMs(displayed, nowNs) > ADAPTIVE_RECENT_FRAME_MS &&
-                updated.any { it != displayed } -> {
-                val fallback = bestAdaptiveSource(
-                    updated.filter { it != displayed }, nowNs
-                )
+                requested != null && requested != displayed &&
+                requested in updated -> {
+                val fallback = requested
                 if (fallback != null) {
                     activateAdaptiveSource(
                         fallback, nowNs, requestedSwitch = false

@@ -1125,5 +1125,5 @@
   "Multi-Camera Switch status": "マルチカメラ切り替えの状態",
   "Export diagnostics": "診断情報をエクスポート",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "このデバイスはマルチカメラ切り替えに対応していません。元の切り替え方法が使用されます。再試行するには「再試行」をタップしてください。",
-  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "1つのレンズをアクティブに保ち、ズームのしきい値近くで次のレンズを短時間プレウォームして素早く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。"
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "隣り合うレンズのペアを同時にアクティブに保ち、両方が正しい色で要求されたフレームレートを維持できる場合のみ、より速く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。"
 }

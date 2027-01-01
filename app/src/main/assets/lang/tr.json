@@ -1125,5 +1125,5 @@
   "Multi-Camera Switch status": "Çoklu kamera geçişi durumu",
   "Export diagnostics": "Tanılamayı dışa aktar",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Bu cihaz Çoklu Kamera Değişimi için desteklenmiyor. Orijinal değiştirme yöntemi kullanılıyor; yeniden denemek için Yeniden Dene'ye dokunun.",
-  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Bir merceği aktif tutar ve daha hızlı değişim için yakınlaştırma eşiğine yakınken sonraki merceği kısaca önceden hazırlar. Çalışması telefonun donanımına bağlıdır; kullanılamadığında orijinal değiştirme yöntemi kullanılır."
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Daha hızlı değişim için bitişik bir mercek çiftini birlikte aktif tutar; yalnızca ikisi de doğru renklerle istenen kare hızını sürdürebilirse. Çalışması telefonun donanımına bağlıdır; kullanılamadığında orijinal değiştirme yöntemi kullanılır."
 }
