@@ -3281,9 +3281,9 @@ class Camera2VideoEngine(private val context: Context) {
                     " uploadMs=${"%.2f".format(uploadMs)}" +
                     " drawMs=${"%.2f".format(drawMs)}" +
                     "; frameAgeMs=$frameAgeMs" +
-                    "; cpu=" + if (processCpuPercent >= 0f) {
+                    "; cpu=" + (if (processCpuPercent >= 0f) {
                         "${"%.0f".format(processCpuPercent)}%"
-                    } else "unknown" +
+                    } else "unknown") +
                     "; thermal=$thermalStatus" +
                     if (switchLatencyMs >= 0) "; last switch ${switchLatencyMs} ms" else ""
             } else {
@@ -3702,8 +3702,11 @@ class Camera2VideoEngine(private val context: Context) {
         }
     }
 
-    private suspend fun openAdaptiveDevice(id: String): CameraDevice? =
-        withTimeoutOrNull(2_500L) {
+    private suspend fun openAdaptiveDevice(
+        id: String,
+        timeoutMs: Long = 2_500L
+    ): CameraDevice? =
+        withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
             suspendCancellableCoroutine { cont ->
                 try {
                     @Suppress("MissingPermission")
@@ -3853,7 +3856,8 @@ class Camera2VideoEngine(private val context: Context) {
     private suspend fun closeAdaptiveAttempt(
         devices: Map<String, CameraDevice>,
         sessions: Map<String, CameraCaptureSession>,
-        readers: Map<String, ImageReader>
+        readers: Map<String, ImageReader>,
+        releaseWaitMs: Long = 900L
     ) {
         sessions.values.forEach { s ->
             try { s.stopRepeating() } catch (_: Exception) {}
@@ -3870,12 +3874,20 @@ class Camera2VideoEngine(private val context: Context) {
             // Wait briefly for the HAL to release the devices before the
             // next attempt / original route opens a camera.
             val ids = devices.keys
-            withTimeoutOrNull(900L) {
-                while (ids.any { it in busy }) kotlinx.coroutines.delay(10)
+            if (releaseWaitMs > 0L) {
+                withTimeoutOrNull(releaseWaitMs) {
+                    while (ids.any { it in busy }) {
+                        kotlinx.coroutines.delay(10)
+                    }
+                }
+                kotlinx.coroutines.delay(40)
             }
-            kotlinx.coroutines.delay(40)
         }
-        try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
+        try {
+            withTimeoutOrNull(maxOf(200L, releaseWaitMs)) {
+                gl.awaitClearAdaptiveSources()
+            }
+        } catch (_: Exception) {}
     }
 
     /**
@@ -4006,6 +4018,14 @@ class Camera2VideoEngine(private val context: Context) {
             Log.i(tag, reason)
             return false
         }
+        // Perceived opening deadline: the experiment gets a short
+        // total budget (open + configure + frame proof + acceptance).
+        // If no valid group is found inside it, return immediately so
+        // the caller shows the original route instead of exploring
+        // every group/variant while the preview stays black.
+        val openingStartedAt = SystemClock.elapsedRealtime()
+        val openingDeadlineMs = openingStartedAt +
+            AdaptiveOpeningPolicy.budgetMs(preserveRecording)
         adaptiveFailureNotified = false
         loadAdaptiveCache()
         val generation = ++adaptiveGeneration
@@ -4133,13 +4153,16 @@ class Camera2VideoEngine(private val context: Context) {
         }
 
         val results = mutableListOf<String>()
-        val startedAt = SystemClock.elapsedRealtime()
+        var openingDeadlineReached = false
         for (attempt in attempts) {
             if (generation != adaptiveGeneration) return false
-            if (SystemClock.elapsedRealtime() - startedAt >
-                if (preserveRecording) 4_000L else 12_000L
-            ) {
-                results += "adaptive attempt budget exhausted"
+            val remainingMs = openingDeadlineMs -
+                SystemClock.elapsedRealtime()
+            if (!AdaptiveOpeningPolicy.canStartAttempt(remainingMs)) {
+                results += "adaptive opening deadline timeout after " +
+                    "${SystemClock.elapsedRealtime() - openingStartedAt} ms; " +
+                    "showing original route"
+                openingDeadlineReached = true
                 break
             }
             val lenses = attempt.lensIds.mapNotNull { effectiveById[it] }
@@ -4153,9 +4176,18 @@ class Camera2VideoEngine(private val context: Context) {
             }
             for (variant in variants) {
                 if (generation != adaptiveGeneration) return false
-                if (SystemClock.elapsedRealtime() - startedAt >
-                    if (preserveRecording) 4_000L else 12_000L
-                ) break
+                val variantRemainingMs = openingDeadlineMs -
+                    SystemClock.elapsedRealtime()
+                if (!AdaptiveOpeningPolicy.canStartAttempt(
+                        variantRemainingMs
+                    )
+                ) {
+                    results += "adaptive opening deadline timeout after " +
+                        "${SystemClock.elapsedRealtime() - openingStartedAt} ms; " +
+                        "showing original route"
+                    openingDeadlineReached = true
+                    break
+                }
                 val cacheKey = AdaptiveCacheKey.create(
                     fingerprint = Build.FINGERPRINT ?: "",
                     apiLevel = Build.VERSION.SDK_INT,
@@ -4217,7 +4249,8 @@ class Camera2VideoEngine(private val context: Context) {
                     displayZoom = displayZoom,
                     modeName = modeName,
                     candidatesById = candidatesById,
-                    generation = generation
+                    generation = generation,
+                    openingDeadlineMs = openingDeadlineMs
                 )
                 results += "${attempt.identity} ${variant.identity}: ${outcome.second}"
                 if (outcome.first) {
@@ -4272,11 +4305,21 @@ class Camera2VideoEngine(private val context: Context) {
                         AdaptiveFailureReason.CAMERA_IN_USE
                     else -> reason
                 }
-                adaptiveCache.recordFailure(
-                    variantKey, failureReason, SystemClock.elapsedRealtime()
-                )
-                saveAdaptiveCache()
+                // A deadline expiry may only mean earlier attempts
+                // consumed the budget; do not cache this variant as a
+                // failure for that.
+                if (!outcome.second.contains(
+                        "opening deadline timeout", true
+                    )
+                ) {
+                    adaptiveCache.recordFailure(
+                        variantKey, failureReason,
+                        SystemClock.elapsedRealtime()
+                    )
+                    saveAdaptiveCache()
+                }
             }
+            if (openingDeadlineReached) break
         }
         adaptiveAttemptResults = results.toList()
         val reason = results.lastOrNull()
@@ -4288,7 +4331,12 @@ class Camera2VideoEngine(private val context: Context) {
                 modeName = modeName
             )
         )
-        Log.w(tag, "Adaptive fallback to original route: $results")
+        Log.w(
+            tag,
+            "Adaptive fallback to original route after " +
+                "${SystemClock.elapsedRealtime() - openingStartedAt} ms: " +
+                "$results"
+        )
         return false
     }
 
@@ -4301,8 +4349,19 @@ class Camera2VideoEngine(private val context: Context) {
         displayZoom: Float,
         modeName: String,
         candidatesById: Map<String, AdaptiveLensCandidate>,
-        generation: Long
+        generation: Long,
+        openingDeadlineMs: Long
     ): Pair<Boolean, String> {
+        fun remainingMs(): Long =
+            openingDeadlineMs - SystemClock.elapsedRealtime()
+        fun deadlineOutcome(): Pair<Boolean, String> =
+            false to "adaptive opening deadline timeout; " +
+                "showing original route"
+        // Closing a failed attempt must not itself keep the user
+        // waiting: bound the HAL-release wait, with a small grace
+        // past the deadline so the original route can open cleanly.
+        fun releaseWaitMs(): Long =
+            (remainingMs() + 300L).coerceIn(150L, 600L)
         val glConfigs = lenses.map { lens ->
             val size = variant.sizes[lens.id] ?: return false to "missing size"
             GlAdaptiveSourceConfig(
@@ -4319,8 +4378,24 @@ class Camera2VideoEngine(private val context: Context) {
                 else GlAdaptiveSourceKind.OES
             )
         }
+        val glTimeoutMs = AdaptiveOpeningPolicy.stageTimeoutMs(
+            remainingMs = remainingMs(),
+            capMs = 800L,
+            reserveMs = AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS +
+                450L
+        )
+        if (glTimeoutMs <= 0L) return deadlineOutcome()
         val surfaces = try {
-            gl.awaitAdaptiveSources(glConfigs, desired.id)
+            withTimeoutOrNull(glTimeoutMs) {
+                gl.awaitAdaptiveSources(glConfigs, desired.id)
+            } ?: run {
+                try {
+                    withTimeoutOrNull(300L) {
+                        gl.awaitClearAdaptiveSources()
+                    }
+                } catch (_: Exception) {}
+                return deadlineOutcome()
+            }
         } catch (e: Exception) {
             return false to "GL source creation failed: ${e.message}"
         }
@@ -4345,11 +4420,37 @@ class Camera2VideoEngine(private val context: Context) {
         // only then configure any session.
         val devices = LinkedHashMap<String, CameraDevice>()
         for (openId in attempt.openCameraIds) {
-            awaitIdleFor(openId, 700L)
-            val dev = openAdaptiveDevice(openId)
+            // Reserve configure + a first frame + acceptance; a slow
+            // open must not consume the whole perceived budget.
+            awaitIdleFor(
+                openId,
+                AdaptiveOpeningPolicy.stageTimeoutMs(
+                    remainingMs(), 700L,
+                    AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS + 450L
+                )
+            )
+            val openTimeoutMs = AdaptiveOpeningPolicy.stageTimeoutMs(
+                remainingMs = remainingMs(),
+                capMs = 2_500L,
+                reserveMs = AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS +
+                    450L
+            )
+            if (openTimeoutMs <= 0L) {
+                closeAdaptiveAttempt(
+                    devices, emptyMap(), readers, releaseWaitMs()
+                )
+                return deadlineOutcome()
+            }
+            val dev = openAdaptiveDevice(openId, openTimeoutMs)
             if (dev == null) {
-                closeAdaptiveAttempt(devices, emptyMap(), readers)
-                return false to "camera $openId did not open (busy or error)"
+                closeAdaptiveAttempt(devices, emptyMap(), readers, releaseWaitMs())
+                return if (remainingMs() <=
+                    AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS + 450L
+                ) {
+                    deadlineOutcome()
+                } else {
+                    false to "camera $openId did not open (busy or error)"
+                }
             }
             devices[openId] = dev
         }
@@ -4422,7 +4523,7 @@ class Camera2VideoEngine(private val context: Context) {
                 false
             }
             if (!supported) {
-                closeAdaptiveAttempt(devices, emptyMap(), readers)
+                closeAdaptiveAttempt(devices, emptyMap(), readers, releaseWaitMs())
                 return false to "concurrent session configuration not supported"
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -4439,7 +4540,7 @@ class Camera2VideoEngine(private val context: Context) {
                     false
                 }
                 if (!supported) {
-                    closeAdaptiveAttempt(devices, emptyMap(), readers)
+                    closeAdaptiveAttempt(devices, emptyMap(), readers, releaseWaitMs())
                     return false to "session configuration not supported on $deviceId"
                 }
             }
@@ -4447,15 +4548,35 @@ class Camera2VideoEngine(private val context: Context) {
 
         val sessions = LinkedHashMap<String, CameraCaptureSession>()
         for ((deviceId, sessionConfig) in sessionConfigs) {
+            val configureTimeoutMs = AdaptiveOpeningPolicy.stageTimeoutMs(
+                remainingMs = remainingMs(),
+                capMs = 1_200L,
+                reserveMs = AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS +
+                    250L
+            )
+            if (configureTimeoutMs <= 0L) {
+                closeAdaptiveAttempt(
+                    devices, sessions, readers, releaseWaitMs()
+                )
+                return deadlineOutcome()
+            }
             val session = createAdaptiveSession(
-                devices[deviceId]!!, sessionConfig, timeoutMs = 1_200L
+                devices[deviceId]!!, sessionConfig,
+                timeoutMs = configureTimeoutMs
             )
             if (session == null) {
-                closeAdaptiveAttempt(devices, sessions, readers)
-                return false to if (lastAdaptiveConfigureTimedOut) {
-                    "session configure timeout on $deviceId"
+                closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+                return if (lastAdaptiveConfigureTimedOut &&
+                    remainingMs() <=
+                    AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS + 250L
+                ) {
+                    deadlineOutcome()
                 } else {
-                    "session configure failed on $deviceId"
+                    false to if (lastAdaptiveConfigureTimedOut) {
+                        "session configure timeout on $deviceId"
+                    } else {
+                        "session configure failed on $deviceId"
+                    }
                 }
             }
             sessions[deviceId] = session
@@ -4473,13 +4594,21 @@ class Camera2VideoEngine(private val context: Context) {
                 session.setRepeatingRequest(builder.build(), captureCallback, handler)
             }
         } catch (e: Exception) {
-            closeAdaptiveAttempt(devices, sessions, readers)
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "repeating request failed: ${e.message}"
         }
 
         // Frame proof: configured is not enough. Every lens must deliver a
         // recent frame, otherwise this is not simultaneous streaming.
-        val frameDeadline = SystemClock.elapsedRealtime() + 1_400L
+        val frameDeadline = minOf(
+            SystemClock.elapsedRealtime() + 1_400L,
+            openingDeadlineMs -
+                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+        )
+        if (frameDeadline <= SystemClock.elapsedRealtime()) {
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return deadlineOutcome()
+        }
         var glStatus = gl.adaptiveStatus()
         while (SystemClock.elapsedRealtime() < frameDeadline) {
             glStatus = gl.adaptiveStatus()
@@ -4497,22 +4626,28 @@ class Camera2VideoEngine(private val context: Context) {
             source == null || source.frameCount == 0L || !source.recent
         }.map { it.id }
         if (missing.isNotEmpty()) {
-            closeAdaptiveAttempt(devices, sessions, readers)
-            return false to "no frame from lens(es) ${missing.joinToString(",")}"
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return if (remainingMs() <=
+                AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+            ) {
+                deadlineOutcome()
+            } else {
+                false to "no frame from lens(es) ${missing.joinToString(",")}"
+            }
         }
         // Content proof: frames arriving is not enough if a physical
         // stream's format is misread as chroma-zero green. Reject the
         // variant so the next format (or the original route) is used.
         val green = gl.adaptiveGreenSourceIds()
         if (green.isNotEmpty()) {
-            closeAdaptiveAttempt(devices, sessions, readers)
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "green frame content on lens(es) " +
                 "${green.joinToString(",")} with ${variant.outputType}; " +
                 "format mismatch, trying next variant/fallback"
         }
 
         if (generation != adaptiveGeneration || adaptiveLifecyclePaused) {
-            closeAdaptiveAttempt(devices, sessions, readers)
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "adaptive bind aborted by lifecycle pause"
         }
         // Performance acceptance: frame/content proof is not enough.
@@ -4525,6 +4660,12 @@ class Camera2VideoEngine(private val context: Context) {
         // smaller adjacent group, then the original route. During a
         // recording hold the drawn count is the held frame, so the
         // source rate alone decides there.
+        if (remainingMs() <
+            AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
+        ) {
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
+            return deadlineOutcome()
+        }
         gl.requestAdaptiveSource(desired.id)
         kotlinx.coroutines.delay(150)
         val perfStart = gl.adaptiveStatus()
@@ -4577,20 +4718,20 @@ class Camera2VideoEngine(private val context: Context) {
                     "/path=${source.yuvUploadPath}"
             } +
             " switchLatencyMs=${perfEnd.lastSwitchLatencyMs}" +
-            " cpu=" + if (cpuPercent >= 0f) {
+            " cpu=" + (if (cpuPercent >= 0f) {
                 "${"%.0f".format(cpuPercent)}%"
-            } else "unknown" +
+            } else "unknown") +
             " thermal=$thermal verdict=${perfVerdict.reason}"
         lastAdaptivePerformance =
             (lastAdaptivePerformance + perfLine).takeLast(12)
         Log.i(tag, "Adaptive performance $perfLine")
         if (!perfVerdict.accepted) {
-            closeAdaptiveAttempt(devices, sessions, readers)
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to perfVerdict.reason +
                 "; trying smaller preview/group or original route"
         }
         if (generation != adaptiveGeneration || adaptiveLifecyclePaused) {
-            closeAdaptiveAttempt(devices, sessions, readers)
+            closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return false to "adaptive bind aborted by lifecycle pause"
         }
         glStatus = perfEnd
@@ -4777,9 +4918,9 @@ class Camera2VideoEngine(private val context: Context) {
                 " drawMs=${"%.2f".format(glStatus.drawMsEma)}" +
                 " frameAgeMs=${glStatus.displayedFrameAgeMs}" +
                 " switchLatencyMs=${glStatus.lastSwitchLatencyMs}" +
-                " cpu=" + if (cpuPercent >= 0f) {
+                " cpu=" + (if (cpuPercent >= 0f) {
                     "${"%.0f".format(cpuPercent)}%"
-                } else "unknown" +
+                } else "unknown") +
                 " thermal=$thermal recording=$recording"
             lastAdaptivePerformance =
                 (lastAdaptivePerformance + line).takeLast(12)

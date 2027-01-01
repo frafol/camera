@@ -854,6 +854,7 @@ class GlVideoPipeline(
         var rowScratchA = ByteArray(0)
         var yUploadBuffer: ByteBuffer? = null
         var uvUploadBuffer: ByteBuffer? = null
+        var lastRowScratchBuffer: ByteBuffer? = null
     }
 
     private val adaptiveSources = mutableListOf<AdaptiveSource>()
@@ -3287,7 +3288,7 @@ class GlVideoPipeline(
             uploadDirectPlaneRows(
                 source.texture, GLES20.GL_LUMINANCE,
                 layout.yTextureWidth, height, width,
-                yPlane.buffer, yPlane.rowStride, 1
+                yPlane.buffer, yPlane.rowStride, 1, source
             )
             ensurePlaneTexture(
                 source.uvTexture, source.uvTexW, source.uvTexH,
@@ -3299,7 +3300,7 @@ class GlVideoPipeline(
             uploadDirectPlaneRows(
                 source.uvTexture, GLES20.GL_LUMINANCE_ALPHA,
                 layout.uvTextureWidth, chromaH, chromaW,
-                uPlane.buffer, uPlane.rowStride, 2
+                uPlane.buffer, uPlane.rowStride, 2, source
             )
         } else {
             // Fallback for planar/odd layouts only: bounded repack of
@@ -3407,6 +3408,14 @@ class GlVideoPipeline(
      * padding may not exist in the plane buffer). [textureWidth] *
      * [bytesPerTexel] must equal [rowStride]. GL thread, EGL current,
      * unpack alignment 1.
+     *
+     * Semi-planar chroma is the sharp edge: planeFits only guarantees
+     * the first byte (U) of the last sample, so the U buffer is
+     * commonly one byte short of validWidth * 2 on the last row.
+     * Asking glTexSubImage2D for validWidth texels from that buffer
+     * would read past its limit. Upload the complete texels directly,
+     * then the final texel from a padded scratch buffer (missing
+     * chroma byte = neutral 128, never an out-of-bounds read).
      */
     private fun uploadDirectPlaneRows(
         texture: Int,
@@ -3416,7 +3425,8 @@ class GlVideoPipeline(
         validWidth: Int,
         planeBuffer: ByteBuffer,
         rowStride: Int,
-        bytesPerTexel: Int
+        bytesPerTexel: Int,
+        source: AdaptiveSource
     ) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         val buffer = planeBuffer.duplicate()
@@ -3432,16 +3442,54 @@ class GlVideoPipeline(
             )
         }
         val lastRowStart = rowStride * (textureHeight - 1)
-        buffer.position(lastRowStart)
-        buffer.limit(
-            min(
-                buffer.capacity(),
-                lastRowStart + validWidth * bytesPerTexel
+        val availableBytes =
+            (buffer.capacity() - lastRowStart).coerceAtLeast(0)
+        val wantedBytes = validWidth * bytesPerTexel
+        if (availableBytes >= wantedBytes) {
+            buffer.position(lastRowStart)
+            buffer.limit(lastRowStart + wantedBytes)
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, textureHeight - 1,
+                validWidth, 1, format, GLES20.GL_UNSIGNED_BYTE, buffer
             )
-        )
+            return
+        }
+        // Incomplete last row: complete texels straight from the
+        // plane, remainder from padded scratch. Only this one row is
+        // ever copied, so the direct-upload performance win stands.
+        val completeTexels = availableBytes / bytesPerTexel
+        if (completeTexels > 0) {
+            buffer.position(lastRowStart)
+            buffer.limit(lastRowStart + completeTexels * bytesPerTexel)
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, textureHeight - 1,
+                completeTexels, 1, format, GLES20.GL_UNSIGNED_BYTE, buffer
+            )
+        }
+        val remainingTexels = validWidth - completeTexels
+        if (remainingTexels <= 0) return
+        val scratchBytes = remainingTexels * bytesPerTexel
+        val scratch = source.lastRowScratchBuffer
+            ?.takeIf { it.capacity() >= scratchBytes }
+            ?: ByteBuffer.allocateDirect(scratchBytes)
+                .order(ByteOrder.nativeOrder())
+                .also { source.lastRowScratchBuffer = it }
+        scratch.clear()
+        // Neutral padding first (128 = neutral chroma / mid luma),
+        // then overwrite with whatever bytes the plane really has.
+        for (i in 0 until scratchBytes) scratch.put(128.toByte())
+        val partialBytes = availableBytes - completeTexels * bytesPerTexel
+        if (partialBytes > 0) {
+            buffer.position(lastRowStart + completeTexels * bytesPerTexel)
+            buffer.limit(buffer.capacity())
+            scratch.position(0)
+            scratch.put(buffer)
+        }
+        scratch.position(0)
+        scratch.limit(scratchBytes)
         GLES20.glTexSubImage2D(
-            GLES20.GL_TEXTURE_2D, 0, 0, textureHeight - 1,
-            validWidth, 1, format, GLES20.GL_UNSIGNED_BYTE, buffer
+            GLES20.GL_TEXTURE_2D, 0, completeTexels, textureHeight - 1,
+            remainingTexels, 1, format, GLES20.GL_UNSIGNED_BYTE, scratch
         )
     }
 

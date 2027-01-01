@@ -860,6 +860,66 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
+    fun engineStatusDescribeKeepsFieldsAfterKnownCpu() {
+        // Regression: "cpu=" + if (...) ... else "unknown" + rest put
+        // the whole tail in the else branch, so a known CPU value
+        // silently dropped thermal/switch from describe().
+        val text = Camera2VideoEngine.AdaptiveEngineStatus(
+            active = true,
+            strategy = AdaptiveStrategy.LOGICAL_PHYSICAL,
+            activeLensIds = listOf("2", "0", "3"),
+            displayedLensId = "3",
+            width = 1280,
+            height = 720,
+            fps = 30,
+            outputType = AdaptiveOutputType.YUV_420_888,
+            sourceFps = mapOf("3" to 29.5f),
+            switchLatencyMs = 42L,
+            drawnFps = 29.0f,
+            processCpuPercent = 137f,
+            thermalStatus = "light"
+        ).describe()
+        assertTrue(text.contains("cpu=137%"))
+        assertTrue(text.contains("thermal=light"))
+        assertTrue(text.contains("last switch 42 ms"))
+        // Unknown CPU keeps the tail too.
+        val unknown = Camera2VideoEngine.AdaptiveEngineStatus(
+            active = true,
+            activeLensIds = listOf("0"),
+            displayedLensId = "0",
+            processCpuPercent = -1f,
+            thermalStatus = "none"
+        ).describe()
+        assertTrue(unknown.contains("cpu=unknown"))
+        assertTrue(unknown.contains("thermal=none"))
+    }
+
+    @Test
+    fun openingDeadlineCapsExperimentBeforeOriginalRoute() {
+        assertEquals(3_500L, AdaptiveOpeningPolicy.budgetMs(false))
+        assertEquals(4_000L, AdaptiveOpeningPolicy.budgetMs(true))
+        // A fresh attempt needs room for acceptance; near the
+        // deadline no new group/variant is started.
+        assertTrue(AdaptiveOpeningPolicy.canStartAttempt(3_500L))
+        assertTrue(AdaptiveOpeningPolicy.canStartAttempt(1_150L))
+        assertFalse(AdaptiveOpeningPolicy.canStartAttempt(1_149L))
+        assertFalse(AdaptiveOpeningPolicy.canStartAttempt(0L))
+        // Stage timeouts respect cap and reserve for later stages.
+        assertEquals(
+            2_500L,
+            AdaptiveOpeningPolicy.stageTimeoutMs(3_500L, 2_500L, 850L)
+        )
+        assertEquals(
+            1_350L,
+            AdaptiveOpeningPolicy.stageTimeoutMs(2_200L, 2_500L, 850L)
+        )
+        assertEquals(
+            0L,
+            AdaptiveOpeningPolicy.stageTimeoutMs(800L, 2_500L, 850L)
+        )
+    }
+
+    @Test
     fun diagnosticsJsonKeepsLastActiveEngineAndPerformance() {
         val json = AdaptiveMultiCamera.diagnosticsToJson(
             AdaptiveDiagnostics(

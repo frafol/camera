@@ -869,6 +869,44 @@ object AdaptivePerformancePolicy {
 }
 
 /**
+ * Perceived opening budget for the experiment. A valid group must be
+ * found quickly; otherwise the caller shows the original route instead
+ * of leaving the user waiting while every group/variant is explored.
+ * The budget covers device open, session configure, frame proof and
+ * the 850 ms performance-acceptance window. Recording reconfiguration
+ * keeps its existing slightly longer hold budget.
+ */
+object AdaptiveOpeningPolicy {
+    const val NON_RECORDING_BUDGET_MS = 3_500L
+    const val RECORDING_BUDGET_MS = 4_000L
+
+    /** Do not start another attempt unless acceptance can still fit. */
+    const val MIN_ATTEMPT_REMAINING_MS = 1_150L
+
+    /** Warmup + measurement window used by performance acceptance. */
+    const val PERFORMANCE_ACCEPTANCE_MS = 850L
+
+    fun budgetMs(preserveRecording: Boolean): Long =
+        if (preserveRecording) RECORDING_BUDGET_MS
+        else NON_RECORDING_BUDGET_MS
+
+    fun canStartAttempt(remainingMs: Long): Boolean =
+        remainingMs >= MIN_ATTEMPT_REMAINING_MS
+
+    /**
+     * Timeout for one opening stage, capped by both its normal cap and
+     * the time that must remain for later stages (configure / frame
+     * proof / acceptance). Zero means the deadline has effectively
+     * passed for that stage.
+     */
+    fun stageTimeoutMs(
+        remainingMs: Long,
+        capMs: Long,
+        reserveMs: Long
+    ): Long = minOf(capMs, remainingMs - reserveMs).coerceAtLeast(0L)
+}
+
+/**
  * Whether a YUV_420_888 image can be uploaded without a per-pixel CPU
  * repack. Direct means: Y is one byte per sample (texture width is the
  * row stride, shader scales x by [yScaleX]) and chroma is semi-planar
