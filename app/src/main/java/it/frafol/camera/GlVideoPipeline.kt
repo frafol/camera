@@ -617,8 +617,9 @@ enum class GlAdaptiveSourceKind { OES, YUV_420_888 }
  * the pre-YUV behaviour). For [GlAdaptiveSourceKind.YUV_420_888] the
  * returned surface is an ImageReader surface of exactly
  * [width]x[height] YUV_420_888 and [yuvMaxImages] (2 or 3) is its
- * queue depth: 3 absorbs a busy GL thread, 2 minimises latency/memory;
- * frames beyond the queue are dropped by the HAL, never queued by us.
+ * queue depth: 2 minimises preview latency/memory (the field delay
+ * complaint); frames beyond the queue are dropped by the HAL, never
+ * queued by us.
  * [yuvMaxImages] is ignored for OES sources. YUV conversion is BT.601
  * limited range in the GPU shader (see GlVideoShaders.fragmentYuv for
  * the colour-space limitation); there is no CPU RGB conversion.
@@ -630,7 +631,7 @@ data class GlAdaptiveSourceConfig(
     val width: Int,
     val height: Int,
     val kind: GlAdaptiveSourceKind = GlAdaptiveSourceKind.OES,
-    val yuvMaxImages: Int = 3
+    val yuvMaxImages: Int = 2
 )
 
 /**
@@ -824,6 +825,7 @@ class GlVideoPipeline(
         var lastFrameTimestampNs = 0L
         var lastFrameArrivalElapsedNs = 0L
         var lastUploadedTimestampNs = 0L
+        var lastUploadedArrivalElapsedNs = 0L
         var fpsEma = 0f
         var uploadMsEma = 0f
         var uploadMsMax = 0f
@@ -939,10 +941,7 @@ class GlVideoPipeline(
                     )
                 }
                 if (fallback != null) {
-                    if (fallback.retainedImage != null) {
-                        uploadRetainedAdaptiveSource(fallback)
-                    }
-                    if (fallback.uploadedFrameCount > 0L) {
+                    if (isAdaptiveSourceUploadedRecent(fallback, nowNs)) {
                         activateAdaptiveSource(
                             fallback, nowNs,
                             requestedSwitch =
@@ -1939,13 +1938,7 @@ class GlVideoPipeline(
             adaptiveRequestedId = sourceId
             adaptivePendingSinceNs = nowNs
         }
-        if (isAdaptiveSourceRecent(source, nowNs)) {
-            // Hidden YUV: the recent frame may only be retained, not
-            // uploaded. Upload it now so the switch shows that frame
-            // immediately instead of a stale/black texture.
-            if (source.retainedImage != null) {
-                uploadRetainedAdaptiveSource(source)
-            }
+        if (isAdaptiveSourceUploadedRecent(source, nowNs)) {
             if (source.uploadedFrameCount > 0L) {
                 activateAdaptiveSource(source, nowNs, requestedSwitch = true)
                 renderCurrentAdaptiveFrame()
@@ -1969,6 +1962,19 @@ class GlVideoPipeline(
 
     private fun isAdaptiveSourceRecent(source: AdaptiveSource, nowNs: Long): Boolean {
         val ageMs = adaptiveFrameAgeMs(source, nowNs)
+        return ageMs in 0..ADAPTIVE_RECENT_FRAME_MS
+    }
+
+    /** Texture actually holds a recent frame (not just a received one). */
+    private fun isAdaptiveSourceUploadedRecent(
+        source: AdaptiveSource,
+        nowNs: Long
+    ): Boolean {
+        if (source.uploadedFrameCount == 0L ||
+            source.lastUploadedArrivalElapsedNs <= 0L
+        ) return false
+        val ageMs =
+            (nowNs - source.lastUploadedArrivalElapsedNs) / 1_000_000L
         return ageMs in 0..ADAPTIVE_RECENT_FRAME_MS
     }
 
@@ -3010,16 +3016,18 @@ class GlVideoPipeline(
                 (!adaptiveHoldActive && adaptiveDisplayedId == sourceId) ||
                 displayedStale
             if (!shouldUpload) {
+                // Hidden/prewarm YUV: count it and close it at once.
+                // Retaining the latest Image (1.12.2/1.12.3) held a
+                // reader buffer indefinitely, could activate a stale
+                // texture on switch, and coincided with the neighbour
+                // stream dying after target removal/re-add on Edge.
+                // The requested sensor uploads its next frame (one
+                // frame interval) instead; prewarm proof is the
+                // received-frame count, not a retained buffer.
                 if (noteAdaptiveFrame(source, timestampNs, nowNs)) {
-                    if (source.retainedImage != null) {
-                        source.hiddenDroppedFrameCount++
-                    }
-                    closeRetainedAdaptiveImage(source)
-                    source.retainedImage = image
-                    source.retainedArrivalElapsedNs = nowNs
-                    image = null // Ownership moved to the retain slot.
+                    source.hiddenDroppedFrameCount++
                 }
-                return
+                return // finally closes the image.
             }
             if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
                 Log.w(tag, "adaptive YUV frame: eglMakeCurrent failed")
@@ -3077,6 +3085,7 @@ class GlVideoPipeline(
         if (uploaded) {
             source.uploadedFrameCount++
             source.lastUploadedTimestampNs = timestampNs
+            source.lastUploadedArrivalElapsedNs = nowNs
         }
         source.lastFrameTimestampNs = timestampNs
         source.lastFrameArrivalElapsedNs = nowNs
@@ -3198,6 +3207,8 @@ class GlVideoPipeline(
         if (ok) {
             source.uploadedFrameCount++
             source.lastUploadedTimestampNs = image.timestamp
+            source.lastUploadedArrivalElapsedNs =
+                SystemClock.elapsedRealtimeNanos()
         }
         return ok
     }

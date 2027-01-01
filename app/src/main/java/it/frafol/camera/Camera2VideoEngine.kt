@@ -1664,8 +1664,8 @@ class Camera2VideoEngine(private val context: Context) {
     } catch (_: Exception) { 90 }
 
     @Volatile private var adaptiveFailureNotified = false
-    @Volatile private var adaptiveCaptureFailureCount = 0
-    @Volatile private var adaptiveCaptureFailureWindowStartMs = 0L
+    private val adaptiveCaptureFailures =
+        AdaptiveCaptureFailureAggregator()
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureFailed(
             session: CameraCaptureSession,
@@ -1675,41 +1675,39 @@ class Camera2VideoEngine(private val context: Context) {
             if (!adaptiveActive || adaptiveFailureNotified ||
                 adaptiveReconfiguring
             ) return
-            // FLUSHED is a normal consequence of session teardown/flush
-            // and isolated failures happen on healthy HALs: ignore both.
             if (failure.reason ==
                 android.hardware.camera2.CaptureFailure.REASON_FLUSHED
             ) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - adaptiveCaptureFailureWindowStartMs > 2_000L) {
-                adaptiveCaptureFailureWindowStartMs = now
-                adaptiveCaptureFailureCount = 0
-            }
-            adaptiveCaptureFailureCount++
-            // Only repeated failures with no recent displayed frame mean
-            // the simultaneous group is actually dead.
-            val displayedAgeMs = try {
-                gl.adaptiveStatus().sources
-                    .firstOrNull { it.displayed }?.frameAgeMs ?: Long.MAX_VALUE
-            } catch (_: Exception) { Long.MAX_VALUE }
-            if (adaptiveCaptureFailureCount < 5 || displayedAgeMs < 500L) {
-                Log.w(
-                    tag,
-                    "Adaptive capture failure ignored count=" +
-                        "$adaptiveCaptureFailureCount reason=" +
-                        "${failure.reason} displayedAgeMs=$displayedAgeMs"
-                )
-                return
-            }
-            adaptiveFailureNotified = true
-            val reason = "adaptive capture failed repeatedly reason=" +
-                "${failure.reason} count=$adaptiveCaptureFailureCount " +
-                "displayedAgeMs=$displayedAgeMs"
-            Log.w(tag, reason)
-            publishAdaptiveStatus(
-                adaptiveStatus.copy(active = false, fallbackReason = reason)
+            // A logical multi-camera reports a failure for an inactive
+            // physical camera on every frame while the logical result
+            // completes. Never log per frame and never synchronously
+            // query GL status here: in 1.12.3 that flooded this handler
+            // (1,726 lines/session) and delayed target changes behind
+            // failure handling. Aggregate; the target watchdog decides
+            // from delivered-frame proof whether the group is dead.
+            val physicalId = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.Q
+            ) {
+                try { failure.physicalCameraId } catch (_: Exception) { null }
+            } else null
+            val summary = adaptiveCaptureFailures.record(
+                nowMs = SystemClock.elapsedRealtime(),
+                reason = failure.reason,
+                physicalId = physicalId,
+                wasImageCaptured = failure.wasImageCaptured()
+            ) ?: return
+            Log.w(
+                tag,
+                "Adaptive capture failures total=${summary.total} " +
+                    "sinceLastLog=${summary.sinceLastLog} " +
+                    "byPhysical=${summary.byPhysicalId} " +
+                    "reason=${summary.lastReason} " +
+                    "physical=${summary.lastPhysicalId} " +
+                    "imageCaptured=${summary.lastWasImageCaptured} " +
+                    "targets=$adaptiveTargetLensIds " +
+                    "visible=$adaptiveVisibleLensId " +
+                    "requested=${adaptiveStatus.requestedLensId}"
             )
-            try { onAdaptiveFailure?.invoke(reason) } catch (_: Exception) {}
         }
 
         override fun onCaptureStarted(
@@ -1735,7 +1733,6 @@ class Camera2VideoEngine(private val context: Context) {
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
         ) {
-            if (adaptiveActive) adaptiveCaptureFailureCount = 0
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 }?.let {
                 latestSensorIso = it
                 gl.setSensorIso(it)
@@ -2077,6 +2074,11 @@ class Camera2VideoEngine(private val context: Context) {
                 handler.removeCallbacks(it)
             }
             adaptiveOldTargetRemoval = null
+            adaptiveTargetWatchdog?.let { handler.removeCallbacks(it) }
+            adaptiveTargetWatchdog = null
+            adaptiveTargetCoalescer.invalidate()
+            adaptiveTargetReissues.clear()
+            adaptiveCaptureFailures.reset()
             val previous = adaptiveStatus
             publishAdaptiveStatus(
                 if (adaptiveReconfiguring) {
@@ -3414,6 +3416,9 @@ class Camera2VideoEngine(private val context: Context) {
         mutableMapOf()
     private var adaptiveLastGlStatus: GlAdaptivePipelineStatus? = null
     private var adaptiveOldTargetRemoval: Runnable? = null
+    private val adaptiveTargetCoalescer = AdaptiveTargetCoalescer()
+    private val adaptiveTargetReissues = mutableMapOf<String, Int>()
+    private var adaptiveTargetWatchdog: Runnable? = null
     private data class AdaptiveInactiveCheck(
         val removedAtMs: Long,
         var baselineFrames: Long = -1L,
@@ -3995,14 +4000,17 @@ class Camera2VideoEngine(private val context: Context) {
     /**
      * Applies a new repeating-request target set (visible sensor plus
      * at most one prewarm/pending sensor). This is the only lens-change
-     * mechanism inside an accepted group: setRepeatingRequest with
-     * targets added/removed, never a camera/session close or
-     * reconfigure. Builder/session mutation is serialized on the
-     * camera handler; state and logging update immediately.
+     * mechanism inside an accepted group: setRepeatingRequest with a
+     * fresh builder carrying exactly the new targets, never a camera
+     * or session close/reconfigure and never remove/add mutation of a
+     * long-lived builder (re-added physical targets stopped delivering
+     * on Edge in 1.12.3). Rapid changes are coalesced: only the latest
+     * pending set reaches the HAL.
      */
     private fun applyAdaptiveTargets(
         newTargets: Set<String>,
-        reason: String
+        reason: String,
+        forceReissue: Boolean = false
     ) {
         val targets = newTargets.filter { id ->
             adaptiveLenses.any { it.id == id }
@@ -4011,102 +4019,127 @@ class Camera2VideoEngine(private val context: Context) {
         val previous: Set<String>
         synchronized(adaptiveTargetLock) {
             previous = adaptiveTargetLensIds
-            if (previous == targets) return
+            if (previous == targets && !forceReissue) return
             adaptiveTargetLensIds = targets
             adaptivePrewarmLensId =
                 targets.firstOrNull { it != adaptiveVisibleLensId }
             if (targets.size == 1) {
                 adaptiveSingleTargetSinceMs =
                     SystemClock.elapsedRealtime()
-                // Old target gone: a later prewarm may be kept while
-                // zoom is stationary inside its band.
                 adaptiveDisplayedSwitchAtMs = 0L
             }
         }
-        val added = targets - previous
+        val added = if (forceReissue) targets else targets - previous
         val removed = previous - targets
         val glStatus = adaptiveLastGlStatus
         Log.i(
             tag,
             "Adaptive target change $previous -> $targets reason=$reason " +
                 "visible=$adaptiveVisibleLensId zoom=$adaptiveLastZoom " +
-                "sensors=${targets.size} " +
+                "sensors=${targets.size} force=$forceReissue " +
                 "sourceFps=${glStatus?.sources?.map { it.id to it.fps }} " +
                 "drawnFps=${glStatus?.drawnFps}"
         )
         val generation = adaptiveGeneration
+        val token = adaptiveTargetCoalescer.next()
         handler.post {
-            if (generation != adaptiveGeneration || !adaptiveActive) {
+            if (generation != adaptiveGeneration || !adaptiveActive ||
+                !adaptiveTargetCoalescer.isLatest(token) ||
+                targets != adaptiveTargetLensIds
+            ) {
                 return@post
             }
             val nowMs = SystemClock.elapsedRealtime()
             synchronized(adaptiveTargetLock) {
-            for (lensId in added) {
-                adaptiveTargetAddedAtMs[lensId] = nowMs
-                adaptiveTargetBaselineFrames[lensId] =
-                    adaptiveLastGlStatus?.sources
-                        ?.firstOrNull { it.id == lensId }
-                        ?.receivedFrameCount ?: 0L
-                adaptiveInactiveChecks.remove(lensId)
-                if (lensId != adaptiveVisibleLensId) {
-                    adaptivePrewarmLatencyMs = -1L
+                for (lensId in added) {
+                    if (!forceReissue ||
+                        lensId !in adaptiveTargetAddedAtMs
+                    ) {
+                        adaptiveTargetAddedAtMs[lensId] = nowMs
+                        adaptiveTargetBaselineFrames[lensId] =
+                            adaptiveLastGlStatus?.sources
+                                ?.firstOrNull { it.id == lensId }
+                                ?.receivedFrameCount ?: 0L
+                    }
+                    adaptiveInactiveChecks.remove(lensId)
+                    if (lensId != adaptiveVisibleLensId &&
+                        !forceReissue
+                    ) {
+                        adaptivePrewarmLatencyMs = -1L
+                        adaptiveTargetReissues.remove(lensId)
+                    }
+                }
+                for (lensId in removed) {
+                    adaptiveInactiveChecks[lensId] =
+                        AdaptiveInactiveCheck(removedAtMs = nowMs)
+                    adaptiveTargetAddedAtMs.remove(lensId)
+                    adaptiveTargetBaselineFrames.remove(lensId)
+                    adaptiveTargetReissues.remove(lensId)
                 }
             }
-            for (lensId in removed) {
-                adaptiveInactiveChecks[lensId] =
-                    AdaptiveInactiveCheck(removedAtMs = nowMs)
-                adaptiveTargetAddedAtMs.remove(lensId)
-                adaptiveTargetBaselineFrames.remove(lensId)
-            }
-            }
             try {
+                val cfg = adaptiveBindContext?.cfg ?: config
+                    ?: return@post
                 if (adaptiveStatus.strategy ==
                     AdaptiveStrategy.LOGICAL_PHYSICAL
                 ) {
                     val deviceId = adaptiveLensDeviceIds.values
                         .firstOrNull() ?: return@post
-                    val builder = adaptiveBuilders[deviceId]
+                    val device = adaptiveDevices[deviceId]
                         ?: return@post
                     val session = adaptiveSessions[deviceId]
                         ?: return@post
-                    for (lensId in removed) {
-                        adaptiveSurfaces[lensId]?.let {
-                            builder.removeTarget(it)
-                        }
+                    val surfaces = targets.mapNotNull {
+                        adaptiveSurfaces[it]
                     }
-                    for (lensId in added) {
-                        adaptiveSurfaces[lensId]?.let {
-                            builder.addTarget(it)
-                        }
+                    if (surfaces.size != targets.size) return@post
+                    val builder = adaptiveRequestBuilder(
+                        device, deviceId, surfaces, cfg
+                    )
+                    adaptiveBuilders =
+                        adaptiveBuilders + (deviceId to builder)
+                    if (forceReissue) {
+                        try { session.stopRepeating() }
+                        catch (_: Exception) {}
                     }
                     session.setRepeatingRequest(
                         builder.build(), captureCallback, handler
                     )
                 } else {
-                    // Concurrent independent: one session per lens.
-                    // Targeted lenses repeat; untargeted sessions are
-                    // stopped, never closed or reconfigured.
                     for (lensId in removed) {
                         val deviceId = adaptiveLensDeviceIds[lensId]
                         try {
                             adaptiveSessions[deviceId]?.stopRepeating()
                         } catch (_: Exception) {}
                     }
-                    for (lensId in added) {
+                    for (lensId in targets) {
                         val deviceId = adaptiveLensDeviceIds[lensId]
-                        val builder = adaptiveBuilders[deviceId]
+                            ?: continue
+                        val device = adaptiveDevices[deviceId]
+                            ?: continue
                         val session = adaptiveSessions[deviceId]
-                        if (builder != null && session != null) {
-                            session.setRepeatingRequest(
-                                builder.build(), captureCallback, handler
-                            )
+                            ?: continue
+                        val surface = adaptiveSurfaces[lensId]
+                            ?: continue
+                        val builder = adaptiveRequestBuilder(
+                            device, deviceId, listOf(surface), cfg
+                        )
+                        adaptiveBuilders =
+                            adaptiveBuilders + (deviceId to builder)
+                        if (forceReissue) {
+                            try { session.stopRepeating() }
+                            catch (_: Exception) {}
                         }
+                        session.setRepeatingRequest(
+                            builder.build(), captureCallback, handler
+                        )
                     }
                 }
                 Log.i(
                     tag,
                     "Adaptive targets applied $targets added=$added " +
-                        "removed=$removed reason=$reason"
+                        "removed=$removed reason=$reason " +
+                        "freshBuilder=true force=$forceReissue"
                 )
             } catch (e: Exception) {
                 Log.w(tag, "Adaptive target change failed $targets", e)
@@ -4118,6 +4151,126 @@ class Camera2VideoEngine(private val context: Context) {
                 prewarmLensId = adaptivePrewarmLensId
             )
         )
+        scheduleAdaptiveTargetWatchdog()
+    }
+
+    /**
+     * Bounds the "targeted but never delivers" state. Runs on the
+     * camera handler every 200 ms while a neighbour is targeted; uses
+     * the last GL status snapshot (no synchronous GL query).
+     */
+    private fun scheduleAdaptiveTargetWatchdog() {
+        adaptiveTargetWatchdog?.let { handler.removeCallbacks(it) }
+        if (!adaptiveActive || adaptiveTargetLensIds.size < 2) {
+            adaptiveTargetWatchdog = null
+            return
+        }
+        val runnable = Runnable { checkAdaptiveTargetWatchdog() }
+        adaptiveTargetWatchdog = runnable
+        handler.postDelayed(runnable, 200L)
+    }
+
+    private fun checkAdaptiveTargetWatchdog() {
+        if (!adaptiveActive || adaptiveReconfiguring ||
+            adaptiveLifecyclePaused
+        ) {
+            return
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        val glStatus = adaptiveLastGlStatus
+        val desiredId = adaptiveStatus.requestedLensId
+        val neighbourId = adaptiveTargetLensIds
+            .firstOrNull { it != adaptiveVisibleLensId }
+        if (neighbourId == null) return
+        val addedAt: Long?
+        val baseline: Long?
+        val reissues: Int
+        synchronized(adaptiveTargetLock) {
+            addedAt = adaptiveTargetAddedAtMs[neighbourId]
+            baseline = adaptiveTargetBaselineFrames[neighbourId]
+            reissues = adaptiveTargetReissues[neighbourId] ?: 0
+        }
+        if (addedAt == null || baseline == null) {
+            scheduleAdaptiveTargetWatchdog()
+            return
+        }
+        val source = glStatus?.sources
+            ?.firstOrNull { it.id == neighbourId }
+        val framesSince = ((source?.receivedFrameCount ?: baseline) -
+            baseline).coerceAtLeast(0L)
+        val action = AdaptiveTargetWatchdogPolicy.decide(
+            targetedAgeMs = nowMs - addedAt,
+            framesSinceTargeted = framesSince,
+            isDesiredSensor = neighbourId == desiredId,
+            reissueCount = reissues,
+            lastFrameAgeMs = source?.frameAgeMs ?: -1L
+        )
+        when (action) {
+            AdaptiveTargetWatchdogPolicy.Action.NONE -> {
+                if (framesSince > 0L &&
+                    (source?.frameAgeMs ?: Long.MAX_VALUE) <= 250L
+                ) {
+                    synchronized(adaptiveTargetLock) {
+                        adaptiveTargetReissues.remove(neighbourId)
+                    }
+                }
+                // Keep watching: a neighbour can deliver, then die.
+                scheduleAdaptiveTargetWatchdog()
+            }
+            AdaptiveTargetWatchdogPolicy.Action.REISSUE -> {
+                synchronized(adaptiveTargetLock) {
+                    adaptiveTargetReissues[neighbourId] = reissues + 1
+                }
+                Log.w(
+                    tag,
+                    "Adaptive targeted sensor $neighbourId delivered " +
+                        "no frame in ${nowMs - addedAt} ms " +
+                        "(desired=$desiredId visible=" +
+                        "$adaptiveVisibleLensId zoom=$adaptiveLastZoom); " +
+                        "reissuing fresh repeating request once"
+                )
+                applyAdaptiveTargets(
+                    adaptiveTargetLensIds,
+                    "watchdog reissue for silent sensor $neighbourId",
+                    forceReissue = true
+                )
+            }
+            AdaptiveTargetWatchdogPolicy.Action.DROP_PREWARM -> {
+                Log.w(
+                    tag,
+                    "Adaptive prewarm sensor $neighbourId delivered " +
+                        "no frame in ${nowMs - addedAt} ms; dropping " +
+                        "prewarm, visible sensor keeps streaming"
+                )
+                adaptiveVisibleLensId?.let { visible ->
+                    applyAdaptiveTargets(
+                        setOf(visible),
+                        "watchdog dropped silent prewarm $neighbourId"
+                    )
+                }
+            }
+            AdaptiveTargetWatchdogPolicy.Action.FALLBACK -> {
+                if (adaptiveFailureNotified) return
+                adaptiveFailureNotified = true
+                val reason = "adaptive sensor $neighbourId delivered " +
+                    "no frame in ${nowMs - addedAt} ms at zoom " +
+                    "$adaptiveLastZoom (visible=" +
+                    "$adaptiveVisibleLensId); group cannot switch, " +
+                    "original method restored"
+                Log.w(tag, reason)
+                adaptiveCurrentUnsupportedKey?.let { key ->
+                    markAdaptiveUnsupported(key, reason)
+                }
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(
+                        active = false, fallbackReason = reason,
+                        unsupported = true
+                    )
+                )
+                try { onAdaptiveFailure?.invoke(reason) }
+                catch (_: Exception) {}
+            }
+        }
     }
 
     private fun scheduleAdaptiveOldTargetRemoval() {
