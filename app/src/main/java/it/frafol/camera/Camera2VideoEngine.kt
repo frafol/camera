@@ -1690,12 +1690,61 @@ class Camera2VideoEngine(private val context: Context) {
             ) {
                 try { failure.physicalCameraId } catch (_: Exception) { null }
             } else null
+            val nowMs = SystemClock.elapsedRealtime()
             val summary = adaptiveCaptureFailures.record(
-                nowMs = SystemClock.elapsedRealtime(),
+                nowMs = nowMs,
                 reason = failure.reason,
                 physicalId = physicalId,
                 wasImageCaptured = failure.wasImageCaptured()
-            ) ?: return
+            )
+            // Immediate recovery: repeated failures for a targeted
+            // neighbour that is not delivering frames prove it died
+            // (removed/re-added sensor on Edge). Do not wait for the
+            // watchdog silence timeout. Failures while frames flow
+            // are the known inactive-physical noise and are ignored.
+            val failedLensId = physicalId?.takeIf {
+                it in adaptiveTargetLensIds &&
+                    it != adaptiveVisibleLensId
+            }
+            if (failedLensId != null &&
+                failedLensId !in adaptiveFailureRecoveryTriggered
+            ) {
+                val baseline = synchronized(adaptiveTargetLock) {
+                    adaptiveTargetBaselineFrames[failedLensId]
+                }
+                val received = adaptiveLastGlStatus?.sources
+                    ?.firstOrNull { it.id == failedLensId }
+                    ?.receivedFrameCount
+                val framesSince = if (baseline != null &&
+                    received != null
+                ) (received - baseline).coerceAtLeast(0L) else 0L
+                val failureCount =
+                    adaptiveCaptureFailures.countFor(failedLensId)
+                if (AdaptiveSensorRecoveryPolicy
+                        .captureFailuresProveDeath(
+                            failureCount, framesSince
+                        )
+                ) {
+                    adaptiveFailureRecoveryTriggered += failedLensId
+                    Log.w(
+                        tag,
+                        "Adaptive targeted sensor $failedLensId died: " +
+                            "$failureCount capture failures, " +
+                            "$framesSince frames since targeted; " +
+                            "recovering immediately"
+                    )
+                    handler.post {
+                        recoverAdaptiveSensor(
+                            failedLensId,
+                            "adaptive sensor $failedLensId died: " +
+                                "$failureCount capture failures and " +
+                                "$framesSince frames since targeted",
+                            sensorDied = true
+                        )
+                    }
+                }
+            }
+            if (summary == null) return
             Log.w(
                 tag,
                 "Adaptive capture failures total=${summary.total} " +
@@ -2079,6 +2128,19 @@ class Camera2VideoEngine(private val context: Context) {
             adaptiveTargetCoalescer.invalidate()
             adaptiveTargetReissues.clear()
             adaptiveCaptureFailures.reset()
+            adaptiveSpentLensIds = emptySet()
+            adaptiveTargetChurnGate.reset()
+            adaptivePendingTargetChange?.let {
+                handler.removeCallbacks(it)
+            }
+            adaptivePendingTargetChange = null
+            adaptivePendingRestart?.let { handler.removeCallbacks(it) }
+            adaptivePendingRestart = null
+            adaptiveRestartPending = false
+            adaptiveFailureRecoveryTriggered.clear()
+            adaptiveTargetAddedAtMs.clear()
+            adaptiveTargetBaselineFrames.clear()
+            adaptiveInactiveChecks.clear()
             val previous = adaptiveStatus
             publishAdaptiveStatus(
                 if (adaptiveReconfiguring) {
@@ -3389,6 +3451,16 @@ class Camera2VideoEngine(private val context: Context) {
         private set
     @Volatile var onAdaptiveStatus: ((AdaptiveEngineStatus) -> Unit)? = null
     @Volatile var onAdaptiveFailure: ((String) -> Unit)? = null
+    /**
+     * Clean group restart with [desiredLensId] as the initial sensor.
+     * Used when that sensor is spent in this session (removed earlier)
+     * or died after being re-added; not a runtime failure and not an
+     * unsupported verdict unless the restart itself fails or deaths
+     * repeat. MainActivity rebinds (or reconfigures under the GL hold
+     * while recording) at the current destination zoom.
+     */
+    @Volatile var onAdaptiveRestartNeeded:
+        ((desiredLensId: String, reason: String) -> Unit)? = null
     val adaptiveActive: Boolean get() = adaptiveStatus.active
     val adaptiveLensIds: List<String> get() = adaptiveStatus.activeLensIds
     val adaptiveDisplayedLensId: String? get() = adaptiveStatus.displayedLensId
@@ -3409,6 +3481,19 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var adaptivePrewarmFps: Float = 0f
     @Volatile private var adaptivePrewarmLatencyMs: Long = -1L
     private var adaptiveLastZoom: Float = 1f
+    private var adaptiveLastDestinationZoom: Float = 1f
+    /** Sensors removed from targets in this session: never re-added. */
+    @Volatile private var adaptiveSpentLensIds: Set<String> = emptySet()
+    private val adaptiveTargetChurnGate = AdaptiveTargetChurnGate(
+        AdaptiveVisibleTargetPolicy.config
+    )
+    private var adaptivePendingTargetChange: Runnable? = null
+    @Volatile private var adaptiveRestartPending = false
+    private var adaptivePendingRestart: Runnable? = null
+    private var adaptiveLastSensorDeathAtMs = 0L
+    private var adaptiveCleanRestartCount = 0
+    private var adaptiveSensorDeathCount = 0
+    private val adaptiveFailureRecoveryTriggered = mutableSetOf<String>()
     private var adaptiveDisplayedSwitchAtMs: Long = 0L
     private var adaptiveTargetAddedAtMs: MutableMap<String, Long> =
         mutableMapOf()
@@ -3604,6 +3689,10 @@ class Camera2VideoEngine(private val context: Context) {
                 .forEach { edit.remove(it) }
             edit.apply()
         } catch (_: Exception) {}
+        adaptiveLastSensorDeathAtMs = 0L
+        adaptiveCleanRestartCount = 0
+        adaptiveSensorDeathCount = 0
+        adaptiveSpentLensIds = emptySet()
         Log.i(tag, "Adaptive cache cleared by explicit retry")
     }
 
@@ -3619,6 +3708,10 @@ class Camera2VideoEngine(private val context: Context) {
                     "prewarmFps=${"%.1f".format(adaptivePrewarmFps)} " +
                     "prewarmLatencyMs=$adaptivePrewarmLatencyMs",
                 "unsupported=${adaptiveUnsupportedReason()}",
+                "spentLensIds=${adaptiveSpentLensIds.joinToString(",")}",
+                "cleanRestarts=$adaptiveCleanRestartCount " +
+                    "sensorDeaths=$adaptiveSensorDeathCount " +
+                    "restartPending=$adaptiveRestartPending",
                 "logicalPrivateNotTried=PRIVATE logical-physical streams " +
                     "are not attempted without colour verification; " +
                     "YUV_420_888 is used instead"
@@ -4012,9 +4105,13 @@ class Camera2VideoEngine(private val context: Context) {
         reason: String,
         forceReissue: Boolean = false
     ) {
-        val targets = newTargets.filter { id ->
-            adaptiveLenses.any { it.id == id }
-        }.toSet()
+        val targets = AdaptiveSpentSensorPolicy.stripSpentPrewarm(
+            newTargets.filter { id ->
+                adaptiveLenses.any { it.id == id }
+            }.toSet(),
+            adaptiveVisibleLensId,
+            adaptiveSpentLensIds
+        )
         if (targets.isEmpty() || targets.size > 2) return
         val previous: Set<String>
         synchronized(adaptiveTargetLock) {
@@ -4062,6 +4159,8 @@ class Camera2VideoEngine(private val context: Context) {
                                 ?.receivedFrameCount ?: 0L
                     }
                     adaptiveInactiveChecks.remove(lensId)
+                    adaptiveCaptureFailures.resetFor(lensId)
+                    adaptiveFailureRecoveryTriggered.remove(lensId)
                     if (lensId != adaptiveVisibleLensId &&
                         !forceReissue
                     ) {
@@ -4070,6 +4169,11 @@ class Camera2VideoEngine(private val context: Context) {
                     }
                 }
                 for (lensId in removed) {
+                    // Removed = spent for this session. Re-adding it
+                    // here is what produced capture failures and a
+                    // silent sensor on Edge; it may only return as
+                    // the initial sensor of a clean group restart.
+                    adaptiveSpentLensIds = adaptiveSpentLensIds + lensId
                     adaptiveInactiveChecks[lensId] =
                         AdaptiveInactiveCheck(removedAtMs = nowMs)
                     adaptiveTargetAddedAtMs.remove(lensId)
@@ -4135,9 +4239,13 @@ class Camera2VideoEngine(private val context: Context) {
                         )
                     }
                 }
+                adaptiveTargetChurnGate.markApplied(
+                    SystemClock.elapsedRealtime()
+                )
                 Log.i(
                     tag,
                     "Adaptive targets applied $targets added=$added " +
+                        "spent=$adaptiveSpentLensIds " +
                         "removed=$removed reason=$reason " +
                         "freshBuilder=true force=$forceReissue"
                 )
@@ -4152,6 +4260,158 @@ class Camera2VideoEngine(private val context: Context) {
             )
         )
         scheduleAdaptiveTargetWatchdog()
+    }
+
+
+    /**
+     * Recovery for a desired sensor that is spent in this session or
+     * died after being targeted. First death / spent return: one
+     * clean group restart with that sensor initial (MainActivity
+     * rebinds, or reconfigures under the GL hold while recording).
+     * Only a repeated death shortly after a restart — or a restart
+     * that itself fails to open — becomes persistent unsupported.
+     * A dead mere prewarm is dropped (and spent) without failing
+     * the group while the visible sensor is still desired.
+     */
+    private fun recoverAdaptiveSensor(
+        lensId: String,
+        reason: String,
+        sensorDied: Boolean
+    ) {
+        if (!adaptiveActive || adaptiveRestartPending ||
+            adaptiveFailureNotified || adaptiveReconfiguring
+        ) return
+        val desiredId = adaptiveStatus.requestedLensId
+        if (lensId != desiredId && lensId != adaptiveVisibleLensId &&
+            desiredId == adaptiveVisibleLensId
+        ) {
+            Log.w(
+                tag,
+                "Adaptive prewarm sensor $lensId unavailable " +
+                    "($reason); dropping it, visible sensor continues"
+            )
+            adaptiveVisibleLensId?.let { visible ->
+                applyAdaptiveTargets(
+                    setOf(visible),
+                    "dead prewarm $lensId dropped and spent"
+                )
+            }
+            return
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        val action = AdaptiveSensorRecoveryPolicy.decide(
+            nowMs = nowMs,
+            sensorDied = sensorDied,
+            previousDeathAtMs = adaptiveLastSensorDeathAtMs
+        )
+        if (sensorDied) {
+            adaptiveSensorDeathCount++
+            adaptiveLastSensorDeathAtMs = nowMs
+        }
+        when (action) {
+            AdaptiveSensorRecoveryPolicy.Action.RESTART_GROUP -> {
+                val callback = onAdaptiveRestartNeeded
+                if (callback == null) {
+                    Log.w(tag, "Adaptive restart unavailable: $reason")
+                    fallbackAdaptiveUnsupported(reason)
+                    return
+                }
+                adaptiveRestartPending = true
+                adaptiveCleanRestartCount++
+                adaptivePendingTargetChange?.let {
+                    handler.removeCallbacks(it)
+                }
+                adaptivePendingTargetChange = null
+                adaptiveTargetChurnGate.cancelPending()
+                Log.w(
+                    tag,
+                    "Adaptive clean group restart desired=$lensId " +
+                        "restart=$adaptiveCleanRestartCount " +
+                        "deaths=$adaptiveSensorDeathCount reason=$reason"
+                )
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(
+                        fallbackReason = "restarting adaptive group " +
+                            "with sensor $lensId initial: $reason"
+                    )
+                )
+                try { callback(lensId, reason) } catch (_: Exception) {}
+            }
+            AdaptiveSensorRecoveryPolicy.Action.FALLBACK_UNSUPPORTED ->
+                fallbackAdaptiveUnsupported(
+                    "$reason; repeated adaptive sensor death, " +
+                        "original method restored"
+                )
+        }
+    }
+
+    private fun fallbackAdaptiveUnsupported(reason: String) {
+        if (adaptiveFailureNotified) return
+        adaptiveFailureNotified = true
+        adaptiveRestartPending = false
+        Log.w(tag, reason)
+        adaptiveCurrentUnsupportedKey?.let { key ->
+            markAdaptiveUnsupported(key, reason)
+        }
+        publishAdaptiveStatus(
+            adaptiveStatus.copy(
+                active = false, fallbackReason = reason,
+                unsupported = true
+            )
+        )
+        try { onAdaptiveFailure?.invoke(reason) }
+        catch (_: Exception) {}
+    }
+
+    /**
+     * Spent desired sensor: coalesce briefly on the final zoom
+     * destination (a reversal cancels), then clean-restart the group
+     * with it initial instead of re-adding it to this session.
+     */
+    private fun scheduleAdaptiveSpentRestart(desiredId: String) {
+        if (adaptiveRestartPending || adaptivePendingRestart != null) {
+            return
+        }
+        val runnable = Runnable {
+            adaptivePendingRestart = null
+            if (!adaptiveActive || adaptiveRestartPending) {
+                return@Runnable
+            }
+            val lenses = adaptiveLenses.sortedBy { it.zoomFactor }
+            val thresholds = lenses.map { lens ->
+                AdaptiveVisibleTargetPolicy.config
+                    .thresholdFor(lens.id, lens.zoomFactor)
+            }
+            val visibleIndex = lenses.indexOfFirst {
+                it.id == adaptiveVisibleLensId
+            }.coerceAtLeast(0)
+            val desiredIndex = AdaptiveVisibleTargetPolicy.desiredIndex(
+                thresholds, adaptiveLastDestinationZoom, visibleIndex
+            )
+            val stillDesired = lenses.getOrNull(desiredIndex)?.id
+            if (stillDesired != desiredId ||
+                desiredId !in adaptiveSpentLensIds
+            ) {
+                Log.i(
+                    tag,
+                    "Adaptive spent restart cancelled: desired=" +
+                        "$stillDesired spent=$adaptiveSpentLensIds"
+                )
+                return@Runnable
+            }
+            recoverAdaptiveSensor(
+                desiredId,
+                "adaptive sensor $desiredId was removed earlier in " +
+                    "this session and must not be re-added; clean " +
+                    "group restart with it initial",
+                sensorDied = false
+            )
+        }
+        adaptivePendingRestart = runnable
+        handler.postDelayed(
+            runnable,
+            AdaptiveVisibleTargetPolicy.config.desiredCoalesceMs
+        )
     }
 
     /**
@@ -4250,25 +4510,17 @@ class Camera2VideoEngine(private val context: Context) {
                 }
             }
             AdaptiveTargetWatchdogPolicy.Action.FALLBACK -> {
-                if (adaptiveFailureNotified) return
-                adaptiveFailureNotified = true
-                val reason = "adaptive sensor $neighbourId delivered " +
-                    "no frame in ${nowMs - addedAt} ms at zoom " +
-                    "$adaptiveLastZoom (visible=" +
-                    "$adaptiveVisibleLensId); group cannot switch, " +
-                    "original method restored"
-                Log.w(tag, reason)
-                adaptiveCurrentUnsupportedKey?.let { key ->
-                    markAdaptiveUnsupported(key, reason)
-                }
-                publishAdaptiveStatus(
-                    adaptiveStatus.copy(
-                        active = false, fallbackReason = reason,
-                        unsupported = true
-                    )
+                // Silence after targeting is a sensor death, but the
+                // first one gets a clean group restart; unsupported
+                // is only for a repeated death / failed restart.
+                recoverAdaptiveSensor(
+                    neighbourId,
+                    "adaptive sensor $neighbourId delivered no frame " +
+                        "in ${nowMs - addedAt} ms at zoom " +
+                        "$adaptiveLastZoom (visible=" +
+                        "$adaptiveVisibleLensId)",
+                    sensorDied = true
                 )
-                try { onAdaptiveFailure?.invoke(reason) }
-                catch (_: Exception) {}
             }
         }
     }
@@ -4280,7 +4532,9 @@ class Camera2VideoEngine(private val context: Context) {
                 // Re-evaluate at the current zoom: policy removes the
                 // old target once the dwell/hysteresis has passed, or
                 // keeps it if zoom reversed toward it.
-                requestAdaptiveZoom(adaptiveLastZoom)
+                requestAdaptiveZoom(
+                    adaptiveLastZoom, adaptiveLastDestinationZoom
+                )
             }
         }
         adaptiveOldTargetRemoval = runnable
@@ -4327,11 +4581,14 @@ class Camera2VideoEngine(private val context: Context) {
      */
     suspend fun reconfigureAdaptiveRecording(
         desiredLensId: String,
-        displayZoom: Float
+        displayZoom: Float,
+        forceCleanRestart: Boolean = false
     ): Boolean {
         val context = adaptiveBindContext ?: return false
         if (!recording || !adaptiveActive) return false
-        if (adaptiveContains(desiredLensId)) return true
+        if (adaptiveContains(desiredLensId) && !forceCleanRestart) {
+            return true
+        }
         val previousLensId = adaptiveStatus.displayedLensId
             ?: adaptiveStatus.requestedLensId
         val recorderBefore = recorder
@@ -4388,6 +4645,34 @@ class Camera2VideoEngine(private val context: Context) {
             adaptiveReconfiguring = false
             gl.endAdaptiveHold()
         }
+    }
+
+
+    /**
+     * Recording clean restart: same hold-frame session swap as an
+     * outside-group switch, forced even though the desired lens is
+     * in the group, because it is spent/dead in this session.
+     * Encoder, muxer, audio and file are never touched.
+     */
+    suspend fun restartAdaptiveRecordingGroup(
+        desiredLensId: String,
+        displayZoom: Float
+    ): Boolean {
+        val reached = reconfigureAdaptiveRecording(
+            desiredLensId, displayZoom, forceCleanRestart = true
+        )
+        adaptiveRestartPending = false
+        if (!reached && adaptiveActive) {
+            // Previous group restored under the hold; do not loop
+            // restarting for the same spent sensor while recording.
+            adaptiveSpentLensIds = adaptiveSpentLensIds + desiredLensId
+            Log.w(
+                tag,
+                "Adaptive recording clean restart to $desiredLensId " +
+                    "failed; previous group restored, file continued"
+            )
+        }
+        return reached
     }
 
     private suspend fun openAdaptiveInternal(
@@ -5233,7 +5518,24 @@ class Camera2VideoEngine(private val context: Context) {
         adaptivePrewarmFps = 0f
         adaptivePrewarmLatencyMs = -1L
         adaptiveLastZoom = displayZoom
+        adaptiveLastDestinationZoom = displayZoom
         adaptiveDisplayedSwitchAtMs = 0L
+        // Fresh session: no sensor is spent yet. Death history is
+        // deliberately preserved across a clean restart so a second
+        // death shortly after still becomes unsupported.
+        adaptiveSpentLensIds = emptySet()
+        adaptiveTargetChurnGate.reset(
+            SystemClock.elapsedRealtime()
+        )
+        adaptivePendingTargetChange?.let {
+            handler.removeCallbacks(it)
+        }
+        adaptivePendingTargetChange = null
+        adaptivePendingRestart?.let { handler.removeCallbacks(it) }
+        adaptivePendingRestart = null
+        adaptiveRestartPending = false
+        adaptiveFailureRecoveryTriggered.clear()
+        adaptiveCaptureFailures.reset()
         adaptiveTargetAddedAtMs.clear()
         adaptiveTargetBaselineFrames.clear()
         adaptiveInactiveChecks.clear()
@@ -5645,13 +5947,16 @@ class Camera2VideoEngine(private val context: Context) {
      * a group containing the destination (or reconfigures sessions
      * under a GL hold frame while recording).
      */
-    fun requestAdaptiveZoom(displayZoom: Float): AdaptiveZoomResult {
+    fun requestAdaptiveZoom(
+        displayZoom: Float,
+        destinationZoom: Float = displayZoom
+    ): AdaptiveZoomResult {
         if (!adaptiveActive || adaptiveLenses.isEmpty()) {
             return AdaptiveZoomResult.INACTIVE
         }
         val lenses = adaptiveLenses.sortedBy { it.zoomFactor }
         val minFactor = lenses.minOf { it.zoomFactor }
-        if (displayZoom < minFactor * 0.97f &&
+        if (destinationZoom < minFactor * 0.97f &&
             adaptiveVisibleLensId != lenses.first().id
         ) {
             return AdaptiveZoomResult.OUTSIDE_GROUP
@@ -5665,11 +5970,27 @@ class Camera2VideoEngine(private val context: Context) {
             ?: adaptiveStatus.requestedLensId
         val visibleIndex = lenses.indexOfFirst { it.id == visibleId }
             .coerceAtLeast(0)
-        val previousZoom = adaptiveLastZoom
-        val decision = AdaptiveVisibleTargetPolicy.decide(
+        // Target decisions follow the final destination, not the
+        // spring animation's intermediate values: intermediates used
+        // to add/remove targets every 20-300 ms and a removed sensor
+        // re-added in the same session then died. The displayed
+        // source still follows the current zoom, frame-gated by GL.
+        val previousDestinationZoom = adaptiveLastDestinationZoom
+        val targetDecision = AdaptiveVisibleTargetPolicy.decide(
+            thresholds = thresholds,
+            displayZoom = destinationZoom,
+            previousZoom = previousDestinationZoom,
+            visibleIndex = visibleIndex,
+            currentTargetIndices = adaptiveTargetLensIds.mapNotNull { id ->
+                lenses.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+            }.toSet(),
+            displayedSwitchAtMs = adaptiveDisplayedSwitchAtMs,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+        val displayDecision = AdaptiveVisibleTargetPolicy.decide(
             thresholds = thresholds,
             displayZoom = displayZoom,
-            previousZoom = previousZoom,
+            previousZoom = adaptiveLastZoom,
             visibleIndex = visibleIndex,
             currentTargetIndices = adaptiveTargetLensIds.mapNotNull { id ->
                 lenses.indexOfFirst { it.id == id }.takeIf { it >= 0 }
@@ -5678,35 +5999,115 @@ class Camera2VideoEngine(private val context: Context) {
             nowMs = SystemClock.elapsedRealtime()
         )
         adaptiveLastZoom = displayZoom
+        adaptiveLastDestinationZoom = destinationZoom
         gl.setDisplayMag(displayZoom)
-        // Still crop follows the visible sensor until the destination
-        // frame actually displays, so a shot during prewarm/pending
-        // switch is framed by the sensor that will capture it.
         stillCropRatio =
             (displayZoom / lenses[visibleIndex].zoomFactor)
                 .coerceAtLeast(1f)
-        val targetIds = decision.targetIndices.map { lenses[it].id }.toSet()
-        if (targetIds != adaptiveTargetLensIds) {
-            applyAdaptiveTargets(targetIds, decision.reason)
-        }
-        val requestId = lenses[decision.requestIndex].id
-        val desiredId = lenses[decision.desiredIndex].id
-        if (requestId != adaptiveStatus.requestedLensId ||
-            desiredId != adaptiveStatus.requestedLensId
+        val desiredId = lenses[targetDecision.desiredIndex].id
+        val currentDesiredId = lenses[displayDecision.desiredIndex].id
+        if (adaptiveRestartPending) return AdaptiveZoomResult.IN_GROUP
+        // Spent desired sensor: never re-add it to this session.
+        // Coalesce on the final destination, then clean-restart the
+        // group with it initial (or original if that fails).
+        if (AdaptiveSpentSensorPolicy.decide(
+                desiredId, visibleId, adaptiveSpentLensIds
+            ) == AdaptiveSpentSensorPolicy.Action.RESTART_GROUP
         ) {
-            // GL is frame-gated: it keeps showing the visible sensor
-            // (cropped) until the requested sensor delivers fresh.
-            gl.requestAdaptiveSource(requestId)
+            scheduleAdaptiveSpentRestart(desiredId)
+            val visibleTargets = setOfNotNull(visibleId)
+            if (visibleTargets != adaptiveTargetLensIds) {
+                applyAdaptiveTargets(
+                    visibleTargets,
+                    "spent desired sensor $desiredId awaiting clean restart"
+                )
+            }
+            gl.requestAdaptiveSource(visibleId ?: desiredId)
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    requestedLensId = desiredId,
+                    targetLensIds = visibleTargets.toList(),
+                    prewarmLensId = null
+                )
+            )
+            return AdaptiveZoomResult.IN_GROUP
         }
+        // Destination moved away from a spent sensor: cancel restart.
+        adaptivePendingRestart?.let { handler.removeCallbacks(it) }
+        adaptivePendingRestart = null
+        var targetIds = targetDecision.targetIndices
+            .map { lenses[it].id }.toSet()
+        targetIds = AdaptiveSpentSensorPolicy.stripSpentPrewarm(
+            targetIds, visibleId, adaptiveSpentLensIds
+        )
+        if (targetIds != adaptiveTargetLensIds) {
+            val gate = adaptiveTargetChurnGate.request(
+                nowMs = SystemClock.elapsedRealtime(),
+                currentTargets = adaptiveTargetLensIds,
+                proposedTargets = targetIds,
+                visibleLensId = visibleId,
+                desiredLensId = desiredId
+            )
+            when (gate.action) {
+                AdaptiveTargetChurnGate.Action.APPLY -> {
+                    adaptivePendingTargetChange?.let {
+                        handler.removeCallbacks(it)
+                    }
+                    adaptivePendingTargetChange = null
+                    applyAdaptiveTargets(targetIds, targetDecision.reason)
+                }
+                AdaptiveTargetChurnGate.Action.DEFER -> {
+                    // Only the latest destination is re-evaluated
+                    // after the dwell/sustained window; intermediate
+                    // animation values never reach the HAL.
+                    adaptivePendingTargetChange?.let {
+                        handler.removeCallbacks(it)
+                    }
+                    val runnable = Runnable {
+                        adaptivePendingTargetChange = null
+                        if (adaptiveActive && !adaptiveRestartPending) {
+                            requestAdaptiveZoom(
+                                adaptiveLastZoom,
+                                adaptiveLastDestinationZoom
+                            )
+                        }
+                    }
+                    adaptivePendingTargetChange = runnable
+                    handler.postDelayed(runnable, gate.delayMs)
+                    Log.i(
+                        tag,
+                        "Adaptive target change deferred " +
+                            "$adaptiveTargetLensIds -> $targetIds " +
+                            "delayMs=${gate.delayMs} " +
+                            "destinationZoom=$destinationZoom " +
+                            "reason=${targetDecision.reason}"
+                    )
+                }
+                AdaptiveTargetChurnGate.Action.NOOP -> Unit
+            }
+        } else {
+            adaptiveTargetChurnGate.cancelPending()
+            adaptivePendingTargetChange?.let {
+                handler.removeCallbacks(it)
+            }
+            adaptivePendingTargetChange = null
+        }
+        // GL is frame-gated on the current zoom: it keeps showing
+        // the visible sensor (cropped) until the requested sensor
+        // is targeted and delivers a fresh frame.
+        val requestId = if (currentDesiredId in adaptiveTargetLensIds ||
+            currentDesiredId == visibleId
+        ) currentDesiredId else visibleId ?: currentDesiredId
+        gl.requestAdaptiveSource(requestId)
         if (desiredId != adaptiveStatus.requestedLensId ||
-            targetIds != adaptiveStatus.targetLensIds.toSet()
+            adaptiveTargetLensIds != adaptiveStatus.targetLensIds.toSet()
         ) {
             publishAdaptiveStatus(
                 adaptiveStatus.copy(
                     requestedLensId = desiredId,
-                    targetLensIds = targetIds.toList(),
-                    prewarmLensId = decision.prewarmIndex
-                        ?.let { lenses[it].id }
+                    targetLensIds = adaptiveTargetLensIds.toList(),
+                    prewarmLensId = adaptiveTargetLensIds
+                        .firstOrNull { it != visibleId }
                 )
             )
         }
