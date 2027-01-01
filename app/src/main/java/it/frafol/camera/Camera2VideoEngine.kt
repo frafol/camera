@@ -6016,11 +6016,15 @@ class Camera2VideoEngine(private val context: Context) {
                     return
                 }
             }
-            if (anchorValid && displayedId in badIds) {
+            if (anchorValid && displayedId != null &&
+                displayedId in badIds
+            ) {
                 gl.requestAdaptiveSource(anchor.id)
                 adaptiveVisibleLensId = anchor.id
             }
-            if (destinationId in badIds || displayedId in badIds) {
+            if ((destinationId != null && destinationId in badIds) ||
+                (displayedId != null && displayedId in badIds)
+            ) {
                 fallbackAdaptiveUnsupported(
                     "$reason; adaptive sensor(s) $badIds stale/green, " +
                         "original method restored"
