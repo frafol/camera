@@ -2901,8 +2901,17 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     fun cancelPendingLensSwitch() {
         val wasCoalescing = switchCoalescingRef[0]
         switchGenerationRef[0] += 1L
-        switchCoalesceJobRef[0]?.cancel()
-        switchCoalesceJobRef[0] = null
+        val gateId = adaptiveSwitchBindGate.bindingLensId
+        val cancelledScheduled =
+            adaptiveSwitchBindGate.cancelScheduled(gateId)
+        // Never coroutine-cancel a running partner swap halfway
+        // through closing/opening devices: that left partial state
+        // and black preview. Only a scheduled coalesce job cancels;
+        // a running swap finishes and chains the latest destination.
+        if (cancelledScheduled || gateId == null) {
+            switchCoalesceJobRef[0]?.cancel()
+            switchCoalesceJobRef[0] = null
+        }
         pendingSwitchTargetRef[0] = null
         pendingZoomRef[0] = 0f
         switchCoalescingRef[0] = false
@@ -2982,8 +2991,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 cancelPendingLensSwitch()
                 adaptiveSwitchBindGate.cancelPending()
                 isSwitchingLens = false
-                selectedLens = targetLens
-                selectedLensId = id
+                // Selected/active follow the displayed sensor from
+                // adaptive status, not the requested destination:
+                // optimistic selection showed 0.5x selected while
+                // the ultra-wide had not actually entered.
                 applyDisplayZoom(currentZoom, true, startDisplayZoom)
             } else {
                 // Outside the simultaneous group, including while
@@ -3062,16 +3073,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             )
                         ) {
                             switchCoalesceJobRef[0] = null
+                            adaptiveSwitchBindGate.finishBind(request.lensId)
                             return@launch
                         }
                         val pending = pendingSwitchTargetRef[0]
                             ?: run {
                                 switchCoalesceJobRef[0] = null
+                                adaptiveSwitchBindGate.finishBind(
+                                    request.lensId
+                                )
                                 return@launch
                             }
                         pendingSwitchTargetRef[0] = null
                         switchCoalesceJobRef[0] = null
                         if (!adaptiveSwitchBindGate.beginBind(pending.third)) {
+                            adaptiveSwitchBindGate.finishBind(request.lensId)
                             return@launch
                         }
                         try {
@@ -3083,9 +3099,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 adaptiveStatusText =
                                     camera2Engine.adaptiveStatus.describe()
                                 if (reached) {
-                                    selectedLens = pending.first
-                                    selectedLensId = pending.third
-                                    activePhysicalId = pending.third
+                                    val displayedId = camera2Engine
+                                        .adaptiveStatus.displayedLensId
+                                    effectiveLenses().firstOrNull {
+                                        it.id == displayedId
+                                    }?.let { lens ->
+                                        selectedLens = lens.type
+                                        selectedLensId = lens.id
+                                        activePhysicalId = lens.id
+                                    }
                                 }
                                 val latestZoom = pendingZoomRef[0]
                                     .takeIf { it > 0f } ?: pending.second
@@ -3101,7 +3123,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                         AdaptiveStrategy
                                             .CONCURRENT_INDEPENDENT &&
                                         camera2Engine.adaptiveLensIds
-                                            .size == 2
+                                            .size in 1..2
                                 val swapped = if (swapApplicable) {
                                     camera2Engine.swapAdaptivePartner(
                                         pending.third,
@@ -3111,8 +3133,15 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                     )
                                 } else false
                                 if (swapped) {
-                                    selectedLens = pending.first
-                                    selectedLensId = pending.third
+                                    val displayedId = camera2Engine
+                                        .adaptiveStatus.displayedLensId
+                                    effectiveLenses().firstOrNull {
+                                        it.id == displayedId
+                                    }?.let { lens ->
+                                        selectedLens = lens.type
+                                        selectedLensId = lens.id
+                                        activePhysicalId = lens.id
+                                    }
                                     adaptiveStatusText = camera2Engine
                                         .adaptiveStatus.describe()
                                 } else if (!swapApplicable) {
@@ -3347,8 +3376,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 if (pendingSwitchTargetRef[0] != null) {
                     cancelPendingLensSwitch()
                 }
-                selectedLens = dest.type
-                selectedLensId = dest.id
+                // Destination is in zoomTargetRef; selected/active
+                // are reconciled from displayed adaptive status.
             }
             applyDisplayZoom(displayZoom, publishToUi, decisionZoom)
             return
