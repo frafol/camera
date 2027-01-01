@@ -1125,5 +1125,5 @@
   "Multi-Camera Switch status": "Estado da troca multicâmera",
   "Export diagnostics": "Exportar diagnóstico",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Este dispositivo não é suportado para a troca multicâmera. É usado o método de troca original; toque em Repetir para tentar novamente.",
-  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Mantém uma lente ativa e pré-aquece brevemente a seguinte perto de um limite de zoom para trocar mais rápido. O funcionamento depende do hardware do telefone; quando não pode ser usado, é usado o método de troca original."
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Mantém um par de lentes adjacentes ativas juntas para trocar mais rápido, apenas se ambas sustentarem a taxa solicitada com cores corretas. O funcionamento depende do hardware do telefone; quando não pode ser usado, é usado o método de troca original."
 }

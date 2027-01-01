@@ -223,14 +223,14 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun preferredCommonOutputPrefersYuvThenPrivateThenJpeg() {
+    fun preferredCommonOutputPrefersPrivateThenYuvThenJpeg() {
         val size = AdaptiveStreamSize(1280, 720)
         val yuvGroup = listOf(
             lens("a", 0.6f, yuvSizes = listOf(size), privateSizes = listOf(size)),
             lens("b", 1f, yuvSizes = listOf(size), privateSizes = listOf(size))
         )
         assertEquals(
-            AdaptiveOutputType.YUV_420_888,
+            AdaptiveOutputType.PRIVATE,
             AdaptiveMultiCamera.preferredCommonOutput(yuvGroup)?.outputType
         )
 
@@ -837,6 +837,52 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
+    fun stableGroupAcceptanceRequiresEverySensorAtRate() {
+        val sample = AdaptivePerformanceSample(
+            30, 29.5f, 29.0f, 40L, 38L, 700L
+        )
+        assertTrue(
+            AdaptivePerformancePolicy.evaluateStableGroup(
+                sample, mapOf("2" to 29f, "0" to 28f)
+            ).accepted
+        )
+        // Field signature: visible sensor fine alone, both sensors
+        // halve when streaming together. Never accept that group.
+        val verdict = AdaptivePerformancePolicy.evaluateStableGroup(
+            sample, mapOf("2" to 12f, "0" to 12f)
+        )
+        assertFalse(verdict.accepted)
+        assertTrue(verdict.reason.contains("stable group"))
+        assertFalse(
+            AdaptivePerformancePolicy.evaluateStableGroup(
+                sample, mapOf("2" to 29f, "0" to 0f)
+            ).accepted
+        )
+    }
+
+    @Test
+    fun adjacentPairRanksBeforeLargerGroupAndFollowsZoomDirection() {
+        val pairUp = AdaptivePerformancePolicy.groupRank(
+            listOf(1f, 3f), desiredFactor = 1f, displayZoom = 1f
+        )
+        val pairDown = AdaptivePerformancePolicy.groupRank(
+            listOf(0.5f, 1f), desiredFactor = 1f, displayZoom = 1f
+        )
+        val triple = AdaptivePerformancePolicy.groupRank(
+            listOf(0.5f, 1f, 3f), desiredFactor = 1f, displayZoom = 1f
+        )
+        assertTrue(pairUp < pairDown)
+        assertTrue(pairDown < triple)
+        assertTrue(
+            AdaptivePerformancePolicy.groupRank(
+                listOf(0.5f, 1f), 1f, 0.8f
+            ) < AdaptivePerformancePolicy.groupRank(
+                listOf(1f, 3f), 1f, 0.8f
+            )
+        )
+    }
+
+    @Test
     fun photoPreviewOrderPrefersSmallestAdequateSize() {
         val ordered = AdaptivePerformancePolicy.photoPreviewSizeOrder(
             commonSizes = listOf(
@@ -1104,6 +1150,7 @@ class AdaptiveMultiCameraTest {
             modeName = "PHOTO", resolution = AdaptiveStreamSize(1280, 720),
             fps = 30, stillCapture = true
         )
+        assertTrue(key.contains("unsupported-v3-stable"))
         assertTrue(key.contains("build/abc"))
         assertTrue(key.contains("1.12.3"))
         assertFalse(

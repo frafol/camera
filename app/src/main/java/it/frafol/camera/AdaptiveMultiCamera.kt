@@ -10,13 +10,15 @@ import kotlin.math.abs
 /**
  * Experimental Adaptive Multi-Camera: pure policy plus Android discovery.
  *
- * Goal: keep one rear lens streaming, with at most one neighbouring
- * lens prewarmed near a threshold, so zooming across optical factors
- * does not pay a close/open/session-configure cycle for every lens.
- * The session contains every lens output, but the repeating request
- * targets only the visible sensor (plus the prewarm sensor briefly):
- * streaming every sensor at once collapsed Edge 60 Pro Photo to
- * 12 fps at 720p and 8 fps at 1080p. This file only *decides and discovers*; it never opens a
+ * Goal: keep a stable adjacent rear-lens pair streaming so zooming
+ * across optical factors does not pay a close/open/session-configure
+ * cycle for every lens. The repeating request targets every sensor
+ * in the accepted group from the first frame and never adds/removes
+ * targets during use: field logs showed target churn halving frame
+ * rate, killing re-added sensors and making switching random. A
+ * group is accepted only if every streaming sensor sustains the
+ * requested rate with correct colour; otherwise the original route
+ * is used. This file only *decides and discovers*; it never opens a
  * camera. The engine that consumes a plan is responsible for opening,
  * session configuration, and falling back when an attempt fails at runtime.
  *
@@ -35,10 +37,10 @@ import kotlin.math.abs
  *    used anyway. Always present (when an original id is known) so a failed
  *    experiment degrades to today's behaviour instead of no preview.
  *
- * Within a strategy the all-lenses group is attempted first, then adjacent
- * pairs ordered by optical factor (ultra-wide+wide, wide+tele, ...), so a
- * device that cannot sustain every lens at once still gets the pair that
- * covers the most common zoom crossing.
+ * Within a strategy an adjacent pair is attempted first: Android only
+ * guarantees replacing one logical YUV/RAW stream with two physical
+ * streams. Larger groups are later attempts and must pass the same
+ * every-sensor frame-rate and colour proof.
  *
  * API-level safety (minSdk 28): every API 29/30 surface is behind a literal
  * `Build.VERSION.SDK_INT` guard, so the newer method/field is never even
@@ -63,11 +65,11 @@ enum class AdaptiveFacing { BACK, FRONT, EXTERNAL, UNKNOWN }
 
 /** Stream output kinds considered for adaptive sessions, in preference order. */
 enum class AdaptiveOutputType(val formatCode: Int) {
-    /** Preferred: equal-size YUV on every lens is the strongest common denominator. */
-    YUV_420_888(ImageFormat.YUV_420_888),
-
-    /** HAL-private buffers (preview/recorder style surfaces). */
+    /** HAL-private SurfaceTexture buffers: zero-copy OES preview path. */
     PRIVATE(ImageFormat.PRIVATE),
+
+    /** Equal-size YUV fallback, uploaded to GL textures by the app. */
+    YUV_420_888(ImageFormat.YUV_420_888),
 
     /** Still capture; last resort for a streaming group. */
     JPEG(ImageFormat.JPEG);
@@ -858,6 +860,63 @@ object AdaptivePerformancePolicy {
     }
 
     /**
+     * Stable-group acceptance: every targeted sensor, not only the
+     * displayed one, must sustain about 90% of the requested rate
+     * while all of them stream. This is the proof that switching
+     * inside the group will not collapse to the two-sensor rate
+     * measured in the field (about 12 fps at a requested 30).
+     */
+    fun evaluateStableGroup(
+        sample: AdaptivePerformanceSample,
+        sourceFps: Map<String, Float>
+    ): AdaptivePerformanceVerdict {
+        val base = evaluate(sample)
+        val required = sample.requestedFps.coerceAtLeast(1) *
+            REQUIRED_FRACTION
+        val slow = sourceFps.entries.filter { (_, fps) ->
+            !fps.isFinite() || fps < required
+        }
+        if (slow.isEmpty()) return base
+        val detail = slow.joinToString(",") { (id, fps) ->
+            "$id=${"%.1f".format(fps)}fps"
+        }
+        return AdaptivePerformanceVerdict(
+            accepted = false,
+            reason = "performance below target: stable group source(s) " +
+                "$detail below ${"%.1f".format(required)} required; " +
+                sample.describe(),
+            requiredFps = required
+        )
+    }
+
+    /**
+     * Attempt order rank: adjacent pairs before larger groups, and
+     * for the desired lens prefer the pair in the zoom direction.
+     * Lower is tried earlier.
+     */
+    fun groupRank(
+        groupFactors: List<Float>,
+        desiredFactor: Float,
+        displayZoom: Float
+    ): Int {
+        val sizeRank = when {
+            groupFactors.size == 2 -> 0
+            groupFactors.size > 2 -> 10 + groupFactors.size
+            else -> 100
+        }
+        val desiredIndex = groupFactors.indexOfFirst {
+            kotlin.math.abs(it - desiredFactor) < 0.001f
+        }
+        val directionRank = when {
+            desiredIndex < 0 -> 5
+            displayZoom >= desiredFactor ->
+                if (desiredIndex == 0) 0 else 1
+            else -> if (desiredIndex == groupFactors.lastIndex) 0 else 1
+        }
+        return sizeRank + directionRank
+    }
+
+    /**
      * The single stream variant tried for one group. Photo uses
      * exactly 1280x720 preview streams (still capture keeps its own
      * full-resolution JPEG reader); Video/Live use exactly the
@@ -1571,7 +1630,7 @@ object AdaptiveUnsupportedPolicy {
         fps: Int,
         stillCapture: Boolean
     ): String = listOf(
-        "unsupported-v2",
+        "unsupported-v3-stable",
         AdaptiveCacheKey.escapeComponent(fingerprint),
         AdaptiveCacheKey.escapeComponent(appVersion),
         AdaptiveCacheKey.escapeComponent(modeName.uppercase()),

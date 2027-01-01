@@ -362,7 +362,7 @@ fun FullProSettingsScreen(
                             // text below.
                             ProSwitchRow(
                                 title = tr("Multi-Camera Switch (experimental)"),
-                                subtitle = tr("Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.") +
+                                subtitle = tr("Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.") +
                                     if (ultraWideFailureReason != null) {
                                         "\n" + tr(
                                             "Ultra-wide alternative failed this session ({0}); native zoom is used. Your setting is kept: turn it off and on to retry.",

@@ -1125,5 +1125,5 @@
   "Multi-Camera Switch status": "حالة تبديل الكاميرات المتعددة",
   "Export diagnostics": "تصدير التشخيصات",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "هذا الجهاز غير مدعوم لتبديل الكاميرات المتعددة. يتم استخدام طريقة التبديل الأصلية؛ اضغط إعادة المحاولة للمحاولة مرة أخرى.",
-  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "يبقي عدسة واحدة نشطة ويسخّن العدسة التالية لفترة قصيرة قرب حد التكبير للتبديل بسرعة أكبر. يعتمد عمله على عتاد الهاتف؛ وعندما لا يمكن استخدامه، يتم استخدام طريقة التبديل الأصلية."
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "يبقي زوجًا من العدسات المتجاورة نشطًا معًا للتبديل بسرعة أكبر، فقط إذا حافظ كلاهما على معدل الإطارات المطلوب بألوان صحيحة. يعتمد عمله على عتاد الهاتف؛ وعندما لا يمكن استخدامه، يتم استخدام طريقة التبديل الأصلية."
 }

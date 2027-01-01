@@ -1125,5 +1125,5 @@
   "Multi-Camera Switch status": "Trạng thái chuyển đổi đa camera",
   "Export diagnostics": "Xuất chẩn đoán",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "Thiết bị này không được hỗ trợ cho Chuyển đổi đa camera. Phương pháp chuyển đổi gốc được sử dụng; chạm Thử lại để thử lại.",
-  "Keeps one lens active and briefly prewarms the next lens near a zoom threshold for faster switching. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Giữ một ống kính hoạt động và làm nóng trước ngắn ống kính tiếp theo gần ngưỡng zoom để chuyển đổi nhanh hơn. Việc có hoạt động hay không phụ thuộc vào phần cứng của điện thoại; khi không thể sử dụng, phương pháp chuyển đổi gốc được dùng."
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "Giữ một cặp ống kính kề nhau hoạt động cùng lúc để chuyển đổi nhanh hơn, chỉ khi cả hai duy trì được tốc độ khung hình yêu cầu với màu sắc đúng. Việc có hoạt động hay không phụ thuộc vào phần cứng của điện thoại; khi không thể sử dụng, phương pháp chuyển đổi gốc được dùng."
 }
