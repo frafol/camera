@@ -1024,7 +1024,7 @@ class AdaptiveMultiCameraTest {
         decision = AdaptiveVisibleTargetPolicy.decide(
             thresholds, displayZoom = 3.0f, previousZoom = 3.0f,
             visibleIndex = 2, currentTargetIndices = setOf(1, 2),
-            displayedSwitchAtMs = 1_000L, nowMs = 1_400L
+            displayedSwitchAtMs = 1_000L, nowMs = 1_900L
         )
         assertEquals(setOf(2), decision.targetIndices)
         // Moving beyond the hysteresis band removes old immediately.
@@ -1189,6 +1189,201 @@ class AdaptiveMultiCameraTest {
         assertEquals(31L, next?.total)
         assertEquals(30L, next?.sinceLastLog)
         assertEquals(31L, next?.byPhysicalId?.get("3"))
+        assertEquals(31L, aggregator.countFor("3"))
+        aggregator.resetFor("3")
+        assertEquals(0L, aggregator.countFor("3"))
+    }
+
+
+
+    @Test
+    fun fovMappingUsesLogicalZoomAndPhysicalCropMetadata() {
+        // Same sensor size/active array, focal 3/6/18 mm = 0.5/1/3x.
+        fun sensor(id: String, focal: Float) = AdaptiveSensorFov(
+            lensId = id, focalMm = focal,
+            sensorWidthMm = 7.2f, sensorHeightMm = 5.4f,
+            activeWidth = 4000, activeHeight = 3000
+        )
+        val uw = sensor("2", 3f)
+        val main = sensor("0", 6f)
+        val tele = sensor("3", 18f)
+        // Logical zoom at the widest factor: UW full FOV, main/tele
+        // clamp to native full FOV. Zoom=1 cropped UW to main FOV.
+        assertEquals(
+            0.5f,
+            AdaptiveFovPolicy.logicalZoomRatioForGroup(
+                listOf(0.5f, 1f, 3f), 0.5f, 10f
+            ), 0.001f
+        )
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.logicalZoomRatioForGroup(
+                listOf(1f, 3f), 0.5f, 10f
+            ), 0.001f
+        )
+        // Full crop regions at physical zoom 1 map to native factors
+        // in a 16:9 stream (aspect crop applied to every sensor).
+        assertEquals(
+            0.5f,
+            AdaptiveFovPolicy.effectiveFactor(
+                uw, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.effectiveFactor(
+                main, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        assertEquals(
+            3f,
+            AdaptiveFovPolicy.effectiveFactor(
+                tele, main, 4000, 3000, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        // UW cropped by the HAL to the main FOV (half crop width)
+        // maps to 1x, so GL does not crop it again and switching to
+        // main does not de-zoom.
+        assertEquals(
+            1f,
+            AdaptiveFovPolicy.effectiveFactor(
+                uw, main, 2000, 1500, 1f, 1280, 720
+            )!!, 0.01f
+        )
+        // Physical zoom ratio in the result is honoured.
+        assertEquals(
+            2f,
+            AdaptiveFovPolicy.effectiveFactor(
+                main, main, 4000, 3000, 2f, 1280, 720
+            )!!, 0.01f
+        )
+    }
+
+    @Test
+    fun targetChurnGateCoalescesDestinationAndSustainsPrewarm() {
+        val gate = AdaptiveTargetChurnGate()
+        gate.markApplied(1_000L)
+        // Prewarm add right after a change: deferred by dwell and
+        // by the sustained requirement, not applied on intermediates.
+        var decision = gate.request(
+            nowMs = 1_050L, currentTargets = setOf("0"),
+            proposedTargets = setOf("0", "3"),
+            visibleLensId = "0", desiredLensId = "0"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.DEFER, decision.action)
+        // Candidate flips during animation: sustained clock restarts.
+        decision = gate.request(
+            nowMs = 1_400L, currentTargets = setOf("0"),
+            proposedTargets = setOf("0", "2"),
+            visibleLensId = "0", desiredLensId = "0"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.DEFER, decision.action)
+        // Same candidate sustained past dwell: applies.
+        decision = gate.request(
+            nowMs = 1_700L, currentTargets = setOf("0"),
+            proposedTargets = setOf("0", "2"),
+            visibleLensId = "0", desiredLensId = "0"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.APPLY, decision.action)
+        gate.markApplied(1_700L)
+        // Crossed-threshold desired sensor: only the short coalesce
+        // after the previous change, then prompt.
+        decision = gate.request(
+            nowMs = 1_750L, currentTargets = setOf("0", "2"),
+            proposedTargets = setOf("0", "3"),
+            visibleLensId = "0", desiredLensId = "3"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.DEFER, decision.action)
+        assertTrue(decision.delayMs <= 180L)
+        decision = gate.request(
+            nowMs = 1_900L, currentTargets = setOf("0", "2"),
+            proposedTargets = setOf("0", "3"),
+            visibleLensId = "0", desiredLensId = "3"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.APPLY, decision.action)
+        // Returning to the current set is a no-op (reversal cancels).
+        decision = gate.request(
+            nowMs = 1_950L, currentTargets = setOf("0", "3"),
+            proposedTargets = setOf("0", "3"),
+            visibleLensId = "0", desiredLensId = "3"
+        )
+        assertEquals(AdaptiveTargetChurnGate.Action.NOOP, decision.action)
+    }
+
+    @Test
+    fun spentSensorRestartsGroupAndNeverPrewarms() {
+        val spent = setOf("2", "3")
+        assertEquals(
+            AdaptiveSpentSensorPolicy.Action.RESTART_GROUP,
+            AdaptiveSpentSensorPolicy.decide("3", "0", spent)
+        )
+        assertEquals(
+            AdaptiveSpentSensorPolicy.Action.NONE,
+            AdaptiveSpentSensorPolicy.decide("0", "0", spent)
+        )
+        assertEquals(
+            AdaptiveSpentSensorPolicy.Action.NONE,
+            AdaptiveSpentSensorPolicy.decide("5", "0", spent)
+        )
+        // Spent prewarm is stripped; visible sensor remains.
+        assertEquals(
+            setOf("0"),
+            AdaptiveSpentSensorPolicy.stripSpentPrewarm(
+                setOf("0", "3"), "0", spent
+            )
+        )
+        assertEquals(
+            setOf("0", "5"),
+            AdaptiveSpentSensorPolicy.stripSpentPrewarm(
+                setOf("0", "5"), "0", spent
+            )
+        )
+    }
+
+    @Test
+    fun sensorRecoveryRestartsFirstDeathAndOnlyRepeatedIsUnsupported() {
+        // First death: clean restart, no unsupported verdict.
+        assertEquals(
+            AdaptiveSensorRecoveryPolicy.Action.RESTART_GROUP,
+            AdaptiveSensorRecoveryPolicy.decide(
+                nowMs = 10_000L, sensorDied = true,
+                previousDeathAtMs = 0L
+            )
+        )
+        // Second death shortly after the restart: unsupported.
+        assertEquals(
+            AdaptiveSensorRecoveryPolicy.Action.FALLBACK_UNSUPPORTED,
+            AdaptiveSensorRecoveryPolicy.decide(
+                nowMs = 40_000L, sensorDied = true,
+                previousDeathAtMs = 10_000L
+            )
+        )
+        // Death long after a stable period: restart again.
+        assertEquals(
+            AdaptiveSensorRecoveryPolicy.Action.RESTART_GROUP,
+            AdaptiveSensorRecoveryPolicy.decide(
+                nowMs = 200_000L, sensorDied = true,
+                previousDeathAtMs = 10_000L
+            )
+        )
+        // Spent return is not a death: always clean restart.
+        assertEquals(
+            AdaptiveSensorRecoveryPolicy.Action.RESTART_GROUP,
+            AdaptiveSensorRecoveryPolicy.decide(
+                nowMs = 11_000L, sensorDied = false,
+                previousDeathAtMs = 10_000L
+            )
+        )
+        // Repeated failures prove death only without frame flow.
+        assertTrue(
+            AdaptiveSensorRecoveryPolicy.captureFailuresProveDeath(8L, 0L)
+        )
+        assertFalse(
+            AdaptiveSensorRecoveryPolicy.captureFailuresProveDeath(8L, 30L)
+        )
+        assertFalse(
+            AdaptiveSensorRecoveryPolicy.captureFailuresProveDeath(3L, 0L)
+        )
     }
 
     @Test

@@ -956,7 +956,10 @@ object AdaptiveOpeningPolicy {
 data class AdaptiveThresholdConfig(
     val prewarmMarginFraction: Float = 0.10f,
     val hysteresisFraction: Float = 0.03f,
-    val oldTargetDwellMs: Long = 300L,
+    val oldTargetDwellMs: Long = 800L,
+    val sustainedPrewarmMs: Long = 250L,
+    val minTargetDwellMs: Long = 650L,
+    val desiredCoalesceMs: Long = 180L,
     val thresholdOverrides: Map<String, Float> = emptyMap()
 ) {
     fun thresholdFor(lensId: String, opticalFactor: Float): Float =
@@ -1263,6 +1266,13 @@ class AdaptiveCaptureFailureAggregator(
         return summary
     }
 
+    fun countFor(physicalId: String?): Long =
+        byPhysicalId[physicalId ?: "logical"] ?: 0L
+
+    fun resetFor(physicalId: String?) {
+        byPhysicalId.remove(physicalId ?: "logical")
+    }
+
     fun reset() {
         total = 0L
         sinceLastLog = 0L
@@ -1289,6 +1299,261 @@ class AdaptiveTargetCoalescer {
     fun invalidate() {
         sequence++
     }
+}
+
+
+
+/**
+ * Field-of-view mapping for logical-physical streams.
+ *
+ * Android requires non-RAW physical streams to have the same FOV as
+ * the logical stream, clamped to the physical camera's own maximum /
+ * minimum FOV. With CONTROL_ZOOM_RATIO=1 the ultra-wide physical
+ * stream is therefore cropped to the main (1x) FOV: showing it with
+ * a GL crop of displayZoom/0.5 made 0.6x look like ~1x, and switching
+ * back to main at 1x appeared to de-zoom. Requesting the logical
+ * zoom ratio at the widest lens factor in the group gives the
+ * ultra-wide its full FOV while main/tele clamp to their native
+ * full FOV, which is exactly the per-sensor framing GL crop assumes.
+ *
+ * [effectiveFactor] verifies that from capture-result metadata
+ * (physical crop region + physical zoom ratio + focal length +
+ * sensor size + active array, per the Android FOV equation), with
+ * the stream aspect applied to the crop region, so a HAL that crops
+ * differently is mapped by its real FOV instead of the optical
+ * estimate and switches do not jump.
+ */
+data class AdaptiveSensorFov(
+    val lensId: String,
+    val focalMm: Float,
+    val sensorWidthMm: Float,
+    val sensorHeightMm: Float,
+    val activeWidth: Int,
+    val activeHeight: Int
+)
+
+object AdaptiveFovPolicy {
+    /** Logical zoom ratio that leaves every group lens at native FOV. */
+    fun logicalZoomRatioForGroup(
+        lensFactors: List<Float>,
+        logicalMinZoom: Float,
+        logicalMaxZoom: Float
+    ): Float {
+        val widest = lensFactors.filter { it.isFinite() && it > 0f }
+            .minOrNull() ?: 1f
+        val low = if (logicalMinZoom.isFinite() && logicalMinZoom > 0f) {
+            logicalMinZoom
+        } else {
+            widest
+        }
+        val high = if (logicalMaxZoom.isFinite() &&
+            logicalMaxZoom >= low
+        ) {
+            logicalMaxZoom
+        } else {
+            maxOf(low, widest)
+        }
+        return widest.coerceIn(low, high)
+    }
+
+    private fun tanHalfFov(
+        sensor: AdaptiveSensorFov,
+        cropWidth: Int,
+        cropHeight: Int,
+        physicalZoomRatio: Float,
+        streamWidth: Int,
+        streamHeight: Int
+    ): Pair<Double, Double>? {
+        if (sensor.focalMm <= 0f || sensor.sensorWidthMm <= 0f ||
+            sensor.sensorHeightMm <= 0f || sensor.activeWidth <= 0 ||
+            sensor.activeHeight <= 0 || cropWidth <= 0 ||
+            cropHeight <= 0 || streamWidth <= 0 || streamHeight <= 0
+        ) return null
+        val zoom = if (physicalZoomRatio.isFinite() &&
+            physicalZoomRatio > 0f
+        ) physicalZoomRatio.toDouble() else 1.0
+        // The stream further crops the crop region to its aspect.
+        val streamAspect = streamWidth.toDouble() / streamHeight
+        val cropAspect = cropWidth.toDouble() / cropHeight
+        val visibleW: Double
+        val visibleH: Double
+        if (cropAspect > streamAspect) {
+            visibleH = cropHeight.toDouble()
+            visibleW = visibleH * streamAspect
+        } else {
+            visibleW = cropWidth.toDouble()
+            visibleH = visibleW / streamAspect
+        }
+        val tanH = visibleW * sensor.sensorWidthMm /
+            (2.0 * zoom * sensor.activeWidth * sensor.focalMm)
+        val tanV = visibleH * sensor.sensorHeightMm /
+            (2.0 * zoom * sensor.activeHeight * sensor.focalMm)
+        if (tanH <= 0.0 || tanV <= 0.0) return null
+        return tanH to tanV
+    }
+
+    /**
+     * Effective magnification of [sensor]'s stream relative to the
+     * [reference] lens at full FOV (the 1x main), from its physical
+     * capture-result crop region and zoom ratio. Null when metadata
+     * is incomplete; caller keeps the optical factor then.
+     */
+    fun effectiveFactor(
+        sensor: AdaptiveSensorFov,
+        reference: AdaptiveSensorFov,
+        cropWidth: Int,
+        cropHeight: Int,
+        physicalZoomRatio: Float,
+        streamWidth: Int,
+        streamHeight: Int
+    ): Float? {
+        val actual = tanHalfFov(
+            sensor, cropWidth, cropHeight, physicalZoomRatio,
+            streamWidth, streamHeight
+        ) ?: return null
+        val ref = tanHalfFov(
+            reference, reference.activeWidth, reference.activeHeight,
+            1f, streamWidth, streamHeight
+        ) ?: return null
+        val factor = kotlin.math.sqrt(
+            (ref.first / actual.first) * (ref.second / actual.second)
+        )
+        return factor.toFloat().takeIf {
+            it.isFinite() && it in 0.05f..100f
+        }
+    }
+}
+
+/**
+ * Anti-churn gate for repeating-request target sets.
+ *
+ * Field evidence (Edge 60 Pro, 1.12.4): target sets changed every
+ * 20-300 ms while the zoom spring animated through intermediate
+ * values. A physical sensor that was removed from the repeating
+ * request and later re-added in the same session then reported
+ * capture failures and delivered no frames. This gate therefore
+ * coalesces on the final destination: a crossed-threshold desired
+ * sensor is added promptly (only a short coalesce after the previous
+ * change), while a mere prewarm add/remove must be sustained and must
+ * respect a minimum dwell between target-set changes. Intermediate
+ * animation values can replace the pending set, never reach the HAL.
+ */
+class AdaptiveTargetChurnGate(
+    private val config: AdaptiveThresholdConfig =
+        AdaptiveThresholdConfig()
+) {
+    enum class Action { APPLY, DEFER, NOOP }
+    data class Decision(val action: Action, val delayMs: Long = 0L)
+
+    private var lastAppliedAtMs: Long = -1L
+    private var pendingTargets: Set<String>? = null
+    private var pendingSinceMs: Long = 0L
+
+    fun markApplied(nowMs: Long) {
+        lastAppliedAtMs = nowMs
+        pendingTargets = null
+    }
+
+    fun cancelPending() {
+        pendingTargets = null
+    }
+
+    fun reset(nowMs: Long = -1L) {
+        lastAppliedAtMs = nowMs
+        pendingTargets = null
+    }
+
+    fun request(
+        nowMs: Long,
+        currentTargets: Set<String>,
+        proposedTargets: Set<String>,
+        visibleLensId: String?,
+        desiredLensId: String?
+    ): Decision {
+        if (proposedTargets == currentTargets) {
+            pendingTargets = null
+            return Decision(Action.NOOP)
+        }
+        if (pendingTargets != proposedTargets) {
+            pendingTargets = proposedTargets
+            pendingSinceMs = nowMs
+        }
+        val sinceApplied = if (lastAppliedAtMs < 0L) Long.MAX_VALUE
+            else nowMs - lastAppliedAtMs
+        val sustainedMs = nowMs - pendingSinceMs
+        val desiredCrossed = desiredLensId != null &&
+            desiredLensId != visibleLensId &&
+            desiredLensId in proposedTargets
+        val delay = if (desiredCrossed) {
+            // Final destination wins promptly; only coalesce a burst
+            // of destination reversals right after a target change.
+            (config.desiredCoalesceMs - sinceApplied).coerceAtLeast(0L)
+        } else {
+            maxOf(
+                config.sustainedPrewarmMs - sustainedMs,
+                config.minTargetDwellMs - sinceApplied
+            ).coerceAtLeast(0L)
+        }
+        return if (delay <= 0L) Decision(Action.APPLY)
+            else Decision(Action.DEFER, delay)
+    }
+}
+
+/**
+ * A sensor removed from the repeating request is "spent" for the
+ * rest of that adaptive session: re-adding it in the same session is
+ * exactly what killed it on Edge (capture failures, then silence).
+ * It may only return as the initial sensor of a cleanly restarted
+ * group, or the original route takes over.
+ */
+object AdaptiveSpentSensorPolicy {
+    enum class Action { NONE, RESTART_GROUP }
+    fun decide(
+        desiredLensId: String?,
+        visibleLensId: String?,
+        spentLensIds: Set<String>
+    ): Action = if (desiredLensId != null &&
+        desiredLensId != visibleLensId &&
+        desiredLensId in spentLensIds
+    ) Action.RESTART_GROUP else Action.NONE
+
+    /** Prewarm may never resurrect a spent sensor in this session. */
+    fun stripSpentPrewarm(
+        proposedTargets: Set<String>,
+        visibleLensId: String?,
+        spentLensIds: Set<String>
+    ): Set<String> = proposedTargets.filter {
+        it == visibleLensId || it !in spentLensIds
+    }.toSet().ifEmpty { setOfNotNull(visibleLensId) }
+}
+
+/**
+ * Recovery after a targeted sensor dies (repeated capture failures
+ * with no delivered frames, or watchdog silence). The first death
+ * gets one clean group restart with the desired sensor initial; a
+ * second death shortly after that restart is a repeated failure and
+ * only then becomes the persistent unsupported verdict. A spent
+ * sensor returning is not a death and always restarts cleanly.
+ */
+object AdaptiveSensorRecoveryPolicy {
+    enum class Action { RESTART_GROUP, FALLBACK_UNSUPPORTED }
+    const val REPEATED_DEATH_WINDOW_MS = 120_000L
+    const val CAPTURE_FAILURE_RECOVERY_COUNT = 8L
+
+    fun decide(
+        nowMs: Long,
+        sensorDied: Boolean,
+        previousDeathAtMs: Long
+    ): Action = if (sensorDied && previousDeathAtMs > 0L &&
+        nowMs - previousDeathAtMs < REPEATED_DEATH_WINDOW_MS
+    ) Action.FALLBACK_UNSUPPORTED else Action.RESTART_GROUP
+
+    /** Repeated failures only prove death when frames are not flowing. */
+    fun captureFailuresProveDeath(
+        failureCount: Long,
+        framesSinceTargeted: Long
+    ): Boolean = failureCount >= CAPTURE_FAILURE_RECOVERY_COUNT &&
+        framesSinceTargeted <= 2L
 }
 
 /**
