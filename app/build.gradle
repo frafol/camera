@@ -243,3 +243,16 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
 
 
+
+// TEMPORARY CI DIAGNOSTIC - REMOVE BEFORE MERGE
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def chain = []
+        def t = result.failure
+        while (t != null && chain.size() < 8) {
+            chain << "${t.class.name}: ${t.message}"
+            t = t.cause
+        }
+        println "::error::TEMP-DIAGNOSTIC ${chain.join(' | ')}"
+    }
+}
