@@ -945,6 +945,16 @@ class GlVideoPipeline(
      */
     @Volatile private var adaptiveColourProofHold = false
     val isAdaptiveColourProofHold: Boolean get() = adaptiveColourProofHold
+    /**
+     * Partner currently proving itself during a pair swap. This is
+     * deliberately separate from requested/displayed: spring zoom
+     * frames keep requesting the anchor inside the old pair, and
+     * that must not turn a YUV partner hidden (no upload, so colour
+     * proof samples nothing) or make it displayed before proof.
+     */
+    @Volatile private var adaptiveProofSourceId: String? = null
+    /** Source whose frame was held when the swap/reconfigure began. */
+    @Volatile private var adaptiveHoldKeepSourceId: String? = null
     private var adaptiveHoldLensFactor = 1f
     private var adaptiveHoldMagAtCapture = 1f
     private var adaptiveHoldIntervalMs = 33L
@@ -1733,10 +1743,18 @@ class GlVideoPipeline(
         // true for a stale/never-uploaded anchor while the displayed
         // partner is released leaves displayedId pointing at a dead
         // source and the preview black for seconds.
+        // During a swap hold the held anchor frame is what renders;
+        // the anchor texture itself goes stale while its session is
+        // closed. Removing/replacing the partner then must still be
+        // allowed, otherwise a failed swap leaves the destination
+        // source registered forever and that lens can never reopen.
+        val heldAnchor = adaptiveHoldActive &&
+            adaptiveHoldKeepSourceId == keepSourceId &&
+            keep.uploadedFrameCount > 0L
         if (keep.greenDetected ||
-            !isAdaptiveSourceUploadedRecent(
+            (!heldAnchor && !isAdaptiveSourceUploadedRecent(
                 keep, SystemClock.elapsedRealtimeNanos()
-            )
+            ))
         ) {
             Log.w(
                 tag,
@@ -1788,6 +1806,9 @@ class GlVideoPipeline(
         }
         if (!keepAdaptiveDisplayedOnGl(keepDisplayedSourceId)) return null
         val created = createAdaptiveSourceOnGl(config) ?: return null
+        if (adaptiveProofSourceId == removeSourceId) {
+            adaptiveProofSourceId = null
+        }
         adaptiveSources.remove(old)
         adaptiveSources.add(created)
         adaptiveSourceIds = adaptiveSources.map { it.config.id }.toSet()
@@ -1815,6 +1836,9 @@ class GlVideoPipeline(
             return false
         }
         if (!keepAdaptiveDisplayedOnGl(keepDisplayedSourceId)) return false
+        if (adaptiveProofSourceId == removeSourceId) {
+            adaptiveProofSourceId = null
+        }
         adaptiveSources.remove(old)
         adaptiveSourceIds = adaptiveSources.map { it.config.id }.toSet()
         releaseOneAdaptiveSourceOnGl(old)
@@ -1898,6 +1922,28 @@ class GlVideoPipeline(
     }
 
     /**
+     * Marks [sourceId] as the partner proving itself during a swap
+     * (null clears it). Synchronous so the mark is in force before
+     * the partner session starts streaming: its YUV frames upload
+     * for colour proof even while spring zoom keeps requesting the
+     * anchor, and it cannot become displayed until repeated colour
+     * proof passes. The hold frame remains what renders meanwhile.
+     */
+    fun setAdaptiveProofSource(sourceId: String?) {
+        if (!thread.isAlive) {
+            adaptiveProofSourceId = sourceId
+            return
+        }
+        sync {
+            adaptiveProofSourceId = sourceId?.takeIf {
+                adaptiveSources.any { source -> source.config.id == it }
+            }
+            Log.i(tag, "adaptive proof source=$adaptiveProofSourceId")
+            Unit
+        }
+    }
+
+    /**
      * Starts holding the last displayed adaptive frame while the
      * engine reconfigures camera sessions for a lens outside the
      * current partial group during recording. The held frame is
@@ -1928,6 +1974,7 @@ class GlVideoPipeline(
                     adaptiveHoldIntervalMs =
                         (1000L / targetFps.coerceIn(1, 120)).coerceAtLeast(8L)
                     adaptiveHoldActive = true
+                    adaptiveHoldKeepSourceId = displayed.config.id
                     mode = Mode.GAP
                     gotFirstFrame = true
                     curHold = adaptiveHoldScale()
@@ -1962,12 +2009,48 @@ class GlVideoPipeline(
             handler.removeCallbacks(ticker)
             mode = Mode.NORMAL
             curBlur = 0f
-            if (displayedAdaptiveSource() == null) {
+            // A partner that became displayed under the hold without
+            // repeated colour proof (or turned green) must never
+            // flash on screen when the hold ends: rescue the held
+            // anchor, or render nothing until fallback/original.
+            val displayed = displayedAdaptiveSource()
+            val displayedBad = displayed != null &&
+                (displayed.greenDetected ||
+                    (displayed.config.id == adaptiveProofSourceId &&
+                        AdaptiveColourProofPolicy.evaluate(
+                            displayed.colourSamples
+                        ) != AdaptiveColourVerdict.PASS))
+            if (displayedBad) {
+                val keep = adaptiveSources.firstOrNull {
+                    it.config.id == adaptiveHoldKeepSourceId &&
+                        !it.greenDetected && it.uploadedFrameCount > 0L
+                }
+                Log.w(
+                    tag,
+                    "adaptive hold end: displayed ${displayed.config.id} " +
+                        "green/unproven, rescue=${keep?.config?.id}"
+                )
+                if (keep != null) {
+                    adaptiveRequestedId = keep.config.id
+                    activateAdaptiveSource(
+                        keep, SystemClock.elapsedRealtimeNanos(),
+                        requestedSwitch = false
+                    )
+                    gotFirstFrame = true
+                    renderCurrentAdaptiveFrame()
+                } else {
+                    adaptiveDisplayedId = null
+                    adaptiveRequestedId = adaptiveHoldKeepSourceId
+                    gotFirstFrame = false
+                }
+                emitAdaptiveStatus()
+            } else if (displayed == null) {
                 gotFirstFrame = false
             } else {
                 gotFirstFrame = true
                 renderCurrentAdaptiveFrame()
             }
+            adaptiveHoldKeepSourceId = null
             Log.i(tag, "adaptive hold ended displayed=$adaptiveDisplayedId")
             Unit
         }
@@ -2285,6 +2368,7 @@ class GlVideoPipeline(
         // engine releases the hold only after repeated proof on every
         // sensor; a rejected group is closed without ever rendering.
         adaptiveColourProofHold = true
+        adaptiveProofSourceId = null
         adaptiveSourceIds = emptySet()
         adaptiveRequestedId = null
         adaptiveDisplayedId = null
@@ -2460,6 +2544,7 @@ class GlVideoPipeline(
         releaseAdaptiveSourcesOnGl()
         adaptiveConfigured = false
         adaptiveColourProofHold = false
+        adaptiveProofSourceId = null
         adaptiveSourceIds = emptySet()
         adaptiveRequestedId = null
         adaptiveDisplayedId = null
@@ -2562,6 +2647,12 @@ class GlVideoPipeline(
         }
     }
 
+    /** True while [source] is the swap partner still proving colour. */
+    private fun adaptiveProofPending(source: AdaptiveSource): Boolean =
+        source.config.id == adaptiveProofSourceId &&
+            AdaptiveColourProofPolicy.evaluate(source.colourSamples) !=
+                AdaptiveColourVerdict.PASS
+
     private fun requestAdaptiveSourceOnGl(sourceId: String) {
         if (!adaptiveConfigured || !started) return
         val source = adaptiveSources.firstOrNull { it.config.id == sourceId }
@@ -2579,6 +2670,7 @@ class GlVideoPipeline(
         }
         if (isAdaptiveSourceUploadedRecent(source, nowNs)) {
             if (source.uploadedFrameCount > 0L &&
+                !adaptiveProofPending(source) &&
                 adaptiveSourceColourClearedForSwitch(
                     source, SystemClock.elapsedRealtime()
                 )
@@ -3529,6 +3621,8 @@ class GlVideoPipeline(
         // below so their textures are deleted while it is still valid.
         try { releaseAdaptiveSourcesOnGl() } catch (_: Exception) {}
         adaptiveConfigured = false
+        adaptiveProofSourceId = null
+        adaptiveHoldKeepSourceId = null
         adaptiveSourceIds = emptySet()
         adaptiveRequestedId = null
         adaptiveDisplayedId = null
@@ -3689,6 +3783,7 @@ class GlVideoPipeline(
             // Uploading/repacking every hidden 1920x1088 YUV stream on
             // the GL thread was the measured Edge collapse to 7-8 fps.
             val shouldUpload = adaptiveColourProofHold ||
+                adaptiveProofSourceId == sourceId ||
                 adaptiveDisplayedId == null ||
                 adaptiveRequestedId == sourceId ||
                 (!adaptiveHoldActive && adaptiveDisplayedId == sourceId) ||
@@ -3792,7 +3887,9 @@ class GlVideoPipeline(
                 ?: bestAdaptiveSource(
                     updated, SystemClock.elapsedRealtimeNanos()
                 )
-            if (target != null && adaptiveDisplayedId != target.config.id) {
+            if (target != null && adaptiveDisplayedId != target.config.id &&
+                !target.greenDetected && !adaptiveProofPending(target)
+            ) {
                 activateAdaptiveSource(
                     target, SystemClock.elapsedRealtimeNanos(),
                     requestedSwitch = target == requested
@@ -3809,7 +3906,9 @@ class GlVideoPipeline(
                 it.config.id == adaptiveRequestedId
             }
             if (requested != null && requested in updated &&
-                adaptiveDisplayedId != requested.config.id
+                adaptiveDisplayedId != requested.config.id &&
+                !requested.greenDetected &&
+                !adaptiveProofPending(requested)
             ) {
                 activateAdaptiveSource(
                     requested, SystemClock.elapsedRealtimeNanos(),
@@ -3827,7 +3926,8 @@ class GlVideoPipeline(
         when {
             requested != null && adaptiveDisplayedId != requested.config.id &&
                 requested in updated -> {
-                if (adaptiveSourceColourClearedForSwitch(
+                if (!adaptiveProofPending(requested) &&
+                    adaptiveSourceColourClearedForSwitch(
                         requested, SystemClock.elapsedRealtime()
                     )
                 ) {
