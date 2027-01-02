@@ -1125,5 +1125,8 @@
   "Multi-Camera Switch status": "マルチカメラ切り替えの状態",
   "Export diagnostics": "診断情報をエクスポート",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "このデバイスはマルチカメラ切り替えに対応していません。元の切り替え方法が使用されます。再試行するには「再試行」をタップしてください。",
-  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "隣り合うレンズのペアを同時にアクティブに保ち、両方が正しい色で要求されたフレームレートを維持できる場合のみ、より速く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。"
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "隣り合うレンズのペアを同時にアクティブに保ち、両方が正しい色で要求されたフレームレートを維持できる場合のみ、より速く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。",
+  "Force Multi-Camera Switch": "マルチカメラ切り替えを強制",
+  "For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works.": "テスト用：遅延、低フレームレート、非対応ハードウェアでも元の方法に戻りません。目的のレンズペアを再試行し続け、プレビューが止まったり遅れたりする場合があります。",
+  "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "マルチカメラ切り替え強制がオン：元の方法ではなく目的のレンズペアを再試行中です。"
 }

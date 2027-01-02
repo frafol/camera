@@ -1125,5 +1125,8 @@
   "Multi-Camera Switch status": "멀티 카메라 전환 상태",
   "Export diagnostics": "진단 정보 내보내기",
   "This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.": "이 기기는 멀티 카메라 전환을 지원하지 않습니다. 원래 전환 방식이 사용됩니다. 다시 시도하려면 다시 시도를 탭하세요.",
-  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "인접한 렌즈 쌍을 함께 활성 상태로 유지해 더 빠르게 전환합니다. 단, 두 렌즈 모두 올바른 색상으로 요청된 프레임 속도를 유지할 때만 사용합니다. 작동 여부는 휴대폰 하드웨어에 따라 다르며, 사용할 수 없을 때는 원래 전환 방식이 사용됩니다."
+  "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "인접한 렌즈 쌍을 함께 활성 상태로 유지해 더 빠르게 전환합니다. 단, 두 렌즈 모두 올바른 색상으로 요청된 프레임 속도를 유지할 때만 사용합니다. 작동 여부는 휴대폰 하드웨어에 따라 다르며, 사용할 수 없을 때는 원래 전환 방식이 사용됩니다.",
+  "Force Multi-Camera Switch": "멀티 카메라 전환 강제",
+  "For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works.": "테스트용: 지연, 낮은 프레임 속도 또는 지원되지 않는 하드웨어 때문에 원래 방법으로 돌아가지 않습니다. 대상 렌즈 쌍을 계속 재시도하며 미리보기가 멈추거나 느릴 수 있습니다.",
+  "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "멀티 카메라 전환 강제가 켜져 있습니다: 원래 방법 대신 대상 렌즈 쌍을 재시도 중입니다."
 }

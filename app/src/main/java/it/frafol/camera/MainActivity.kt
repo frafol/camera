@@ -2265,6 +2265,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
     camera2Engine.onAdaptiveFailure = { reason ->
         runOnMain {
+            if (settings.experimentalAdaptiveMultiCamera &&
+                settings.forceAdaptiveMultiCamera) {
+                adaptiveStatusText =
+                    "FORCE adaptive retrying destination pair: $reason"
+                AppLog.w("AdaptiveMultiCamera",
+                    "FORCE adaptive failure, no original fallback: $reason")
+                scope.launch {
+                    delay(1_000L)
+                    if (settings.forceAdaptiveMultiCamera) {
+                        bindRef[0]?.invoke(selectedLens, isFrontCamera,
+                            zoomTargetRef[0], selectedLensId)
+                    }
+                }
+                return@runOnMain
+            }
             adaptiveActive = false
             val retry = adaptiveRuntimeRetryGate.onRuntimeFailure(
                 android.os.SystemClock.elapsedRealtime(),
@@ -3114,53 +3129,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                                 pendingZoomRef[0] = 0f
                                 applyDisplayZoom(latestZoom, true)
                             } else {
-                                // Concurrent pair: keep the anchor
-                                // streaming and replace only the
-                                // partner. Full bind only when swap
-                                // is not applicable (logical group).
-                                val swapApplicable =
-                                    camera2Engine.adaptiveStatus.strategy ==
-                                        AdaptiveStrategy
-                                            .CONCURRENT_INDEPENDENT &&
-                                        camera2Engine.adaptiveLensIds
-                                            .size in 1..2
-                                val swapped = if (swapApplicable) {
-                                    camera2Engine.swapAdaptivePartner(
-                                        pending.third,
-                                        if (springLoopActive) {
-                                            exp(springCurrentLog[0])
-                                        } else pending.second
-                                    )
-                                } else false
-                                if (swapped) {
-                                    val displayedId = camera2Engine
-                                        .adaptiveStatus.displayedLensId
-                                    effectiveLenses().firstOrNull {
-                                        it.id == displayedId
-                                    }?.let { lens ->
-                                        selectedLens = lens.type
-                                        selectedLensId = lens.id
-                                        activePhysicalId = lens.id
-                                    }
-                                    adaptiveStatusText = camera2Engine
-                                        .adaptiveStatus.describe()
-                                } else if (!swapApplicable) {
-                                    bindRef[0]?.invoke(
-                                        pending.first, isFrontCamera,
-                                        pending.second, pending.third
-                                    )
-                                } else {
-                                    // Swap failed and old partner was
-                                    // restored; anchor kept streaming.
-                                    // Do not rebuild the whole group.
-                                    adaptiveStatusText = camera2Engine
-                                        .adaptiveStatus.describe()
-                                    AppLog.w(
-                                        "AdaptiveMultiCamera",
-                                        "pair swap to ${pending.third} " +
-                                            "failed; kept current pair"
-                                    )
-                                }
+                                // Stability first: crossing to a
+                                // third sensor is a full adjacent-pair
+                                // rebind under the existing bind/hold
+                                // path. Partner-only sequencing was
+                                // faster in theory but repeatedly left
+                                // sensors unswitched/black in the field.
+                                bindRef[0]?.invoke(
+                                    pending.first, isFrontCamera,
+                                    pending.second, pending.third
+                                )
                                 val latestZoom = pendingZoomRef[0]
                                 pendingZoomRef[0] = 0f
                                 val shownZoom = if (springLoopActive) {
@@ -4258,6 +4236,9 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // ---- APPLYING PRO & MACRO PARAMETERS (EV, AWB, COLOR, MANUAL FOCUS) ----
     @OptIn(ExperimentalCamera2Interop::class)
     fun applyProParametersToActiveCamera() {
+        camera2Engine.forceAdaptiveMode =
+            settings.experimentalAdaptiveMultiCamera &&
+                settings.forceAdaptiveMultiCamera
         if (adaptiveSettingSeenRef[0] !=
             settings.experimentalAdaptiveMultiCamera
         ) {
@@ -5743,6 +5724,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraIdOverride: String?
     ): Boolean {
         if (!adaptiveEligible()) return false
+        camera2Engine.forceAdaptiveMode =
+            settings.forceAdaptiveMultiCamera
         val lenses = effectiveLenses()
         val desired = desiredCameraLens(startZoom)
             ?: lenses.firstOrNull { it.id == cameraIdOverride }
@@ -6595,10 +6578,23 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         cameraIdOverride: String?,
         currentLogicalMode: Boolean
     ): Pair<Boolean, Boolean> {
-        if (!front && adaptiveEligible() &&
-            bindAdaptive(lens, startZoom, cameraIdOverride)
-        ) {
-            return true to currentLogicalMode
+        if (!front && adaptiveEligible()) {
+            var attempt = 0
+            while (true) {
+                attempt++
+                if (bindAdaptive(lens, startZoom, cameraIdOverride)) {
+                    return true to currentLogicalMode
+                }
+                if (!settings.forceAdaptiveMultiCamera ||
+                    !settings.experimentalAdaptiveMultiCamera) break
+                adaptiveStatusText =
+                    "FORCE adaptive retrying destination pair " +
+                        "(attempt $attempt); no original fallback"
+                AppLog.w("AdaptiveMultiCamera",
+                    "FORCE adaptive bind failed attempt=$attempt " +
+                        "zoom=$startZoom; retrying destination pair")
+                delay(1_000L)
+            }
         }
         if (bindSpecialMode(lens, front, startZoom, cameraIdOverride)) {
             return true to currentLogicalMode

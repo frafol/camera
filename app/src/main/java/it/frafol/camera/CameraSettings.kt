@@ -268,8 +268,14 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
      * user just turned off), while turning it on leaves the legacy key
      * as it was (see [experimentalUltraWideGlCrop]).
      */
+    /** Force adaptive for testing: no original fallback for lag/unsupported. */
+    var forceAdaptiveMultiCamera by mutableStateOf(
+        prefs.getBoolean("forceAdaptiveMultiCamera", false)
+    )
+
     fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
         experimentalAdaptiveMultiCamera = enabled
+        if (!enabled) forceAdaptiveMultiCamera = false
         // Independent experiments: turning adaptive off must not clear
         // the legacy ultra-wide opt-in, and vice versa.
     }
@@ -455,6 +461,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("experimentalUltraWideGlCrop", experimentalUltraWideGlCrop)
             .putBoolean("experimentalAdaptiveMultiCameraV2", experimentalAdaptiveMultiCamera)
             .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
+            .putBoolean("forceAdaptiveMultiCamera", forceAdaptiveMultiCamera)
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
@@ -544,6 +551,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         motionPhoto = false
         experimentalUltraWideGlCrop = false
         experimentalAdaptiveMultiCamera = false
+        forceAdaptiveMultiCamera = false
         rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0
