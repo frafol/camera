@@ -1006,6 +1006,21 @@ class AdaptiveSwapCoordinator {
 }
 
 /**
+ * Why a partner swap did not complete. Only a true HAL/GL failure
+ * earns backoff and an automatic retry: cancellation and teardown
+ * (mode change, flip, bind, lifecycle) are the user/app moving on,
+ * and recording them as failures would block the next legitimate
+ * swap to the same lens.
+ */
+enum class AdaptiveSwapFailureKind {
+    TRUE_FAILURE,
+    CANCELLATION,
+    TEARDOWN;
+
+    val recordsBackoff: Boolean get() = this == TRUE_FAILURE
+}
+
+/**
  * Backoff for a failed partner swap. The spring zoom keeps
  * reporting the same outside-group destination every frame; without
  * this gate a HAL open failure (field log: Camera2 error 2,
@@ -1013,19 +1028,36 @@ class AdaptiveSwapCoordinator {
  * each attempt closing/recreating GL sources. The same destination
  * is suppressed briefly, a different destination is allowed at
  * once, and success clears the failure.
+ *
+ * Suppression alone is not enough: at a stationary zoom nobody
+ * would retry when the backoff expires, leaving the anchor crop on
+ * screen until the user touches zoom. [recordFailure] therefore
+ * returns the delay after which the caller schedules one automatic
+ * retry, doubling per consecutive failure (2/4/8/16 s) and giving
+ * up after [MAX_AUTOMATIC_RETRIES] so a permanently failing HAL is
+ * not reopened forever. A manual swap after that still attempts:
+ * [shouldAttempt] only enforces the current delay.
  */
 class AdaptiveSwapRetryGate(
     private val backoffMs: Long = DEFAULT_BACKOFF_MS
 ) {
     private var failedLensId: String? = null
     private var failedAtMs = Long.MIN_VALUE
+    private var consecutiveFailures = 0
     private var suppressedLogged = false
+
+    private fun currentDelayMs(): Long {
+        if (consecutiveFailures <= 0) return 0L
+        val shift = (consecutiveFailures - 1)
+            .coerceAtMost(MAX_AUTOMATIC_RETRIES)
+        return backoffMs shl shift
+    }
 
     /** True when a swap to [lensId] may be attempted at [nowMs]. */
     @Synchronized
     fun shouldAttempt(lensId: String, nowMs: Long): Boolean {
         if (lensId != failedLensId) return true
-        return nowMs - failedAtMs >= backoffMs
+        return nowMs - failedAtMs >= currentDelayMs()
     }
 
     /** True once per suppression window, so the log is not spammed. */
@@ -1038,22 +1070,39 @@ class AdaptiveSwapRetryGate(
         return true
     }
 
+    /**
+     * Records a true failure and returns the delay after which one
+     * automatic retry should be scheduled, or null when the retry
+     * budget for this destination is exhausted.
+     */
     @Synchronized
-    fun recordFailure(lensId: String, nowMs: Long) {
+    fun recordFailure(lensId: String, nowMs: Long): Long? {
+        consecutiveFailures = if (lensId == failedLensId) {
+            consecutiveFailures + 1
+        } else {
+            1
+        }
         failedLensId = lensId
         failedAtMs = nowMs
         suppressedLogged = false
+        return if (consecutiveFailures <= MAX_AUTOMATIC_RETRIES) {
+            currentDelayMs()
+        } else {
+            null
+        }
     }
 
     @Synchronized
     fun recordSuccess() {
         failedLensId = null
         failedAtMs = Long.MIN_VALUE
+        consecutiveFailures = 0
         suppressedLogged = false
     }
 
     companion object {
         const val DEFAULT_BACKOFF_MS = 2_000L
+        const val MAX_AUTOMATIC_RETRIES = 4
     }
 }
 

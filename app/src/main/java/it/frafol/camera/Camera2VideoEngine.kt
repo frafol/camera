@@ -2133,9 +2133,18 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     private suspend fun closeCameraLocked(closeWaitMs: Long = 1500L) {
+        if (!adaptiveReconfiguring && gl.isAdaptiveHoldActive) {
+            // A total swap failure while recording keeps the hold
+            // feeding the recorder until fallback finalizes the
+            // file; teardown is where it finally ends. During a
+            // recording reconfigure the hold must survive closeCamera.
+            gl.endAdaptiveHold()
+        }
         adaptiveAcceptanceGeneration++
         adaptiveAcceptanceJob?.cancel()
         adaptiveAcceptanceJob = null
+        adaptiveSwapRetryJob?.cancel()
+        adaptiveSwapRetryJob = null
         adaptiveAcceptancePending = false
         adaptiveSwapGeneration++
         adaptiveRecoveryDedupe.reset()
@@ -2520,6 +2529,31 @@ class Camera2VideoEngine(private val context: Context) {
 
     /** Capture one full-resolution JPEG from the currently open physical sensor. */
     suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
+        // A shutter press during a partner swap must not be lost:
+        // the anchor session is closed while the partner opens, so
+        // capturing immediately throws and returns null in silence.
+        // Queue behind the swap (bounded) and capture on whichever
+        // sensor is displayed when it settles; device/session/reader
+        // are only read after the wait, never captured stale.
+        if (adaptiveActive && (adaptiveSwapInFlight ||
+                adaptiveReconfiguring)
+        ) {
+            val waitStartedMs = SystemClock.elapsedRealtime()
+            val settled = withTimeoutOrNull(6_000L) {
+                while (adaptiveSwapInFlight || adaptiveReconfiguring) {
+                    kotlinx.coroutines.delay(25)
+                }
+                true
+            } ?: false
+            Log.i(
+                tag,
+                "still capture queued behind adaptive swap " +
+                    "waitedMs=${SystemClock.elapsedRealtime() - waitStartedMs} " +
+                    "settled=$settled displayed=" +
+                    "${adaptiveStatus.displayedLensId}"
+            )
+            if (!settled) return null
+        }
         val dev = device ?: return null
         val s = session ?: return null
         val reader = stillReader ?: return null
@@ -3567,6 +3601,8 @@ class Camera2VideoEngine(private val context: Context) {
     private val adaptiveSwapMutex = Mutex()
     private val adaptiveSwapCoordinator = AdaptiveSwapCoordinator()
     private val adaptiveSwapRetryGate = AdaptiveSwapRetryGate()
+    /** Automatic retry after a true swap failure's backoff expires. */
+    @Volatile private var adaptiveSwapRetryJob: Job? = null
     private val adaptiveRecoveryDedupe = AdaptiveRecoveryDedupe()
     @Volatile private var adaptiveTeardownInFlight: Boolean = false
     @Volatile private var adaptiveRecoveryInFlight: Boolean = false
@@ -3803,6 +3839,9 @@ class Camera2VideoEngine(private val context: Context) {
                 .forEach { edit.remove(it) }
             edit.apply()
         } catch (_: Exception) {}
+        adaptiveSwapRetryJob?.cancel()
+        adaptiveSwapRetryJob = null
+        adaptiveSwapRetryGate.recordSuccess()
         adaptiveLastSensorDeathAtMs = 0L
         adaptiveCleanRestartCount = 0
         adaptiveSensorDeathCount = 0
@@ -6754,6 +6793,58 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     /**
+     * Schedules the one automatic retry a true swap failure earns
+     * when its backoff expires. Without this, a stationary zoom
+     * stayed on the anchor crop forever: spring frames were
+     * suppressed during backoff and nothing retried afterwards.
+     * The retry rechecks that the destination is still wanted and
+     * still outside the active group before opening anything.
+     */
+    private fun scheduleAdaptiveSwapRetry(
+        desiredLensId: String,
+        delayMs: Long
+    ) {
+        adaptiveSwapRetryJob?.cancel()
+        Log.i(
+            tag,
+            "Adaptive pair swap retry to $desiredLensId scheduled " +
+                "in ${delayMs}ms"
+        )
+        adaptiveSwapRetryJob = adaptiveScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (adaptiveTeardownInFlight || adaptiveLifecyclePaused ||
+                !adaptiveActive || desiredLensId in adaptiveLensIds ||
+                adaptiveDestinationLensId() != desiredLensId
+            ) {
+                Log.i(
+                    tag,
+                    "Adaptive pair swap retry to $desiredLensId " +
+                        "dropped: destination no longer wanted " +
+                        "destination=${adaptiveDestinationLensId()} " +
+                        "group=$adaptiveLensIds active=$adaptiveActive"
+                )
+                return@launch
+            }
+            val zoom = adaptiveLastDestinationZoom
+                .takeIf { it > 0f } ?: adaptiveLastZoom
+            Log.i(
+                tag,
+                "Adaptive pair swap automatic retry to " +
+                    "$desiredLensId zoom=$zoom recording=$recording"
+            )
+            try {
+                if (recording) {
+                    reconfigureAdaptiveRecording(desiredLensId, zoom)
+                } else {
+                    swapAdaptivePartner(desiredLensId, zoom)
+                }
+            } catch (e: Exception) {
+                Log.w(tag, "Adaptive pair swap retry failed", e)
+            }
+        }
+    }
+
+    /**
      * Concurrent pair swap keeping the anchor/main device and
      * surface open while only the other device is replaced. The
      * anchor session closes while the partner device opens and
@@ -6929,7 +7020,17 @@ class Camera2VideoEngine(private val context: Context) {
                 AdaptiveStillMode.PHYSICAL_JPEG
         ) {
             createAdaptiveStillReader(destinationAttempt, desired)
-                ?: return false
+                ?: run {
+                    val retryDelay = adaptiveSwapRetryGate.recordFailure(
+                        desiredLensId, SystemClock.elapsedRealtime()
+                    )
+                    if (retryDelay != null) {
+                        scheduleAdaptiveSwapRetry(
+                            desiredLensId, retryDelay
+                        )
+                    }
+                    return false
+                }
         } else null
 
         // Prove the anchor is displayed with a recent frame before
@@ -6993,6 +7094,11 @@ class Camera2VideoEngine(private val context: Context) {
             AdaptivePartnerSession, AdaptivePartnerSession?>? = null
         var glReplaced = false
         var anchorSessionClosed = false
+        var swapMutated = false
+        var retryDelayMs: Long? = null
+        var retryExhausted = false
+        var totalRestoreFailure = false
+        var totalFailureReason: String? = null
 
         suspend fun commitAnchorOnly(
             anchorSession: AdaptivePartnerSession
@@ -7006,10 +7112,89 @@ class Camera2VideoEngine(private val context: Context) {
             gl.requestAdaptiveSource(anchorId)
         }
 
-        suspend fun restoreOldPartner(): Boolean {
-            adaptiveSwapRetryGate.recordFailure(
-                desiredLensId, SystemClock.elapsedRealtime()
+        suspend fun failTotalRestore(reason: String): Boolean {
+            // Neither the destination, the old pair nor anchor-only
+            // could be configured. Leaving the old pair declared
+            // while the anchor has no session (and the destination
+            // GL source still registered, so that lens could never
+            // reopen) is incoherent: clear every adaptive map and
+            // GL source, publish inactive, and let the finally
+            // block raise the original-route fallback. While
+            // recording the GL hold keeps feeding the recorder
+            // until the caller finalizes the file.
+            totalRestoreFailure = true
+            totalFailureReason = reason
+            gl.setAdaptiveProofSource(null)
+            val sessions = adaptiveSessions.values.toList()
+            val devices = adaptiveDevices.values.toList()
+            val readers = adaptiveStillReaders.values.toList()
+            adaptiveDevices = emptyMap()
+            adaptiveSessions = emptyMap()
+            adaptiveBuilders = emptyMap()
+            adaptiveLensDeviceIds = emptyMap()
+            adaptiveLenses = emptyList()
+            adaptiveStillReaders = emptyMap()
+            adaptiveSurfaces = emptyMap()
+            adaptiveTargetLensIds = emptySet()
+            adaptiveVisibleLensId = null
+            adaptiveCurrentAttempt = null
+            adaptiveCurrentVariant = null
+            device = null
+            session = null
+            requestBuilder = null
+            cameraId = null
+            camSurface = null
+            stillReader = null
+            stillSize = null
+            activePhysicalId = null
+            sessions.forEach {
+                try { it.stopRepeating() } catch (_: Exception) {}
+                try { it.close() } catch (_: Exception) {}
+            }
+            readers.forEach {
+                try {
+                    it.setOnImageAvailableListener(null, null)
+                } catch (_: Exception) {}
+                try { it.close() } catch (_: Exception) {}
+            }
+            try { anchorDevice.close() } catch (_: Exception) {}
+            devices.forEach {
+                try { it.close() } catch (_: Exception) {}
+            }
+            try { gl.awaitClearAdaptiveSources() } catch (_: Exception) {}
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    active = false,
+                    activeLensIds = emptyList(),
+                    targetLensIds = emptyList(),
+                    requestedLensId = null,
+                    displayedLensId = null,
+                    stillCaptureReady = false,
+                    fallbackReason = reason,
+                    unsupported = false
+                )
             )
+            Log.w(tag, "Adaptive pair swap total restore failure: $reason")
+            return false
+        }
+
+        suspend fun restoreOldPartner(
+            kind: AdaptiveSwapFailureKind =
+                AdaptiveSwapFailureKind.TRUE_FAILURE
+        ): Boolean {
+            if (kind.recordsBackoff) {
+                retryDelayMs = adaptiveSwapRetryGate.recordFailure(
+                    desiredLensId, SystemClock.elapsedRealtime()
+                )
+                retryExhausted = retryDelayMs == null
+            } else {
+                Log.i(
+                    tag,
+                    "Adaptive pair swap to $desiredLensId ended by " +
+                        "$kind; no failure backoff recorded"
+                )
+            }
+            gl.setAdaptiveProofSource(null)
             // Close any sessions configured for the destination and
             // the destination device. The anchor device stays open
             // with no session configured, so the old partner can be
@@ -7036,7 +7221,16 @@ class Camera2VideoEngine(private val context: Context) {
             }
             if (oldPartnerId == null || oldPartner == null) {
                 if (glReplaced) {
-                    gl.awaitRemoveAdaptiveSource(desiredLensId, anchorId)
+                    if (!gl.awaitRemoveAdaptiveSource(
+                            desiredLensId, anchorId
+                        )
+                    ) {
+                        return failTotalRestore(
+                            "destination GL source $desiredLensId " +
+                                "could not be unregistered after " +
+                                "failed swap"
+                        )
+                    }
                     glReplaced = false
                 }
                 val anchorOnly = configureAdaptivePairSessions(
@@ -7044,10 +7238,14 @@ class Camera2VideoEngine(private val context: Context) {
                     null, null, null, null,
                     currentVariant, bindCtx.cfg
                 )
-                if (anchorOnly != null) {
-                    commitAnchorOnly(anchorOnly.first)
+                if (anchorOnly == null) {
+                    return failTotalRestore(
+                        "anchor-only session could not be configured " +
+                            "after failed swap to $desiredLensId"
+                    )
                 }
-                return anchorOnly != null
+                commitAnchorOnly(anchorOnly.first)
+                return true
             }
             val oldSize = currentVariant.sizes[oldPartnerId]
                 ?: currentVariant.sizes.values.first()
@@ -7072,14 +7270,31 @@ class Camera2VideoEngine(private val context: Context) {
                 adaptiveSurfaces[oldPartnerId]
             }
             if (restoredSurface == null) {
+                if (glReplaced) {
+                    if (!gl.awaitRemoveAdaptiveSource(
+                            desiredLensId, anchorId
+                        )
+                    ) {
+                        return failTotalRestore(
+                            "destination GL source $desiredLensId " +
+                                "could not be unregistered after " +
+                                "failed swap"
+                        )
+                    }
+                    glReplaced = false
+                }
                 val anchorOnly = configureAdaptivePairSessions(
                     anchor, anchorDevice, anchorSurface, anchorReader,
                     null, null, null, null,
                     currentVariant, bindCtx.cfg
                 )
-                if (anchorOnly != null) {
-                    commitAnchorOnly(anchorOnly.first)
+                if (anchorOnly == null) {
+                    return failTotalRestore(
+                        "anchor-only session could not be configured " +
+                            "after failed swap to $desiredLensId"
+                    )
                 }
+                commitAnchorOnly(anchorOnly.first)
                 return false
             }
             glReplaced = true
@@ -7104,7 +7319,15 @@ class Camera2VideoEngine(private val context: Context) {
                 try { restoredDevice?.close() } catch (_: Exception) {}
                 try { restoredReader?.close() } catch (_: Exception) {}
                 if (glReplaced) {
-                    gl.awaitRemoveAdaptiveSource(oldPartnerId, anchorId)
+                    if (!gl.awaitRemoveAdaptiveSource(
+                            oldPartnerId, anchorId
+                        )
+                    ) {
+                        return failTotalRestore(
+                            "restored GL source $oldPartnerId could " +
+                                "not be unregistered after failed swap"
+                        )
+                    }
                     glReplaced = false
                 }
                 val anchorOnly = configureAdaptivePairSessions(
@@ -7112,9 +7335,13 @@ class Camera2VideoEngine(private val context: Context) {
                     null, null, null, null,
                     currentVariant, bindCtx.cfg
                 )
-                if (anchorOnly != null) {
-                    commitAnchorOnly(anchorOnly.first)
+                if (anchorOnly == null) {
+                    return failTotalRestore(
+                        "anchor-only session could not be configured " +
+                            "after failed restore of $oldPartnerId"
+                    )
                 }
+                commitAnchorOnly(anchorOnly.first)
                 Log.w(
                     tag,
                     "Adaptive pair swap restore of $oldPartnerId " +
@@ -7174,9 +7401,17 @@ class Camera2VideoEngine(private val context: Context) {
 
         try {
             if (swapGeneration != adaptiveSwapGeneration) {
-                restoreOldPartner()
+                // Nothing has closed yet: the current pair is intact,
+                // so restoring would reopen the old partner beside
+                // itself. Just end the hold on the anchor.
+                Log.i(
+                    tag,
+                    "Adaptive pair swap to $desiredLensId aborted " +
+                        "before mutation by teardown/generation change"
+                )
                 return false
             }
+            swapMutated = true
             // Close only the old partner, sequentially, before the
             // third/new partner is opened.
             if (oldPartnerId != null) {
@@ -7224,6 +7459,11 @@ class Camera2VideoEngine(private val context: Context) {
                 return false
             }
             glReplaced = true
+            // Mark the partner as proof source before it can stream:
+            // YUV frames upload for colour proof even while spring
+            // zoom requests the anchor, and it cannot become
+            // displayed/chip until repeated proof passes.
+            gl.setAdaptiveProofSource(desiredLensId)
             val openedSurface = newSurface
             // Close the anchor session only. Its device, surface and
             // reader stay open; the GL hold frame feeds preview,
@@ -7233,10 +7473,9 @@ class Camera2VideoEngine(private val context: Context) {
             try { adaptiveSessions[anchorId]?.close() }
             catch (_: Exception) {}
             anchorSessionClosed = true
-            // Request the destination before it streams so a hidden
-            // YUV partner uploads for colour proof; the hold frame
-            // remains what is rendered until the engine ends it.
-            gl.requestAdaptiveSource(desiredLensId)
+            // The destination is already the GL proof source; the
+            // requested/displayed source stays the anchor and the
+            // hold frame remains what renders until proof passes.
             partnerDevice = openAdaptivePartnerDevice(desired)
             val openedPartnerDevice = partnerDevice
             if (openedPartnerDevice == null) {
@@ -7308,7 +7547,7 @@ class Camera2VideoEngine(private val context: Context) {
                 return false
             }
             if (swapGeneration != adaptiveSwapGeneration) {
-                restoreOldPartner()
+                restoreOldPartner(AdaptiveSwapFailureKind.TEARDOWN)
                 return false
             }
             // Commit destination pair; anchor device/surface/reader
@@ -7368,6 +7607,7 @@ class Camera2VideoEngine(private val context: Context) {
                     latestDisplayZoom <= desired.zoomFactor / 0.97f
             }
             adaptiveGroupRevealedAtMs = SystemClock.elapsedRealtime()
+            gl.setAdaptiveProofSource(null)
             gl.setDisplayMag(latestDisplayZoom)
             gl.requestAdaptiveSource(
                 if (crossed) desiredLensId else anchorId
@@ -7392,10 +7632,12 @@ class Camera2VideoEngine(private val context: Context) {
                         "measuring in background"
                 )
             )
+            adaptiveSwapRetryJob?.cancel()
+            adaptiveSwapRetryJob = null
+            adaptiveSwapRetryGate.recordSuccess()
             requestAdaptiveZoom(
                 latestDisplayZoom, latestDestinationZoom
             )
-            adaptiveSwapRetryGate.recordSuccess()
             val afterStatus = gl.adaptiveStatus()
             val anchorAfter = afterStatus.sources
                 .firstOrNull { it.id == anchorId }
@@ -7448,7 +7690,13 @@ class Camera2VideoEngine(private val context: Context) {
             // Never leave the anchor device session-less: restore
             // the previous pair/anchor-only state, then propagate.
             withContext(NonCancellable) {
-                try { restoreOldPartner() } catch (_: Exception) {}
+                if (swapMutated) {
+                    try {
+                        restoreOldPartner(
+                            AdaptiveSwapFailureKind.CANCELLATION
+                        )
+                    } catch (_: Exception) {}
+                }
             }
             throw e
         } catch (e: Exception) {
@@ -7456,9 +7704,56 @@ class Camera2VideoEngine(private val context: Context) {
             try { restoreOldPartner() } catch (_: Exception) {}
             return false
         } finally {
-            gl.endAdaptiveHold()
+            if (totalRestoreFailure && recording) {
+                // Keep the hold frame feeding the recorder until the
+                // fallback callback finalizes the file; ending it
+                // here would starve the encoder mid-recording.
+                Log.w(
+                    tag,
+                    "Adaptive pair swap total failure while " +
+                        "recording; hold kept for file finalization"
+                )
+            } else {
+                // End the hold before clearing the proof mark so GL
+                // can rescue the anchor if an unproven/green partner
+                // somehow became displayed under it.
+                gl.endAdaptiveHold()
+            }
+            gl.setAdaptiveProofSource(null)
             adaptiveSwapInFlight = false
             adaptiveReconfiguring = false
+            if (totalRestoreFailure) {
+                val reason = totalFailureReason
+                    ?: "adaptive pair swap restore failed"
+                if (!adaptiveFailureNotified &&
+                    !adaptiveTeardownInFlight
+                ) {
+                    adaptiveFailureNotified = true
+                    try { onAdaptiveFailure?.invoke(reason) }
+                    catch (_: Exception) {}
+                }
+            } else if (retryDelayMs?.let { retryDelay ->
+                    if (!adaptiveTeardownInFlight &&
+                        !adaptiveLifecyclePaused
+                    ) {
+                        scheduleAdaptiveSwapRetry(
+                            desiredLensId, retryDelay
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                } == true
+            ) {
+                // Automatic retry scheduled above.
+            } else if (retryExhausted) {
+                Log.w(
+                    tag,
+                    "Adaptive pair swap automatic retries exhausted " +
+                        "for $desiredLensId; anchor crop kept until " +
+                        "zoom/destination changes"
+                )
+            }
         }
     }
 
@@ -7786,6 +8081,25 @@ class Camera2VideoEngine(private val context: Context) {
             } == true
         gl.setDisplayMag(displayZoom)
         val desiredId = lenses[desiredIndex].id
+        if (adaptiveSwapInFlight) {
+            // Spring frames during a partner swap: crop follows the
+            // animation, but the source request must not be
+            // overwritten with the anchor inside the old pair. That
+            // turned a YUV partner hidden (no upload, colour proof
+            // sampling nothing, deadline, restore, backoff) while
+            // PRIVATE/OES was unaffected. The partner is marked as
+            // GL proof source instead; the swap commits the source
+            // selection when it settles.
+            val visibleLens = lenses[visibleIndex]
+            stillCropRatio =
+                (displayZoom / visibleLens.zoomFactor)
+                    .coerceAtLeast(1f)
+            return if (outsideBelow || outsideAbove) {
+                AdaptiveZoomResult.OUTSIDE_GROUP
+            } else {
+                AdaptiveZoomResult.IN_GROUP
+            }
+        }
         stillCropRatio =
             (displayZoom / lenses[desiredIndex].zoomFactor)
                 .coerceAtLeast(1f)
