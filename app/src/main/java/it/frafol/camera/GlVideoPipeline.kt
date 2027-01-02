@@ -957,6 +957,7 @@ class GlVideoPipeline(
     @Volatile private var adaptiveHoldKeepSourceId: String? = null
     private var adaptiveHoldLensFactor = 1f
     private var adaptiveHoldMagAtCapture = 1f
+    private var adaptiveHoldScaleAtCapture = 1f
     private var adaptiveHoldIntervalMs = 33L
     val isAdaptiveHoldActive: Boolean get() = adaptiveHoldActive
 
@@ -1961,13 +1962,20 @@ class GlVideoPipeline(
                 adaptiveHoldLensFactor =
                     displayed.config.lensFactor.coerceAtLeast(0.05f)
                 adaptiveHoldMagAtCapture = trackMag
-                // Bake the current crop into the hold texture: the
-                // full-FOV hold capped at the transition scale would
-                // jump wide when heading for a long tele.
-                captureHold(
+                // Bake a crop with up to 2x headroom into the hold
+                // texture and start at the matching draw scale, so
+                // the spring zoom keeps moving over the hold in
+                // both directions as far as the held source FOV
+                // allows. Net magnification at capture is unchanged
+                // (no jump wide heading for a long tele); zooming
+                // out below the held lens factor cannot widen past
+                // that source's full frame.
+                val cropAtCapture =
                     (trackMag / adaptiveHoldLensFactor)
                         .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
-                )
+                adaptiveHoldScaleAtCapture =
+                    cropAtCapture.coerceIn(1f, 2f)
+                captureHold(cropAtCapture / adaptiveHoldScaleAtCapture)
                 if (holdTex == 0) {
                     false
                 } else {
@@ -2057,9 +2065,11 @@ class GlVideoPipeline(
     }
 
     private fun adaptiveHoldScale(): Float =
-        // Crop at capture is baked into holdTex; only the relative
-        // zoom since capture applies, so pinch during the gap tracks.
-        (trackMag / adaptiveHoldMagAtCapture.coerceAtLeast(0.01f))
+        // Relative zoom since capture, offset by the headroom baked
+        // into holdTex, so pinch/spring during the gap tracks in
+        // both directions until the held frame's edge.
+        (trackMag / adaptiveHoldMagAtCapture.coerceAtLeast(0.01f) *
+            adaptiveHoldScaleAtCapture)
             .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
 
     /**

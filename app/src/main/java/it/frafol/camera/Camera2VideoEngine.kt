@@ -48,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -2540,32 +2541,80 @@ class Camera2VideoEngine(private val context: Context) {
     }
 
     /** Capture one full-resolution JPEG from the currently open physical sensor. */
-    suspend fun capturePhoto(jpegQuality: Int, flash: Boolean, jpegOrientation: Int): ByteArray? {
-        // A shutter press during a partner swap must not be lost:
-        // the anchor session is closed while the partner opens, so
-        // capturing immediately throws and returns null in silence.
-        // Queue behind the swap (bounded) and capture on whichever
-        // sensor is displayed when it settles; device/session/reader
-        // are only read after the wait, never captured stale.
-        if (adaptiveActive && (adaptiveSwapInFlight ||
-                adaptiveReconfiguring)
-        ) {
-            val waitStartedMs = SystemClock.elapsedRealtime()
-            val settled = withTimeoutOrNull(6_000L) {
-                while (adaptiveSwapInFlight || adaptiveReconfiguring) {
-                    kotlinx.coroutines.delay(25)
-                }
-                true
-            } ?: false
-            Log.i(
-                tag,
-                "still capture queued behind adaptive swap " +
-                    "waitedMs=${SystemClock.elapsedRealtime() - waitStartedMs} " +
-                    "settled=$settled displayed=" +
-                    "${adaptiveStatus.displayedLensId}"
-            )
-            if (!settled) return null
+    suspend fun capturePhoto(
+        jpegQuality: Int,
+        flash: Boolean,
+        jpegOrientation: Int
+    ): ByteArray? {
+        if (!adaptiveActive) {
+            return capturePhotoInternal(jpegQuality, flash, jpegOrientation)
         }
+        // A shutter press during a pair change must not be lost.
+        // Queue behind queued/running pair changes without holding
+        // the still gate (the rebind needs it), then take the gate
+        // and recheck: if another change started meanwhile, release
+        // and queue again. Device/session/reader are read only in
+        // capturePhotoInternal, after the change has settled, on
+        // whichever sensor is then displayed.
+        val waitStartedMs = SystemClock.elapsedRealtime()
+        var queued = false
+        while (true) {
+            if (adaptivePairChangeCount.get() > 0 ||
+                adaptiveSwapInFlight || adaptiveReconfiguring
+            ) {
+                queued = true
+                // Bounded per change, not per press: every queued
+                // change is itself bounded by the opening budget, so
+                // waiting for the count to drain cannot hang forever
+                // unless the engine is torn down, which also clears
+                // the flags checked below.
+                while (adaptivePairChangeCount.get() > 0 ||
+                    adaptiveSwapInFlight || adaptiveReconfiguring
+                ) {
+                    if (destroyed.get() || adaptiveLifecyclePaused) {
+                        Log.w(
+                            tag,
+                            "still capture queued behind adaptive pair " +
+                                "change aborted waitedMs=" +
+                                "${SystemClock.elapsedRealtime() - waitStartedMs} " +
+                                "destroyed=${destroyed.get()} " +
+                                "lifecyclePaused=$adaptiveLifecyclePaused"
+                        )
+                        return null
+                    }
+                    kotlinx.coroutines.delay(25L)
+                }
+            }
+            adaptiveStillCaptureGate.lock()
+            try {
+                if (adaptivePairChangeCount.get() == 0 &&
+                    !adaptiveSwapInFlight && !adaptiveReconfiguring
+                ) {
+                    if (queued) {
+                        Log.i(
+                            tag,
+                            "still capture queued behind adaptive pair " +
+                                "change waitedMs=" +
+                                "${SystemClock.elapsedRealtime() - waitStartedMs} " +
+                                "displayed=${adaptiveStatus.displayedLensId}"
+                        )
+                    }
+                    return capturePhotoInternal(
+                        jpegQuality, flash, jpegOrientation
+                    )
+                }
+            } finally {
+                adaptiveStillCaptureGate.unlock()
+            }
+            queued = true
+        }
+    }
+
+    private suspend fun capturePhotoInternal(
+        jpegQuality: Int,
+        flash: Boolean,
+        jpegOrientation: Int
+    ): ByteArray? {
         val dev = device ?: return null
         val s = session ?: return null
         val reader = stillReader ?: return null
@@ -3682,6 +3731,15 @@ class Camera2VideoEngine(private val context: Context) {
     private var adaptiveAttemptResults: List<String> = emptyList()
     private val adaptiveCache = AdaptiveAttemptCache()
     @Volatile private var adaptiveReconfiguring = false
+    /** Pair changes queued/running, including waiting on the rebind mutex. */
+    private val adaptivePairChangeCount = AtomicInteger(0)
+    /**
+     * Serializes an adaptive still capture against a non-recording
+     * pair rebind: a shutter press during the change queues behind
+     * it, and a capture already running finishes before sessions
+     * close. Neither ordering can silently lose the shot.
+     */
+    private val adaptiveStillCaptureGate = Mutex()
     /** Last accepted/active status, retained across pause/close. */
     @Volatile private var lastActiveAdaptiveStatus: AdaptiveEngineStatus? = null
     @Volatile private var lastAdaptivePerformance: List<String> = emptyList()
@@ -3866,6 +3924,10 @@ class Camera2VideoEngine(private val context: Context) {
      */
     fun noteAdaptiveLifecyclePaused() {
         adaptiveLifecyclePaused = true
+        // A non-recording pair-change hold never survives pause.
+        // While recording the hold keeps feeding the file until
+        // teardown/finalization ends it.
+        if (!recording) gl.endAdaptiveHold()
         val generation = ++adaptiveGeneration
         Log.i(
             tag,
@@ -3956,11 +4018,16 @@ class Camera2VideoEngine(private val context: Context) {
     //
     // This is deliberately not a bind path: it closes the app camera,
     // opens the real main/ultra-wide/tele IDs directly at PRIVATE
-    // 1280x720, and measures two partner replacement sequences five
+    // 1280x720, and measures four partner replacement sequences five
     // times in each direction. A keeps the main session streaming.
     // B closes only the main session (its device stays open) before
-    // opening the new partner, then reconfigures both sessions. The
-    // caller restores the normal camera afterwards in all paths.
+    // opening the new partner, then reconfigures both sessions.
+    // D opens all three devices before configuring any session,
+    // empties the old partner session and configures the already
+    // open new partner. E closes the old partner, empties the main
+    // session, opens the new partner and reconfigures both. D/E
+    // restart from zero for every trial, including after errors.
+    // The caller restores the normal camera afterwards in all paths.
     // -----------------------------------------------------------------
 
     private class PartnerDiagnosticException(
@@ -4009,7 +4076,10 @@ class Camera2VideoEngine(private val context: Context) {
     private data class PartnerDiagnosticState(
         val mainLens: CameraLens,
         var main: PartnerDiagnosticStream?,
-        var partner: PartnerDiagnosticStream?
+        var partner: PartnerDiagnosticStream?,
+        /** D only: third device open, deliberately unconfigured. */
+        var standby: PartnerDiagnosticStream? = null,
+        val setupStepsMs: Map<String, Long> = emptyMap()
     )
 
     private data class PartnerDiagnosticSwapResult(
@@ -4162,6 +4232,138 @@ class Camera2VideoEngine(private val context: Context) {
                 for (method in AdaptivePartnerDiagnosticMethod.entries) {
                     if (abortRemaining) break
                     val methodPlans = plans.filter { it.method == method }
+                    if (AdaptivePartnerDiagnosticPolicy
+                            .restartsFromZero(method)
+                    ) {
+                        // D/E: every trial starts from zero and runs
+                        // even when an earlier trial failed. Setup
+                        // failure is a result for that trial, never
+                        // a reason to skip the remaining directions.
+                        for (plan in methodPlans) {
+                            if (destroyed.get() ||
+                                adaptiveLifecyclePaused
+                            ) {
+                                notes += "${method.name} aborted " +
+                                    "destroyed=${destroyed.get()} " +
+                                    "lifecyclePaused=" +
+                                    "$adaptiveLifecyclePaused"
+                                abortRemaining = true
+                                break
+                            }
+                            val trialStartedAt =
+                                SystemClock.elapsedRealtime()
+                            val initialPartner =
+                                if (plan.fromPartnerId == teleLens.id) {
+                                    teleLens
+                                } else {
+                                    ultraWideLens
+                                }
+                            val targetPartner =
+                                if (plan.toPartnerId == teleLens.id) {
+                                    teleLens
+                                } else {
+                                    ultraWideLens
+                                }
+                            var state: PartnerDiagnosticState? = null
+                            try {
+                                state = setupPartnerDiagnostic(
+                                    mainLens, initialPartner, method,
+                                    ::log,
+                                    standbyLens = if (method ==
+                                        AdaptivePartnerDiagnosticMethod
+                                            .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION
+                                    ) targetPartner else null
+                                )
+                                currentState = state
+                                val result = swapPartnerDiagnostic(
+                                    state, plan, ultraWideLens,
+                                    teleLens, ::log
+                                )
+                                results += result
+                                log(
+                                    partnerDiagnosticSwapLine(result),
+                                    progress = true
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: PartnerDiagnosticException) {
+                                val result = PartnerDiagnosticSwapResult(
+                                    plan = plan,
+                                    success = false,
+                                    stepsMs = state?.setupStepsMs
+                                        .orEmpty(),
+                                    totalMs = SystemClock
+                                        .elapsedRealtime() - trialStartedAt,
+                                    mainMaxFrameGapMs = 0L,
+                                    partnerColour =
+                                        AdaptivePartnerDiagnosticColour
+                                            .UNKNOWN,
+                                    mainColour =
+                                        AdaptivePartnerDiagnosticColour
+                                            .UNKNOWN,
+                                    partnerMeanRgb = emptyList(),
+                                    mainMeanRgb = emptyList(),
+                                    errorStep = e.step,
+                                    errorCode = e.errorCode,
+                                    errorDetail = e.message
+                                )
+                                results += result
+                                log(
+                                    partnerDiagnosticSwapLine(result),
+                                    progress = true
+                                )
+                            } catch (e: Exception) {
+                                val result = PartnerDiagnosticSwapResult(
+                                    plan = plan,
+                                    success = false,
+                                    stepsMs = state?.setupStepsMs
+                                        .orEmpty(),
+                                    totalMs = SystemClock
+                                        .elapsedRealtime() - trialStartedAt,
+                                    mainMaxFrameGapMs = 0L,
+                                    partnerColour =
+                                        AdaptivePartnerDiagnosticColour
+                                            .UNKNOWN,
+                                    mainColour =
+                                        AdaptivePartnerDiagnosticColour
+                                            .UNKNOWN,
+                                    partnerMeanRgb = emptyList(),
+                                    mainMeanRgb = emptyList(),
+                                    errorStep = "exception",
+                                    errorCode = null,
+                                    errorDetail =
+                                        "${e.javaClass.simpleName}:" +
+                                            "${e.message}"
+                                )
+                                results += result
+                                log(
+                                    partnerDiagnosticSwapLine(result),
+                                    progress = true
+                                )
+                            } finally {
+                                state?.let { trialState ->
+                                    val cleanup =
+                                        cleanupPartnerDiagnostic(
+                                            trialState, ::log
+                                        )
+                                    if (currentState === trialState) {
+                                        currentState = null
+                                    }
+                                    if (!cleanup.first) {
+                                        notes += "${method.name} " +
+                                            "#${plan.iteration} " +
+                                            "${plan.fromPartnerId}->" +
+                                            "${plan.toPartnerId} cleanup " +
+                                            "failed: ${cleanup.second}; " +
+                                            "next trial restarts from zero"
+                                        log(notes.last(), progress = true)
+                                    }
+                                }
+                            }
+                            kotlinx.coroutines.delay(250L)
+                        }
+                        continue
+                    }
                     val state = try {
                         setupPartnerDiagnostic(
                             mainLens, ultraWideLens, method, ::log
@@ -4333,7 +4535,8 @@ class Camera2VideoEngine(private val context: Context) {
                 "camera ${lens.id} did not open " +
                     "errorCode=${callback.errorCode} " +
                     "disconnected=${callback.disconnected} " +
-                    "onClosedMs=${callback.closedAtMs} " +
+                    "onClosedMs=" +
+                    "${if (callback.closedAtMs > 0L) callback.closedAtMs - startedAt else -1L} " +
                     "elapsedMs=${SystemClock.elapsedRealtime() - startedAt}"
             )
         }
@@ -4417,6 +4620,96 @@ class Camera2VideoEngine(private val context: Context) {
             )
         }
         stream.session = session
+        return SystemClock.elapsedRealtime() - startedAt
+    }
+
+    /**
+     * Empty-session step (D old partner / E main): configuring an
+     * empty output list closes the current session and releases its
+     * surfaces while the device stays open. Await the real
+     * onConfigured/onConfigureFailed callback, bounded by the same
+     * 3 s step timeout; the empty session becomes the stream's
+     * session so cleanup/configure replace it coherently.
+     */
+    private suspend fun configureEmptyPartnerDiagnosticSession(
+        stream: PartnerDiagnosticStream,
+        step: String
+    ): Long {
+        val dev = stream.device ?: throw PartnerDiagnosticException(
+            step, null, "device ${stream.lens.id} is not open"
+        )
+        var configured: CameraCaptureSession? = null
+        var configureFailed = false
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            dev.createCaptureSession(
+                SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    emptyList(),
+                    { command -> handler.post(command) },
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(
+                            session: CameraCaptureSession
+                        ) {
+                            configured = session
+                        }
+
+                        override fun onConfigureFailed(
+                            session: CameraCaptureSession
+                        ) {
+                            configureFailed = true
+                            try { session.close() }
+                            catch (_: Exception) {}
+                        }
+                    }
+                )
+            )
+        } catch (e: Exception) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "createCaptureSession(emptyList) ${stream.lens.id} " +
+                    "threw ${e.javaClass.simpleName}:${e.message}"
+            )
+        }
+        awaitPartnerDiagnosticCondition(
+            step, { stream.callback.errorCode }
+        ) {
+            configured != null || configureFailed ||
+                stream.callback.errorCode != null ||
+                stream.callback.disconnected ||
+                stream.callback.closedAtMs > 0L
+        }
+        val session = configured
+        if (session == null || configureFailed) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "empty session configure failed id=${stream.lens.id} " +
+                    "errorCode=${stream.callback.errorCode} " +
+                    "disconnected=${stream.callback.disconnected}"
+            )
+        }
+        stream.session = session
+        return SystemClock.elapsedRealtime() - startedAt
+    }
+
+    private fun stopPartnerDiagnosticRepeating(
+        stream: PartnerDiagnosticStream,
+        step: String
+    ): Long {
+        val session = stream.session ?: throw PartnerDiagnosticException(
+            step, stream.callback.errorCode,
+            "session ${stream.lens.id} is not configured"
+        )
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            session.stopRepeating()
+        } catch (e: Exception) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "stopRepeating ${stream.lens.id} threw " +
+                    "${e.javaClass.simpleName}:${e.message}"
+            )
+        }
         return SystemClock.elapsedRealtime() - startedAt
     }
 
@@ -4559,6 +4852,23 @@ class Camera2VideoEngine(private val context: Context) {
                 errors += "partner ${partner.lens.id}: ${e.message}"
             }
         }
+        val standby = state.standby
+        state.standby = null
+        if (standby != null) {
+            try {
+                val ms = closePartnerDiagnosticStream(
+                    standby, "cleanupStandbyOnClosed"
+                )
+                log(
+                    "cleanup standby=${standby.lens.id} " +
+                        "onClosedMs=$ms errorCode=" +
+                        "${standby.callback.errorCode}",
+                    false
+                )
+            } catch (e: Exception) {
+                errors += "standby ${standby.lens.id}: ${e.message}"
+            }
+        }
         val main = state.main
         state.main = null
         if (main != null) {
@@ -4595,7 +4905,8 @@ class Camera2VideoEngine(private val context: Context) {
         mainLens: CameraLens,
         partnerLens: CameraLens,
         method: AdaptivePartnerDiagnosticMethod,
-        log: (String, Boolean) -> Unit
+        log: (String, Boolean) -> Unit,
+        standbyLens: CameraLens? = null
     ): PartnerDiagnosticState {
         val steps = LinkedHashMap<String, Long>()
         var state: PartnerDiagnosticState? = null
@@ -4605,47 +4916,74 @@ class Camera2VideoEngine(private val context: Context) {
                 AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
             ) {
                 gl.awaitAdaptiveSources(
-                    listOf(
+                    listOfNotNull(
                         partnerDiagnosticConfig(mainLens),
-                        partnerDiagnosticConfig(partnerLens)
+                        partnerDiagnosticConfig(partnerLens),
+                        standbyLens?.let { partnerDiagnosticConfig(it) }
                     ),
                     mainLens.id
                 )
             } ?: throw PartnerDiagnosticException(
                 "setupGlSources", null, "timeout"
             )
-            steps["glSources"] =
+            steps["setupGlSources"] =
                 SystemClock.elapsedRealtime() - glStartedAt
-            if (surfaces.size != 2) {
+            val expectedSurfaces = if (standbyLens == null) 2 else 3
+            if (surfaces.size != expectedSurfaces) {
                 throw PartnerDiagnosticException(
                     "setupGlSources", null,
-                    "expected 2 surfaces, got ${surfaces.keys}"
+                    "expected $expectedSurfaces surfaces, " +
+                        "got ${surfaces.keys}"
                 )
             }
-            // Android concurrent sequence: open both devices before
-            // configuring either session.
+            // Android concurrent sequence: open every device before
+            // configuring any session. D opens main, initial partner
+            // and standby partner first; only main + initial partner
+            // are configured below, standby stays unconfigured.
             val mainOpenStartedAt = SystemClock.elapsedRealtime()
             val mainOpened = openPartnerDiagnosticDevice(
                 mainLens, "setupOpenMain"
             )
-            steps["openMain"] =
+            steps["setupOpenMain"] =
                 SystemClock.elapsedRealtime() - mainOpenStartedAt
             val mainStream = PartnerDiagnosticStream(
                 mainLens, mainOpened.first, mainOpened.second, null,
                 surfaces.getValue(mainLens.id)
             )
-            state = PartnerDiagnosticState(mainLens, mainStream, null)
+            state = PartnerDiagnosticState(
+                mainLens, mainStream, null, setupStepsMs = steps
+            )
             val partnerOpenStartedAt = SystemClock.elapsedRealtime()
             val partnerOpened = openPartnerDiagnosticDevice(
                 partnerLens, "setupOpenPartner"
             )
-            steps["openPartner"] =
+            steps["setupOpenPartner"] =
                 SystemClock.elapsedRealtime() - partnerOpenStartedAt
             val partnerStream = PartnerDiagnosticStream(
                 partnerLens, partnerOpened.first, partnerOpened.second,
                 null, surfaces.getValue(partnerLens.id)
             )
             state.partner = partnerStream
+            if (standbyLens != null) {
+                val standbyOpenStartedAt =
+                    SystemClock.elapsedRealtime()
+                val standbyOpened = openPartnerDiagnosticDevice(
+                    standbyLens, "setupOpenStandby"
+                )
+                steps["setupOpenStandby"] =
+                    SystemClock.elapsedRealtime() - standbyOpenStartedAt
+                state.standby = PartnerDiagnosticStream(
+                    standbyLens, standbyOpened.first,
+                    standbyOpened.second, null,
+                    surfaces.getValue(standbyLens.id)
+                )
+                log(
+                    "${method.name} setup standbyOpen=" +
+                        "${standbyLens.id} configured=false " +
+                        "openStandbyMs=${steps["setupOpenStandby"]}",
+                    false
+                )
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val supported = try {
                     val configs = listOf(mainStream, partnerStream)
@@ -4689,23 +5027,23 @@ class Camera2VideoEngine(private val context: Context) {
                     )
                 }
             }
-            steps["configureMain"] = configurePartnerDiagnosticSession(
+            steps["setupConfigureMain"] = configurePartnerDiagnosticSession(
                 mainStream, "setupConfigureMain"
             )
-            steps["configurePartner"] =
+            steps["setupConfigurePartner"] =
                 configurePartnerDiagnosticSession(
                     partnerStream, "setupConfigurePartner"
                 )
-            steps["startMain"] = startPartnerDiagnosticRepeating(
+            steps["setupStartMain"] = startPartnerDiagnosticRepeating(
                 mainStream, "setupStartMain"
             )
-            steps["startPartner"] = startPartnerDiagnosticRepeating(
+            steps["setupStartPartner"] = startPartnerDiagnosticRepeating(
                 partnerStream, "setupStartPartner"
             )
-            steps["firstFrameMain"] = waitPartnerDiagnosticFirstFrame(
+            steps["setupFirstFrameMain"] = waitPartnerDiagnosticFirstFrame(
                 mainLens.id, 0L, "setupFirstFrameMain"
             ) { mainStream.callback.errorCode }
-            steps["firstFramePartner"] =
+            steps["setupFirstFramePartner"] =
                 waitPartnerDiagnosticFirstFrame(
                     partnerLens.id, 0L, "setupFirstFramePartner"
                 ) { partnerStream.callback.errorCode }
@@ -4717,7 +5055,8 @@ class Camera2VideoEngine(private val context: Context) {
             val displayed = gl.awaitKeepAdaptiveDisplayed(mainLens.id)
             log(
                 "${method.name} setup success=true main=${mainLens.id} " +
-                    "partner=${partnerLens.id} stepsMs=$steps " +
+                    "partner=${partnerLens.id} " +
+                    "standby=${standbyLens?.id} stepsMs=$steps " +
                     "mainColour=${mainColour.first} " +
                     "mainMeanRgb=${mainColour.second} " +
                     "partnerColour=${partnerColour.first} " +
@@ -4811,6 +5150,10 @@ class Camera2VideoEngine(private val context: Context) {
         log: (String, Boolean) -> Unit
     ): PartnerDiagnosticSwapResult {
         val steps = LinkedHashMap<String, Long>()
+        if (AdaptivePartnerDiagnosticPolicy.restartsFromZero(plan.method)) {
+            // D/E trial result carries its fresh setup steps too.
+            steps.putAll(state.setupStepsMs)
+        }
         val startedAt = SystemClock.elapsedRealtime()
         val maxGapMs = AtomicLong(0L)
         var partnerColour = AdaptivePartnerDiagnosticColour.UNKNOWN
@@ -4843,86 +5186,224 @@ class Camera2VideoEngine(private val context: Context) {
             withPartnerDiagnosticMainGap(
                 state.mainLens.id, maxGapMs
             ) {
-                steps["closePartnerOnClosed"] =
-                    closePartnerDiagnosticStream(
-                        oldPartner, "closePartnerOnClosed"
-                    )
-                state.partner = null
-                val replaceStartedAt = SystemClock.elapsedRealtime()
-                val surface = withTimeoutOrNull(
-                    AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
-                ) {
-                    gl.awaitReplaceAdaptiveSource(
-                        removeSourceId = plan.fromPartnerId,
-                        config = partnerDiagnosticConfig(toLens),
-                        keepDisplayedSourceId = state.mainLens.id
-                    )
-                } ?: throw PartnerDiagnosticException(
-                    "replaceGlSource", null,
-                    "timeout replacing ${plan.fromPartnerId} " +
-                        "with ${plan.toPartnerId}"
-                )
-                steps["replaceGlSource"] =
-                    SystemClock.elapsedRealtime() - replaceStartedAt
-                gl.setAdaptiveProofSource(plan.toPartnerId)
-                if (plan.method ==
+                when (plan.method) {
                     AdaptivePartnerDiagnosticMethod
-                        .B_MAIN_SESSION_CLOSED
-                ) {
-                    steps["closeMainSession"] =
-                        closePartnerDiagnosticStream(
-                            mainStream, "closeMainSession",
-                            closeDevice = false
+                        .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION -> {
+                        // Main keeps streaming. Old partner: stop
+                        // repeating, empty session (device stays
+                        // open), then configure/start the standby
+                        // partner that was opened in setup.
+                        val standby = state.standby
+                            ?: throw PartnerDiagnosticException(
+                                "swapState", null,
+                                "standby stream missing for D"
+                            )
+                        if (standby.lens.id != plan.toPartnerId) {
+                            throw PartnerDiagnosticException(
+                                "swapState", null,
+                                "expected standby ${plan.toPartnerId}, " +
+                                    "actual ${standby.lens.id}"
+                            )
+                        }
+                        gl.setAdaptiveProofSource(plan.toPartnerId)
+                        steps["stopPartnerRepeating"] =
+                            stopPartnerDiagnosticRepeating(
+                                oldPartner, "stopPartnerRepeating"
+                            )
+                        steps["emptyPartnerSession"] =
+                            configureEmptyPartnerDiagnosticSession(
+                                oldPartner, "emptyPartnerSession"
+                            )
+                        state.partner = standby
+                        state.standby = oldPartner
+                        steps["configurePartner"] =
+                            configurePartnerDiagnosticSession(
+                                standby, "configurePartner"
+                            )
+                        steps["startPartner"] =
+                            startPartnerDiagnosticRepeating(
+                                standby, "startPartner"
+                            )
+                        steps["firstFramePartner"] =
+                            waitPartnerDiagnosticFirstFrame(
+                                plan.toPartnerId, 0L,
+                                "firstFramePartner"
+                            ) { standby.callback.errorCode }
+                        steps["firstFrameMain"] =
+                            waitPartnerDiagnosticFirstFrame(
+                                state.mainLens.id,
+                                mainBaselineFrameCount,
+                                "firstFrameMain"
+                            ) { mainStream.callback.errorCode }
+                    }
+                    AdaptivePartnerDiagnosticMethod
+                        .E_EMPTY_MAIN_SESSION_BEFORE_OPEN -> {
+                        // Close old partner device and await
+                        // onClosed, empty the main session (main
+                        // device stays open), open new partner,
+                        // then reconfigure main + new partner.
+                        steps["closePartnerOnClosed"] =
+                            closePartnerDiagnosticStream(
+                                oldPartner, "closePartnerOnClosed"
+                            )
+                        state.partner = null
+                        steps["emptyMainSession"] =
+                            configureEmptyPartnerDiagnosticSession(
+                                mainStream, "emptyMainSession"
+                            )
+                        val openStartedAt =
+                            SystemClock.elapsedRealtime()
+                        val opened = openPartnerDiagnosticDevice(
+                            toLens, "openPartner"
                         )
-                }
-                val openStartedAt = SystemClock.elapsedRealtime()
-                val opened = openPartnerDiagnosticDevice(
-                    toLens, "openPartner"
-                )
-                steps["openPartner"] =
-                    SystemClock.elapsedRealtime() - openStartedAt
-                val newPartner = PartnerDiagnosticStream(
-                    toLens, opened.first, opened.second, null, surface
-                )
-                state.partner = newPartner
-                if (plan.method ==
-                    AdaptivePartnerDiagnosticMethod
-                        .B_MAIN_SESSION_CLOSED
-                ) {
-                    steps["configureMain"] =
-                        configurePartnerDiagnosticSession(
-                            mainStream, "configureMain"
+                        steps["openPartner"] =
+                            SystemClock.elapsedRealtime() - openStartedAt
+                        val replaceStartedAt =
+                            SystemClock.elapsedRealtime()
+                        val surface = withTimeoutOrNull(
+                            AdaptivePartnerDiagnosticPolicy
+                                .STEP_TIMEOUT_MS
+                        ) {
+                            gl.awaitReplaceAdaptiveSource(
+                                removeSourceId = plan.fromPartnerId,
+                                config = partnerDiagnosticConfig(toLens),
+                                keepDisplayedSourceId = state.mainLens.id
+                            )
+                        } ?: throw PartnerDiagnosticException(
+                            "replaceGlSource", null,
+                            "timeout replacing ${plan.fromPartnerId} " +
+                                "with ${plan.toPartnerId}"
                         )
-                }
-                steps["configurePartner"] =
-                    configurePartnerDiagnosticSession(
-                        newPartner, "configurePartner"
-                    )
-                if (plan.method ==
+                        steps["replaceGlSource"] =
+                            SystemClock.elapsedRealtime() -
+                                replaceStartedAt
+                        gl.setAdaptiveProofSource(plan.toPartnerId)
+                        val newPartner = PartnerDiagnosticStream(
+                            toLens, opened.first, opened.second,
+                            null, surface
+                        )
+                        state.partner = newPartner
+                        steps["configureMain"] =
+                            configurePartnerDiagnosticSession(
+                                mainStream, "configureMain"
+                            )
+                        steps["configurePartner"] =
+                            configurePartnerDiagnosticSession(
+                                newPartner, "configurePartner"
+                            )
+                        steps["startMain"] =
+                            startPartnerDiagnosticRepeating(
+                                mainStream, "startMain"
+                            )
+                        steps["startPartner"] =
+                            startPartnerDiagnosticRepeating(
+                                newPartner, "startPartner"
+                            )
+                        steps["firstFramePartner"] =
+                            waitPartnerDiagnosticFirstFrame(
+                                plan.toPartnerId, 0L,
+                                "firstFramePartner"
+                            ) { newPartner.callback.errorCode }
+                        steps["firstFrameMain"] =
+                            waitPartnerDiagnosticFirstFrame(
+                                state.mainLens.id,
+                                mainBaselineFrameCount,
+                                "firstFrameMain"
+                            ) { mainStream.callback.errorCode }
+                    }
+                    AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING,
                     AdaptivePartnerDiagnosticMethod
-                        .B_MAIN_SESSION_CLOSED
-                ) {
-                    steps["startMain"] = startPartnerDiagnosticRepeating(
-                        mainStream, "startMain"
-                    )
-                }
-                steps["startPartner"] = startPartnerDiagnosticRepeating(
-                    newPartner, "startPartner"
-                )
-                steps["firstFramePartner"] =
-                    waitPartnerDiagnosticFirstFrame(
-                        plan.toPartnerId, 0L, "firstFramePartner"
-                    ) { newPartner.callback.errorCode }
-                if (plan.method ==
-                    AdaptivePartnerDiagnosticMethod
-                        .B_MAIN_SESSION_CLOSED
-                ) {
-                    steps["firstFrameMain"] =
-                        waitPartnerDiagnosticFirstFrame(
-                            state.mainLens.id,
-                            mainBaselineFrameCount,
-                            "firstFrameMain"
-                        ) { mainStream.callback.errorCode }
+                        .B_MAIN_SESSION_CLOSED -> {
+                        steps["closePartnerOnClosed"] =
+                            closePartnerDiagnosticStream(
+                                oldPartner, "closePartnerOnClosed"
+                            )
+                        state.partner = null
+                        val replaceStartedAt =
+                            SystemClock.elapsedRealtime()
+                        val surface = withTimeoutOrNull(
+                            AdaptivePartnerDiagnosticPolicy
+                                .STEP_TIMEOUT_MS
+                        ) {
+                            gl.awaitReplaceAdaptiveSource(
+                                removeSourceId = plan.fromPartnerId,
+                                config = partnerDiagnosticConfig(toLens),
+                                keepDisplayedSourceId = state.mainLens.id
+                            )
+                        } ?: throw PartnerDiagnosticException(
+                            "replaceGlSource", null,
+                            "timeout replacing ${plan.fromPartnerId} " +
+                                "with ${plan.toPartnerId}"
+                        )
+                        steps["replaceGlSource"] =
+                            SystemClock.elapsedRealtime() -
+                                replaceStartedAt
+                        gl.setAdaptiveProofSource(plan.toPartnerId)
+                        if (plan.method ==
+                            AdaptivePartnerDiagnosticMethod
+                                .B_MAIN_SESSION_CLOSED
+                        ) {
+                            steps["closeMainSession"] =
+                                closePartnerDiagnosticStream(
+                                    mainStream, "closeMainSession",
+                                    closeDevice = false
+                                )
+                        }
+                        val openStartedAt =
+                            SystemClock.elapsedRealtime()
+                        val opened = openPartnerDiagnosticDevice(
+                            toLens, "openPartner"
+                        )
+                        steps["openPartner"] =
+                            SystemClock.elapsedRealtime() - openStartedAt
+                        val newPartner = PartnerDiagnosticStream(
+                            toLens, opened.first, opened.second,
+                            null, surface
+                        )
+                        state.partner = newPartner
+                        if (plan.method ==
+                            AdaptivePartnerDiagnosticMethod
+                                .B_MAIN_SESSION_CLOSED
+                        ) {
+                            steps["configureMain"] =
+                                configurePartnerDiagnosticSession(
+                                    mainStream, "configureMain"
+                                )
+                        }
+                        steps["configurePartner"] =
+                            configurePartnerDiagnosticSession(
+                                newPartner, "configurePartner"
+                            )
+                        if (plan.method ==
+                            AdaptivePartnerDiagnosticMethod
+                                .B_MAIN_SESSION_CLOSED
+                        ) {
+                            steps["startMain"] =
+                                startPartnerDiagnosticRepeating(
+                                    mainStream, "startMain"
+                                )
+                        }
+                        steps["startPartner"] =
+                            startPartnerDiagnosticRepeating(
+                                newPartner, "startPartner"
+                            )
+                        steps["firstFramePartner"] =
+                            waitPartnerDiagnosticFirstFrame(
+                                plan.toPartnerId, 0L,
+                                "firstFramePartner"
+                            ) { newPartner.callback.errorCode }
+                        if (plan.method ==
+                            AdaptivePartnerDiagnosticMethod
+                                .B_MAIN_SESSION_CLOSED
+                        ) {
+                            steps["firstFrameMain"] =
+                                waitPartnerDiagnosticFirstFrame(
+                                    state.mainLens.id,
+                                    mainBaselineFrameCount,
+                                    "firstFrameMain"
+                                ) { mainStream.callback.errorCode }
+                        }
+                    }
                 }
             }
             val colourStartedAt = SystemClock.elapsedRealtime()
@@ -4991,10 +5472,8 @@ class Camera2VideoEngine(private val context: Context) {
     private fun partnerDiagnosticSwapLine(
         result: PartnerDiagnosticSwapResult
     ): String {
-        val method = when (result.plan.method) {
-            AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
-            AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED -> "B"
-        }
+        val method = AdaptivePartnerDiagnosticPolicy
+            .methodLabel(result.plan.method)
         val direction = when (result.plan.direction) {
             AdaptivePartnerDiagnosticDirection.ULTRA_WIDE_TO_TELE ->
                 "ultraWide->tele"
@@ -5030,11 +5509,8 @@ class Camera2VideoEngine(private val context: Context) {
             "Partner diagnostic $header"
         )
         for (method in AdaptivePartnerDiagnosticMethod.entries) {
-            val methodLabel = when (method) {
-                AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
-                AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED ->
-                    "B"
-            }
+            val methodLabel = AdaptivePartnerDiagnosticPolicy
+                .methodLabel(method)
             for (direction in
                 AdaptivePartnerDiagnosticDirection.entries) {
                 val group = results.filter {
@@ -5067,6 +5543,31 @@ class Camera2VideoEngine(private val context: Context) {
                     "${avgMax(stepValues("configurePartner"))} " +
                     "firstFramePartnerAvgMaxMs=" +
                     "${avgMax(stepValues("firstFramePartner"))} " +
+                    (if (method ==
+                        AdaptivePartnerDiagnosticMethod
+                            .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION
+                    ) {
+                        "setupOpenStandbyAvgMaxMs=" +
+                            "${avgMax(stepValues("setupOpenStandby"))} " +
+                            "stopPartnerRepeatingAvgMaxMs=" +
+                            "${avgMax(stepValues("stopPartnerRepeating"))} " +
+                            "emptyPartnerSessionAvgMaxMs=" +
+                            "${avgMax(stepValues("emptyPartnerSession"))} " +
+                            "firstFrameMainAvgMaxMs=" +
+                            "${avgMax(stepValues("firstFrameMain"))} "
+                    } else if (method ==
+                        AdaptivePartnerDiagnosticMethod
+                            .E_EMPTY_MAIN_SESSION_BEFORE_OPEN
+                    ) {
+                        "emptyMainSessionAvgMaxMs=" +
+                            "${avgMax(stepValues("emptyMainSession"))} " +
+                            "configureMainAvgMaxMs=" +
+                            "${avgMax(stepValues("configureMain"))} " +
+                            "firstFrameMainAvgMaxMs=" +
+                            "${avgMax(stepValues("firstFrameMain"))} "
+                    } else {
+                        ""
+                    }) +
                     (if (method ==
                         AdaptivePartnerDiagnosticMethod
                             .B_MAIN_SESSION_CLOSED
@@ -5812,13 +6313,57 @@ class Camera2VideoEngine(private val context: Context) {
         torch: Boolean,
         enableStillCapture: Boolean,
         stillAspect: Float
-    ): Boolean = adaptiveRebindMutex.withLock {
-        openAdaptiveInternal(
-            preview, cfg, displayZoom, modeName, effectiveLenses,
-            originalCameraId, torch, enableStillCapture, stillAspect,
-            desiredLensIdOverride = null, preserveRecording = false,
-            restoreLensId = null
-        )
+    ): Boolean {
+        if (!adaptiveActive || recording) {
+            return adaptiveRebindMutex.withLock {
+                openAdaptiveInternal(
+                    preview, cfg, displayZoom, modeName,
+                    effectiveLenses, originalCameraId, torch,
+                    enableStillCapture, stillAspect,
+                    desiredLensIdOverride = null,
+                    preserveRecording = false, restoreLensId = null
+                )
+            }
+        }
+        // A pair is already showing: this is a normal pair change,
+        // so hold the last frame (zoom continues over it), queue a
+        // shutter press behind it, always end the hold, log duration.
+        adaptivePairChangeCount.incrementAndGet()
+        val startedAt = SystemClock.elapsedRealtime()
+        var hold = false
+        var reached = false
+        try {
+            return adaptiveRebindMutex.withLock {
+                adaptiveStillCaptureGate.withLock {
+                    hold = gl.beginAdaptiveHold(cfg.targetFps)
+                    adaptiveReconfiguring = true
+                    try {
+                        reached = openAdaptiveInternal(
+                            preview, cfg, displayZoom, modeName,
+                            effectiveLenses, originalCameraId, torch,
+                            enableStillCapture, stillAspect,
+                            desiredLensIdOverride = null,
+                            preserveRecording = false,
+                            restoreLensId = null
+                        )
+                        reached
+                    } finally {
+                        adaptiveReconfiguring = false
+                        if (hold) gl.endAdaptiveHold()
+                    }
+                }
+            }
+        } finally {
+            adaptivePairChangeCount.decrementAndGet()
+            Log.i(
+                tag,
+                "Adaptive open pair change reached=$reached hold=$hold " +
+                    "recording=false durationMs=" +
+                    "${SystemClock.elapsedRealtime() - startedAt} " +
+                    "group=$adaptiveLensIds displayed=" +
+                    "${adaptiveStatus.displayedLensId}"
+            )
+        }
     }
 
     /**
@@ -7600,9 +8145,22 @@ class Camera2VideoEngine(private val context: Context) {
             ?: adaptiveStatus.requestedLensId
         val zoom = adaptiveLastDestinationZoom
             .takeIf { it > 0f } ?: adaptiveLastZoom
-        val hold = gl.beginAdaptiveHold(bindCtx.cfg.targetFps)
-        adaptiveReconfiguring = true
+        val startedAt = SystemClock.elapsedRealtime()
+        // Same non-recording pair-change contract as a destination
+        // rebind: hold last frame, zoom continues over it, shutter
+        // queues, hold always ends. Recording path is untouched
+        // (acceptance downgrade while recording never reaches here).
+        adaptivePairChangeCount.incrementAndGet()
+        var stillGateLocked = false
+        var hold = false
+        var reached = false
         try {
+            if (!recording) {
+                adaptiveStillCaptureGate.lock()
+                stillGateLocked = true
+            }
+            hold = gl.beginAdaptiveHold(bindCtx.cfg.targetFps)
+            adaptiveReconfiguring = true
             Log.w(
                 tag,
                 "Adaptive high-resolution preview 1920x1080 did not " +
@@ -7617,7 +8175,7 @@ class Camera2VideoEngine(private val context: Context) {
                     unsupported = false
                 )
             )
-            val reached = openAdaptiveInternal(
+            reached = openAdaptiveInternal(
                 bindCtx.preview, bindCtx.cfg, zoom,
                 bindCtx.modeName, bindCtx.effectiveLenses,
                 bindCtx.originalCameraId, bindCtx.torch,
@@ -7646,6 +8204,15 @@ class Camera2VideoEngine(private val context: Context) {
             adaptiveReconfiguring = false
             adaptiveHighResolutionDowngradeInFlight = false
             if (hold) gl.endAdaptiveHold()
+            if (stillGateLocked) adaptiveStillCaptureGate.unlock()
+            adaptivePairChangeCount.decrementAndGet()
+            Log.i(
+                tag,
+                "Adaptive high-resolution downgrade hold=$hold " +
+                    "reached=$reached recording=$recording " +
+                    "durationMs=" +
+                    "${SystemClock.elapsedRealtime() - startedAt}"
+            )
         }
     }
 
@@ -7822,6 +8389,11 @@ class Camera2VideoEngine(private val context: Context) {
         displayZoom: Float,
         restore: Boolean = false
     ): Boolean {
+        // Count from queueing, not from mutex acquisition, so a
+        // shutter press queues behind this change instead of racing
+        // the session close.
+        adaptivePairChangeCount.incrementAndGet()
+        try {
         val ticket = adaptiveSwapCoordinator.request(
             desiredLensId, displayZoom, adaptiveSwapInFlight
         )
@@ -7850,6 +8422,9 @@ class Camera2VideoEngine(private val context: Context) {
             }
             result
         }
+        } finally {
+            adaptivePairChangeCount.decrementAndGet()
+        }
     }
 
     private suspend fun rebindAdaptivePair(
@@ -7873,27 +8448,48 @@ class Camera2VideoEngine(private val context: Context) {
                 "durationMs=${SystemClock.elapsedRealtime() - startedAt}")
             return reached
         }
-        val hold = gl.beginAdaptiveHold(context.cfg.targetFps)
-        adaptiveReconfiguring = true
-        try {
-            val reached = openAdaptiveInternal(
-                context.preview, context.cfg, displayZoom,
-                context.modeName, context.effectiveLenses,
-                context.originalCameraId, context.torch,
-                context.enableStillCapture, context.stillAspect,
-                desiredLensIdOverride = desiredLensId,
-                preserveRecording = false,
-                restoreLensId = previousLensId
-            )
-            Log.i(tag, "Adaptive full pair rebind desired=$desiredLensId " +
-                "reached=$reached hold=$hold " +
-                "durationMs=${SystemClock.elapsedRealtime() - startedAt} " +
-                "group=$adaptiveLensIds displayed=" +
-                "${adaptiveStatus.displayedLensId}")
-            return reached
-        } finally {
-            adaptiveReconfiguring = false
-            if (hold) gl.endAdaptiveHold()
+        // Non-recording pair change: hold the last frame, keep the
+        // spring zoom running over it (GL hold scale follows
+        // trackMag), and always end the hold on success, error or
+        // pause. The still gate makes a shutter press queue behind
+        // the change, and a capture already running finish first.
+        return adaptiveStillCaptureGate.withLock {
+            val hold = gl.beginAdaptiveHold(context.cfg.targetFps)
+            adaptiveReconfiguring = true
+            var reached = false
+            var failure: String? = null
+            try {
+                reached = openAdaptiveInternal(
+                    context.preview, context.cfg, displayZoom,
+                    context.modeName, context.effectiveLenses,
+                    context.originalCameraId, context.torch,
+                    context.enableStillCapture, context.stillAspect,
+                    desiredLensIdOverride = desiredLensId,
+                    preserveRecording = false,
+                    restoreLensId = previousLensId
+                )
+                reached
+            } catch (e: CancellationException) {
+                failure = "cancelled"
+                throw e
+            } catch (e: Exception) {
+                failure = "${e.javaClass.simpleName}:${e.message}"
+                throw e
+            } finally {
+                adaptiveReconfiguring = false
+                if (hold) gl.endAdaptiveHold()
+                Log.i(
+                    tag,
+                    "Adaptive full pair rebind desired=$desiredLensId " +
+                        "previous=$previousLensId reached=$reached " +
+                        "hold=$hold recording=false " +
+                        "durationMs=" +
+                        "${SystemClock.elapsedRealtime() - startedAt} " +
+                        "group=$adaptiveLensIds displayed=" +
+                        "${adaptiveStatus.displayedLensId} " +
+                        "failure=$failure"
+                )
+            }
         }
     }
 
