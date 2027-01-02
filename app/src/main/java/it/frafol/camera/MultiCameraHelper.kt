@@ -312,7 +312,7 @@ object MultiCameraHelper {
         }.toSet()
 
         try {
-            report.append("Visible Camera2 IDs: ${manager.cameraIdList.joinToString()}\n")
+            report.append(tr("Visible Camera2 IDs: {0}", manager.cameraIdList.joinToString()) + "\n")
             for (id in manager.cameraIdList) {
                 try {
                     val c = manager.getCameraCharacteristics(id)
@@ -538,7 +538,7 @@ object MultiCameraHelper {
         // NOT from a nominal HAL switch threshold. FOV is computed from the
         // physical sensor size; the active array shows what the HAL actually
         // reads out. No threshold is inferred from these numbers.
-        report.append("\nOptical factors (focal/sensor/FOV, no inferred HAL thresholds):\n")
+        report.append("\n" + tr("Optical factors (focal/sensor/FOV, no inferred HAL thresholds):") + "\n")
         detectedLenses.forEach { lens ->
             val raw = rawSensors.firstOrNull { it.id == lens.id }
             val c = try { manager.getCameraCharacteristics(lens.id) } catch (_: Exception) { null }
@@ -623,12 +623,12 @@ object MultiCameraHelper {
         // the mode on phones whose main camera records 4K60.
         val physicalEngineReady = distinctLensIds.size >= 2 &&
             listedLensIds.size == distinctLensIds.size && wideSupports60
-        report.append("\nCamera2 direct photo: ")
+        report.append("\n" + tr("Camera2 direct photo:") + " ")
             .append(if (photoEngineReady) "OK (JPEG + preview IDs ${photoIds.joinToString()})" else
-                "not available (lenses ${distinctLensIds.joinToString()}, JPEG + preview ${photoIds.joinToString()})")
-            .append("\nCamera2 60 fps video: ")
+                tr("not available") + " (lenses ${distinctLensIds.joinToString()}, JPEG + preview ${photoIds.joinToString()})")
+            .append("\n" + tr("Camera2 60 fps video:") + " ")
             .append(if (physicalEngineReady) "OK (IDs ${ids60.joinToString()})" else
-                "not available (60fps ${ids60.joinToString()})")
+                tr("not available") + " (60fps ${ids60.joinToString()})")
             .append('\n')
 
         var bestMacroLens = if (lensIds.containsKey(LensType.ULTRAWIDE)) LensType.ULTRAWIDE else LensType.WIDE
@@ -650,14 +650,14 @@ object MultiCameraHelper {
         val hiddenLogical = if (visibleCovers) null else findHiddenLogical(
             manager, distinctLensIds.toSet(), detectedLenses.map { it.zoomFactor }, excludedIds
         )
-        hiddenLogical?.let { report.append("Native switching: hidden logical ID ${it.first}\n") }
+        hiddenLogical?.let { report.append(tr("Native switching: hidden logical ID {0}", it.first) + "\n") }
 
         // For the Motorola package only, use Camera2 on the visible logical camera as well.
         // If Camera2 cannot open it, the existing CameraX fallback remains available.
         val camera2Logical = logical?.takeIf {
             BuildConfig.APPLICATION_ID == "com.motorola.camera3" && visibleCovers && distinctLensIds.size >= 2
         }
-        camera2Logical?.let { report.append("Camera2 engine on logical ID ${it.id}\n") }
+        camera2Logical?.let { report.append(tr("Camera2 engine on logical ID {0}", it.id) + "\n") }
 
         val ultraWideLens = detectedLenses.firstOrNull {
             it.type == LensType.ULTRAWIDE && it.zoomFactor < 0.9f

@@ -962,6 +962,154 @@ class GlVideoPipeline(
     val isAdaptiveHoldActive: Boolean get() = adaptiveHoldActive
 
     /**
+     * Visible source-transition colour matching (1.13.0). Every
+     * adaptive source change samples old/new mean RGB over the same
+     * field of view and applies a clamped per-channel gain to the new
+     * source, easing back to 1.0 in about 600 ms. The crossfade is a
+     * separate experimental option, default off: off is a clean cut
+     * with the gain still active. Both run in preview, recorder and
+     * live encoder draws, never in still capture.
+     */
+    @Volatile var adaptiveCrossfadeEnabled: Boolean = false
+    @Volatile var adaptiveCrossfadeMs: Int =
+        AdaptiveSourceTransitionPolicy.DEFAULT_CROSSFADE_MS
+    private val adaptiveTransitionGain0 = floatArrayOf(1f, 1f, 1f)
+    private val adaptiveTransitionGainNow = floatArrayOf(1f, 1f, 1f)
+    private var adaptiveTransitionStartNs = 0L
+    private var adaptiveTransitionFromId: String? = null
+    private var adaptiveTransitionFromHold = false
+    private var adaptiveTransitionToId: String? = null
+    private var adaptiveGainDraw = false
+
+    fun setAdaptiveCrossfade(enabled: Boolean, durationMs: Int) {
+        adaptiveCrossfadeEnabled = enabled
+        adaptiveCrossfadeMs =
+            AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(durationMs)
+        if (!enabled) {
+            handler.post {
+                adaptiveTransitionFromId = null
+                adaptiveTransitionFromHold = false
+            }
+        }
+    }
+
+    private fun clearAdaptiveSourceTransition() {
+        adaptiveTransitionStartNs = 0L
+        adaptiveTransitionFromId = null
+        adaptiveTransitionFromHold = false
+        adaptiveTransitionToId = null
+        adaptiveGainDraw = false
+        for (c in 0..2) {
+            adaptiveTransitionGain0[c] = 1f
+            adaptiveTransitionGainNow[c] = 1f
+        }
+    }
+
+    private fun beginAdaptiveSourceTransition(
+        oldMeanRgb: List<Float>,
+        newMeanRgb: List<Float>,
+        fromId: String?,
+        fromHold: Boolean,
+        toId: String,
+        nowNs: Long
+    ) {
+        val gains = AdaptiveSourceTransitionPolicy.gains(
+            oldMeanRgb, newMeanRgb
+        )
+        for (c in 0..2) {
+            adaptiveTransitionGain0[c] = gains[c]
+            adaptiveTransitionGainNow[c] = gains[c]
+        }
+        adaptiveTransitionStartNs = nowNs
+        adaptiveTransitionToId = toId
+        adaptiveTransitionFromId =
+            if (adaptiveCrossfadeEnabled && !fromHold) fromId else null
+        adaptiveTransitionFromHold =
+            adaptiveCrossfadeEnabled && fromHold
+        Log.i(
+            tag,
+            "adaptive source transition from=$fromId hold=$fromHold " +
+                "to=$toId gains=" +
+                gains.joinToString(",") { "%.3f".format(it) } +
+                " oldMean=" +
+                oldMeanRgb.joinToString(",") { "%.3f".format(it) } +
+                " newMean=" +
+                newMeanRgb.joinToString(",") { "%.3f".format(it) } +
+                " crossfade=$adaptiveCrossfadeEnabled" +
+                " crossfadeMs=$adaptiveCrossfadeMs"
+        )
+    }
+
+    /** Current transition gain, or null once it has eased back to 1. */
+    private fun currentAdaptiveTransitionGain(): FloatArray? {
+        if (adaptiveTransitionStartNs <= 0L) return null
+        val elapsedMs =
+            (SystemClock.elapsedRealtimeNanos() -
+                adaptiveTransitionStartNs) / 1_000_000L
+        if (elapsedMs >= AdaptiveSourceTransitionPolicy.GAIN_FADE_MS) {
+            return null
+        }
+        for (c in 0..2) {
+            adaptiveTransitionGainNow[c] =
+                AdaptiveSourceTransitionPolicy.gainAt(
+                    adaptiveTransitionGain0[c], elapsedMs
+                )
+        }
+        return adaptiveTransitionGainNow
+    }
+
+    private fun adaptiveCrossfadeAlphaNow(): Float {
+        if (!adaptiveCrossfadeEnabled ||
+            adaptiveTransitionStartNs <= 0L ||
+            (adaptiveTransitionFromId == null &&
+                !adaptiveTransitionFromHold)
+        ) return 1f
+        val elapsedMs =
+            (SystemClock.elapsedRealtimeNanos() -
+                adaptiveTransitionStartNs) / 1_000_000L
+        return AdaptiveSourceTransitionPolicy.crossfadeAlpha(
+            true, adaptiveCrossfadeMs, elapsedMs
+        )
+    }
+
+    /**
+     * Low-resolution mean of [source] cropped to the current display
+     * zoom, so old/new means cover the same field of view. GL thread
+     * only; presents nothing (statistics pass).
+     */
+    private fun sampleAdaptiveMeanAtDisplayZoom(
+        source: AdaptiveSource,
+        out: FloatArray
+    ): Boolean {
+        if (source.retainedImage != null &&
+            !uploadRetainedAdaptiveSource(source)
+        ) return false
+        if (source.uploadedFrameCount == 0L) return false
+        val previousDisplayed = adaptiveDisplayedId
+        val previousWidth = adaptiveDisplayedWidth
+        val previousHeight = adaptiveDisplayedHeight
+        val previousOrientation = adaptiveDisplayedOrientation
+        val cropScale = (trackMag /
+            source.config.lensFactor.coerceAtLeast(0.05f))
+            .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+        return try {
+            adaptiveDisplayedId = source.config.id
+            adaptiveDisplayedWidth = source.config.width
+            adaptiveDisplayedHeight = source.config.height
+            adaptiveDisplayedOrientation = source.orientationDegrees
+            meanOf(false, cropScale, out)
+        } catch (e: Exception) {
+            Log.w(tag, "adaptive transition mean ${source.config.id}", e)
+            false
+        } finally {
+            adaptiveDisplayedId = previousDisplayed
+            adaptiveDisplayedWidth = previousWidth
+            adaptiveDisplayedHeight = previousHeight
+            adaptiveDisplayedOrientation = previousOrientation
+        }
+    }
+
+    /**
      * Adaptive status callback, invoked on the GL thread on configure,
      * request, activation/fallback, stale/recovery, clear, and every
      * 500 ms while configured. Must be non-blocking and must not call
@@ -1981,6 +2129,10 @@ class GlVideoPipeline(
                 } else {
                     adaptiveHoldIntervalMs =
                         (1000L / targetFps.coerceIn(1, 120)).coerceAtLeast(8L)
+                    // The hold texture now freezes whatever was
+                    // visible (including a crossfade composite);
+                    // the old transition must not draw over it.
+                    clearAdaptiveSourceTransition()
                     adaptiveHoldActive = true
                     adaptiveHoldKeepSourceId = displayed.config.id
                     mode = Mode.GAP
@@ -2013,6 +2165,36 @@ class GlVideoPipeline(
         }
         sync {
             if (!adaptiveHoldActive) return@sync Unit
+            // Colour-match the reveal before the hold ends: sample
+            // the held frame and the new source over the same field
+            // of view (current display zoom) while both are known.
+            val revealSource = displayedAdaptiveSource()
+            val revealBad = revealSource != null &&
+                (revealSource.greenDetected ||
+                    (revealSource.config.id == adaptiveProofSourceId &&
+                        AdaptiveColourProofPolicy.evaluate(
+                            revealSource.colourSamples
+                        ) != AdaptiveColourVerdict.PASS))
+            if (revealSource != null && !revealBad &&
+                revealSource.config.id != adaptiveHoldKeepSourceId &&
+                holdTex != 0
+            ) {
+                val oldMean = FloatArray(3)
+                val newMean = FloatArray(3)
+                if (meanOf(true, adaptiveHoldScale(), oldMean) &&
+                    sampleAdaptiveMeanAtDisplayZoom(
+                        revealSource, newMean
+                    )
+                ) {
+                    beginAdaptiveSourceTransition(
+                        oldMean.toList(), newMean.toList(),
+                        fromId = adaptiveHoldKeepSourceId,
+                        fromHold = true,
+                        toId = revealSource.config.id,
+                        nowNs = SystemClock.elapsedRealtimeNanos()
+                    )
+                }
+            }
             adaptiveHoldActive = false
             handler.removeCallbacks(ticker)
             mode = Mode.NORMAL
@@ -2029,6 +2211,7 @@ class GlVideoPipeline(
                             displayed.colourSamples
                         ) != AdaptiveColourVerdict.PASS))
             if (displayedBad) {
+                clearAdaptiveSourceTransition()
                 val keep = adaptiveSources.firstOrNull {
                     it.config.id == adaptiveHoldKeepSourceId &&
                         !it.greenDetected && it.uploadedFrameCount > 0L
@@ -2581,6 +2764,7 @@ class GlVideoPipeline(
      * so a queued callback can never acquire from a closed reader.
      */
     private fun releaseAdaptiveSourcesOnGl() {
+        clearAdaptiveSourceTransition()
         handler.removeCallbacks(adaptiveWatchdog)
         adaptiveGeneration++
         if (adaptiveSources.isEmpty()) return
@@ -2762,6 +2946,29 @@ class GlVideoPipeline(
     ): Boolean {
         if (adaptiveDisplayedId == source.config.id) return false
         val previousId = adaptiveDisplayedId
+        val previousSource = displayedAdaptiveSource()
+        // Visible in-pair source change: colour-match old/new over
+        // the same field of view before the displayed id moves.
+        // Hidden proof/hold activations are not visible changes;
+        // the hold reveal samples hold/new in endAdaptiveHold.
+        var transitionOldMean: List<Float>? = null
+        var transitionNewMean: List<Float>? = null
+        if (previousSource != null &&
+            previousSource.config.id != source.config.id &&
+            !adaptiveHoldActive && !adaptiveColourProofHold &&
+            previousSource.uploadedFrameCount > 0L &&
+            source.uploadedFrameCount > 0L &&
+            !previousSource.greenDetected && !source.greenDetected
+        ) {
+            val oldMean = FloatArray(3)
+            val newMean = FloatArray(3)
+            if (sampleAdaptiveMeanAtDisplayZoom(previousSource, oldMean) &&
+                sampleAdaptiveMeanAtDisplayZoom(source, newMean)
+            ) {
+                transitionOldMean = oldMean.toList()
+                transitionNewMean = newMean.toList()
+            }
+        }
         adaptiveDisplayedId = source.config.id
         adaptiveDisplayedWidth = source.config.width
         adaptiveDisplayedHeight = source.config.height
@@ -2784,6 +2991,13 @@ class GlVideoPipeline(
             adaptivePendingSinceNs = 0L
         }
         adaptiveStaleReported = false
+        if (transitionOldMean != null && transitionNewMean != null) {
+            beginAdaptiveSourceTransition(
+                transitionOldMean, transitionNewMean,
+                fromId = previousId, fromHold = false,
+                toId = source.config.id, nowNs = nowNs
+            )
+        }
         Log.i(
             tag,
             "adaptive source displayed: $previousId -> ${source.config.id} " +
@@ -5448,7 +5662,13 @@ class GlVideoPipeline(
         val blur = if (mode == Mode.NORMAL || statPass || cinematicFinalPass) 0f else curBlur
         val profileActive = videoColorProfile != VideoColorProfile.OFF &&
             !statPass && !streamRenderPass && !cinematicFinalPass
-        val g = if (gainOn && !statPass && !profileActive) gain else ones
+        val adaptiveGain = if (adaptiveGainDraw && !statPass &&
+            !profileActive
+        ) {
+            currentAdaptiveTransitionGain()
+        } else null
+        val g = adaptiveGain
+            ?: if (gainOn && !statPass && !profileActive) gain else ones
         val effectiveZoom = max(scale, camMag)
         val sharpen = if (!profileActive && !statPass && !cinematicFinalPass && blur < 0.002f && effectiveZoom > 1.04f) {
             TransitionTuning.effectiveGlSharpen * ((effectiveZoom - 1.04f) / 1.5f).coerceIn(0f, 1f)
@@ -5574,11 +5794,36 @@ class GlVideoPipeline(
 
     private fun drawOes(
         rot: Int, scale: Float, alpha: Float,
-        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f
+        applyHorizon: Boolean = false, horizonAspect: Float = 1f, horizonCrop: Float = 1f,
+        texture: Int = activeOesTexture(),
+        matrix: FloatArray = activeStm()
     ) {
         val p = oesProg ?: return
-        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, activeOesTexture(), activeStm(),
+        draw(p, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture, matrix,
             rot, scale, alpha, applyHorizon, horizonAspect, horizonCrop)
+    }
+
+    /** One adaptive source at the current display-zoom crop. */
+    private fun drawAdaptiveSource(
+        source: AdaptiveSource,
+        rot: Int,
+        alpha: Float,
+        applyHorizon: Boolean = false,
+        horizonAspect: Float = 1f,
+        horizonCrop: Float = 1f,
+        scaleFactor: Float = 1f
+    ) {
+        val cropScale = ((trackMag /
+            source.config.lensFactor.coerceAtLeast(0.05f)) * scaleFactor)
+            .coerceIn(0.01f, MAX_ADAPTIVE_CROP_SCALE)
+        if (source.isYuv) {
+            drawYuv(source, rot, cropScale, alpha,
+                applyHorizon, horizonAspect, horizonCrop)
+        } else {
+            drawOes(rot, cropScale, alpha,
+                applyHorizon, horizonAspect, horizonCrop,
+                texture = source.texture, matrix = source.matrix)
+        }
     }
 
     /**
@@ -5633,7 +5878,72 @@ class GlVideoPipeline(
     ) {
         val effectiveScale = adaptiveCropScale(scale)
         val adaptive = displayedAdaptiveSource()
-        if (adaptive != null && adaptive.isYuv) {
+        if (adaptive != null && adaptiveConfigured && !statPass) {
+            // Colour gain on the new source always; optional
+            // crossfade draws the old source (or pair-change hold
+            // frame) underneath at the same display-zoom crop.
+            // This single drawLive path feeds preview, recorder,
+            // live encoder and stream, so all of them match.
+            val crossAlpha = adaptiveCrossfadeAlphaNow()
+            val fromSource = adaptiveTransitionFromId?.let { id ->
+                adaptiveSources.firstOrNull { it.config.id == id }
+            }
+            // Hold capture (internalColorPass) bakes a headroom
+            // crop: scale every layer by the same factor, never
+            // draw the hold texture into itself, and do not bake
+            // the transition gain into the frozen frame.
+            val displayedCrop = (trackMag /
+                adaptive.config.lensFactor.coerceAtLeast(0.05f))
+                .coerceIn(1f, MAX_ADAPTIVE_CROP_SCALE)
+            val scaleFactor = if (internalColorPass) {
+                effectiveScale / displayedCrop
+            } else 1f
+            val fading = crossAlpha < 1f &&
+                adaptiveTransitionToId == adaptive.config.id &&
+                (adaptiveTransitionFromHold || fromSource != null) &&
+                !(internalColorPass && adaptiveTransitionFromHold)
+            if (fading) {
+                if (adaptiveTransitionFromHold && holdTex != 0) {
+                    drawHold(
+                        0, adaptiveHoldScale() * scaleFactor, alpha,
+                        applyHorizon, horizonAspect, horizonCrop
+                    )
+                } else if (fromSource != null) {
+                    drawAdaptiveSource(
+                        fromSource, rot, alpha,
+                        applyHorizon, horizonAspect, horizonCrop,
+                        scaleFactor = scaleFactor
+                    )
+                }
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(
+                    GLES20.GL_SRC_ALPHA,
+                    GLES20.GL_ONE_MINUS_SRC_ALPHA
+                )
+                try {
+                    adaptiveGainDraw = !internalColorPass
+                    drawAdaptiveSource(
+                        adaptive, rot, alpha * crossAlpha,
+                        applyHorizon, horizonAspect, horizonCrop,
+                        scaleFactor = scaleFactor
+                    )
+                } finally {
+                    adaptiveGainDraw = false
+                    GLES20.glDisable(GLES20.GL_BLEND)
+                }
+            } else {
+                try {
+                    adaptiveGainDraw = !internalColorPass
+                    drawAdaptiveSource(
+                        adaptive, rot, alpha,
+                        applyHorizon, horizonAspect, horizonCrop,
+                        scaleFactor = scaleFactor
+                    )
+                } finally {
+                    adaptiveGainDraw = false
+                }
+            }
+        } else if (adaptive != null && adaptive.isYuv) {
             // Denoise bypassed for YUV (OES-only shader, see
             // runDenoisePass); everything downstream of drawLive
             // (preview/recorder/live/cinematic scene/hold) is shared.

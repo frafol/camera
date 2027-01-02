@@ -1546,136 +1546,195 @@ object AdaptiveSwapPolicy {
     ): Boolean = desiredLensId in activeLensIds
 }
 
-/** Partner-swap diagnostic sequences; diagnostic only, never a bind path. */
-enum class AdaptivePartnerDiagnosticMethod {
-    /** Main session keeps streaming while only the partner is replaced. */
-    A_MAIN_STREAMING,
+// Partner-switch diagnostic outcome (removed in 1.13.0): on the
+// Motorola Edge 60 Pro the third openCamera is refused with
+// ERROR_MAX_CAMERAS_IN_USE and an empty-list capture session fails,
+// so partner-only sequencing is not a viable pair-change method.
+// The adjacent-pair full rebind remains the method; do not retry
+// three concurrent sensors or empty-session partner swaps there.
 
-    /**
-     * Partner is replaced, main session is closed while its device stays
-     * open, the new partner device opens, then both sessions configure.
-     */
-    B_MAIN_SESSION_CLOSED,
+/**
+ * Deferred pair-change and source-transition policy (1.13.0).
+ *
+ * Pair logic and in-pair thresholds are unchanged: this only decides
+ * *when* a destination outside the active adjacent pair may start the
+ * existing full pair rebind, and how the visible source transition is
+ * colour-matched. Going up (for example [ultra-wide, main] -> tele)
+ * the live main crop completes the animation/gesture first, so the
+ * rebind happens at the requested zoom. Going down (for example
+ * [main, tele] -> ultra-wide) an animation first reaches 1x live on
+ * the main, then the pair changes and the same spring continues on
+ * the ultra-wide; a pinch/slider changes on release, or after the
+ * zoom has stayed below 1x for [STILL_BELOW_ONE_MS].
+ */
+enum class AdaptivePairChangeDirection { UP, DOWN }
 
-    /**
-     * All three devices open before any session is configured; only
-     * main + initial partner configure/stream. The old partner gets
-     * an empty session, then the already-open new partner configures.
-     */
-    D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION,
+enum class AdaptiveZoomInput { ANIMATION, GESTURE }
 
-    /**
-     * Old partner device closes, main gets an empty session, the new
-     * partner opens, then main + new partner reconfigure.
-     */
-    E_EMPTY_MAIN_SESSION_BEFORE_OPEN
+enum class AdaptiveDeferredDecision {
+    /** Destination is inside the active pair: no pair change. */
+    IN_PAIR,
+
+    /** Keep the latest outside-pair destination, do not rebind yet. */
+    DEFER,
+
+    /** Start the existing full pair rebind now. */
+    EXECUTE,
+
+    /** A deferred change existed and the destination returned in-pair. */
+    CANCEL
 }
 
-enum class AdaptivePartnerDiagnosticDirection {
-    ULTRA_WIDE_TO_TELE,
-    TELE_TO_ULTRA_WIDE
-}
+object AdaptiveDeferredPairChangePolicy {
+    const val STILL_BELOW_ONE_MS = 200L
+    const val MAIN_ZOOM = 1f
 
-enum class AdaptivePartnerDiagnosticColour {
-    OK, GREEN, BLACK, UNKNOWN
-}
-
-data class AdaptivePartnerDiagnosticSwap(
-    val method: AdaptivePartnerDiagnosticMethod,
-    val direction: AdaptivePartnerDiagnosticDirection,
-    val iteration: Int,
-    val fromPartnerId: String,
-    val toPartnerId: String
-)
-
-object AdaptivePartnerDiagnosticPolicy {
-    const val STEP_TIMEOUT_MS = 3_000L
-    const val REPEATS_PER_DIRECTION = 5
-    const val STREAM_WIDTH = 1280
-    const val STREAM_HEIGHT = 720
-
-    /**
-     * Real directly-openable main / ultra-wide / tele lenses. A hidden
-     * physical child is never opened directly by the diagnostic.
-     */
-    fun selectLenses(
-        lenses: List<CameraLens>,
-        openableIds: Set<String>
-    ): Triple<CameraLens, CameraLens, CameraLens>? {
-        val openable = lenses.filter { it.id in openableIds }
-        val main = openable.filter { it.type == LensType.WIDE }
-            .minByOrNull { kotlin.math.abs(it.opticalZoomFactor - 1f) }
-            ?: return null
-        val ultraWide = openable.filter {
-            it.type == LensType.ULTRAWIDE && it.id != main.id
-        }.minByOrNull { it.opticalZoomFactor } ?: return null
-        val tele = openable.filter {
-            it.type == LensType.TELEPHOTO &&
-                it.id != main.id && it.id != ultraWide.id
-        }.maxByOrNull { it.opticalZoomFactor } ?: return null
-        return Triple(main, ultraWide, tele)
+    fun direction(
+        activePairFactors: List<Float>,
+        destinationFactor: Float
+    ): AdaptivePairChangeDirection? {
+        if (activePairFactors.isEmpty() ||
+            !destinationFactor.isFinite()
+        ) return null
+        return when {
+            destinationFactor > activePairFactors.max() ->
+                AdaptivePairChangeDirection.UP
+            destinationFactor < activePairFactors.min() ->
+                AdaptivePairChangeDirection.DOWN
+            else -> null
+        }
     }
 
-    /** D/E restart from zero for every trial, even after an error. */
-    fun restartsFromZero(method: AdaptivePartnerDiagnosticMethod): Boolean =
-        method == AdaptivePartnerDiagnosticMethod
-            .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION ||
-            method == AdaptivePartnerDiagnosticMethod
-                .E_EMPTY_MAIN_SESSION_BEFORE_OPEN
-
-    fun methodLabel(method: AdaptivePartnerDiagnosticMethod): String =
-        when (method) {
-            AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
-            AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED -> "B"
-            AdaptivePartnerDiagnosticMethod
-                .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION -> "D"
-            AdaptivePartnerDiagnosticMethod
-                .E_EMPTY_MAIN_SESSION_BEFORE_OPEN -> "E"
+    fun shouldExecute(
+        direction: AdaptivePairChangeDirection,
+        input: AdaptiveZoomInput,
+        currentZoom: Float,
+        animationFinished: Boolean,
+        gestureReleased: Boolean,
+        stillBelowOneMs: Long
+    ): Boolean = when (direction) {
+        AdaptivePairChangeDirection.UP ->
+            animationFinished || gestureReleased
+        AdaptivePairChangeDirection.DOWN -> when (input) {
+            AdaptiveZoomInput.ANIMATION ->
+                animationFinished || currentZoom <= MAIN_ZOOM + 0.001f
+            AdaptiveZoomInput.GESTURE ->
+                gestureReleased ||
+                    (currentZoom < MAIN_ZOOM &&
+                        stillBelowOneMs >= STILL_BELOW_ONE_MS)
         }
+    }
 
-    /** Five swaps in each direction per method, alternating partner. */
-    fun plans(
-        ultraWideId: String,
-        teleId: String
-    ): List<AdaptivePartnerDiagnosticSwap> =
-        AdaptivePartnerDiagnosticMethod.entries.flatMap { method ->
-            (1..REPEATS_PER_DIRECTION).flatMap { iteration ->
-                listOf(
-                    AdaptivePartnerDiagnosticSwap(
-                        method,
-                        AdaptivePartnerDiagnosticDirection
-                            .ULTRA_WIDE_TO_TELE,
-                        iteration, ultraWideId, teleId
-                    ),
-                    AdaptivePartnerDiagnosticSwap(
-                        method,
-                        AdaptivePartnerDiagnosticDirection
-                            .TELE_TO_ULTRA_WIDE,
-                        iteration, teleId, ultraWideId
-                    )
-                )
+    fun decide(
+        activePairFactors: List<Float>,
+        destinationFactor: Float,
+        input: AdaptiveZoomInput,
+        currentZoom: Float,
+        animationFinished: Boolean,
+        gestureReleased: Boolean,
+        stillBelowOneMs: Long,
+        hadDeferred: Boolean
+    ): AdaptiveDeferredDecision {
+        val direction = direction(activePairFactors, destinationFactor)
+            ?: return if (hadDeferred) {
+                AdaptiveDeferredDecision.CANCEL
+            } else {
+                AdaptiveDeferredDecision.IN_PAIR
+            }
+        return if (shouldExecute(
+                direction, input, currentZoom, animationFinished,
+                gestureReleased, stillBelowOneMs
+            )
+        ) {
+            AdaptiveDeferredDecision.EXECUTE
+        } else {
+            AdaptiveDeferredDecision.DEFER
+        }
+    }
+
+    /** Latest destination wins; an in-pair latest cancels the deferred one. */
+    fun latestDestination(
+        pendingLensId: String?,
+        latestLensId: String,
+        latestInActivePair: Boolean
+    ): String? = if (latestInActivePair) null else latestLensId
+
+    /** A shutter press while deferred/rebinding queues after the change. */
+    fun queuePhotoBehindPairChange(
+        deferredPending: Boolean,
+        pairChangeInFlight: Boolean
+    ): Boolean = deferredPending || pairChangeInFlight
+}
+
+/**
+ * Colour matching for every visible adaptive source change, inside
+ * and outside the pair. The old and new means are sampled over the
+ * same field of view (each source cropped to the same display zoom);
+ * the per-channel gain applied to the new source is clamped and
+ * returns to 1.0 over about [GAIN_FADE_MS]. The optional crossfade
+ * is separate and off by default.
+ */
+object AdaptiveSourceTransitionPolicy {
+    const val GAIN_MIN = 0.7f
+    const val GAIN_MAX = 1.4f
+    const val GAIN_FADE_MS = 600L
+    const val DEFAULT_CROSSFADE_MS = 120
+    const val MIN_CROSSFADE_MS = 40
+    const val MAX_CROSSFADE_MS = 500
+    const val AE_SETTLE_MAX_EXTRA_MS = 250L
+
+    fun normalizeCrossfadeMs(ms: Int): Int =
+        ms.coerceIn(MIN_CROSSFADE_MS, MAX_CROSSFADE_MS)
+
+    fun gains(oldMeanRgb: List<Float>, newMeanRgb: List<Float>): List<Float> {
+        if (oldMeanRgb.size < 3 || newMeanRgb.size < 3) {
+            return listOf(1f, 1f, 1f)
+        }
+        return (0..2).map { channel ->
+            val old = oldMeanRgb[channel]
+            val new = newMeanRgb[channel]
+            if (!old.isFinite() || !new.isFinite() ||
+                old < 0.03f || new < 0.03f
+            ) {
+                1f
+            } else {
+                (old / new).coerceIn(GAIN_MIN, GAIN_MAX)
             }
         }
-
-    fun classifyColour(
-        meanRgb: List<Float>,
-        greenDetected: Boolean
-    ): AdaptivePartnerDiagnosticColour {
-        if (greenDetected) return AdaptivePartnerDiagnosticColour.GREEN
-        if (meanRgb.size < 3 || meanRgb.any { !it.isFinite() }) {
-            return AdaptivePartnerDiagnosticColour.UNKNOWN
-        }
-        val red = meanRgb[0]
-        val green = meanRgb[1]
-        val blue = meanRgb[2]
-        return when {
-            AdaptiveColourProofPolicy.isChromaZeroGreen(red, green, blue) ->
-                AdaptivePartnerDiagnosticColour.GREEN
-            maxOf(red, green, blue) < 0.01f ->
-                AdaptivePartnerDiagnosticColour.BLACK
-            else -> AdaptivePartnerDiagnosticColour.OK
-        }
     }
+
+    /** Gain at [elapsedMs] after the change, easing back to exactly 1. */
+    fun gainAt(initialGain: Float, elapsedMs: Long): Float {
+        if (elapsedMs <= 0L) return initialGain
+        if (elapsedMs >= GAIN_FADE_MS) return 1f
+        val p = elapsedMs.toFloat() / GAIN_FADE_MS.toFloat()
+        val eased = p * p * (3f - 2f * p)
+        return initialGain + (1f - initialGain) * eased
+    }
+
+    fun crossfadeAlpha(
+        enabled: Boolean,
+        durationMs: Int,
+        elapsedMs: Long
+    ): Float {
+        if (!enabled) return 1f
+        val duration = normalizeCrossfadeMs(durationMs).toLong()
+        if (elapsedMs <= 0L) return 0f
+        if (elapsedMs >= duration) return 1f
+        val p = elapsedMs.toFloat() / duration.toFloat()
+        return p * p * (3f - 2f * p)
+    }
+
+    /**
+     * Hold reveal gate: a recent frame whose AE is converged/locked,
+     * but never wait more than [AE_SETTLE_MAX_EXTRA_MS] extra for it.
+     */
+    fun revealHold(
+        recentFrame: Boolean,
+        aeConvergedOrLocked: Boolean,
+        waitedExtraMs: Long
+    ): Boolean = recentFrame &&
+        (aeConvergedOrLocked || waitedExtraMs >= AE_SETTLE_MAX_EXTRA_MS)
 }
 
 /**
