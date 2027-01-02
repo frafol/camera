@@ -1196,6 +1196,10 @@ class AdaptiveMultiCameraTest {
             displayedLensId = "3",
             width = 1280,
             height = 720,
+            savedStillWidth = 4000,
+            savedStillHeight = 3000,
+            savedVideoWidth = 1080,
+            savedVideoHeight = 1920,
             fps = 30,
             outputType = AdaptiveOutputType.YUV_420_888,
             sourceFps = mapOf("3" to 29.5f),
@@ -1204,6 +1208,9 @@ class AdaptiveMultiCameraTest {
             processCpuPercent = 137f,
             thermalStatus = "light"
         ).describe()
+        assertTrue(text.contains("pair stream 1280x720@30"))
+        assertTrue(text.contains("saved JPEG 4000x3000"))
+        assertTrue(text.contains("saved video 1080x1920"))
         assertTrue(text.contains("cpu=137%"))
         assertTrue(text.contains("thermal=light"))
         assertTrue(text.contains("last switch 42 ms"))
@@ -1427,6 +1434,73 @@ class AdaptiveMultiCameraTest {
                 enableStillCapture = false,
                 exact = AdaptiveStreamSize(640, 360),
                 commonSizes = common
+            )
+        )
+    }
+
+    @Test
+    fun highResolutionPreviewFallsBackTo720ForSamePairMode() {
+        val common = listOf(
+            AdaptiveStreamSize(1920, 1080),
+            AdaptiveStreamSize(1280, 720),
+            AdaptiveStreamSize(640, 360)
+        )
+        // Photo and Video try 1080p first, then stable 720p.
+        for ((mode, still) in listOf("PHOTO" to true, "VIDEO" to false)) {
+            assertEquals(
+                listOf(
+                    AdaptiveStreamSize(1920, 1080),
+                    AdaptiveStreamSize(1280, 720)
+                ),
+                AdaptivePerformancePolicy.previewVariantSizes(
+                    highResolutionPreview = true,
+                    modeName = mode,
+                    enableStillCapture = still,
+                    exact = AdaptiveStreamSize(3840, 2160),
+                    commonSizes = common
+                )
+            )
+        }
+        // Live and option-off keep exactly the stable 720p stream.
+        for ((enabled, mode, still) in listOf(
+            Triple(true, "LIVE", false),
+            Triple(false, "PHOTO", true),
+            Triple(false, "VIDEO", false)
+        )) {
+            assertEquals(
+                listOf(AdaptiveStreamSize(1280, 720)),
+                AdaptivePerformancePolicy.previewVariantSizes(
+                    highResolutionPreview = enabled,
+                    modeName = mode,
+                    enableStillCapture = still,
+                    exact = AdaptiveStreamSize(1920, 1080),
+                    commonSizes = common
+                )
+            )
+        }
+        // No common exact 1920x1080 (1088 is a different stream size):
+        // stable 720p only, no invented substitute.
+        assertEquals(
+            listOf(AdaptiveStreamSize(1280, 720)),
+            AdaptivePerformancePolicy.previewVariantSizes(
+                highResolutionPreview = true,
+                modeName = "VIDEO",
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(1920, 1080),
+                commonSizes = listOf(
+                    AdaptiveStreamSize(1920, 1088),
+                    AdaptiveStreamSize(1280, 720)
+                )
+            )
+        )
+        assertTrue(
+            AdaptivePerformancePolicy.isHighResolutionPreviewSize(
+                AdaptiveStreamSize(1920, 1080)
+            )
+        )
+        assertFalse(
+            AdaptivePerformancePolicy.isHighResolutionPreviewSize(
+                AdaptiveStreamSize(1280, 720)
             )
         )
     }

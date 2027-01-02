@@ -273,6 +273,15 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         prefs.getBoolean("forceAdaptiveMultiCamera", false)
     )
 
+    /**
+     * Experimental 1920x1080 pair stream in Photo/Video. Visible only
+     * while Multi-Camera Switch is on; default off. Failure falls back
+     * to the stable 1280x720 pair stream, not the original method.
+     */
+    var highResolutionAdaptivePreview by mutableStateOf(
+        prefs.getBoolean("highResolutionAdaptivePreview", false)
+    )
+
     fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
         experimentalAdaptiveMultiCamera = enabled
         if (!enabled) forceAdaptiveMultiCamera = false
@@ -462,6 +471,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("experimentalAdaptiveMultiCameraV2", experimentalAdaptiveMultiCamera)
             .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
             .putBoolean("forceAdaptiveMultiCamera", forceAdaptiveMultiCamera)
+            .putBoolean("highResolutionAdaptivePreview", highResolutionAdaptivePreview)
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
@@ -552,6 +562,7 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         experimentalUltraWideGlCrop = false
         experimentalAdaptiveMultiCamera = false
         forceAdaptiveMultiCamera = false
+        highResolutionAdaptivePreview = false
         rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0

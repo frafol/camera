@@ -384,6 +384,16 @@ fun FullProSettingsScreen(
                             )
                             if (settings.experimentalAdaptiveMultiCamera) {
                                 ProSwitchRow(
+                                    title = tr("High-resolution preview (multi-camera)"),
+                                    subtitle = tr("Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result."),
+                                    checked = settings.highResolutionAdaptivePreview,
+                                    onCheckedChange = {
+                                        settings.highResolutionAdaptivePreview = it
+                                        settings.save()
+                                        onProParametersChanged()
+                                    }
+                                )
+                                ProSwitchRow(
                                     title = tr("Force Multi-Camera Switch"),
                                     subtitle = tr("For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works."),
                                     checked = settings.forceAdaptiveMultiCamera,

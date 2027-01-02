@@ -1380,7 +1380,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         arrayOf<Any?>(null, 0L, null)
     }
     val adaptiveSettingSeenRef = remember {
-        booleanArrayOf(settings.experimentalAdaptiveMultiCamera)
+        booleanArrayOf(
+            settings.experimentalAdaptiveMultiCamera,
+            settings.highResolutionAdaptivePreview
+        )
     }
     // Runtime adaptive failure: suspend the session and retry adaptive
     // once; a second failure disables adaptive for this app session
@@ -4239,11 +4242,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.forceAdaptiveMode =
             settings.experimentalAdaptiveMultiCamera &&
                 settings.forceAdaptiveMultiCamera
+        camera2Engine.highResolutionAdaptivePreview =
+            settings.experimentalAdaptiveMultiCamera &&
+                settings.highResolutionAdaptivePreview
         if (adaptiveSettingSeenRef[0] !=
-            settings.experimentalAdaptiveMultiCamera
+            settings.experimentalAdaptiveMultiCamera ||
+            adaptiveSettingSeenRef[1] !=
+                settings.highResolutionAdaptivePreview
         ) {
             adaptiveSettingSeenRef[0] =
                 settings.experimentalAdaptiveMultiCamera
+            adaptiveSettingSeenRef[1] =
+                settings.highResolutionAdaptivePreview
             // Toggling the experiment rebinds through the new route (or
             // back to the exact original route when turned off), with
             // the same deferral as rebindIfNotRecording (declared later,
@@ -5726,6 +5736,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!adaptiveEligible()) return false
         camera2Engine.forceAdaptiveMode =
             settings.forceAdaptiveMultiCamera
+        camera2Engine.highResolutionAdaptivePreview =
+            settings.highResolutionAdaptivePreview
         val lenses = effectiveLenses()
         val desired = desiredCameraLens(startZoom)
             ?: lenses.firstOrNull { it.id == cameraIdOverride }

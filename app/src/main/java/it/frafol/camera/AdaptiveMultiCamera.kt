@@ -1364,6 +1364,40 @@ object AdaptivePerformancePolicy {
         return wanted.takeIf { it in commonSizes }
     }
 
+    val highResolutionPreviewSize = AdaptiveStreamSize(1920, 1080)
+    val stablePreviewSize = AdaptiveStreamSize(1280, 720)
+
+    fun isHighResolutionPreviewSize(size: AdaptiveStreamSize?): Boolean =
+        size == highResolutionPreviewSize
+
+    /**
+     * Ordered pair-stream sizes for one candidate. The experimental
+     * high-resolution preview is Photo/Video only: 1920x1080 first,
+     * then the stable 1280x720 pair stream for the same pair/mode if
+     * 1080p cannot open or sustain the requested fps. Live keeps the
+     * stable stream. With the option off this is exactly the previous
+     * single stable variant.
+     */
+    fun previewVariantSizes(
+        highResolutionPreview: Boolean,
+        modeName: String,
+        enableStillCapture: Boolean,
+        exact: AdaptiveStreamSize,
+        commonSizes: Collection<AdaptiveStreamSize>
+    ): List<AdaptiveStreamSize> {
+        val stable = singleVariantSize(
+            enableStillCapture, exact, commonSizes
+        )
+        val highEligible = highResolutionPreview &&
+            (enableStillCapture || modeName.equals("VIDEO", true)) &&
+            highResolutionPreviewSize in commonSizes
+        return if (highEligible) {
+            listOfNotNull(highResolutionPreviewSize, stable).distinct()
+        } else {
+            listOfNotNull(stable)
+        }
+    }
+
     /**
      * Photo preview sizes, smallest adequate first. Still capture keeps
      * its own full-resolution JPEG reader, so the simultaneous preview

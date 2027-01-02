@@ -3490,6 +3490,12 @@ class Camera2VideoEngine(private val context: Context) {
         val displayedLensId: String? = null,
         val width: Int = 0,
         val height: Int = 0,
+        /** Actual JPEG reader size for displayed lens; 0 outside Photo. */
+        val savedStillWidth: Int = 0,
+        val savedStillHeight: Int = 0,
+        /** Actual Video file dimensions; 0 outside Video. */
+        val savedVideoWidth: Int = 0,
+        val savedVideoHeight: Int = 0,
         val fps: Int = 0,
         val outputType: AdaptiveOutputType? = null,
         val stillCaptureReady: Boolean = false,
@@ -3528,7 +3534,15 @@ class Camera2VideoEngine(private val context: Context) {
                         "prewarm $it fps=${"%.1f".format(prewarmFps)} " +
                             "latencyMs=$prewarmLatencyMs; "
                     } ?: "") +
-                    "${width}x$height@$fps ${outputType?.name ?: ""}" +
+                    "pair stream ${width}x$height@$fps " +
+                    "${outputType?.name ?: ""}" +
+                    (if (savedStillWidth > 0 && savedStillHeight > 0) {
+                        "; saved JPEG ${savedStillWidth}x$savedStillHeight"
+                    } else "") +
+                    (if (savedVideoWidth > 0 && savedVideoHeight > 0) {
+                        "; saved video ${savedVideoWidth}x$savedVideoHeight" +
+                            " (GL-scaled from pair stream)"
+                    } else "") +
                     "; sourceFps=" + sourceFps.entries.joinToString(",") {
                         "${it.key}:${"%.1f".format(it.value)}"
                     } +
@@ -3564,6 +3578,8 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile var onAdaptiveFailure: ((String) -> Unit)? = null
     /** Testing force mode: never fall back for lag/unsupported; retry pair. */
     @Volatile var forceAdaptiveMode: Boolean = false
+    /** Experimental 1920x1080 pair stream in Photo/Video; default off. */
+    @Volatile var highResolutionAdaptivePreview: Boolean = false
     /**
      * Clean group restart with [desiredLensId] as the initial sensor.
      * Used when that sensor is spent in this session (removed earlier)
@@ -3671,7 +3687,8 @@ class Camera2VideoEngine(private val context: Context) {
         val originalCameraId: String?,
         val torch: Boolean,
         val enableStillCapture: Boolean,
-        val stillAspect: Float
+        val stillAspect: Float,
+        val highResolutionPreview: Boolean = false
     )
     private var adaptiveBindContext: AdaptiveBindContext? = null
     private var adaptiveCacheLoaded = false
@@ -3681,6 +3698,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var adaptiveAcceptanceJob: Job? = null
     @Volatile private var adaptiveAcceptanceGeneration = 0L
     @Volatile private var adaptiveAcceptancePending = false
+    @Volatile private var adaptiveHighResolutionDowngradeInFlight = false
     @Volatile private var adaptiveSwapInFlight = false
     private var adaptiveCurrentAttempt: AdaptiveAttempt? = null
     private var adaptiveCurrentVariant: AdaptiveStreamVariant? = null
@@ -3723,23 +3741,28 @@ class Camera2VideoEngine(private val context: Context) {
     ): String = AdaptiveUnsupportedPolicy.key(
         fingerprint = Build.FINGERPRINT ?: "",
         appVersion = BuildConfig.VERSION_NAME,
-        modeName = modeName,
-        // The pair stream is the stable 720p variant in every mode
-        // (a smaller negotiated size is kept), so a remembered
-        // unsupported state describes the configuration actually
-        // attempted, not the encoder output size.
-        resolution = AdaptivePerformancePolicy.singleVariantSize(
+        modeName = modeName +
+            "|highPreview=$highResolutionAdaptivePreview",
+        // Resolution in the unsupported key is the first pair-stream
+        // size actually attempted (1080p only with the experimental
+        // option in Photo/Video, otherwise stable 720p/smaller), not
+        // the encoder output size. Toggling the option therefore does
+        // not replay an unsupported verdict recorded without it.
+        resolution = AdaptivePerformancePolicy.previewVariantSizes(
+            highResolutionPreview = highResolutionAdaptivePreview,
+            modeName = modeName,
             enableStillCapture = enableStillCapture,
             exact = AdaptiveStreamSize(
                 cfg.recordSize.width, cfg.recordSize.height
             ),
             commonSizes = listOf(
+                AdaptiveStreamSize(1920, 1080),
                 AdaptiveStreamSize(1280, 720),
                 AdaptiveStreamSize(
                     cfg.recordSize.width, cfg.recordSize.height
                 )
             )
-        ),
+        ).firstOrNull(),
         fps = cfg.targetFps,
         stillCapture = enableStillCapture
     )
@@ -3800,6 +3823,21 @@ class Camera2VideoEngine(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    /** Actual normal-Video file dimensions for [cfg] (portrait file). */
+    private fun adaptiveSavedVideoSize(
+        modeName: String,
+        cfg: VideoConfig
+    ): Size? {
+        if (!modeName.equals("VIDEO", true)) return null
+        val width = cfg.recordSize.height
+        val height = if (videoAspect43) {
+            (width * 4 / 3) / 2 * 2
+        } else {
+            cfg.recordSize.width
+        }
+        return Size(width, height)
+    }
+
     private fun publishAdaptiveStatus(status: AdaptiveEngineStatus) {
         adaptiveStatus = status
         if (status.active) lastActiveAdaptiveStatus = status
@@ -3837,8 +3875,9 @@ class Camera2VideoEngine(private val context: Context) {
 
     /**
      * Explicit user retry: clear every cached adaptive outcome
-     * (timeout/busy/configure/unsupported) so the next bind really
-     * re-attempts the groups instead of replaying cached failures.
+     * (timeout/busy/configure/unsupported, including a remembered
+     * 1920x1080 -> 1280x720 pair/mode downgrade) so the next bind
+     * really re-attempts the groups instead of replaying failures.
      */
     fun clearAdaptiveCache() {
         loadAdaptiveCache()
@@ -3905,6 +3944,13 @@ class Camera2VideoEngine(private val context: Context) {
         val stillMode: AdaptiveStillMode
     ) {
         val withStillReaders: Boolean get() = stillMode != AdaptiveStillMode.NONE
+        val streamSize: AdaptiveStreamSize?
+            get() = sizes.values.firstOrNull()?.let {
+                AdaptiveStreamSize(it.width, it.height)
+            }
+        val isHighResolutionPreview: Boolean
+            get() = AdaptivePerformancePolicy
+                .isHighResolutionPreviewSize(streamSize)
         val identity: String
             get() = outputType.name + ":" +
                 sizes.entries.sortedBy { it.key }
@@ -3948,53 +3994,60 @@ class Camera2VideoEngine(private val context: Context) {
         lenses: List<CameraLens>,
         cfg: VideoConfig,
         enableStillCapture: Boolean,
-        candidatesById: Map<String, AdaptiveLensCandidate>
+        candidatesById: Map<String, AdaptiveLensCandidate>,
+        modeName: String = adaptiveBindContext?.modeName ?: ""
     ): List<AdaptiveStreamVariant> {
-        // One size per group (Photo 1280x720, Video/Live negotiated).
-        // Transport order is strategy-specific (see
-        // AdaptiveTransportPolicy): logical-physical streams are
-        // YUV-only because PRIVATE physical buffers are
-        // implementation-defined and produced chroma-zero green in
-        // the field with a correct OES transform/shader; independent
-        // cameras try PRIVATE zero-copy first, then YUV. Every variant
-        // must pass hidden repeated colour proof and every-sensor fps
-        // proof in the stable all-targeted configuration.
+        // Stable pair stream is 1280x720 in Photo, Video and Live.
+        // Only with the experimental high-resolution preview option
+        // does Photo/Video first try a common 1920x1080 pair stream,
+        // followed by 1280x720 for the same pair/mode. Transport is
+        // concurrent PRIVATE only (logical-physical is not planned);
+        // every variant must pass hidden repeated colour proof (or a
+        // cached success for this exact variant) and every-sensor fps
+        // acceptance in the stable all-targeted configuration.
         val variants = mutableListOf<AdaptiveStreamVariant>()
         for (outputType in AdaptiveTransportPolicy.outputTypes(attempt.strategy)) {
             val common = lenses.map { lens ->
                 candidatesById[lens.id]?.sizesFor(outputType)?.toSet()
                     .orEmpty()
             }.reduceOrNull { acc, set -> acc.intersect(set) }.orEmpty()
-            val size = AdaptivePerformancePolicy.singleVariantSize(
+            val streamSizes = AdaptivePerformancePolicy.previewVariantSizes(
+                highResolutionPreview = highResolutionAdaptivePreview,
+                modeName = modeName,
                 enableStillCapture = enableStillCapture,
                 exact = AdaptiveStreamSize(
                     cfg.recordSize.width, cfg.recordSize.height
                 ),
                 commonSizes = common
-            ) ?: continue
-            val sizes = lenses.associate {
-                it.id to Size(size.width, size.height)
-            }
-            if (!enableStillCapture) {
-                variants += AdaptiveStreamVariant(
-                    outputType, sizes, AdaptiveStillMode.NONE
-                )
-            } else if (attempt.strategy ==
-                AdaptiveStrategy.LOGICAL_PHYSICAL
-            ) {
-                variants += AdaptiveStreamVariant(
-                    outputType, sizes, AdaptiveStillMode.LOGICAL_JPEG
-                )
-                variants += AdaptiveStreamVariant(
-                    outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
-                )
-            } else {
-                variants += AdaptiveStreamVariant(
-                    outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
-                )
+            )
+            for (size in streamSizes) {
+                val sizes = lenses.associate {
+                    it.id to Size(size.width, size.height)
+                }
+                if (!enableStillCapture) {
+                    variants += AdaptiveStreamVariant(
+                        outputType, sizes, AdaptiveStillMode.NONE
+                    )
+                } else if (attempt.strategy ==
+                    AdaptiveStrategy.LOGICAL_PHYSICAL
+                ) {
+                    variants += AdaptiveStreamVariant(
+                        outputType, sizes, AdaptiveStillMode.LOGICAL_JPEG
+                    )
+                    variants += AdaptiveStreamVariant(
+                        outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
+                    )
+                } else {
+                    variants += AdaptiveStreamVariant(
+                        outputType, sizes, AdaptiveStillMode.PHYSICAL_JPEG
+                    )
+                }
             }
         }
-        return variants.sortedBy { it.rank(attempt.strategy) }
+        return variants.sortedWith(
+            compareBy<AdaptiveStreamVariant> { it.rank(attempt.strategy) }
+                .thenByDescending { it.streamSize?.pixels ?: 0L }
+        )
     }
 
     private fun adaptiveFpsEvidence(
@@ -4729,6 +4782,8 @@ class Camera2VideoEngine(private val context: Context) {
             ctx.cfg == cfg && ctx.modeName == modeName &&
                 ctx.enableStillCapture == enableStillCapture &&
                 ctx.stillAspect == stillAspect && ctx.torch == torch &&
+                ctx.highResolutionPreview ==
+                    highResolutionAdaptivePreview &&
                 ctx.effectiveLenses.map { it.id } ==
                     effectiveLenses.map { it.id }
         } == true
@@ -4936,12 +4991,16 @@ class Camera2VideoEngine(private val context: Context) {
                 emptyList()
             } else {
                 val variants = adaptiveStreamVariants(
-                    attempt, lenses, cfg, enableStillCapture, candidatesById
+                    attempt, lenses, cfg, enableStillCapture,
+                    candidatesById, modeName
                 )
                 if (variants.isEmpty()) {
-                    results += "${attempt.identity}: no single-variant stream " +
-                        "(requires a common 1280x720 PRIVATE size, or " +
-                        "the smaller negotiated size)"
+                    results += "${attempt.identity}: no pair stream " +
+                        "(requires a common 1280x720 PRIVATE size" +
+                        (if (highResolutionAdaptivePreview) {
+                            " or 1920x1080 with high-resolution preview"
+                        } else "") +
+                        ", or the smaller negotiated size)"
                 }
                 variants.map { AdaptiveCandidate(attempt, lenses, it) }
             }
@@ -4957,6 +5016,9 @@ class Camera2VideoEngine(private val context: Context) {
                         desiredFactor = desired.zoomFactor,
                         displayZoom = displayZoom
                     )
+                }
+                .thenByDescending {
+                    it.variant.streamSize?.pixels ?: 0L
                 }
                 .thenBy { it.attempt.strategy.ordinal }
         ).let { sorted ->
@@ -5039,6 +5101,15 @@ class Camera2VideoEngine(private val context: Context) {
             )
             if (fpsProblem != null) {
                 results += "${attempt.identity} ${variant.identity}: $fpsProblem"
+                if (variant.isHighResolutionPreview) {
+                    adaptiveCache.recordFailure(
+                        variantKey,
+                        AdaptiveFailureReason
+                            .STREAM_CONFIGURATION_UNSUPPORTED,
+                        SystemClock.elapsedRealtime()
+                    )
+                    saveAdaptiveCache()
+                }
                 continue
             }
             if (!adaptiveMandatoryOk(
@@ -5047,6 +5118,15 @@ class Camera2VideoEngine(private val context: Context) {
             ) {
                 results += "${attempt.identity} ${variant.identity}: " +
                     "mandatory concurrent combination mismatch"
+                if (variant.isHighResolutionPreview) {
+                    adaptiveCache.recordFailure(
+                        variantKey,
+                        AdaptiveFailureReason
+                            .STREAM_CONFIGURATION_UNSUPPORTED,
+                        SystemClock.elapsedRealtime()
+                    )
+                    saveAdaptiveCache()
+                }
                 continue
             }
             val attemptDesired = if (desired.id in attempt.lensIds) {
@@ -5083,7 +5163,7 @@ class Camera2VideoEngine(private val context: Context) {
                 adaptiveBindContext = AdaptiveBindContext(
                     preview, cfg, modeName, effectiveLenses,
                     originalCameraId, torch, enableStillCapture,
-                    stillAspect
+                    stillAspect, highResolutionAdaptivePreview
                 )
                 val restoredPrevious = attemptDesired.id != desired.id
                 publishAdaptiveStatus(
@@ -5630,13 +5710,21 @@ class Camera2VideoEngine(private val context: Context) {
         // this transport/group without ever being shown; the caller
         // then tries the next evidence-ordered candidate (YUV or
         // concurrent PRIVATE) or the original route.
+        // A pair that already passed colour proof and fps acceptance on
+        // this build + app version (cached SUCCESS) is revealed as soon
+        // as every sensor has a recent frame. The in-use green detection
+        // and the background acceptance still guard it.
+        val knownGood = adaptiveCache.entryFor(
+            cacheKey, SystemClock.elapsedRealtime()
+        )?.outcome == AdaptiveCacheOutcome.SUCCESS
+        val colourStartedAt = SystemClock.elapsedRealtime()
         val colourDeadline = minOf(
             SystemClock.elapsedRealtime() + 700L,
             openingDeadlineMs -
                 AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
         )
         var colourProof = gl.adaptiveColourProof()
-        while (!colourProof.passed &&
+        while (!knownGood && !colourProof.passed &&
             colourProof.greenSourceIds.isEmpty() &&
             SystemClock.elapsedRealtime() < colourDeadline
         ) {
@@ -5649,7 +5737,9 @@ class Camera2VideoEngine(private val context: Context) {
                 "variant=${variant.identity} passed=${colourProof.passed} " +
                 "green=${colourProof.greenSourceIds} " +
                 "incomplete=${colourProof.incompleteSourceIds} " +
-                colourProof.detail
+                colourProof.detail +
+                " knownGood=$knownGood waitedMs=" +
+                "${SystemClock.elapsedRealtime() - colourStartedAt}"
         )
         if (colourProof.greenSourceIds.isNotEmpty()) {
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
@@ -5657,7 +5747,7 @@ class Camera2VideoEngine(private val context: Context) {
                 "${colourProof.greenSourceIds.joinToString(",")} with " +
                 "${variant.outputType}; format mismatch, group unsupported"
         }
-        if (!colourProof.passed) {
+        if (!knownGood && !colourProof.passed) {
             closeAdaptiveAttempt(devices, sessions, readers, releaseWaitMs())
             return if (remainingMs() <=
                 AdaptiveOpeningPolicy.PERFORMANCE_ACCEPTANCE_MS
@@ -5831,6 +5921,14 @@ class Camera2VideoEngine(private val context: Context) {
                     ?: cfg.recordSize.width,
                 height = variant.sizes[desired.id]?.height
                     ?: cfg.recordSize.height,
+                savedStillWidth = stillSize?.width ?: 0,
+                savedStillHeight = stillSize?.height ?: 0,
+                savedVideoWidth = adaptiveSavedVideoSize(
+                    modeName, cfg
+                )?.width ?: 0,
+                savedVideoHeight = adaptiveSavedVideoSize(
+                    modeName, cfg
+                )?.height ?: 0,
                 fps = cfg.targetFps,
                 outputType = variant.outputType,
                 stillCaptureReady = readers.isNotEmpty(),
@@ -5857,7 +5955,10 @@ class Camera2VideoEngine(private val context: Context) {
             tag,
             "Adaptive active strategy=${attempt.strategy} lenses=" +
                 "${lenses.map { it.id }} displayed=${desired.id} " +
-                "size=${cfg.recordSize.width}x${cfg.recordSize.height} " +
+                "pairStream=${variant.streamSize} " +
+                "savedJpeg=${stillSize?.width}x${stillSize?.height} " +
+                "savedVideo=${adaptiveSavedVideoSize(modeName, cfg)} " +
+                "negotiated=${cfg.recordSize.width}x${cfg.recordSize.height} " +
                 "fps=${cfg.targetFps} output=${variant.outputType} " +
                 "still=${variant.stillMode} " +
                 "targeted=${lenses.map { it.id }} " +
@@ -6248,6 +6349,97 @@ class Camera2VideoEngine(private val context: Context) {
         return verdict
     }
 
+
+    /**
+     * 1920x1080 pair stream did not sustain the requested rate:
+     * remember that exact pair/mode/resolution/fps failure until
+     * explicit Retry, then rebind the same destination pair at the
+     * stable 1280x720 stream. This is not an original-method
+     * fallback, including in Force mode. Recording is handled by
+     * callers (file continues; remembered 720p applies next bind).
+     */
+    private suspend fun downgradeAdaptiveHighResolution(
+        reason: String,
+        cacheKey: AdaptiveCacheKey?,
+        desiredLensId: String?
+    ): Boolean {
+        synchronized(adaptiveTargetLock) {
+            if (adaptiveHighResolutionDowngradeInFlight) return true
+            adaptiveHighResolutionDowngradeInFlight = true
+        }
+        val bindCtx = adaptiveBindContext ?: run {
+            adaptiveHighResolutionDowngradeInFlight = false
+            return false
+        }
+        val desired = desiredLensId
+            ?: adaptiveDestinationLensId()
+            ?: adaptiveStatus.displayedLensId
+            ?: adaptiveStatus.requestedLensId
+            ?: run {
+                adaptiveHighResolutionDowngradeInFlight = false
+                return false
+            }
+        cacheKey?.let { key ->
+            adaptiveCache.recordFailure(
+                key,
+                AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET,
+                SystemClock.elapsedRealtime()
+            )
+            saveAdaptiveCache()
+        }
+        val previousLensId = adaptiveStatus.displayedLensId
+            ?: adaptiveStatus.requestedLensId
+        val zoom = adaptiveLastDestinationZoom
+            .takeIf { it > 0f } ?: adaptiveLastZoom
+        val hold = gl.beginAdaptiveHold(bindCtx.cfg.targetFps)
+        adaptiveReconfiguring = true
+        try {
+            Log.w(
+                tag,
+                "Adaptive high-resolution preview 1920x1080 did not " +
+                    "sustain fps; downgrading same pair/mode to " +
+                    "1280x720 (remembered until Retry): $reason"
+            )
+            publishAdaptiveStatus(
+                adaptiveStatus.copy(
+                    fallbackReason = "1920x1080 pair stream did not " +
+                        "sustain fps; using 1280x720 for this " +
+                        "pair/mode until Retry: $reason",
+                    unsupported = false
+                )
+            )
+            val reached = openAdaptiveInternal(
+                bindCtx.preview, bindCtx.cfg, zoom,
+                bindCtx.modeName, bindCtx.effectiveLenses,
+                bindCtx.originalCameraId, bindCtx.torch,
+                bindCtx.enableStillCapture, bindCtx.stillAspect,
+                desiredLensIdOverride = desired,
+                preserveRecording = false,
+                restoreLensId = previousLensId
+            )
+            Log.i(
+                tag,
+                "Adaptive high-resolution downgrade reached=$reached " +
+                    "desired=$desired group=$adaptiveLensIds " +
+                    "pairStream=${adaptiveStatus.width}x" +
+                    "${adaptiveStatus.height}"
+            )
+            if (!reached) {
+                try {
+                    onAdaptiveFailure?.invoke(
+                        "1920x1080 pair stream failed and 1280x720 " +
+                            "downgrade could not open: $reason"
+                    )
+                } catch (_: Exception) {}
+            }
+            return reached
+        } finally {
+            adaptiveReconfiguring = false
+            adaptiveHighResolutionDowngradeInFlight = false
+            if (hold) gl.endAdaptiveHold()
+        }
+    }
+
     private suspend fun handleAdaptiveAcceptanceReject(
         ctx: AdaptiveAcceptanceContext,
         verdict: AdaptivePerformanceVerdict,
@@ -6255,6 +6447,46 @@ class Camera2VideoEngine(private val context: Context) {
     ) {
         if (generation != adaptiveAcceptanceGeneration) return
         adaptiveAcceptancePending = false
+        if (ctx.variant.isHighResolutionPreview) {
+            if (recording || ctx.preserveRecording) {
+                // Remember 1080p failure for this pair/mode and keep
+                // the file untouched; next bind uses 720p. Status
+                // still shows the actual 1920x1080 stream in use now.
+                adaptiveCache.recordFailure(
+                    ctx.cacheKey,
+                    AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET,
+                    SystemClock.elapsedRealtime()
+                )
+                saveAdaptiveCache()
+                adaptiveAcceptedAtMs = SystemClock.elapsedRealtime()
+                publishAdaptiveStatus(
+                    adaptiveStatus.copy(
+                        fallbackReason = "1920x1080 pair stream did " +
+                            "not sustain fps while recording; file " +
+                            "continued and 1280x720 will be used " +
+                            "for this pair/mode until Retry: " +
+                            verdict.reason,
+                        unsupported = false
+                    )
+                )
+                Log.w(
+                    tag,
+                    "Adaptive high-resolution acceptance failed " +
+                        "while recording; remembered 720p downgrade " +
+                        "for next bind, file untouched: " +
+                        verdict.reason
+                )
+                return
+            }
+            downgradeAdaptiveHighResolution(
+                verdict.reason,
+                ctx.cacheKey,
+                adaptiveDestinationLensId()
+                    ?: adaptiveStatus.displayedLensId
+                    ?: ctx.desired.id
+            )
+            return
+        }
         if (forceAdaptiveMode) {
             Log.w(tag, "FORCE adaptive acceptance rejected but " +
                 "keeping pair (no original fallback): ${verdict.reason}")
@@ -6593,6 +6825,10 @@ class Camera2VideoEngine(private val context: Context) {
                 requestedLensId = glStatus.requestedSourceId
                     ?: adaptiveStatus.requestedLensId,
                 displayedLensId = displayed ?: adaptiveStatus.displayedLensId,
+                savedStillWidth = stillSize?.width
+                    ?: adaptiveStatus.savedStillWidth,
+                savedStillHeight = stillSize?.height
+                    ?: adaptiveStatus.savedStillHeight,
                 sourceFps = glStatus.sources.associate { it.id to it.fps },
                 switchLatencyMs = glStatus.lastSwitchLatencyMs,
                 drawnFps = glStatus.drawnFps,
@@ -6675,17 +6911,41 @@ class Camera2VideoEngine(private val context: Context) {
                     adaptiveLowPerformanceSinceMs = 0L
                     adaptivePrewarmLowSinceMs = 0L
                 }
-                recording || forceAdaptiveMode -> {
+                recording -> {
                     if (adaptiveLowPerformanceSinceMs == 0L) {
                         adaptiveLowPerformanceSinceMs = nowMs
                         Log.w(
                             tag,
-                            (if (forceAdaptiveMode) "FORCE adaptive performance below target; keeping pair: "
-                            else "Adaptive stable-group performance below ") +
+                            "Adaptive stable-group performance below " +
                                 "target while recording; keeping " +
                                 "file/encoder/audio, will re-measure " +
                                 "on next bind: " + verdict.reason
                         )
+                        if (adaptiveCurrentVariant
+                                ?.isHighResolutionPreview == true
+                        ) {
+                            adaptiveCurrentCacheKey?.let { key ->
+                                adaptiveCache.recordFailure(
+                                    key,
+                                    AdaptiveFailureReason
+                                        .PERFORMANCE_BELOW_TARGET,
+                                    nowMs
+                                )
+                                saveAdaptiveCache()
+                            }
+                            publishAdaptiveStatus(
+                                adaptiveStatus.copy(
+                                    fallbackReason =
+                                        "1920x1080 pair stream did " +
+                                            "not sustain fps while " +
+                                            "recording; file continued " +
+                                            "and 1280x720 will be used " +
+                                            "for this pair/mode until " +
+                                            "Retry: " + verdict.reason,
+                                    unsupported = false
+                                )
+                            )
+                        }
                     }
                 }
                 else -> {
@@ -6693,39 +6953,67 @@ class Camera2VideoEngine(private val context: Context) {
                         adaptiveLowPerformanceSinceMs = nowMs
                     } else if (
                         nowMs - adaptiveLowPerformanceSinceMs >= 1_500L &&
-                        !adaptiveFailureNotified
+                        !adaptiveFailureNotified &&
+                        !adaptiveHighResolutionDowngradeInFlight
                     ) {
-                        adaptiveFailureNotified = true
                         adaptiveLowPerformanceSinceMs = 0L
-                        Log.w(
-                            tag,
-                            "Adaptive stable-group performance " +
-                                "sustained below target; downgrading " +
-                                "and remembering unsupported: " +
-                                verdict.reason
-                        )
-                        adaptiveCurrentCacheKey?.let { key ->
-                            adaptiveCache.recordFailure(
-                                key,
-                                AdaptiveFailureReason
-                                    .PERFORMANCE_BELOW_TARGET,
-                                nowMs
-                            )
-                            saveAdaptiveCache()
-                        }
-                        adaptiveCurrentUnsupportedKey?.let { key ->
-                            markAdaptiveUnsupported(
-                                key,
-                                "performance below target during use: " +
+                        if (adaptiveCurrentVariant
+                                ?.isHighResolutionPreview == true
+                        ) {
+                            val cacheKey = adaptiveCurrentCacheKey
+                            val desired = adaptiveDestinationLensId()
+                                ?: displayed
+                            adaptiveScope.launch {
+                                downgradeAdaptiveHighResolution(
+                                    "performance below target " +
+                                        "during use: " +
+                                        verdict.reason,
+                                    cacheKey,
+                                    desired
+                                )
+                            }
+                        } else if (forceAdaptiveMode) {
+                            Log.w(
+                                tag,
+                                "FORCE adaptive performance below " +
+                                    "target; keeping pair: " +
                                     verdict.reason
                             )
-                        }
-                        try {
-                            onAdaptiveFailure?.invoke(
-                                "performance below target during use: " +
-                                    verdict.reason
+                            // Re-arm the sustained window instead of
+                            // logging/falling back every tick.
+                            adaptiveLowPerformanceSinceMs = nowMs
+                        } else {
+                            adaptiveFailureNotified = true
+                            Log.w(
+                                tag,
+                                "Adaptive stable-group performance " +
+                                    "sustained below target; " +
+                                    "downgrading and remembering " +
+                                    "unsupported: " + verdict.reason
                             )
-                        } catch (_: Exception) {}
+                            adaptiveCurrentCacheKey?.let { key ->
+                                adaptiveCache.recordFailure(
+                                    key,
+                                    AdaptiveFailureReason
+                                        .PERFORMANCE_BELOW_TARGET,
+                                    nowMs
+                                )
+                                saveAdaptiveCache()
+                            }
+                            adaptiveCurrentUnsupportedKey?.let { key ->
+                                markAdaptiveUnsupported(
+                                    key,
+                                    "performance below target " +
+                                        "during use: " + verdict.reason
+                                )
+                            }
+                            try {
+                                onAdaptiveFailure?.invoke(
+                                    "performance below target " +
+                                        "during use: " + verdict.reason
+                                )
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             }
