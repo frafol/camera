@@ -236,3 +236,13 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+// TEMPORARY CI DIAGNOSTIC - remove after reading exact failure
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def sw = new StringWriter()
+        result.failure.printStackTrace(new PrintWriter(sw))
+        def msg = sw.toString().take(3500)
+            .replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        println "::error title=CI diagnostic::$msg"
+    }
+}
