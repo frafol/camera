@@ -2242,4 +2242,9 @@ class AdaptiveMultiCameraTest {
             )
         )
     }
+
+    @Test
+    fun diagnosticAnnotationProbe() {
+        assertTrue("DIAGNOSTIC-PROBE-1130", false)
+    }
 }
