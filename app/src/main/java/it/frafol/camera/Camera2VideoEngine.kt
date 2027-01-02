@@ -3617,6 +3617,7 @@ class Camera2VideoEngine(private val context: Context) {
     @Volatile private var adaptiveGroupRevealedAtMs: Long = 0L
     @Volatile private var adaptiveSwapGeneration: Long = 0L
     private val adaptiveSwapMutex = Mutex()
+    private val adaptiveRebindMutex = Mutex()
     private val adaptiveSwapCoordinator = AdaptiveSwapCoordinator()
     private val adaptiveSwapRetryGate = AdaptiveSwapRetryGate()
     /** Automatic retry after a true swap failure's backoff expires. */
@@ -4626,12 +4627,14 @@ class Camera2VideoEngine(private val context: Context) {
         torch: Boolean,
         enableStillCapture: Boolean,
         stillAspect: Float
-    ): Boolean = openAdaptiveInternal(
-        preview, cfg, displayZoom, modeName, effectiveLenses,
-        originalCameraId, torch, enableStillCapture, stillAspect,
-        desiredLensIdOverride = null, preserveRecording = false,
-        restoreLensId = null
-    )
+    ): Boolean = adaptiveRebindMutex.withLock {
+        openAdaptiveInternal(
+            preview, cfg, displayZoom, modeName, effectiveLenses,
+            originalCameraId, torch, enableStillCapture, stillAspect,
+            desiredLensIdOverride = null, preserveRecording = false,
+            restoreLensId = null
+        )
+    }
 
     /**
      * Recording switch to a lens outside the current partial group:
@@ -6363,6 +6366,27 @@ class Camera2VideoEngine(private val context: Context) {
         cacheKey: AdaptiveCacheKey?,
         desiredLensId: String?
     ): Boolean {
+        cacheKey?.let {
+            adaptiveCache.recordFailure(
+                it, AdaptiveFailureReason.PERFORMANCE_BELOW_TARGET,
+                SystemClock.elapsedRealtime()
+            )
+            saveAdaptiveCache()
+        }
+        return adaptiveRebindMutex.withLock {
+            // L'utente può aver già cambiato coppia o chiuso la camera.
+            if (!adaptiveActive || adaptiveCurrentCacheKey != cacheKey) true
+            else downgradeAdaptiveHighResolutionLocked(
+                reason, cacheKey, desiredLensId
+            )
+        }
+    }
+
+    private suspend fun downgradeAdaptiveHighResolutionLocked(
+        reason: String,
+        cacheKey: AdaptiveCacheKey?,
+        desiredLensId: String?
+    ): Boolean {
         synchronized(adaptiveTargetLock) {
             if (adaptiveHighResolutionDowngradeInFlight) return true
             adaptiveHighResolutionDowngradeInFlight = true
@@ -6478,13 +6502,14 @@ class Camera2VideoEngine(private val context: Context) {
                 )
                 return
             }
-            downgradeAdaptiveHighResolution(
-                verdict.reason,
-                ctx.cacheKey,
-                adaptiveDestinationLensId()
-                    ?: adaptiveStatus.displayedLensId
-                    ?: ctx.desired.id
-            )
+            val desired = adaptiveDestinationLensId()
+                ?: adaptiveStatus.displayedLensId
+                ?: ctx.desired.id
+            adaptiveScope.launch {
+                downgradeAdaptiveHighResolution(
+                    verdict.reason, ctx.cacheKey, desired
+                )
+            }
             return
         }
         if (forceAdaptiveMode) {
@@ -6615,7 +6640,7 @@ class Camera2VideoEngine(private val context: Context) {
         val ticket = adaptiveSwapCoordinator.request(
             desiredLensId, displayZoom, adaptiveSwapInFlight
         )
-        return adaptiveSwapMutex.withLock {
+        return adaptiveRebindMutex.withLock {
             if (adaptiveTeardownInFlight ||
                 !adaptiveSwapCoordinator.isCurrent(ticket)
             ) return@withLock false
