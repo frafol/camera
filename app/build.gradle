@@ -236,3 +236,16 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'verifyReleaseDex'
 }
 
+
+// TEMPORARY CI DIAGNOSTIC: surface exact failure as annotation.
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def cause = result.failure
+        def messages = []
+        while (cause != null && messages.size() < 12) {
+            messages << "${cause.class.simpleName}: ${cause.message}"
+            cause = cause.cause
+        }
+        println "::error::CI-DIAGNOSTIC " + messages.join(" | ").replace("\n", " ")
+    }
+}
