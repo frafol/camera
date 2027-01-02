@@ -1555,7 +1555,20 @@ enum class AdaptivePartnerDiagnosticMethod {
      * Partner is replaced, main session is closed while its device stays
      * open, the new partner device opens, then both sessions configure.
      */
-    B_MAIN_SESSION_CLOSED
+    B_MAIN_SESSION_CLOSED,
+
+    /**
+     * All three devices open before any session is configured; only
+     * main + initial partner configure/stream. The old partner gets
+     * an empty session, then the already-open new partner configures.
+     */
+    D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION,
+
+    /**
+     * Old partner device closes, main gets an empty session, the new
+     * partner opens, then main + new partner reconfigure.
+     */
+    E_EMPTY_MAIN_SESSION_BEFORE_OPEN
 }
 
 enum class AdaptivePartnerDiagnosticDirection {
@@ -1602,6 +1615,23 @@ object AdaptivePartnerDiagnosticPolicy {
         }.maxByOrNull { it.opticalZoomFactor } ?: return null
         return Triple(main, ultraWide, tele)
     }
+
+    /** D/E restart from zero for every trial, even after an error. */
+    fun restartsFromZero(method: AdaptivePartnerDiagnosticMethod): Boolean =
+        method == AdaptivePartnerDiagnosticMethod
+            .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION ||
+            method == AdaptivePartnerDiagnosticMethod
+                .E_EMPTY_MAIN_SESSION_BEFORE_OPEN
+
+    fun methodLabel(method: AdaptivePartnerDiagnosticMethod): String =
+        when (method) {
+            AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
+            AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED -> "B"
+            AdaptivePartnerDiagnosticMethod
+                .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION -> "D"
+            AdaptivePartnerDiagnosticMethod
+                .E_EMPTY_MAIN_SESSION_BEFORE_OPEN -> "E"
+        }
 
     /** Five swaps in each direction per method, alternating partner. */
     fun plans(

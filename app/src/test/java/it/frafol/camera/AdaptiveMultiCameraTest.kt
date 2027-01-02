@@ -1977,9 +1977,9 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun partnerDiagnosticPlansFiveEachDirectionForBothMethods() {
+    fun partnerDiagnosticPlansFiveEachDirectionForAllMethods() {
         val plans = AdaptivePartnerDiagnosticPolicy.plans("2", "3")
-        assertEquals(20, plans.size)
+        assertEquals(40, plans.size)
         for (method in AdaptivePartnerDiagnosticMethod.entries) {
             val methodPlans = plans.filter { it.method == method }
             assertEquals(10, methodPlans.size)
@@ -2006,6 +2006,35 @@ class AdaptiveMultiCameraTest {
         }
         assertEquals(
             3_000L, AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+        )
+        // D/E restart from zero per trial; A/B keep one setup.
+        assertFalse(
+            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
+                AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING
+            )
+        )
+        assertFalse(
+            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
+                AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED
+            )
+        )
+        assertTrue(
+            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
+                AdaptivePartnerDiagnosticMethod
+                    .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION
+            )
+        )
+        assertTrue(
+            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
+                AdaptivePartnerDiagnosticMethod
+                    .E_EMPTY_MAIN_SESSION_BEFORE_OPEN
+            )
+        )
+        assertEquals(
+            listOf("A", "B", "D", "E"),
+            AdaptivePartnerDiagnosticMethod.entries.map {
+                AdaptivePartnerDiagnosticPolicy.methodLabel(it)
+            }
         )
     }
 
