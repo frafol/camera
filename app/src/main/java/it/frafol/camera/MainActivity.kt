@@ -1232,8 +1232,8 @@ private class DeferredAdaptivePairChangeController {
         val pending = target ?: return
         val latestId = desiredLensId(zoomTarget())
         if (latestId == null || latestId != pending.third) {
-            if (latest != null &&
-                adaptiveContains(latest.id)
+            if (latestId != null &&
+                adaptiveContains(latestId)
             ) {
                 cancel("release-in-pair")
             }
