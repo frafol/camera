@@ -1082,7 +1082,7 @@ class GlVideoPipeline(
                     adaptiveStaleReported = true
                     Log.w(
                         tag,
-                        "adaptive displayed source ${displayed.config.id} stale " +
+                        "adaptive displayed source ${displayed?.config?.id} stale " +
                             "ageMs=${adaptiveFrameAgeMs(displayed, nowNs)} " +
                             "requested=$adaptiveRequestedId"
                     )
@@ -1985,7 +1985,7 @@ class GlVideoPipeline(
                     handler.post(ticker)
                     Log.i(
                         tag,
-                        "adaptive hold started lens=${displayed.config.id} " +
+                        "adaptive hold started lens=${displayed?.config?.id} " +
                             "factor=$adaptiveHoldLensFactor fps=$targetFps"
                     )
                     true
@@ -2027,7 +2027,7 @@ class GlVideoPipeline(
                 }
                 Log.w(
                     tag,
-                    "adaptive hold end: displayed ${displayed.config.id} " +
+                    "adaptive hold end: displayed ${displayed?.config?.id} " +
                         "green/unproven, rescue=${keep?.config?.id}"
                 )
                 if (keep != null) {

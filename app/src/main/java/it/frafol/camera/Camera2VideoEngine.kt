@@ -7732,10 +7732,20 @@ class Camera2VideoEngine(private val context: Context) {
                     try { onAdaptiveFailure?.invoke(reason) }
                     catch (_: Exception) {}
                 }
-            } else if (retryDelayMs != null &&
-                !adaptiveTeardownInFlight && !adaptiveLifecyclePaused
+            } else if (retryDelayMs?.let { retryDelay ->
+                    if (!adaptiveTeardownInFlight &&
+                        !adaptiveLifecyclePaused
+                    ) {
+                        scheduleAdaptiveSwapRetry(
+                            desiredLensId, retryDelay
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                } == true
             ) {
-                scheduleAdaptiveSwapRetry(desiredLensId, retryDelayMs)
+                // Automatic retry scheduled above.
             } else if (retryExhausted) {
                 Log.w(
                     tag,

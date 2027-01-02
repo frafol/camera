@@ -849,7 +849,7 @@ class AdaptiveMultiCameraTest {
         // and the spring zoom retried it 48 times in about 25 s.
         val gate = AdaptiveSwapRetryGate(backoffMs = 2_000L)
         assertTrue(gate.shouldAttempt("2", nowMs = 0L))
-        assertEquals(2_000L, gate.recordFailure("2", nowMs = 0L))
+        assertEquals(2_000L, gate.recordFailure("2", nowMs = 0L) ?: -1L)
         assertFalse(gate.shouldAttempt("2", nowMs = 180L))
         assertFalse(gate.shouldAttempt("2", nowMs = 1_999L))
         // Suppression is logged once, not on every spring frame.
@@ -861,7 +861,7 @@ class AdaptiveMultiCameraTest {
         // success clears the failure completely.
         assertTrue(gate.shouldAttempt("2", nowMs = 2_000L))
         // Consecutive failures double the scheduled retry delay.
-        assertEquals(4_000L, gate.recordFailure("2", nowMs = 2_000L))
+        assertEquals(4_000L, gate.recordFailure("2", nowMs = 2_000L) ?: -1L)
         assertFalse(gate.shouldAttempt("2", nowMs = 5_999L))
         assertTrue(gate.shouldAttempt("2", nowMs = 6_000L))
         gate.recordSuccess()
@@ -871,17 +871,17 @@ class AdaptiveMultiCameraTest {
     @Test
     fun failedSwapAutomaticRetryIsBounded() {
         val gate = AdaptiveSwapRetryGate(backoffMs = 2_000L)
-        assertEquals(2_000L, gate.recordFailure("3", nowMs = 0L))
-        assertEquals(4_000L, gate.recordFailure("3", nowMs = 2_000L))
-        assertEquals(8_000L, gate.recordFailure("3", nowMs = 6_000L))
-        assertEquals(16_000L, gate.recordFailure("3", nowMs = 14_000L))
+        assertEquals(2_000L, gate.recordFailure("3", nowMs = 0L) ?: -1L)
+        assertEquals(4_000L, gate.recordFailure("3", nowMs = 2_000L) ?: -1L)
+        assertEquals(8_000L, gate.recordFailure("3", nowMs = 6_000L) ?: -1L)
+        assertEquals(16_000L, gate.recordFailure("3", nowMs = 14_000L) ?: -1L)
         // Budget exhausted: no further automatic retry is scheduled,
         // but a manual attempt after the delay is still allowed.
-        assertEquals(null, gate.recordFailure("3", nowMs = 30_000L))
+        assertNull(gate.recordFailure("3", nowMs = 30_000L))
         assertFalse(gate.shouldAttempt("3", nowMs = 31_000L))
         assertTrue(gate.shouldAttempt("3", nowMs = 62_000L))
         // A different destination resets the consecutive count.
-        assertEquals(2_000L, gate.recordFailure("2", nowMs = 62_000L))
+        assertEquals(2_000L, gate.recordFailure("2", nowMs = 62_000L) ?: -1L)
     }
 
     @Test
