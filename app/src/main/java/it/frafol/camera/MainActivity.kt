@@ -1018,6 +1018,232 @@ private class CameraInterfaceUiState {
     lateinit var focusAt: (Offset) -> Unit
 }
 
+/**
+ * Deferred adaptive pair change (1.13.0), split out of
+ * [CameraInterface] to keep that composable below the dex method-size
+ * limit. Only the timing of an outside-pair destination changes; pair
+ * logic and in-pair thresholds are unchanged. Callbacks are refreshed
+ * by CameraInterface on every recomposition.
+ */
+private class DeferredAdaptivePairChangeController {
+    var scope: kotlinx.coroutines.CoroutineScope? = null
+    var isAdaptive: () -> Boolean = { false }
+    var isCamera2: () -> Boolean = { false }
+    var isFront: () -> Boolean = { false }
+    var adaptiveContains: (String) -> Boolean = { false }
+    var adaptivePairFactors: () -> List<Float> = { emptyList() }
+    var zoomTarget: () -> Float = { 1f }
+    var desiredLensId: (Float) -> String? = { null }
+    var bindingLensId: () -> String? = { null }
+    var switchLens: (LensType, Float, String) -> Unit = { _, _, _ -> }
+
+    var target: Triple<LensType, Float, String>? = null
+        private set
+    private var input = AdaptiveZoomInput.ANIMATION
+    private var stillSinceMs = 0L
+    private var stillZoom = 0f
+    private var stillJob: Job? = null
+    private var executingId: String? = null
+    var queuedShutter = false
+
+    /** Cancel a not-yet-started change (rebind/mode/front change). */
+    fun cancelPending() {
+        target = null
+        stillSinceMs = 0L
+        stillJob?.cancel()
+        stillJob = null
+    }
+
+    // ---- Deferred adaptive pair change (1.13.0) ----
+    // Only the *timing* of an outside-pair destination changes:
+    // up completes the live main-crop animation/gesture first, down
+    // animates live to 1x on the main (pinch/slider: release, or
+    // 200 ms still below 1x). Latest destination wins; returning
+    // inside the pair before it starts cancels it.
+
+    fun cancel(reason: String) {
+        val pending = target ?: return
+        target = null
+        stillSinceMs = 0L
+        stillJob?.cancel()
+        stillJob = null
+        android.util.Log.i(
+            "LensSwitch",
+            "deferred adaptive pair change cancelled " +
+                "dest=${pending.third} zoom=${pending.second} " +
+                "reason=$reason"
+        )
+    }
+
+    fun execute(reason: String): Boolean {
+        val pending = target ?: return false
+        target = null
+        stillSinceMs = 0L
+        stillJob?.cancel()
+        stillJob = null
+        if (!isAdaptive() || !isCamera2() || isFront() ||
+            adaptiveContains(pending.third)
+        ) {
+            android.util.Log.i(
+                "LensSwitch",
+                "deferred adaptive pair change dropped " +
+                    "dest=${pending.third} reason=$reason " +
+                    "active=${isAdaptive()} camera2=${isCamera2()} " +
+                    "front=${isFront()}"
+            )
+            return false
+        }
+        // Latest zoom wins over the zoom at defer time.
+        val latestZoom = zoomTarget().takeIf { it > 0f }
+            ?: pending.second
+        executingId = pending.third
+        android.util.Log.i(
+            "LensSwitch",
+            "deferred adaptive pair change executing " +
+                "dest=${pending.third} zoom=$latestZoom reason=$reason"
+        )
+        switchLens(pending.first, latestZoom, pending.third)
+        return true
+    }
+
+    fun scheduleStillCheck() {
+        stillJob?.cancel()
+        stillJob = scope?.launch {
+            delay(AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS)
+            val pending = target ?: return@launch
+            val stillSince = stillSinceMs
+            val currentZoom = zoomTarget()
+            if (input ==
+                AdaptiveZoomInput.GESTURE &&
+                currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM &&
+                stillSince > 0L &&
+                SystemClock.elapsedRealtime() - stillSince >=
+                AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS &&
+                desiredLensId(currentZoom) == pending.third
+            ) {
+                execute("still-below-1x")
+            }
+        }
+    }
+
+    /**
+     * Records an adaptive destination. Returns true when the caller
+     * must not start a switch now (deferred, cancelled, or the same
+     * destination is already executing); false when it may execute
+     * through the normal immediate path.
+     */
+    fun note(
+        dest: CameraLens,
+        currentZoom: Float,
+        destinationZoom: Float,
+        input: AdaptiveZoomInput,
+        animationFinished: Boolean = false,
+        gestureReleased: Boolean = false
+    ): Boolean {
+        if (adaptiveContains(dest.id)) {
+            if (executingId == dest.id) {
+                executingId = null
+            }
+            cancel("destination-in-pair")
+            return true
+        }
+        if (bindingLensId() != null) {
+            // Change already started: latest destination is handled
+            // by the existing bind gate / pending chain.
+            return true
+        }
+        if (executingId == dest.id) {
+            // Gate is free and the destination is still outside the
+            // pair: the earlier change failed or fell back, so this
+            // destination must be allowed to retry, not stuck.
+            executingId = null
+        }
+        executingId = null
+        val nowMs = SystemClock.elapsedRealtime()
+        val stillBelowOneMs = if (
+            input == AdaptiveZoomInput.GESTURE &&
+            currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM
+        ) {
+            val lastZoom = stillZoom
+            if (stillSinceMs == 0L ||
+                lastZoom <= 0f ||
+                abs(ln(currentZoom / lastZoom)) > 0.001f
+            ) {
+                stillSinceMs = nowMs
+                stillZoom = currentZoom
+                scheduleStillCheck()
+            }
+            nowMs - stillSinceMs
+        } else {
+            stillSinceMs = 0L
+            0L
+        }
+        val decision = AdaptiveDeferredPairChangePolicy.decide(
+            activePairFactors = adaptivePairFactors(),
+            destinationFactor = dest.zoomFactor,
+            input = input,
+            currentZoom = currentZoom,
+            animationFinished = animationFinished,
+            gestureReleased = gestureReleased,
+            stillBelowOneMs = stillBelowOneMs,
+            hadDeferred = target != null
+        )
+        return when (decision) {
+            AdaptiveDeferredDecision.EXECUTE -> {
+                target =
+                    Triple(dest.type, destinationZoom, dest.id)
+                this.input = input
+                execute(
+                    when {
+                        gestureReleased -> "gesture-release"
+                        animationFinished -> "animation-finished"
+                        else -> "reached-1x"
+                    }
+                )
+                true
+            }
+            AdaptiveDeferredDecision.DEFER -> {
+                val previous = target
+                target =
+                    Triple(dest.type, destinationZoom, dest.id)
+                this.input = input
+                if (previous?.third != dest.id) {
+                    android.util.Log.i(
+                        "LensSwitch",
+                        "deferred adaptive pair change dest=${dest.id} " +
+                            "zoom=$destinationZoom current=$currentZoom " +
+                            "input=$input pair=" +
+                            "${adaptivePairFactors()}"
+                    )
+                }
+                true
+            }
+            AdaptiveDeferredDecision.CANCEL -> {
+                cancel("destination-in-pair")
+                true
+            }
+            AdaptiveDeferredDecision.IN_PAIR -> true
+        }
+    }
+
+    /** Pinch/slider release: a deferred pair change starts now. */
+    fun onZoomGestureFinished() {
+        if (!isAdaptive() || !isCamera2() || isFront()) return
+        val pending = target ?: return
+        val latestId = desiredLensId(zoomTarget())
+        if (latestId == null || latestId != pending.third) {
+            if (latest != null &&
+                adaptiveContains(latest.id)
+            ) {
+                cancel("release-in-pair")
+            }
+            return
+        }
+        execute("gesture-release")
+    }
+
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}) {
@@ -1952,20 +2178,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Adaptive bind already running for a lens: long-animation spring
     // frames for that same lens must not schedule a second bind.
     val adaptiveSwitchBindGate = remember { AdaptiveSwitchBindGate() }
-    // Deferred pair change (1.13.0): latest outside-pair destination
-    // waiting for animation end / gesture release / still-below-1x.
-    // Pair logic and in-pair thresholds are unchanged.
-    val deferredAdaptiveTargetRef =
-        remember { arrayOfNulls<Triple<LensType, Float, String>>(1) }
-    val deferredAdaptiveInputRef = remember {
-        arrayOf(AdaptiveZoomInput.ANIMATION)
+    // Deferred pair change controller (split out for dex size).
+    val deferredPairChange = remember {
+        DeferredAdaptivePairChangeController()
     }
-    val deferredAdaptiveStillSinceRef = remember { longArrayOf(0L) }
-    val deferredAdaptiveStillZoomRef = remember { floatArrayOf(0f) }
-    val deferredAdaptiveJobRef = remember { arrayOfNulls<Job>(1) }
-    val executingDeferredAdaptiveIdRef =
-        remember { arrayOfNulls<String>(1) }
-    val queuedAdaptiveShutterRef = remember { booleanArrayOf(false) }
     var activePhysicalId by remember { mutableStateOf<String?>(null) }
     // Latest fresh capture result on the logical route (CameraX session
     // callback and Camera2 engine both feed it). Chip calibration waits on
@@ -2935,10 +3151,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // A deferred pair change that has not started is cancelled
         // by any rebind/mode/front change. An executing one is not:
         // its guard stays until the destination pair is active.
-        deferredAdaptiveTargetRef[0] = null
-        deferredAdaptiveStillSinceRef[0] = 0L
-        deferredAdaptiveJobRef[0]?.cancel()
-        deferredAdaptiveJobRef[0] = null
+        deferredPairChange.cancelPending()
         val wasCoalescing = switchCoalescingRef[0]
         switchGenerationRef[0] += 1L
         val gateId = adaptiveSwitchBindGate.bindingLensId
@@ -3325,193 +3538,27 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
-    // ---- Deferred adaptive pair change (1.13.0) ----
-    // Only the *timing* of an outside-pair destination changes:
-    // up completes the live main-crop animation/gesture first, down
-    // animates live to 1x on the main (pinch/slider: release, or
-    // 200 ms still below 1x). Latest destination wins; returning
-    // inside the pair before it starts cancels it.
-
-    fun cancelDeferredAdaptivePairChange(reason: String) {
-        val pending = deferredAdaptiveTargetRef[0] ?: return
-        deferredAdaptiveTargetRef[0] = null
-        deferredAdaptiveStillSinceRef[0] = 0L
-        deferredAdaptiveJobRef[0]?.cancel()
-        deferredAdaptiveJobRef[0] = null
-        android.util.Log.i(
-            "LensSwitch",
-            "deferred adaptive pair change cancelled " +
-                "dest=${pending.third} zoom=${pending.second} " +
-                "reason=$reason"
-        )
+    // Refresh deferred pair-change callbacks (current state values).
+    deferredPairChange.scope = scope
+    deferredPairChange.isAdaptive = { adaptiveActive }
+    deferredPairChange.isCamera2 = { camera2Active }
+    deferredPairChange.isFront = { isFrontCamera }
+    deferredPairChange.adaptiveContains = {
+        camera2Engine.adaptiveContains(it)
     }
-
-    fun executeDeferredAdaptivePairChange(reason: String): Boolean {
-        val pending = deferredAdaptiveTargetRef[0] ?: return false
-        deferredAdaptiveTargetRef[0] = null
-        deferredAdaptiveStillSinceRef[0] = 0L
-        deferredAdaptiveJobRef[0]?.cancel()
-        deferredAdaptiveJobRef[0] = null
-        if (!adaptiveActive || !camera2Active || isFrontCamera ||
-            camera2Engine.adaptiveContains(pending.third)
-        ) {
-            android.util.Log.i(
-                "LensSwitch",
-                "deferred adaptive pair change dropped " +
-                    "dest=${pending.third} reason=$reason " +
-                    "active=$adaptiveActive camera2=$camera2Active " +
-                    "front=$isFrontCamera"
-            )
-            return false
-        }
-        // Latest zoom wins over the zoom at defer time.
-        val latestZoom = zoomTargetRef[0].takeIf { it > 0f }
-            ?: pending.second
-        executingDeferredAdaptiveIdRef[0] = pending.third
-        android.util.Log.i(
-            "LensSwitch",
-            "deferred adaptive pair change executing " +
-                "dest=${pending.third} zoom=$latestZoom reason=$reason"
-        )
-        switchLens(pending.first, latestZoom, pending.third, immediate = true)
-        return true
+    deferredPairChange.adaptivePairFactors = {
+        camera2Engine.adaptivePairFactors
     }
-
-    fun scheduleDeferredAdaptiveStillCheck() {
-        deferredAdaptiveJobRef[0]?.cancel()
-        deferredAdaptiveJobRef[0] = scope.launch {
-            delay(AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS)
-            val pending = deferredAdaptiveTargetRef[0] ?: return@launch
-            val stillSince = deferredAdaptiveStillSinceRef[0]
-            val currentZoom = zoomTargetRef[0]
-            if (deferredAdaptiveInputRef[0] ==
-                AdaptiveZoomInput.GESTURE &&
-                currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM &&
-                stillSince > 0L &&
-                SystemClock.elapsedRealtime() - stillSince >=
-                AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS &&
-                desiredCameraLens(currentZoom)?.id == pending.third
-            ) {
-                executeDeferredAdaptivePairChange("still-below-1x")
-            }
-        }
+    deferredPairChange.zoomTarget = { zoomTargetRef[0] }
+    deferredPairChange.desiredLensId = { desiredCameraLens(it)?.id }
+    deferredPairChange.bindingLensId = {
+        adaptiveSwitchBindGate.bindingLensId
     }
-
-    /**
-     * Records an adaptive destination. Returns true when the caller
-     * must not start a switch now (deferred, cancelled, or the same
-     * destination is already executing); false when it may execute
-     * through the normal immediate path.
-     */
-    fun noteAdaptiveDestination(
-        dest: CameraLens,
-        currentZoom: Float,
-        destinationZoom: Float,
-        input: AdaptiveZoomInput,
-        animationFinished: Boolean = false,
-        gestureReleased: Boolean = false
-    ): Boolean {
-        if (camera2Engine.adaptiveContains(dest.id)) {
-            if (executingDeferredAdaptiveIdRef[0] == dest.id) {
-                executingDeferredAdaptiveIdRef[0] = null
-            }
-            cancelDeferredAdaptivePairChange("destination-in-pair")
-            return true
-        }
-        if (adaptiveSwitchBindGate.bindingLensId != null) {
-            // Change already started: latest destination is handled
-            // by the existing bind gate / pending chain.
-            return true
-        }
-        if (executingDeferredAdaptiveIdRef[0] == dest.id) {
-            // Gate is free and the destination is still outside the
-            // pair: the earlier change failed or fell back, so this
-            // destination must be allowed to retry, not stuck.
-            executingDeferredAdaptiveIdRef[0] = null
-        }
-        executingDeferredAdaptiveIdRef[0] = null
-        val nowMs = SystemClock.elapsedRealtime()
-        val stillBelowOneMs = if (
-            input == AdaptiveZoomInput.GESTURE &&
-            currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM
-        ) {
-            val lastZoom = deferredAdaptiveStillZoomRef[0]
-            if (deferredAdaptiveStillSinceRef[0] == 0L ||
-                lastZoom <= 0f ||
-                abs(ln(currentZoom / lastZoom)) > 0.001f
-            ) {
-                deferredAdaptiveStillSinceRef[0] = nowMs
-                deferredAdaptiveStillZoomRef[0] = currentZoom
-                scheduleDeferredAdaptiveStillCheck()
-            }
-            nowMs - deferredAdaptiveStillSinceRef[0]
-        } else {
-            deferredAdaptiveStillSinceRef[0] = 0L
-            0L
-        }
-        val decision = AdaptiveDeferredPairChangePolicy.decide(
-            activePairFactors = camera2Engine.adaptivePairFactors,
-            destinationFactor = dest.zoomFactor,
-            input = input,
-            currentZoom = currentZoom,
-            animationFinished = animationFinished,
-            gestureReleased = gestureReleased,
-            stillBelowOneMs = stillBelowOneMs,
-            hadDeferred = deferredAdaptiveTargetRef[0] != null
-        )
-        return when (decision) {
-            AdaptiveDeferredDecision.EXECUTE -> {
-                deferredAdaptiveTargetRef[0] =
-                    Triple(dest.type, destinationZoom, dest.id)
-                deferredAdaptiveInputRef[0] = input
-                executeDeferredAdaptivePairChange(
-                    when {
-                        gestureReleased -> "gesture-release"
-                        animationFinished -> "animation-finished"
-                        else -> "reached-1x"
-                    }
-                )
-                true
-            }
-            AdaptiveDeferredDecision.DEFER -> {
-                val previous = deferredAdaptiveTargetRef[0]
-                deferredAdaptiveTargetRef[0] =
-                    Triple(dest.type, destinationZoom, dest.id)
-                deferredAdaptiveInputRef[0] = input
-                if (previous?.third != dest.id) {
-                    android.util.Log.i(
-                        "LensSwitch",
-                        "deferred adaptive pair change dest=${dest.id} " +
-                            "zoom=$destinationZoom current=$currentZoom " +
-                            "input=$input pair=" +
-                            "${camera2Engine.adaptivePairFactors}"
-                    )
-                }
-                true
-            }
-            AdaptiveDeferredDecision.CANCEL -> {
-                cancelDeferredAdaptivePairChange("destination-in-pair")
-                true
-            }
-            AdaptiveDeferredDecision.IN_PAIR -> true
-        }
+    deferredPairChange.switchLens = { type, zoom, id ->
+        switchLens(type, zoom, id, immediate = true)
     }
-
-    /** Pinch/slider release: a deferred pair change starts now. */
-    fun onZoomGestureFinished() {
-        if (!adaptiveActive || !camera2Active || isFrontCamera) return
-        val pending = deferredAdaptiveTargetRef[0] ?: return
-        val latest = desiredCameraLens(zoomTargetRef[0])
-        if (latest == null || latest.id != pending.third) {
-            if (latest != null &&
-                camera2Engine.adaptiveContains(latest.id)
-            ) {
-                cancelDeferredAdaptivePairChange("release-in-pair")
-            }
-            return
-        }
-        executeDeferredAdaptivePairChange("gesture-release")
-    }
+    fun onZoomGestureFinished() =
+        deferredPairChange.onZoomGestureFinished()
 
     fun pushZoom(
         requested: Float,
@@ -3567,7 +3614,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 // the current pair either way.
                 val animationFinished = fromSpringAnimation &&
                     abs(ln(displayZoom / decisionZoom)) < 0.001f
-                noteAdaptiveDestination(
+                deferredPairChange.note(
                     dest = dest,
                     currentZoom = displayZoom,
                     destinationZoom = decisionZoom,
@@ -3746,7 +3793,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                         immediate = true
                     )
                 } else {
-                    noteAdaptiveDestination(
+                    deferredPairChange.note(
                         dest = destObj,
                         currentZoom = exp(springCurrentLog[0]),
                         destinationZoom = targetValue,
@@ -9014,12 +9061,12 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         // now and shoot after it, on the correct sensor. A change
         // already rebinding queues inside capturePhoto itself.
         if (adaptiveActive && camera2Active && !isFrontCamera &&
-            deferredAdaptiveTargetRef[0] != null &&
-            !queuedAdaptiveShutterRef[0]
+            deferredPairChange.target != null &&
+            !deferredPairChange.queuedShutter
         ) {
-            queuedAdaptiveShutterRef[0] = true
-            val destinationId = deferredAdaptiveTargetRef[0]?.third
-            executeDeferredAdaptivePairChange("shutter")
+            deferredPairChange.queuedShutter = true
+            val destinationId = deferredPairChange.target?.third
+            deferredPairChange.execute("shutter")
             scope.launch {
                 try {
                     val deadline = SystemClock.elapsedRealtime() + 6_000L
@@ -9037,7 +9084,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                             "${destinationId?.let { camera2Engine.adaptiveContains(it) }}"
                     )
                 } finally {
-                    queuedAdaptiveShutterRef[0] = false
+                    deferredPairChange.queuedShutter = false
                 }
                 executePhotoOrPortraitShutter()
             }
@@ -10291,6 +10338,234 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     }
 }
 
+
+/**
+ * Compact Cinematic control panel, split out of the mode-controls
+ * section for dex method size. Bounded width, one short row per
+ * control; never covers the EV rail or zoom controls.
+ */
+@Composable
+private fun CinematicControlsPanel(
+    visible: Boolean,
+    settings: CameraSettingsState,
+    cinematicStats: CinematicStats,
+    cinematicDebugView: Int,
+    onApertureChange: (Float) -> Unit,
+    onPreviewEffectChange: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+    onDebugView: (Int) -> Unit
+) {
+    // Cinematic controls. Release HUD shows only subject/effect
+    // state; timing metrics and mask views are debug-build only.
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+    ) {
+        // Compact designed panel: bounded width so it never
+        // covers the EV rail or zoom controls, one short row
+        // per control, labels ellipsize instead of pushing
+        // the slider off-screen in long languages.
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+            modifier = Modifier
+                .widthIn(max = 330.dp)
+                .fillMaxWidth()
+                .background(Color(0xCC1B1B22), RoundedCornerShape(18.dp))
+                .border(
+                    BorderStroke(
+                        1.dp, Color.White.copy(alpha = 0.14f)
+                    ),
+                    RoundedCornerShape(18.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().height(38.dp)
+            ) {
+                Text(
+                    text = tr("Default Aperture"),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Slider(
+                    value = settings.cinematicBlurIntensity,
+                    onValueChange = onApertureChange,
+                    onValueChangeFinished = { settings.save() },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.width(128.dp).height(30.dp)
+                )
+                Text(
+                    text = String.format(Locale.US, "f/%.1f", settings.cinematicAperture),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().height(40.dp)
+            ) {
+                Text(
+                    text = tr("Preview effect"),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = settings.cinematicPreviewEffect,
+                    onCheckedChange = onPreviewEffectChange
+                )
+            }
+            val cinematicStatus = when {
+                cinematicStats.modelState ==
+                    PersonSegmenter.State.DOWNLOADING ->
+                    tr("Downloading preview model...") +
+                        if (cinematicStats.modelDownloadPercent in 0..100) {
+                            " ${cinematicStats.modelDownloadPercent}%"
+                        } else {
+                            ""
+                        }
+                cinematicStats.renderModelState ==
+                    PersonSegmenter.State.DOWNLOADING ->
+                    tr("Downloading Cinematic model…") +
+                        if (cinematicStats.renderModelDownloadPercent in 0..100) {
+                            " ${cinematicStats.renderModelDownloadPercent}%"
+                        } else {
+                            ""
+                        }
+                cinematicStats.depthState ==
+                    CinematicDepth.State.DOWNLOADING ->
+                    tr("Downloading Cinematic model…") +
+                        if (cinematicStats.depthDownloadPercent in 0..100) {
+                            " ${cinematicStats.depthDownloadPercent}%"
+                        } else {
+                            ""
+                        }
+                cinematicStats.modelState ==
+                    PersonSegmenter.State.FAILED ||
+                    cinematicStats.renderModelState ==
+                    PersonSegmenter.State.FAILED ->
+                    tr("Cinematic model could not be downloaded")
+                !settings.cinematicPreviewEffect ->
+                    tr("Effect applied after recording")
+                cinematicStats.maskUpdatesPerSec <= 0f ->
+                    tr("Finding the subject...")
+                !cinematicStats.subjectPresent ->
+                    tr("No subject")
+                cinematicStats.maskStale ->
+                    tr("Effect applied after recording")
+                else -> null
+            }
+            if (cinematicStatus != null) {
+                Text(
+                    text = cinematicStatus,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                )
+            }
+            if (cinematicStats.modelState ==
+                PersonSegmenter.State.FAILED ||
+                cinematicStats.renderModelState ==
+                PersonSegmenter.State.FAILED ||
+                cinematicStats.depthState ==
+                CinematicDepth.State.FAILED
+            ) {
+                TextButton(
+                    onClick = onRetry
+                ) {
+                    Text(
+                        text = tr("Retry model download"),
+                        color = Color(0xFF8AB4F8),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            if (BuildConfig.DEBUG ||
+                settings.cinematicDebugEnabled
+            ) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "preview %.1f fps frame %.1fms compose %.1fms " +
+                            "mask %.0f/s age %d ms read %.1f pre %.1f " +
+                            "infer %.1f upload %.1f %s discarded %d " +
+                            "subject %s area %.3f",
+                        cinematicStats.previewFps,
+                        cinematicStats.previewFrameMs,
+                        cinematicStats.composeMs,
+                        cinematicStats.maskUpdatesPerSec,
+                        cinematicStats.maskAgeMs,
+                        cinematicStats.readbackMs,
+                        cinematicStats.preprocessMs,
+                        cinematicStats.inferenceMs,
+                        cinematicStats.uploadMs,
+                        cinematicStats.delegate,
+                        cinematicStats.maskDiscarded,
+                        if (cinematicStats.subjectPresent) {
+                            "found"
+                        } else "none",
+                        cinematicStats.subjectArea
+                    ),
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 10.sp,
+                    maxLines = 2
+                )
+                // Equal-weight 3x2 grid: a single intrinsic-width
+                // row squeezed the last label ("Subject") into a
+                // vertical letter column on narrow previews.
+                listOf(
+                    "Off", "Mask", "Overlay", "Depth", "CoC",
+                    "Subject"
+                ).chunked(3).forEachIndexed { rowIndex, labels ->
+                    Row(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        labels.forEachIndexed { columnIndex, label ->
+                            val index = rowIndex * 3 + columnIndex
+                            TextButton(
+                                onClick = { onDebugView(index) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (
+                                        cinematicDebugView == index
+                                    ) {
+                                        Color(0xFF8AB4F8)
+                                    } else {
+                                        Color.White
+                                    },
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * Split out of [CameraInterface] so no single Compose lambda captures
@@ -11786,243 +12061,37 @@ AnimatedVisibility(
                 }
             }
 
-            // Cinematic controls. Release HUD shows only subject/effect
-            // state; timing metrics and mask views are debug-build only.
-            AnimatedVisibility(
+            CinematicControlsPanel(
                 visible = captureMode == CaptureMode.CINEMATIC,
-                enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
-            ) {
-                // Compact designed panel: bounded width so it never
-                // covers the EV rail or zoom controls, one short row
-                // per control, labels ellipsize instead of pushing
-                // the slider off-screen in long languages.
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                    modifier = Modifier
-                        .widthIn(max = 330.dp)
-                        .fillMaxWidth()
-                        .background(Color(0xCC1B1B22), RoundedCornerShape(18.dp))
-                        .border(
-                            BorderStroke(
-                                1.dp, Color.White.copy(alpha = 0.14f)
-                            ),
-                            RoundedCornerShape(18.dp)
-                        )
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(38.dp)
-                    ) {
-                        Text(
-                            text = tr("Default Aperture"),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Slider(
-                            value = settings.cinematicBlurIntensity,
-                            onValueChange = {
-                                settings.cinematicBlurIntensity = it
-                                settings.cinematicAperture =
-                                    CinematicRedesign.intensityToAperture(it)
-                                camera2Engine.setCinematic(
-                                    true, it, settings.cinematicPreviewEffect
-                                )
-                            },
-                            onValueChangeFinished = { settings.save() },
-                            valueRange = 0f..1f,
-                            modifier = Modifier.width(128.dp).height(30.dp)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "f/%.1f", settings.cinematicAperture),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(40.dp)
-                    ) {
-                        Text(
-                            text = tr("Preview effect"),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = settings.cinematicPreviewEffect,
-                            onCheckedChange = {
-                                settings.cinematicPreviewEffect = it
-                                settings.save()
-                                cinematicEngine.previewEffectEnabled = it
-                                camera2Engine.setCinematic(
-                                    true, settings.cinematicBlurIntensity, it
-                                )
-                            }
-                        )
-                    }
-                    val cinematicStatus = when {
-                        cinematicStats.modelState ==
-                            PersonSegmenter.State.DOWNLOADING ->
-                            tr("Downloading preview model...") +
-                                if (cinematicStats.modelDownloadPercent in 0..100) {
-                                    " ${cinematicStats.modelDownloadPercent}%"
-                                } else {
-                                    ""
-                                }
-                        cinematicStats.renderModelState ==
-                            PersonSegmenter.State.DOWNLOADING ->
-                            tr("Downloading Cinematic model…") +
-                                if (cinematicStats.renderModelDownloadPercent in 0..100) {
-                                    " ${cinematicStats.renderModelDownloadPercent}%"
-                                } else {
-                                    ""
-                                }
-                        cinematicStats.depthState ==
-                            CinematicDepth.State.DOWNLOADING ->
-                            tr("Downloading Cinematic model…") +
-                                if (cinematicStats.depthDownloadPercent in 0..100) {
-                                    " ${cinematicStats.depthDownloadPercent}%"
-                                } else {
-                                    ""
-                                }
-                        cinematicStats.modelState ==
-                            PersonSegmenter.State.FAILED ||
-                            cinematicStats.renderModelState ==
-                            PersonSegmenter.State.FAILED ->
-                            tr("Cinematic model could not be downloaded")
-                        !settings.cinematicPreviewEffect ->
-                            tr("Effect applied after recording")
-                        cinematicStats.maskUpdatesPerSec <= 0f ->
-                            tr("Finding the subject...")
-                        !cinematicStats.subjectPresent ->
-                            tr("No subject")
-                        cinematicStats.maskStale ->
-                            tr("Effect applied after recording")
-                        else -> null
-                    }
-                    if (cinematicStatus != null) {
-                        Text(
-                            text = cinematicStatus,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(bottom = 4.dp)
-                        )
-                    }
-                    if (cinematicStats.modelState ==
-                        PersonSegmenter.State.FAILED ||
-                        cinematicStats.renderModelState ==
-                        PersonSegmenter.State.FAILED ||
-                        cinematicStats.depthState ==
-                        CinematicDepth.State.FAILED
-                    ) {
-                        TextButton(
-                            onClick = { cinematicEngine.retryModelDownloads() }
-                        ) {
-                            Text(
-                                text = tr("Retry model download"),
-                                color = Color(0xFF8AB4F8),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                    if (BuildConfig.DEBUG ||
-                        settings.cinematicDebugEnabled
-                    ) {
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "preview %.1f fps frame %.1fms compose %.1fms " +
-                                    "mask %.0f/s age %d ms read %.1f pre %.1f " +
-                                    "infer %.1f upload %.1f %s discarded %d " +
-                                    "subject %s area %.3f",
-                                cinematicStats.previewFps,
-                                cinematicStats.previewFrameMs,
-                                cinematicStats.composeMs,
-                                cinematicStats.maskUpdatesPerSec,
-                                cinematicStats.maskAgeMs,
-                                cinematicStats.readbackMs,
-                                cinematicStats.preprocessMs,
-                                cinematicStats.inferenceMs,
-                                cinematicStats.uploadMs,
-                                cinematicStats.delegate,
-                                cinematicStats.maskDiscarded,
-                                if (cinematicStats.subjectPresent) {
-                                    "found"
-                                } else "none",
-                                cinematicStats.subjectArea
-                            ),
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 10.sp,
-                            maxLines = 2
-                        )
-                        // Equal-weight 3x2 grid: a single intrinsic-width
-                        // row squeezed the last label ("Subject") into a
-                        // vertical letter column on narrow previews.
-                        listOf(
-                            "Off", "Mask", "Overlay", "Depth", "CoC",
-                            "Subject"
-                        ).chunked(3).forEachIndexed { rowIndex, labels ->
-                            Row(
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                labels.forEachIndexed { columnIndex, label ->
-                                    val index = rowIndex * 3 + columnIndex
-                                    TextButton(
-                                        onClick = {
-                                            cinematicDebugView = index
-                                            settings.cinematicDebugView =
-                                                index
-                                            settings.cinematicDebugEnabled =
-                                                true
-                                            settings.save()
-                                            camera2Engine
-                                                .setCinematicDebugEnabled(
-                                                    true
-                                                )
-                                            camera2Engine
-                                                .setCinematicDebugView(index)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (
-                                                cinematicDebugView == index
-                                            ) {
-                                                Color(0xFF8AB4F8)
-                                            } else {
-                                                Color.White
-                                            },
-                                            fontSize = 11.sp,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                settings = settings,
+                cinematicStats = cinematicStats,
+                cinematicDebugView = cinematicDebugView,
+                onApertureChange = {
+                    settings.cinematicBlurIntensity = it
+                    settings.cinematicAperture =
+                        CinematicRedesign.intensityToAperture(it)
+                    camera2Engine.setCinematic(
+                        true, it, settings.cinematicPreviewEffect
+                    )
+                },
+                onPreviewEffectChange = {
+                    settings.cinematicPreviewEffect = it
+                    settings.save()
+                    cinematicEngine.previewEffectEnabled = it
+                    camera2Engine.setCinematic(
+                        true, settings.cinematicBlurIntensity, it
+                    )
+                },
+                onRetry = { cinematicEngine.retryModelDownloads() },
+                onDebugView = { index ->
+                    cinematicDebugView = index
+                    settings.cinematicDebugView = index
+                    settings.cinematicDebugEnabled = true
+                    settings.save()
+                    camera2Engine.setCinematicDebugEnabled(true)
+                    camera2Engine.setCinematicDebugView(index)
                 }
-            }
+            )
 }
 
 /**
