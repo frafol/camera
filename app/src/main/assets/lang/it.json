@@ -1134,5 +1134,22 @@
   "Crossfade on lens change (experimental)": "Dissolvenza al cambio obiettivo (sperimentale)",
   "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Fonde per un breve momento le immagini del vecchio e del nuovo obiettivo quando cambia la sorgente multi-fotocamera, in anteprima e nel video registrato. Spenta è un taglio netto; cambio coppia rimandato e correzione colore restano attivi in entrambi i casi.",
   "Crossfade duration": "Durata dissolvenza",
-  "How long the old and new lens images blend. 120 ms is the default.": "Per quanto tempo si fondono le immagini del vecchio e del nuovo obiettivo. Il valore predefinito è 120 ms."
+  "How long the old and new lens images blend. 120 ms is the default.": "Per quanto tempo si fondono le immagini del vecchio e del nuovo obiettivo. Il valore predefinito è 120 ms.",
+  "Advanced": "Avanzate",
+  "Other": "Altro",
+  "Device: {0}": "Dispositivo: {0}",
+  "Active profile: {0}": "Profilo attivo: {0}",
+  "generic": "generico",
+  "Active ID: {0} | Logical: {1}": "ID attivo: {0} | Logico: {1}",
+  "Engine: {0}": "Motore: {0}",
+  "Session FPS: {0} | Measured FPS: {1}": "FPS sessione: {0} | FPS misurati: {1}",
+  "none": "nessuno",
+  "{0} frame": "{0} fotogrammi",
+  "Visible Camera2 IDs: {0}": "ID Camera2 visibili: {0}",
+  "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):": "Fattori ottici (focale/sensore/FOV, nessuna soglia HAL dedotta):",
+  "Camera2 direct photo:": "Foto diretta Camera2:",
+  "Camera2 60 fps video:": "Video Camera2 60 fps:",
+  "not available": "non disponibile",
+  "Native switching: hidden logical ID {0}": "Cambio nativo: ID logico nascosto {0}",
+  "Camera2 engine on logical ID {0}": "Motore Camera2 su ID logico {0}"
 }

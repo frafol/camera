@@ -1134,5 +1134,22 @@
   "Crossfade on lens change (experimental)": "Перекрёстное затухание при смене объектива (экспериментально)",
   "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Коротко смешивает изображения старого и нового объектива при смене источника мульти-камеры, в предпросмотре и записанном видео. Выключено — чистый монтажный переход; отложенная смена пары и коррекция цвета активны в обоих случаях.",
   "Crossfade duration": "Длительность затухания",
-  "How long the old and new lens images blend. 120 ms is the default.": "Как долго смешиваются изображения старого и нового объектива. По умолчанию 120 мс."
+  "How long the old and new lens images blend. 120 ms is the default.": "Как долго смешиваются изображения старого и нового объектива. По умолчанию 120 мс.",
+  "Advanced": "Дополнительно",
+  "Other": "Прочее",
+  "Device: {0}": "Устройство: {0}",
+  "Active profile: {0}": "Активный профиль: {0}",
+  "generic": "общий",
+  "Active ID: {0} | Logical: {1}": "Активный ID: {0} | Логический: {1}",
+  "Engine: {0}": "Движок: {0}",
+  "Session FPS: {0} | Measured FPS: {1}": "FPS сессии: {0} | Измеренные FPS: {1}",
+  "none": "нет",
+  "{0} frame": "{0} кадров",
+  "Visible Camera2 IDs: {0}": "Видимые ID Camera2: {0}",
+  "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):": "Оптические факторы (фокус/сенсор/FOV, без выведенных порогов HAL):",
+  "Camera2 direct photo:": "Прямое фото Camera2:",
+  "Camera2 60 fps video:": "Видео Camera2 60 fps:",
+  "not available": "недоступно",
+  "Native switching: hidden logical ID {0}": "Нативное переключение: скрытый логический ID {0}",
+  "Camera2 engine on logical ID {0}": "Движок Camera2 на логическом ID {0}"
 }

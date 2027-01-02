@@ -1673,7 +1673,7 @@ fun FullProSettingsScreen(
                                 value = tuneSettle.toFloat(),
                                 range = 1f..15f,
                                 steps = 13,
-                                display = "$tuneSettle frame",
+                                display = tr("{0} frame", tuneSettle),
                                 onChange = { tuneSettle = it.toInt(); TransitionTuning.settleFrames = it.toInt() },
                                 onFinished = { TransitionTuning.save(context) }
                             )
@@ -1703,18 +1703,21 @@ fun FullProSettingsScreen(
 
                         SettingsGroupCard(tr("SENSOR HARDWARE DIAGNOSTICS")) {
                             Text(
-                                text = "Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n" +
-                                    "Active profile: ${profile.name} [${profile.id}]${if (profile.isFallback) " - generic" else ""}\n\n" +
+                                text = tr("Device: {0}", "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})") + "\n" +
+                                    tr("Active profile: {0}", "${profile.name} [${profile.id}]${if (profile.isFallback) " - " + tr("generic") else ""}") + "\n\n" +
                                     cameraPlan.report + "\n\n" +
-                                    "Active ID: ${activeCameraId ?: "n/a"} | Logical: ${cameraPlan.logicalId ?: "none"}\n" +
-                                    "Engine: ${when {
+                                    tr("Active ID: {0} | Logical: {1}", activeCameraId ?: "n/a", cameraPlan.logicalId ?: tr("none")) + "\n" +
+                                    tr("Engine: {0}", when {
                                         camera2Active -> "Camera2 + OpenGL 120Hz (ID ${activeCameraId ?: "?"})"
                                         logicalMode -> tr("CameraX Multi-Sensor Logical")
                                         usesPhysical60 -> "CameraX Physical Sensor ${cameraPlan.lensIds[selectedLens] ?: "?"}"
                                         else -> tr("CameraX Standalone")
-                                    }}\n" +
-                                    "Session FPS: ${activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: "Auto"}" +
-                                    " | Measured FPS: ${if (measuredSessionFps > 0f) String.format(java.util.Locale.US, "%.1f", measuredSessionFps) else "n/a"}",
+                                    }) + "\n" +
+                                    tr(
+                                        "Session FPS: {0} | Measured FPS: {1}",
+                                        activeSessionFpsRange?.let { "${it.lower}-${it.upper}" } ?: tr("Auto"),
+                                        if (measuredSessionFps > 0f) String.format(java.util.Locale.US, "%.1f", measuredSessionFps) else "n/a"
+                                    ),
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
@@ -1894,7 +1897,7 @@ fun FullProSettingsScreen(
                         }
                         UpdateCheckerCard()
                         LanguageCard()
-                        DeviceCheckCard(remember { DeviceChecker.run(context) })
+                        DeviceCheckCard(remember(I18n.current) { DeviceChecker.run(context) })
 
                         SettingsGroupCard(tr("CAMERA LINK PAIRING")) {
                             Text(

@@ -11793,23 +11793,38 @@ AnimatedVisibility(
                 enter = fadeIn(tween(220)) + expandVertically(tween(280, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
             ) {
+                // Compact designed panel: bounded width so it never
+                // covers the EV rail or zoom controls, one short row
+                // per control, labels ellipsize instead of pushing
+                // the slider off-screen in long languages.
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier
-                        .background(Color(0xB31B1B22), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .widthIn(max = 330.dp)
+                        .fillMaxWidth()
+                        .background(Color(0xCC1B1B22), RoundedCornerShape(18.dp))
+                        .border(
+                            BorderStroke(
+                                1.dp, Color.White.copy(alpha = 0.14f)
+                            ),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(38.dp)
                     ) {
                         Text(
                             text = tr("Default Aperture"),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Slider(
                             value = settings.cinematicBlurIntensity,
@@ -11823,7 +11838,7 @@ AnimatedVisibility(
                             },
                             onValueChangeFinished = { settings.save() },
                             valueRange = 0f..1f,
-                            modifier = Modifier.width(170.dp)
+                            modifier = Modifier.width(128.dp).height(30.dp)
                         )
                         Text(
                             text = String.format(Locale.US, "f/%.1f", settings.cinematicAperture),
@@ -11834,14 +11849,17 @@ AnimatedVisibility(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
                     ) {
                         Text(
                             text = tr("Preview effect"),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Switch(
                             checked = settings.cinematicPreviewEffect,
@@ -11901,7 +11919,11 @@ AnimatedVisibility(
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(bottom = 4.dp)
                         )
                     }
                     if (cinematicStats.modelState ==

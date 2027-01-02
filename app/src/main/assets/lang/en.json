@@ -1134,5 +1134,22 @@
   "Crossfade on lens change (experimental)": "Crossfade on lens change (experimental)",
   "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.",
   "Crossfade duration": "Crossfade duration",
-  "How long the old and new lens images blend. 120 ms is the default.": "How long the old and new lens images blend. 120 ms is the default."
+  "How long the old and new lens images blend. 120 ms is the default.": "How long the old and new lens images blend. 120 ms is the default.",
+  "Advanced": "Advanced",
+  "Other": "Other",
+  "Device: {0}": "Device: {0}",
+  "Active profile: {0}": "Active profile: {0}",
+  "generic": "generic",
+  "Active ID: {0} | Logical: {1}": "Active ID: {0} | Logical: {1}",
+  "Engine: {0}": "Engine: {0}",
+  "Session FPS: {0} | Measured FPS: {1}": "Session FPS: {0} | Measured FPS: {1}",
+  "none": "none",
+  "{0} frame": "{0} frame",
+  "Visible Camera2 IDs: {0}": "Visible Camera2 IDs: {0}",
+  "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):": "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):",
+  "Camera2 direct photo:": "Camera2 direct photo:",
+  "Camera2 60 fps video:": "Camera2 60 fps video:",
+  "not available": "not available",
+  "Native switching: hidden logical ID {0}": "Native switching: hidden logical ID {0}",
+  "Camera2 engine on logical ID {0}": "Camera2 engine on logical ID {0}"
 }

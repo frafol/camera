@@ -1134,5 +1134,22 @@
   "Crossfade on lens change (experimental)": "Crossfade saat ganti lensa (eksperimental)",
   "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Memadukan gambar lensa lama dan baru sebentar saat sumber multi-kamera berubah, di pratinjau dan video terekam. Mati berarti potongan bersih; perubahan pasangan tertunda dan penyesuaian warna tetap aktif dalam kedua kasus.",
   "Crossfade duration": "Durasi crossfade",
-  "How long the old and new lens images blend. 120 ms is the default.": "Berapa lama gambar lensa lama dan baru dipadukan. Default-nya 120 ms."
+  "How long the old and new lens images blend. 120 ms is the default.": "Berapa lama gambar lensa lama dan baru dipadukan. Default-nya 120 ms.",
+  "Advanced": "Lanjutan",
+  "Other": "Lainnya",
+  "Device: {0}": "Perangkat: {0}",
+  "Active profile: {0}": "Profil aktif: {0}",
+  "generic": "generik",
+  "Active ID: {0} | Logical: {1}": "ID aktif: {0} | Logis: {1}",
+  "Engine: {0}": "Mesin: {0}",
+  "Session FPS: {0} | Measured FPS: {1}": "FPS sesi: {0} | FPS terukur: {1}",
+  "none": "tidak ada",
+  "{0} frame": "{0} frame",
+  "Visible Camera2 IDs: {0}": "ID Camera2 terlihat: {0}",
+  "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):": "Faktor optik (fokal/sensor/FOV, tanpa ambang HAL turunan):",
+  "Camera2 direct photo:": "Foto langsung Camera2:",
+  "Camera2 60 fps video:": "Video Camera2 60 fps:",
+  "not available": "tidak tersedia",
+  "Native switching: hidden logical ID {0}": "Peralihan native: ID logis tersembunyi {0}",
+  "Camera2 engine on logical ID {0}": "Mesin Camera2 pada ID logis {0}"
 }

@@ -1134,5 +1134,22 @@
   "Crossfade on lens change (experimental)": "التلاشي المتقاطع عند تغيير العدسة (تجريبي)",
   "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "يمزج صورتي العدسة القديمة والجديدة لفترة قصيرة عند تغيير مصدر الكاميرات المتعددة، في المعاينة والفيديو المسجل. عند الإيقاف يكون القطع مباشرًا؛ ويبقى تغيير الزوج المؤجل ومطابقة الألوان نشطين في الحالتين.",
   "Crossfade duration": "مدة التلاشي المتقاطع",
-  "How long the old and new lens images blend. 120 ms is the default.": "مدة مزج صورتي العدسة القديمة والجديدة. القيمة الافتراضية 120 مللي ثانية."
+  "How long the old and new lens images blend. 120 ms is the default.": "مدة مزج صورتي العدسة القديمة والجديدة. القيمة الافتراضية 120 مللي ثانية.",
+  "Advanced": "متقدم",
+  "Other": "أخرى",
+  "Device: {0}": "الجهاز: {0}",
+  "Active profile: {0}": "الملف النشط: {0}",
+  "generic": "عام",
+  "Active ID: {0} | Logical: {1}": "المعرف النشط: {0} | المنطقي: {1}",
+  "Engine: {0}": "المحرك: {0}",
+  "Session FPS: {0} | Measured FPS: {1}": "إطارات الجلسة: {0} | الإطارات المقاسة: {1}",
+  "none": "لا شيء",
+  "{0} frame": "{0} إطار",
+  "Visible Camera2 IDs: {0}": "معرفات Camera2 المرئية: {0}",
+  "Optical factors (focal/sensor/FOV, no inferred HAL thresholds):": "العوامل البصرية (البؤرة/المستشعر/FOV، دون عتبات HAL مستنتجة):",
+  "Camera2 direct photo:": "صورة Camera2 المباشرة:",
+  "Camera2 60 fps video:": "فيديو Camera2 بسرعة 60 إطارًا:",
+  "not available": "غير متاح",
+  "Native switching: hidden logical ID {0}": "التبديل الأصلي: المعرف المنطقي المخفي {0}",
+  "Camera2 engine on logical ID {0}": "محرك Camera2 على المعرف المنطقي {0}"
 }
