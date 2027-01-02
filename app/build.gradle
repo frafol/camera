@@ -205,7 +205,7 @@ tasks.register('verifyReleaseDex') {
                                     maxRegisters = currentRegisters
                                     largest = "${currentClass} ${currentName} ins=${ins} registers=${currentRegisters}"
                                 }
-                                if (ins > 1000) {
+                                if (ins > 160) {
                                     violations << "${apk.name}:${entry.name} ${currentClass} ${currentName} ins=${ins} registers=${currentRegisters}"
                                 }
                             }
