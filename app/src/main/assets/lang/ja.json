@@ -1128,5 +1128,11 @@
   "Keeps an adjacent pair of lenses streaming together for faster switching, only if both sustain the requested frame rate with correct colours. Whether it works depends on the phone's hardware; when it cannot be used, the original switching method is used instead.": "隣り合うレンズのペアを同時にアクティブに保ち、両方が正しい色で要求されたフレームレートを維持できる場合のみ、より速く切り替えます。動作するかはスマートフォンのハードウェアによります。使用できない場合は元の切り替え方法が使用されます。",
   "Force Multi-Camera Switch": "マルチカメラ切り替えを強制",
   "For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works.": "テスト用：遅延、低フレームレート、非対応ハードウェアでも元の方法に戻りません。目的のレンズペアを再試行し続け、プレビューが止まったり遅れたりする場合があります。",
-  "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "マルチカメラ切り替え強制がオン：元の方法ではなく目的のレンズペアを再試行中です。"
+  "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "マルチカメラ切り替え強制がオン：元の方法ではなく目的のレンズペアを再試行中です。",
+  "High-resolution preview (multi-camera)": "高解像度プレビュー（マルチカメラ）",
+  "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "実験的：写真と動画で、同じフレームレート確認により1920x1080のレンズペアストリームを試します。維持できない場合、このペアとモードは元の方法ではなく自動的に1280x720を使用します。下の状態に実際に使用中のストリームが表示されます。再試行で記憶された結果が消去されます。",
+  "Partner switch test": "パートナーレンズ切替テスト",
+  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "診断専用：カメラを閉じ、方法 A と B で超広角/望遠パートナーの切替を各方向5回テストしてからカメラを復元します。結果はここに表示され、診断ログに書き込まれます。",
+  "Running partner switch test…": "パートナーレンズ切替テストを実行中…",
+  "Partner switch test unavailable while recording, Live or capture is active.": "録画、Live、撮影中はパートナーレンズ切替テストを利用できません。"
 }

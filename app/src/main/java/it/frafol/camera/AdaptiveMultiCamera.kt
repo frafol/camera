@@ -1364,6 +1364,40 @@ object AdaptivePerformancePolicy {
         return wanted.takeIf { it in commonSizes }
     }
 
+    val highResolutionPreviewSize = AdaptiveStreamSize(1920, 1080)
+    val stablePreviewSize = AdaptiveStreamSize(1280, 720)
+
+    fun isHighResolutionPreviewSize(size: AdaptiveStreamSize?): Boolean =
+        size == highResolutionPreviewSize
+
+    /**
+     * Ordered pair-stream sizes for one candidate. The experimental
+     * high-resolution preview is Photo/Video only: 1920x1080 first,
+     * then the stable 1280x720 pair stream for the same pair/mode if
+     * 1080p cannot open or sustain the requested fps. Live keeps the
+     * stable stream. With the option off this is exactly the previous
+     * single stable variant.
+     */
+    fun previewVariantSizes(
+        highResolutionPreview: Boolean,
+        modeName: String,
+        enableStillCapture: Boolean,
+        exact: AdaptiveStreamSize,
+        commonSizes: Collection<AdaptiveStreamSize>
+    ): List<AdaptiveStreamSize> {
+        val stable = singleVariantSize(
+            enableStillCapture, exact, commonSizes
+        )
+        val highEligible = highResolutionPreview &&
+            (enableStillCapture || modeName.equals("VIDEO", true)) &&
+            highResolutionPreviewSize in commonSizes
+        return if (highEligible) {
+            listOfNotNull(highResolutionPreviewSize, stable).distinct()
+        } else {
+            listOfNotNull(stable)
+        }
+    }
+
     /**
      * Photo preview sizes, smallest adequate first. Still capture keeps
      * its own full-resolution JPEG reader, so the simultaneous preview
@@ -1510,6 +1544,108 @@ object AdaptiveSwapPolicy {
         activeLensIds: List<String>,
         desiredLensId: String
     ): Boolean = desiredLensId in activeLensIds
+}
+
+/** Partner-swap diagnostic sequences; diagnostic only, never a bind path. */
+enum class AdaptivePartnerDiagnosticMethod {
+    /** Main session keeps streaming while only the partner is replaced. */
+    A_MAIN_STREAMING,
+
+    /**
+     * Partner is replaced, main session is closed while its device stays
+     * open, the new partner device opens, then both sessions configure.
+     */
+    B_MAIN_SESSION_CLOSED
+}
+
+enum class AdaptivePartnerDiagnosticDirection {
+    ULTRA_WIDE_TO_TELE,
+    TELE_TO_ULTRA_WIDE
+}
+
+enum class AdaptivePartnerDiagnosticColour {
+    OK, GREEN, BLACK, UNKNOWN
+}
+
+data class AdaptivePartnerDiagnosticSwap(
+    val method: AdaptivePartnerDiagnosticMethod,
+    val direction: AdaptivePartnerDiagnosticDirection,
+    val iteration: Int,
+    val fromPartnerId: String,
+    val toPartnerId: String
+)
+
+object AdaptivePartnerDiagnosticPolicy {
+    const val STEP_TIMEOUT_MS = 3_000L
+    const val REPEATS_PER_DIRECTION = 5
+    const val STREAM_WIDTH = 1280
+    const val STREAM_HEIGHT = 720
+
+    /**
+     * Real directly-openable main / ultra-wide / tele lenses. A hidden
+     * physical child is never opened directly by the diagnostic.
+     */
+    fun selectLenses(
+        lenses: List<CameraLens>,
+        openableIds: Set<String>
+    ): Triple<CameraLens, CameraLens, CameraLens>? {
+        val openable = lenses.filter { it.id in openableIds }
+        val main = openable.filter { it.type == LensType.WIDE }
+            .minByOrNull { kotlin.math.abs(it.opticalZoomFactor - 1f) }
+            ?: return null
+        val ultraWide = openable.filter {
+            it.type == LensType.ULTRAWIDE && it.id != main.id
+        }.minByOrNull { it.opticalZoomFactor } ?: return null
+        val tele = openable.filter {
+            it.type == LensType.TELEPHOTO &&
+                it.id != main.id && it.id != ultraWide.id
+        }.maxByOrNull { it.opticalZoomFactor } ?: return null
+        return Triple(main, ultraWide, tele)
+    }
+
+    /** Five swaps in each direction per method, alternating partner. */
+    fun plans(
+        ultraWideId: String,
+        teleId: String
+    ): List<AdaptivePartnerDiagnosticSwap> =
+        AdaptivePartnerDiagnosticMethod.entries.flatMap { method ->
+            (1..REPEATS_PER_DIRECTION).flatMap { iteration ->
+                listOf(
+                    AdaptivePartnerDiagnosticSwap(
+                        method,
+                        AdaptivePartnerDiagnosticDirection
+                            .ULTRA_WIDE_TO_TELE,
+                        iteration, ultraWideId, teleId
+                    ),
+                    AdaptivePartnerDiagnosticSwap(
+                        method,
+                        AdaptivePartnerDiagnosticDirection
+                            .TELE_TO_ULTRA_WIDE,
+                        iteration, teleId, ultraWideId
+                    )
+                )
+            }
+        }
+
+    fun classifyColour(
+        meanRgb: List<Float>,
+        greenDetected: Boolean
+    ): AdaptivePartnerDiagnosticColour {
+        if (greenDetected) return AdaptivePartnerDiagnosticColour.GREEN
+        if (meanRgb.size < 3 || meanRgb.any { !it.isFinite() }) {
+            return AdaptivePartnerDiagnosticColour.UNKNOWN
+        }
+        val red = meanRgb[0]
+        val green = meanRgb[1]
+        val blue = meanRgb[2]
+        return when {
+            AdaptiveColourProofPolicy.isChromaZeroGreen(red, green, blue) ->
+                AdaptivePartnerDiagnosticColour.GREEN
+            maxOf(red, green, blue) < 0.01f ->
+                AdaptivePartnerDiagnosticColour.BLACK
+            else -> AdaptivePartnerDiagnosticColour.OK
+        }
+    }
 }
 
 /**

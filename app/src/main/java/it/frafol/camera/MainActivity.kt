@@ -993,6 +993,9 @@ private class CameraInterfaceUiState {
     lateinit var adaptiveFallbackStatusForMode: () -> String?
     lateinit var adaptiveRuntimeRetryGate: AdaptiveRuntimeRetryGate
     lateinit var adaptiveSessionDisabledRef: BooleanArray
+    lateinit var adaptivePartnerDiagnosticState: MutableState<String?>
+    lateinit var adaptivePartnerDiagnosticRunningState: MutableState<Boolean>
+    lateinit var runAdaptivePartnerDiagnostic: () -> Unit
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
     lateinit var applyEvOnly: () -> Unit
@@ -1376,11 +1379,21 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var adaptiveActive by adaptiveActiveState
     val adaptiveStatusState = remember { mutableStateOf<String?>(null) }
     var adaptiveStatusText by adaptiveStatusState
+    val adaptivePartnerDiagnosticState =
+        remember { mutableStateOf<String?>(null) }
+    var adaptivePartnerDiagnosticText by adaptivePartnerDiagnosticState
+    val adaptivePartnerDiagnosticRunningState =
+        remember { mutableStateOf(false) }
+    var adaptivePartnerDiagnosticRunning by
+        adaptivePartnerDiagnosticRunningState
     val adaptiveStatusUiRef = remember {
         arrayOf<Any?>(null, 0L, null)
     }
     val adaptiveSettingSeenRef = remember {
-        booleanArrayOf(settings.experimentalAdaptiveMultiCamera)
+        booleanArrayOf(
+            settings.experimentalAdaptiveMultiCamera,
+            settings.highResolutionAdaptivePreview
+        )
     }
     // Runtime adaptive failure: suspend the session and retry adaptive
     // once; a second failure disables adaptive for this app session
@@ -4239,11 +4252,18 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.forceAdaptiveMode =
             settings.experimentalAdaptiveMultiCamera &&
                 settings.forceAdaptiveMultiCamera
+        camera2Engine.highResolutionAdaptivePreview =
+            settings.experimentalAdaptiveMultiCamera &&
+                settings.highResolutionAdaptivePreview
         if (adaptiveSettingSeenRef[0] !=
-            settings.experimentalAdaptiveMultiCamera
+            settings.experimentalAdaptiveMultiCamera ||
+            adaptiveSettingSeenRef[1] !=
+                settings.highResolutionAdaptivePreview
         ) {
             adaptiveSettingSeenRef[0] =
                 settings.experimentalAdaptiveMultiCamera
+            adaptiveSettingSeenRef[1] =
+                settings.highResolutionAdaptivePreview
             // Toggling the experiment rebinds through the new route (or
             // back to the exact original route when turned off), with
             // the same deferral as rebindIfNotRecording (declared later,
@@ -5726,6 +5746,8 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!adaptiveEligible()) return false
         camera2Engine.forceAdaptiveMode =
             settings.forceAdaptiveMultiCamera
+        camera2Engine.highResolutionAdaptivePreview =
+            settings.highResolutionAdaptivePreview
         val lenses = effectiveLenses()
         val desired = desiredCameraLens(startZoom)
             ?: lenses.firstOrNull { it.id == cameraIdOverride }
@@ -7218,6 +7240,122 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         scope.launch {
             bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
+        }
+    }
+
+    /**
+     * Settings-only partner-swap diagnostic. It never runs during
+     * recording/Live/capture, closes CameraX/Dual/Camera2 under the
+     * bind mutex, lets the engine test direct PRIVATE 1280x720
+     * partner sequences, then restores the normal bind in all paths.
+     */
+    fun runAdaptivePartnerDiagnostic() {
+        if (adaptivePartnerDiagnosticRunning) return
+        if (!settings.experimentalAdaptiveMultiCamera || isFrontCamera ||
+            recordingActive() || liveStatus.isRunning ||
+            liveStatus.isStarting || captureAcquisitionActive()
+        ) {
+            adaptivePartnerDiagnosticText = tr(
+                "Partner switch test unavailable while recording, " +
+                    "Live or capture is active."
+            )
+            return
+        }
+        val lenses = effectiveLenses()
+        val unavailable =
+            camera2Engine.adaptivePartnerDiagnosticUnavailableReason(
+                lenses
+            )
+        if (unavailable != null) {
+            adaptivePartnerDiagnosticText =
+                "Partner diagnostic unavailable: $unavailable"
+            AppLog.w(
+                "AdaptiveMultiCamera",
+                adaptivePartnerDiagnosticText ?: unavailable
+            )
+            return
+        }
+        adaptivePartnerDiagnosticRunning = true
+        adaptivePartnerDiagnosticText =
+            tr("Running partner switch test…")
+        scope.launch {
+            var summary: String? = null
+            try {
+                bindMutex.withLock {
+                    if (recordingActive() || liveStatus.isRunning ||
+                        liveStatus.isStarting ||
+                        captureAcquisitionActive()
+                    ) {
+                        summary = tr(
+                            "Partner switch test unavailable while " +
+                                "recording, Live or capture is active."
+                        )
+                        return@withLock
+                    }
+                    isSwitchingLens = true
+                    cameraError = null
+                    val previousCamera = currentCamera
+                    currentCamera = null
+                    observedZoom?.removeObserver(zoomObserver)
+                    observedZoom = null
+                    try {
+                        cameraProvider?.unbindAll()
+                    } catch (_: Exception) {}
+                    val cameraXClosed =
+                        awaitCameraClosed(previousCamera, 3_000L)
+                    AppLog.i(
+                        "AdaptiveMultiCamera",
+                        "PartnerDiagnostic closeAppCameraX " +
+                            "success=$cameraXClosed " +
+                            "hadCamera=${previousCamera != null}"
+                    )
+                    if (dualActive) {
+                        dualEngine.stopAndAwait()
+                        dualActive = false
+                        dualRecording = false
+                    }
+                    camera2Active = false
+                    camera2Recording = false
+                    summary = if (!cameraXClosed) {
+                        "Partner diagnostic aborted: CameraX camera " +
+                            "did not reach CLOSED within 3000ms; " +
+                            "restoring normal camera"
+                    } else {
+                        camera2Engine.runAdaptivePartnerDiagnostic(
+                            lenses
+                        ) { progress ->
+                            runOnMain {
+                                adaptivePartnerDiagnosticText = progress
+                            }
+                        }
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                summary = "Partner diagnostic cancelled; " +
+                    "restoring normal camera"
+                throw cancelled
+            } catch (error: Throwable) {
+                summary = "Partner diagnostic failed: " +
+                    "${error.javaClass.simpleName}:${error.message}; " +
+                    "restoring normal camera"
+                AppLog.e(
+                    "AdaptiveMultiCamera",
+                    "Partner diagnostic failed",
+                    error
+                )
+            } finally {
+                isSwitchingLens = false
+                adaptivePartnerDiagnosticText = summary
+                adaptivePartnerDiagnosticRunning = false
+                if (!recordingActive() && !liveStatus.isRunning &&
+                    !liveStatus.isStarting
+                ) {
+                    bindCameraForLens(
+                        selectedLens, isFrontCamera,
+                        zoomTargetRef[0], selectedLensId
+                    )
+                }
+            }
         }
     }
 
@@ -9945,6 +10083,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.adaptiveFallbackStatusForMode = ::adaptiveFallbackStatusForMode
     ui.adaptiveRuntimeRetryGate = adaptiveRuntimeRetryGate
     ui.adaptiveSessionDisabledRef = adaptiveSessionDisabledRef
+    ui.adaptivePartnerDiagnosticState = adaptivePartnerDiagnosticState
+    ui.adaptivePartnerDiagnosticRunningState =
+        adaptivePartnerDiagnosticRunningState
+    ui.runAdaptivePartnerDiagnostic = ::runAdaptivePartnerDiagnostic
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
     ui.applyEvOnly = ::applyEvOnly
@@ -12407,6 +12549,12 @@ micChooserOptions?.let { options ->
                 onExportAdaptiveDiagnostics = {
                     camera2Engine.adaptiveDiagnosticsJson()
                 },
+                adaptivePartnerDiagnostic =
+                    ui.adaptivePartnerDiagnosticState.value,
+                adaptivePartnerDiagnosticRunning =
+                    ui.adaptivePartnerDiagnosticRunningState.value,
+                onRunAdaptivePartnerDiagnostic =
+                    ui.runAdaptivePartnerDiagnostic,
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
                 onPerformanceModeChanged = { rebindIfNotRecording() },

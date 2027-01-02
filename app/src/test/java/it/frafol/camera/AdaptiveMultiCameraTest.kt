@@ -1196,6 +1196,10 @@ class AdaptiveMultiCameraTest {
             displayedLensId = "3",
             width = 1280,
             height = 720,
+            savedStillWidth = 4000,
+            savedStillHeight = 3000,
+            savedVideoWidth = 1080,
+            savedVideoHeight = 1920,
             fps = 30,
             outputType = AdaptiveOutputType.YUV_420_888,
             sourceFps = mapOf("3" to 29.5f),
@@ -1204,6 +1208,9 @@ class AdaptiveMultiCameraTest {
             processCpuPercent = 137f,
             thermalStatus = "light"
         ).describe()
+        assertTrue(text.contains("pair stream 1280x720@30"))
+        assertTrue(text.contains("saved JPEG 4000x3000"))
+        assertTrue(text.contains("saved video 1080x1920"))
         assertTrue(text.contains("cpu=137%"))
         assertTrue(text.contains("thermal=light"))
         assertTrue(text.contains("last switch 42 ms"))
@@ -1427,6 +1434,73 @@ class AdaptiveMultiCameraTest {
                 enableStillCapture = false,
                 exact = AdaptiveStreamSize(640, 360),
                 commonSizes = common
+            )
+        )
+    }
+
+    @Test
+    fun highResolutionPreviewFallsBackTo720ForSamePairMode() {
+        val common = listOf(
+            AdaptiveStreamSize(1920, 1080),
+            AdaptiveStreamSize(1280, 720),
+            AdaptiveStreamSize(640, 360)
+        )
+        // Photo and Video try 1080p first, then stable 720p.
+        for ((mode, still) in listOf("PHOTO" to true, "VIDEO" to false)) {
+            assertEquals(
+                listOf(
+                    AdaptiveStreamSize(1920, 1080),
+                    AdaptiveStreamSize(1280, 720)
+                ),
+                AdaptivePerformancePolicy.previewVariantSizes(
+                    highResolutionPreview = true,
+                    modeName = mode,
+                    enableStillCapture = still,
+                    exact = AdaptiveStreamSize(3840, 2160),
+                    commonSizes = common
+                )
+            )
+        }
+        // Live and option-off keep exactly the stable 720p stream.
+        for ((enabled, mode, still) in listOf(
+            Triple(true, "LIVE", false),
+            Triple(false, "PHOTO", true),
+            Triple(false, "VIDEO", false)
+        )) {
+            assertEquals(
+                listOf(AdaptiveStreamSize(1280, 720)),
+                AdaptivePerformancePolicy.previewVariantSizes(
+                    highResolutionPreview = enabled,
+                    modeName = mode,
+                    enableStillCapture = still,
+                    exact = AdaptiveStreamSize(1920, 1080),
+                    commonSizes = common
+                )
+            )
+        }
+        // No common exact 1920x1080 (1088 is a different stream size):
+        // stable 720p only, no invented substitute.
+        assertEquals(
+            listOf(AdaptiveStreamSize(1280, 720)),
+            AdaptivePerformancePolicy.previewVariantSizes(
+                highResolutionPreview = true,
+                modeName = "VIDEO",
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(1920, 1080),
+                commonSizes = listOf(
+                    AdaptiveStreamSize(1920, 1088),
+                    AdaptiveStreamSize(1280, 720)
+                )
+            )
+        )
+        assertTrue(
+            AdaptivePerformancePolicy.isHighResolutionPreviewSize(
+                AdaptiveStreamSize(1920, 1080)
+            )
+        )
+        assertFalse(
+            AdaptivePerformancePolicy.isHighResolutionPreviewSize(
+                AdaptiveStreamSize(1280, 720)
             )
         )
     }
@@ -1899,6 +1973,93 @@ class AdaptiveMultiCameraTest {
         )
         assertFalse(
             AdaptiveSwapPolicy.isSameActiveGroup(listOf("2", "0"), "3")
+        )
+    }
+
+    @Test
+    fun partnerDiagnosticPlansFiveEachDirectionForBothMethods() {
+        val plans = AdaptivePartnerDiagnosticPolicy.plans("2", "3")
+        assertEquals(20, plans.size)
+        for (method in AdaptivePartnerDiagnosticMethod.entries) {
+            val methodPlans = plans.filter { it.method == method }
+            assertEquals(10, methodPlans.size)
+            assertEquals(
+                5,
+                methodPlans.count {
+                    it.direction ==
+                        AdaptivePartnerDiagnosticDirection
+                            .ULTRA_WIDE_TO_TELE
+                }
+            )
+            assertEquals(
+                5,
+                methodPlans.count {
+                    it.direction ==
+                        AdaptivePartnerDiagnosticDirection
+                            .TELE_TO_ULTRA_WIDE
+                }
+            )
+            assertEquals(
+                listOf("2", "3", "2", "3"),
+                methodPlans.take(4).map { it.fromPartnerId }
+            )
+        }
+        assertEquals(
+            3_000L, AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+        )
+    }
+
+    @Test
+    fun partnerDiagnosticSelectsOnlyDirectlyOpenableRealLenses() {
+        fun lens(id: String, factor: Float, type: LensType) =
+            CameraLens(id, factor, id, type, 1f, 0f)
+        val lenses = listOf(
+            lens("hidden-uw", 0.5f, LensType.ULTRAWIDE),
+            lens("2", 0.6f, LensType.ULTRAWIDE),
+            lens("0", 1f, LensType.WIDE),
+            lens("3", 3f, LensType.TELEPHOTO),
+            lens("4", 5f, LensType.TELEPHOTO)
+        )
+        val selected = AdaptivePartnerDiagnosticPolicy.selectLenses(
+            lenses, setOf("2", "0", "3", "4")
+        )
+        assertEquals("0", selected?.first?.id)
+        assertEquals("2", selected?.second?.id)
+        assertEquals("4", selected?.third?.id)
+        assertEquals(
+            null,
+            AdaptivePartnerDiagnosticPolicy.selectLenses(
+                lenses, setOf("0", "3")
+            )
+        )
+    }
+
+    @Test
+    fun partnerDiagnosticClassifiesGreenBlackAndUnknown() {
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.GREEN,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0f, 0.5f, 0f), greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.BLACK,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0.001f, 0.002f, 0.001f),
+                greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.OK,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0.2f, 0.25f, 0.2f), greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.UNKNOWN,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                emptyList(), greenDetected = false
+            )
         )
     }
 }
