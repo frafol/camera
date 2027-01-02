@@ -5754,7 +5754,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             else -> selectedRes
         }
         camera2Engine.preferredVideoMime = settings.videoCodec.mime
-        val cfg = if (photoSession) {
+        var cfg = if (photoSession) {
             camera2Engine.negotiateForPhoto(
                 desired.id, settings.photoAspectRatio.ratioValue,
                 TransitionTuning.performanceMode
@@ -5776,13 +5776,49 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         if (!photoSession && (cfg.res != requestedResolution ||
                 cfg.targetFps != requestedFps)
         ) {
-            // No silent resolution/FPS downgrade for the experiment: the
-            // original route negotiates (and downgrades honestly) itself.
+            // Stability first in Video: if the destination lens cannot
+            // negotiate the exact selected format, the pair still has
+            // to reach that lens. Returning here left the previous
+            // ultra-wide+main pair open (its negotiation had succeeded)
+            // and zooming to tele stayed a main-sensor crop forever,
+            // with force mode retrying the same impossible format.
+            // Fall back to the stable 720p30 format instead and say
+            // so in the status; the active labels below follow cfg.
+            // Live keeps the exact-format contract: its stream format
+            // is negotiated with the viewer.
+            val stableFps = minOf(requestedFps, 30)
+            val stableCfg = if (captureMode == CaptureMode.VIDEO) {
+                camera2Engine.negotiateAny(
+                    id = desired.id,
+                    preferred = VideoRes.HD_720,
+                    targetFps = stableFps,
+                    allowFpsFallback = false,
+                    exactResolution = true
+                )
+            } else {
+                null
+            }
+            if (stableCfg == null || stableCfg.res != VideoRes.HD_720 ||
+                stableCfg.targetFps != stableFps
+            ) {
+                adaptiveStatusText =
+                    "original method; fallback: adaptive group would need " +
+                        "${cfg.res}@${cfg.targetFps} instead of " +
+                        "$requestedResolution@$requestedFps"
+                return false
+            }
+            AppLog.w(
+                "AdaptiveMultiCamera",
+                "stable format fallback lens=${desired.id} " +
+                    "$requestedResolution@$requestedFps -> " +
+                    "${stableCfg.res}@${stableCfg.targetFps}"
+            )
             adaptiveStatusText =
-                "original method; fallback: adaptive group would need " +
-                    "${cfg.res}@${cfg.targetFps} instead of " +
-                    "$requestedResolution@$requestedFps"
-            return false
+                "adaptive stable format ${stableCfg.res}@" +
+                    "${stableCfg.targetFps} (selected " +
+                    "$requestedResolution@$requestedFps unavailable " +
+                    "on lens ${desired.id})"
+            cfg = stableCfg
         }
         camera2Active = true
         val surface = if (captureMode == CaptureMode.LIVE) {
@@ -6580,19 +6616,50 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ): Pair<Boolean, Boolean> {
         if (!front && adaptiveEligible()) {
             var attempt = 0
+            var retryLens = lens
+            var retryZoom = startZoom
+            var retryCameraId = cameraIdOverride
             while (true) {
                 attempt++
-                if (bindAdaptive(lens, startZoom, cameraIdOverride)) {
+                if (bindAdaptive(retryLens, retryZoom, retryCameraId)) {
                     return true to currentLogicalMode
                 }
                 if (!settings.forceAdaptiveMultiCamera ||
                     !settings.experimentalAdaptiveMultiCamera) break
+                // Latest destination wins: if the user already zoomed
+                // back inside the pair that is still open, stop
+                // retrying the stale destination and keep that pair
+                // instead of holding bindMutex against every later
+                // switch. A different outside destination retargets
+                // the retry instead of being lost behind this loop.
+                val latestZoom = zoomTargetRef[0]
+                val latestDesired = desiredCameraLens(latestZoom)
+                if (latestDesired != null &&
+                    camera2Engine.adaptiveContains(latestDesired.id)
+                ) {
+                    AppLog.i("AdaptiveMultiCamera",
+                        "FORCE adaptive retry stopped: latest zoom " +
+                            "$latestZoom is inside the open pair")
+                    camera2Active = true
+                    adaptiveActive = true
+                    adaptiveStatusText =
+                        camera2Engine.adaptiveStatus.describe()
+                    return true to currentLogicalMode
+                }
+                if (latestDesired != null &&
+                    latestDesired.id != retryCameraId &&
+                    kotlin.math.abs(latestZoom - retryZoom) > 0.001f
+                ) {
+                    retryLens = latestDesired.type
+                    retryZoom = latestZoom
+                    retryCameraId = latestDesired.id
+                }
                 adaptiveStatusText =
                     "FORCE adaptive retrying destination pair " +
                         "(attempt $attempt); no original fallback"
                 AppLog.w("AdaptiveMultiCamera",
                     "FORCE adaptive bind failed attempt=$attempt " +
-                        "zoom=$startZoom; retrying destination pair")
+                        "zoom=$retryZoom; retrying destination pair")
                 delay(1_000L)
             }
         }

@@ -440,6 +440,27 @@ enum class AdaptiveCacheDecision {
 }
 
 /**
+ * Force mode retries the destination pair, not a variant already
+ * proven deterministically bad: a deterministic failure stays
+ * skipped even when forced, so another variant/pair can be tried
+ * instead of looping on the same configure/no-frame failure.
+ * Temporary failures (busy/timeout/borderline) are retried when
+ * forced, because testing through lag is the point of the option.
+ */
+object AdaptiveCachePolicy {
+    fun effectiveDecision(
+        decision: AdaptiveCacheDecision,
+        forceAdaptiveMode: Boolean
+    ): AdaptiveCacheDecision = when {
+        decision ==
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE ->
+            decision
+        forceAdaptiveMode -> AdaptiveCacheDecision.ATTEMPT
+        else -> decision
+    }
+}
+
+/**
  * Identity of one attempted configuration. Every field that could change
  * the outcome is part of the key: build [fingerprint] and [apiLevel] (HAL
  * behaviour changes across updates), the camera [cameraIds] (the pair/group
@@ -1314,21 +1335,31 @@ object AdaptivePerformancePolicy {
     }
 
     /**
-     * The single stream variant tried for one group. Photo uses
-     * exactly 1280x720 preview streams (still capture keeps its own
-     * full-resolution JPEG reader); Video/Live use exactly the
-     * negotiated size. If that variant is rejected for fps the group
-     * is not retried at other resolutions.
+     * The single stream variant tried for one group: 1280x720 in
+     * Photo, Video and Live alike (still capture keeps its own
+     * full-resolution JPEG reader; the Video/Live encoder keeps the
+     * negotiated output size and GL scales the pair stream to it).
+     * Field evidence is that adjacent concurrent PRIVATE pairs
+     * sustain the rate at 720p in Photo, while requiring both Video
+     * sensors to stream at the exact negotiated 1080p/4K size let
+     * ultra-wide+main open but made main+tele fail and restore the
+     * old pair, so zooming to tele stayed a main-sensor crop.
+     * Stability first: one adequate variant, no resolution ladder
+     * after a rejection. A negotiated size smaller than 720p is
+     * kept as-is instead of upscaling the camera stream.
      */
     fun singleVariantSize(
         enableStillCapture: Boolean,
         exact: AdaptiveStreamSize,
         commonSizes: Collection<AdaptiveStreamSize>
     ): AdaptiveStreamSize? {
-        val wanted = if (enableStillCapture) {
-            AdaptiveStreamSize(1280, 720)
-        } else {
+        val stable = AdaptiveStreamSize(1280, 720)
+        val wanted = if (!enableStillCapture &&
+            exact.pixels < stable.pixels
+        ) {
             exact
+        } else {
+            stable
         }
         return wanted.takeIf { it in commonSizes }
     }

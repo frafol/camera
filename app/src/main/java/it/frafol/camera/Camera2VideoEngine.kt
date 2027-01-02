@@ -3724,11 +3724,22 @@ class Camera2VideoEngine(private val context: Context) {
         fingerprint = Build.FINGERPRINT ?: "",
         appVersion = BuildConfig.VERSION_NAME,
         modeName = modeName,
-        resolution = if (enableStillCapture) {
-            AdaptiveStreamSize(1280, 720)
-        } else {
-            AdaptiveStreamSize(cfg.recordSize.width, cfg.recordSize.height)
-        },
+        // The pair stream is the stable 720p variant in every mode
+        // (a smaller negotiated size is kept), so a remembered
+        // unsupported state describes the configuration actually
+        // attempted, not the encoder output size.
+        resolution = AdaptivePerformancePolicy.singleVariantSize(
+            enableStillCapture = enableStillCapture,
+            exact = AdaptiveStreamSize(
+                cfg.recordSize.width, cfg.recordSize.height
+            ),
+            commonSizes = listOf(
+                AdaptiveStreamSize(1280, 720),
+                AdaptiveStreamSize(
+                    cfg.recordSize.width, cfg.recordSize.height
+                )
+            )
+        ),
         fps = cfg.targetFps,
         stillCapture = enableStillCapture
     )
@@ -4929,8 +4940,8 @@ class Camera2VideoEngine(private val context: Context) {
                 )
                 if (variants.isEmpty()) {
                     results += "${attempt.identity}: no single-variant stream " +
-                        "(Photo requires common 1280x720, Video/Live the " +
-                        "negotiated size)"
+                        "(requires a common 1280x720 PRIVATE size, or " +
+                        "the smaller negotiated size)"
                 }
                 variants.map { AdaptiveCandidate(attempt, lenses, it) }
             }
@@ -4992,22 +5003,23 @@ class Camera2VideoEngine(private val context: Context) {
             // The variant identity is part of the deterministic key:
             // a rejected 4-lens JPEG combination must not block the
             // same group without still readers.
-            // Logical entries keep the v4 schema so a cached green
-            // logical-physical YUV failure stays remembered across
-            // this update; concurrent semantics changed again
-            // (pair before triple, sustained large-group proof), so
-            // concurrent uses v6. A triple failure recorded under v6
-            // stays remembered for this fingerprint+app version.
+            // v8: Video/Live pair streams moved from the exact
+            // negotiated size to the stable common 720p variant
+            // Photo already proved, so failures recorded against
+            // the exact-size Video configuration must not block
+            // the new one.
             val variantKey = cacheKey.copy(
                 mode = modeName + "|" +
                     if (attempt.strategy ==
                         AdaptiveStrategy.LOGICAL_PHYSICAL
-                    ) "stable-v7" else "stable-v7" +
+                    ) "stable-v8" else "stable-v8" +
                     "|" + variant.identity
             )
-            when (if (forceAdaptiveMode) AdaptiveCacheDecision.ATTEMPT
-            else adaptiveCache.decisionFor(
-                variantKey, SystemClock.elapsedRealtime()
+            when (AdaptiveCachePolicy.effectiveDecision(
+                adaptiveCache.decisionFor(
+                    variantKey, SystemClock.elapsedRealtime()
+                ),
+                forceAdaptiveMode
             )) {
                 AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE -> {
                     results += "${attempt.identity} ${variant.identity}: " +
@@ -5174,6 +5186,40 @@ class Camera2VideoEngine(private val context: Context) {
         return false
     }
 
+    /**
+     * Stream use case to declare for one adaptive output, or null to
+     * declare none. Only values the device itself advertises in
+     * SCALER_AVAILABLE_STREAM_USE_CASES are used: declaring
+     * VIDEO_RECORD on a sensor/combination that does not list it
+     * can fail session configuration, which is one way the Video
+     * main+tele pair died while Photo (PREVIEW) opened. The GL
+     * surface is a preview-style consumer, so PREVIEW is the honest
+     * fallback when the preferred value is not advertised.
+     */
+    private fun adaptiveStreamUseCase(
+        deviceId: String,
+        preferred: Long
+    ): Long? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return null
+        }
+        val available = try {
+            manager.getCameraCharacteristics(deviceId)
+                .get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)
+                ?.toList().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val preview =
+            CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW
+                .toLong()
+        return when {
+            preferred in available -> preferred
+            preview in available -> preview
+            else -> null
+        }
+    }
+
     private suspend fun tryAdaptiveAttempt(
         attempt: AdaptiveAttempt,
         lenses: List<CameraLens>,
@@ -5323,15 +5369,18 @@ class Camera2VideoEngine(private val context: Context) {
                     if (Build.VERSION.SDK_INT >=
                         Build.VERSION_CODES.TIRAMISU
                     ) {
-                        try {
-                            setStreamUseCase(
-                                if (variant.withStillReaders) {
-                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()
-                                } else {
-                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()
-                                }
-                            )
-                        } catch (_: Exception) {}
+                        adaptiveStreamUseCase(
+                            deviceId,
+                            if (variant.withStillReaders) {
+                                CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()
+                            } else {
+                                CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()
+                            }
+                        )?.let { useCase ->
+                            try {
+                                setStreamUseCase(useCase)
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             surfacesByDevice.getOrPut(deviceId) { mutableListOf() } += surface
@@ -5347,11 +5396,14 @@ class Camera2VideoEngine(private val context: Context) {
                         if (Build.VERSION.SDK_INT >=
                             Build.VERSION_CODES.TIRAMISU
                         ) {
-                            try {
-                                setStreamUseCase(
-                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
-                                )
-                            } catch (_: Exception) {}
+                            adaptiveStreamUseCase(
+                                deviceId,
+                                CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
+                            )?.let { useCase ->
+                                try {
+                                    setStreamUseCase(useCase)
+                                } catch (_: Exception) {}
+                            }
                         }
                     }
                 }
@@ -5369,11 +5421,14 @@ class Camera2VideoEngine(private val context: Context) {
                         if (Build.VERSION.SDK_INT >=
                             Build.VERSION_CODES.TIRAMISU
                         ) {
-                            try {
-                                setStreamUseCase(
-                                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
-                                )
-                            } catch (_: Exception) {}
+                            adaptiveStreamUseCase(
+                                parentId,
+                                CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE.toLong()
+                            )?.let { useCase ->
+                                try {
+                                    setStreamUseCase(useCase)
+                                } catch (_: Exception) {}
+                            }
                         }
                     }
             }
@@ -5882,8 +5937,8 @@ class Camera2VideoEngine(private val context: Context) {
     ).copy(
         mode = modeName + "|" +
             if (attempt.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL) {
-                "stable-v4"
-            } else "stable-v6" +
+                "stable-v8"
+            } else "stable-v8" +
             "|" + variant.identity
     )
 
