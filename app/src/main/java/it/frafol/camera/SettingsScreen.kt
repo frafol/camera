@@ -121,6 +121,9 @@ fun FullProSettingsScreen(
     adaptiveUnsupportedReason: String? = null,
     onAdaptiveRetry: (() -> Unit)? = null,
     onExportAdaptiveDiagnostics: (() -> String)? = null,
+    adaptivePartnerDiagnostic: String? = null,
+    adaptivePartnerDiagnosticRunning: Boolean = false,
+    onRunAdaptivePartnerDiagnostic: (() -> Unit)? = null,
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
@@ -409,7 +412,8 @@ fun FullProSettingsScreen(
                                 (adaptiveStatus != null ||
                                     adaptiveUnsupportedReason != null ||
                                     onAdaptiveRetry != null ||
-                                    onExportAdaptiveDiagnostics != null)
+                                    onExportAdaptiveDiagnostics != null ||
+                                    onRunAdaptivePartnerDiagnostic != null)
                             ) {
                                 SettingsGroupLabel(tr("Multi-Camera Switch status"))
                                 if (adaptiveUnsupportedReason != null) {
@@ -429,7 +433,10 @@ fun FullProSettingsScreen(
                                         lineHeight = 15.sp
                                     )
                                 }
-                                if (onAdaptiveRetry != null || onExportAdaptiveDiagnostics != null) {
+                                if (onAdaptiveRetry != null ||
+                                    onExportAdaptiveDiagnostics != null ||
+                                    onRunAdaptivePartnerDiagnostic != null
+                                ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (onAdaptiveRetry != null) {
                                             TextButton(onClick = onAdaptiveRetry) {
@@ -444,6 +451,37 @@ fun FullProSettingsScreen(
                                             }) {
                                                 Text(tr("Export diagnostics"))
                                             }
+                                        }
+                                    }
+                                    if (onRunAdaptivePartnerDiagnostic != null) {
+                                        Text(
+                                            tr("Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log."),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp
+                                        )
+                                        TextButton(
+                                            onClick = onRunAdaptivePartnerDiagnostic,
+                                            enabled = !adaptivePartnerDiagnosticRunning &&
+                                                !recordingActive
+                                        ) {
+                                            Text(
+                                                tr(
+                                                    if (adaptivePartnerDiagnosticRunning) {
+                                                        "Running partner switch test…"
+                                                    } else {
+                                                        "Partner switch test"
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        if (adaptivePartnerDiagnostic != null) {
+                                            Text(
+                                                adaptivePartnerDiagnostic,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp
+                                            )
                                         }
                                     }
                                 }

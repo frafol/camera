@@ -36,6 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -112,6 +116,12 @@ class Camera2VideoEngine(private val context: Context) {
     private val negotiateCache = java.util.concurrent.ConcurrentHashMap<String, VideoConfig>()
     private val negotiateMisses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val busy: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Last StateCallback timestamps, for diagnostic close/open proof. */
+    private val deviceOpenedAtMs =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val deviceClosedAtMs =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile private var lastAdaptivePartnerDiagnosticSummary: String? = null
     private val availability = object : CameraManager.AvailabilityCallback() {
         override fun onCameraAvailable(cameraId: String) { busy.remove(cameraId) }
         override fun onCameraUnavailable(cameraId: String) {
@@ -1100,6 +1110,7 @@ class Camera2VideoEngine(private val context: Context) {
             @Suppress("MissingPermission")
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    deviceOpenedAtMs[id] = SystemClock.elapsedRealtime()
                     if (cont.isActive) cont.resume(camera) else camera.close()
                 }
                 override fun onDisconnected(camera: CameraDevice) {
@@ -1112,6 +1123,7 @@ class Camera2VideoEngine(private val context: Context) {
                     if (cont.isActive) cont.resume(null) else if (device === camera) fatal("Camera error ($error)")
                 }
                 override fun onClosed(camera: CameraDevice) {
+                    deviceClosedAtMs[id] = SystemClock.elapsedRealtime()
                     if (device === camera) device = null
                 }
             }, handler)
@@ -3921,7 +3933,9 @@ class Camera2VideoEngine(private val context: Context) {
                 "stableGroupV3=PRIVATE SurfaceTexture/OES first, " +
                     "YUV_420_888 fallback; every group sensor targeted " +
                     "from the first frame, no target add/remove in use; " +
-                    "colour and fps proof required for every sensor"
+                    "colour and fps proof required for every sensor",
+                "partnerDiagnostic=" +
+                    (lastAdaptivePartnerDiagnosticSummary ?: "not run")
             )
         // engineStatus is the last *active* group even when the
         // camera is currently closed/paused; currentEngineStatus says
@@ -3935,6 +3949,1173 @@ class Camera2VideoEngine(private val context: Context) {
             currentEngineStatus = adaptiveStatus.describe(),
             performance = lastAdaptivePerformance
         ).toJson()
+    }
+
+    // -----------------------------------------------------------------
+    // Partner-swap diagnostic (Settings, multi-camera on only).
+    //
+    // This is deliberately not a bind path: it closes the app camera,
+    // opens the real main/ultra-wide/tele IDs directly at PRIVATE
+    // 1280x720, and measures two partner replacement sequences five
+    // times in each direction. A keeps the main session streaming.
+    // B closes only the main session (its device stays open) before
+    // opening the new partner, then reconfigures both sessions. The
+    // caller restores the normal camera afterwards in all paths.
+    // -----------------------------------------------------------------
+
+    private class PartnerDiagnosticException(
+        val step: String,
+        val errorCode: Int?,
+        detail: String
+    ) : Exception(detail)
+
+    private class PartnerDiagnosticCallback(
+        val id: String
+    ) : CameraDevice.StateCallback() {
+        @Volatile var openedDevice: CameraDevice? = null
+        @Volatile var openedAtMs: Long = 0L
+        @Volatile var closedAtMs: Long = 0L
+        @Volatile var errorCode: Int? = null
+        @Volatile var disconnected: Boolean = false
+
+        override fun onOpened(camera: CameraDevice) {
+            openedDevice = camera
+            openedAtMs = SystemClock.elapsedRealtime()
+        }
+
+        override fun onDisconnected(camera: CameraDevice) {
+            disconnected = true
+            try { camera.close() } catch (_: Exception) {}
+        }
+
+        override fun onError(camera: CameraDevice, error: Int) {
+            errorCode = error
+            try { camera.close() } catch (_: Exception) {}
+        }
+
+        override fun onClosed(camera: CameraDevice) {
+            closedAtMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private data class PartnerDiagnosticStream(
+        val lens: CameraLens,
+        val callback: PartnerDiagnosticCallback,
+        var device: CameraDevice?,
+        var session: CameraCaptureSession?,
+        val surface: Surface
+    )
+
+    private data class PartnerDiagnosticState(
+        val mainLens: CameraLens,
+        var main: PartnerDiagnosticStream?,
+        var partner: PartnerDiagnosticStream?
+    )
+
+    private data class PartnerDiagnosticSwapResult(
+        val plan: AdaptivePartnerDiagnosticSwap,
+        val success: Boolean,
+        val stepsMs: Map<String, Long>,
+        val totalMs: Long,
+        val mainMaxFrameGapMs: Long,
+        val partnerColour: AdaptivePartnerDiagnosticColour,
+        val mainColour: AdaptivePartnerDiagnosticColour,
+        val partnerMeanRgb: List<Float>,
+        val mainMeanRgb: List<Float>,
+        val errorStep: String? = null,
+        val errorCode: Int? = null,
+        val errorDetail: String? = null
+    )
+
+    /** Null when the diagnostic can run; otherwise the exact reason. */
+    fun adaptivePartnerDiagnosticUnavailableReason(
+        lenses: List<CameraLens>
+    ): String? {
+        if (destroyed.get()) return "engine destroyed"
+        if (recording || recorder != null || logRecorder != null) {
+            return "recording active"
+        }
+        if (adaptiveLifecyclePaused) return "lifecycle paused"
+        val openableIds = try {
+            manager.cameraIdList.toSet()
+        } catch (e: Exception) {
+            return "cameraIdList failed: ${e.message}"
+        }
+        val selected = AdaptivePartnerDiagnosticPolicy.selectLenses(
+            lenses, openableIds
+        ) ?: return "directly openable main/ultra-wide/tele lenses " +
+            "not found in effective lenses=" +
+            lenses.map { "${it.id}:${it.type}:${it.opticalZoomFactor}" } +
+            " openable=$openableIds"
+        val wanted = Size(
+            AdaptivePartnerDiagnosticPolicy.STREAM_WIDTH,
+            AdaptivePartnerDiagnosticPolicy.STREAM_HEIGHT
+        )
+        for (lens in listOf(selected.first, selected.second, selected.third)) {
+            val privateSizes = streamSizesByFormat(
+                lens.id, ImageFormat.PRIVATE
+            )
+            if (wanted !in privateSizes) {
+                return "lens ${lens.id} does not advertise PRIVATE " +
+                    "${wanted.width}x${wanted.height}; sizes=" +
+                    privateSizes.joinToString(",") {
+                        "${it.width}x${it.height}"
+                    }
+            }
+        }
+        return null
+    }
+
+    suspend fun runAdaptivePartnerDiagnostic(
+        lenses: List<CameraLens>,
+        onProgress: (String) -> Unit = {}
+    ): String = adaptiveRebindMutex.withLock {
+        runAdaptivePartnerDiagnosticLocked(lenses, onProgress)
+    }
+
+    private suspend fun runAdaptivePartnerDiagnosticLocked(
+        lenses: List<CameraLens>,
+        onProgress: (String) -> Unit
+    ): String {
+        fun log(line: String, progress: Boolean = false) {
+            Log.i(tag, "PartnerDiagnostic $line")
+            if (progress) {
+                try { onProgress(line) } catch (_: Exception) {}
+            }
+        }
+        val unavailable = adaptivePartnerDiagnosticUnavailableReason(lenses)
+        if (unavailable != null) {
+            val summary = "Partner diagnostic unavailable: $unavailable"
+            lastAdaptivePartnerDiagnosticSummary = summary
+            log(summary, progress = true)
+            return summary
+        }
+        val selected = AdaptivePartnerDiagnosticPolicy.selectLenses(
+            lenses, manager.cameraIdList.toSet()
+        )!!
+        val mainLens = selected.first
+        val ultraWideLens = selected.second
+        val teleLens = selected.third
+        val header = "PRIVATE " +
+            "${AdaptivePartnerDiagnosticPolicy.STREAM_WIDTH}x" +
+            "${AdaptivePartnerDiagnosticPolicy.STREAM_HEIGHT} " +
+            "main=${mainLens.id}(${mainLens.opticalZoomFactor}x) " +
+            "ultraWide=${ultraWideLens.id}" +
+            "(${ultraWideLens.opticalZoomFactor}x) " +
+            "tele=${teleLens.id}(${teleLens.opticalZoomFactor}x) " +
+            "stepTimeoutMs=" +
+            AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+        log("start $header", progress = true)
+
+        val results = mutableListOf<PartnerDiagnosticSwapResult>()
+        val notes = mutableListOf<String>()
+        var currentState: PartnerDiagnosticState? = null
+        var abortRemaining = false
+        try {
+            val appIds = (
+                adaptiveDevices.keys +
+                    listOfNotNull(device?.id, cameraId, logicalParentId)
+                ).distinct()
+            appIds.forEach { deviceClosedAtMs.remove(it) }
+            val closeAppStartedAt = SystemClock.elapsedRealtime()
+            closeAll()
+            adaptiveTeardownInFlight = true
+            val diagnosticIds = listOf(
+                mainLens.id, ultraWideLens.id, teleLens.id
+            )
+            val closeAppDeadline = closeAppStartedAt +
+                AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+            while (SystemClock.elapsedRealtime() < closeAppDeadline) {
+                val appClosed = appIds.all {
+                    deviceClosedAtMs.containsKey(it) || it !in busy
+                }
+                val diagnosticAvailable =
+                    diagnosticIds.none { it in busy }
+                if (appClosed && diagnosticAvailable) break
+                kotlinx.coroutines.delay(10L)
+            }
+            val closeAppMs =
+                SystemClock.elapsedRealtime() - closeAppStartedAt
+            val appClosedIds = appIds.filter {
+                deviceClosedAtMs.containsKey(it)
+            }
+            val stillBusy = diagnosticIds.filter { it in busy }
+            log(
+                "closeAppCamera success=${stillBusy.isEmpty()} " +
+                    "elapsedMs=$closeAppMs appIds=$appIds " +
+                    "onClosedIds=$appClosedIds stillBusy=$stillBusy"
+            )
+            if (stillBusy.isNotEmpty()) {
+                notes += "closeAppCamera timeout stillBusy=$stillBusy"
+                abortRemaining = true
+            }
+            if (!abortRemaining && !gl.ensureStarted()) {
+                notes += "GL pipeline did not start"
+                abortRemaining = true
+            }
+            if (!abortRemaining) {
+                setNativeZoom(false)
+                gl.setDisplayMag(1f)
+                val plans = AdaptivePartnerDiagnosticPolicy.plans(
+                    ultraWideLens.id, teleLens.id
+                )
+                for (method in AdaptivePartnerDiagnosticMethod.entries) {
+                    if (abortRemaining) break
+                    val methodPlans = plans.filter { it.method == method }
+                    val state = try {
+                        setupPartnerDiagnostic(
+                            mainLens, ultraWideLens, method, ::log
+                        )
+                    } catch (e: PartnerDiagnosticException) {
+                        notes += "${method.name} setup failed " +
+                            "step=${e.step} errorCode=${e.errorCode} " +
+                            "detail=${e.message}"
+                        log(notes.last(), progress = true)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        notes += "${method.name} setup failed " +
+                            "step=exception errorCode=null " +
+                            "detail=${e.javaClass.simpleName}:${e.message}"
+                        log(notes.last(), progress = true)
+                        null
+                    }
+                    if (state == null) continue
+                    currentState = state
+                    try {
+                        for (plan in methodPlans) {
+                            val result = swapPartnerDiagnostic(
+                                state, plan, ultraWideLens, teleLens, ::log
+                            )
+                            results += result
+                            log(
+                                partnerDiagnosticSwapLine(result),
+                                progress = true
+                            )
+                            if (!result.success) break
+                            kotlinx.coroutines.delay(250L)
+                        }
+                    } finally {
+                        val cleanup = cleanupPartnerDiagnostic(state, ::log)
+                        currentState = null
+                        if (!cleanup.first) {
+                            notes += "${method.name} cleanup failed: " +
+                                cleanup.second
+                            abortRemaining = true
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            notes += "cancelled"
+            throw e
+        } catch (e: Exception) {
+            notes += "diagnostic exception " +
+                "${e.javaClass.simpleName}:${e.message}"
+            Log.w(tag, "PartnerDiagnostic failed", e)
+        } finally {
+            currentState?.let { state ->
+                withContext(NonCancellable) {
+                    cleanupPartnerDiagnostic(state, ::log)
+                }
+                currentState = null
+            }
+            try {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(
+                        AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+                    ) {
+                        gl.awaitClearAdaptiveSources()
+                    }
+                }
+            } catch (_: Exception) {}
+            gl.setAdaptiveProofSource(null)
+        }
+        val summary = partnerDiagnosticSummary(header, results, notes)
+        lastAdaptivePartnerDiagnosticSummary = summary
+        summary.lineSequence().forEach { log("summary $it") }
+        try { onProgress(summary) } catch (_: Exception) {}
+        return summary
+    }
+
+    private fun partnerDiagnosticConfig(lens: CameraLens) =
+        GlAdaptiveSourceConfig(
+            id = lens.id,
+            lensFactor = lens.opticalZoomFactor,
+            sensorOrientationDegrees = sensorOrientationOf(lens.id),
+            width = AdaptivePartnerDiagnosticPolicy.STREAM_WIDTH,
+            height = AdaptivePartnerDiagnosticPolicy.STREAM_HEIGHT,
+            kind = GlAdaptiveSourceKind.OES
+        )
+
+    private suspend fun awaitPartnerDiagnosticCondition(
+        step: String,
+        errorCode: () -> Int? = { null },
+        condition: () -> Boolean
+    ): Long {
+        val startedAt = SystemClock.elapsedRealtime()
+        val deadline = startedAt +
+            AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+        while (true) {
+            if (condition()) {
+                return SystemClock.elapsedRealtime() - startedAt
+            }
+            if (destroyed.get() || adaptiveLifecyclePaused) {
+                throw PartnerDiagnosticException(
+                    step, errorCode(),
+                    "aborted destroyed=${destroyed.get()} " +
+                        "lifecyclePaused=$adaptiveLifecyclePaused"
+                )
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                throw PartnerDiagnosticException(
+                    step, errorCode(),
+                    "timeout after " +
+                        "${AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS}ms"
+                )
+            }
+            kotlinx.coroutines.delay(5L)
+        }
+    }
+
+    private suspend fun openPartnerDiagnosticDevice(
+        lens: CameraLens,
+        step: String
+    ): Pair<PartnerDiagnosticCallback, CameraDevice> {
+        val callback = PartnerDiagnosticCallback(lens.id)
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            @Suppress("MissingPermission")
+            manager.openCamera(lens.id, callback, handler)
+        } catch (e: Exception) {
+            throw PartnerDiagnosticException(
+                step, null,
+                "openCamera ${lens.id} threw " +
+                    "${e.javaClass.simpleName}:${e.message}"
+            )
+        }
+        try {
+            awaitPartnerDiagnosticCondition(
+                step, { callback.errorCode }
+            ) {
+                callback.openedDevice != null ||
+                    callback.errorCode != null ||
+                    callback.disconnected ||
+                    callback.closedAtMs > 0L
+            }
+        } catch (e: PartnerDiagnosticException) {
+            // A timed-out open may still complete later; close it if it
+            // does so it cannot leak into the restored app camera.
+            if (callback.openedDevice == null &&
+                callback.closedAtMs == 0L
+            ) {
+                handler.postDelayed({
+                    try { callback.openedDevice?.close() }
+                    catch (_: Exception) {}
+                }, 0L)
+            }
+            throw e
+        }
+        val opened = callback.openedDevice
+        if (opened == null || callback.errorCode != null ||
+            callback.disconnected
+        ) {
+            // Wait for onClosed after an open error/disconnect so the
+            // next sequence does not race HAL teardown.
+            try {
+                awaitPartnerDiagnosticCondition(
+                    step + "OnClosed", { callback.errorCode }
+                ) { callback.closedAtMs > 0L }
+            } catch (_: PartnerDiagnosticException) {}
+            throw PartnerDiagnosticException(
+                step, callback.errorCode,
+                "camera ${lens.id} did not open " +
+                    "errorCode=${callback.errorCode} " +
+                    "disconnected=${callback.disconnected} " +
+                    "onClosedMs=${callback.closedAtMs} " +
+                    "elapsedMs=${SystemClock.elapsedRealtime() - startedAt}"
+            )
+        }
+        deviceOpenedAtMs[lens.id] = callback.openedAtMs
+        return callback to opened
+    }
+
+    private fun partnerDiagnosticOutput(surface: Surface, lensId: String) =
+        OutputConfiguration(surface).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                adaptiveStreamUseCase(
+                    lensId,
+                    CameraMetadata
+                        .SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()
+                )?.let { useCase ->
+                    try { setStreamUseCase(useCase) }
+                    catch (_: Exception) {}
+                }
+            }
+        }
+
+    private suspend fun configurePartnerDiagnosticSession(
+        stream: PartnerDiagnosticStream,
+        step: String
+    ): Long {
+        val dev = stream.device ?: throw PartnerDiagnosticException(
+            step, null, "device ${stream.lens.id} is not open"
+        )
+        var configured: CameraCaptureSession? = null
+        var configureFailed = false
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            dev.createCaptureSession(
+                SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    listOf(
+                        partnerDiagnosticOutput(
+                            stream.surface, stream.lens.id
+                        )
+                    ),
+                    { command -> handler.post(command) },
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(
+                            session: CameraCaptureSession
+                        ) {
+                            configured = session
+                        }
+
+                        override fun onConfigureFailed(
+                            session: CameraCaptureSession
+                        ) {
+                            configureFailed = true
+                            try { session.close() }
+                            catch (_: Exception) {}
+                        }
+                    }
+                )
+            )
+        } catch (e: Exception) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "createCaptureSession ${stream.lens.id} threw " +
+                    "${e.javaClass.simpleName}:${e.message}"
+            )
+        }
+        awaitPartnerDiagnosticCondition(
+            step, { stream.callback.errorCode }
+        ) {
+            configured != null || configureFailed ||
+                stream.callback.errorCode != null ||
+                stream.callback.disconnected ||
+                stream.callback.closedAtMs > 0L
+        }
+        val session = configured
+        if (session == null || configureFailed) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "session configure failed id=${stream.lens.id} " +
+                    "errorCode=${stream.callback.errorCode} " +
+                    "disconnected=${stream.callback.disconnected}"
+            )
+        }
+        stream.session = session
+        return SystemClock.elapsedRealtime() - startedAt
+    }
+
+    private fun startPartnerDiagnosticRepeating(
+        stream: PartnerDiagnosticStream,
+        step: String
+    ): Long {
+        val dev = stream.device ?: throw PartnerDiagnosticException(
+            step, null, "device ${stream.lens.id} is not open"
+        )
+        val session = stream.session ?: throw PartnerDiagnosticException(
+            step, null, "session ${stream.lens.id} is not configured"
+        )
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            val builder = dev.createCaptureRequest(
+                CameraDevice.TEMPLATE_PREVIEW
+            )
+            builder.addTarget(stream.surface)
+            builder.set(
+                CaptureRequest.CONTROL_MODE,
+                CaptureRequest.CONTROL_MODE_AUTO
+            )
+            builder.set(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            val fpsRanges = try {
+                manager.getCameraCharacteristics(stream.lens.id)
+                    .get(
+                        CameraCharacteristics
+                            .CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
+                    )?.toList().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val fpsRange = fpsRanges.firstOrNull {
+                it.lower == 30 && it.upper == 30
+            } ?: fpsRanges.firstOrNull {
+                it.lower <= 30 && it.upper >= 30
+            }
+            if (fpsRange != null) {
+                builder.set(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+                )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+            }
+            session.setRepeatingRequest(
+                builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {},
+                handler
+            )
+        } catch (e: Exception) {
+            throw PartnerDiagnosticException(
+                step, stream.callback.errorCode,
+                "setRepeatingRequest ${stream.lens.id} threw " +
+                    "${e.javaClass.simpleName}:${e.message}"
+            )
+        }
+        return SystemClock.elapsedRealtime() - startedAt
+    }
+
+    private suspend fun waitPartnerDiagnosticFirstFrame(
+        lensId: String,
+        baselineFrameCount: Long,
+        step: String,
+        errorCode: () -> Int? = { null }
+    ): Long = awaitPartnerDiagnosticCondition(step, errorCode) {
+        val source = gl.adaptiveStatus().sources
+            .firstOrNull { it.id == lensId }
+        source != null &&
+            source.receivedFrameCount > baselineFrameCount &&
+            source.uploadedFrameCount > 0L
+    }
+
+    private suspend fun classifyPartnerDiagnosticColour(
+        lensId: String
+    ): Pair<AdaptivePartnerDiagnosticColour, List<Float>> {
+        var proof = gl.adaptiveColourProof()
+        repeat(3) {
+            kotlinx.coroutines.delay(90L)
+            proof = gl.adaptiveColourProof()
+        }
+        val source = gl.adaptiveStatus().sources
+            .firstOrNull { it.id == lensId }
+        val meanRgb = source?.meanRgb.orEmpty()
+        val colour = AdaptivePartnerDiagnosticPolicy.classifyColour(
+            meanRgb,
+            greenDetected = source?.greenDetected == true ||
+                lensId in proof.greenSourceIds
+        )
+        return colour to meanRgb
+    }
+
+    private suspend fun closePartnerDiagnosticStream(
+        stream: PartnerDiagnosticStream,
+        step: String,
+        closeDevice: Boolean = true
+    ): Long {
+        val startedAt = SystemClock.elapsedRealtime()
+        try { stream.session?.stopRepeating() } catch (_: Exception) {}
+        try { stream.session?.close() } catch (_: Exception) {}
+        stream.session = null
+        if (!closeDevice) {
+            return SystemClock.elapsedRealtime() - startedAt
+        }
+        if (stream.callback.closedAtMs == 0L) {
+            try { stream.device?.close() } catch (_: Exception) {}
+            awaitPartnerDiagnosticCondition(
+                step, { stream.callback.errorCode }
+            ) { stream.callback.closedAtMs > 0L }
+            deviceClosedAtMs[stream.lens.id] =
+                stream.callback.closedAtMs
+        }
+        stream.device = null
+        return SystemClock.elapsedRealtime() - startedAt
+    }
+
+    private suspend fun cleanupPartnerDiagnostic(
+        state: PartnerDiagnosticState,
+        log: (String, Boolean) -> Unit
+    ): Pair<Boolean, String> {
+        val errors = mutableListOf<String>()
+        val partner = state.partner
+        state.partner = null
+        if (partner != null) {
+            try {
+                val ms = closePartnerDiagnosticStream(
+                    partner, "cleanupPartnerOnClosed"
+                )
+                log(
+                    "cleanup partner=${partner.lens.id} " +
+                        "onClosedMs=$ms errorCode=" +
+                        "${partner.callback.errorCode}",
+                    false
+                )
+            } catch (e: Exception) {
+                errors += "partner ${partner.lens.id}: ${e.message}"
+            }
+        }
+        val main = state.main
+        state.main = null
+        if (main != null) {
+            try {
+                val ms = closePartnerDiagnosticStream(
+                    main, "cleanupMainOnClosed"
+                )
+                log(
+                    "cleanup main=${main.lens.id} onClosedMs=$ms " +
+                        "errorCode=${main.callback.errorCode}",
+                    false
+                )
+            } catch (e: Exception) {
+                errors += "main ${main.lens.id}: ${e.message}"
+            }
+        }
+        gl.setAdaptiveProofSource(null)
+        val cleared = try {
+            withTimeoutOrNull(
+                AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+            ) {
+                gl.awaitClearAdaptiveSources()
+                true
+            } ?: false
+        } catch (e: Exception) {
+            errors += "clear GL sources: ${e.message}"
+            false
+        }
+        if (!cleared) errors += "clear GL sources timeout"
+        return errors.isEmpty() to errors.joinToString("; ")
+    }
+
+    private suspend fun setupPartnerDiagnostic(
+        mainLens: CameraLens,
+        partnerLens: CameraLens,
+        method: AdaptivePartnerDiagnosticMethod,
+        log: (String, Boolean) -> Unit
+    ): PartnerDiagnosticState {
+        val steps = LinkedHashMap<String, Long>()
+        var state: PartnerDiagnosticState? = null
+        try {
+            val glStartedAt = SystemClock.elapsedRealtime()
+            val surfaces = withTimeoutOrNull(
+                AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+            ) {
+                gl.awaitAdaptiveSources(
+                    listOf(
+                        partnerDiagnosticConfig(mainLens),
+                        partnerDiagnosticConfig(partnerLens)
+                    ),
+                    mainLens.id
+                )
+            } ?: throw PartnerDiagnosticException(
+                "setupGlSources", null, "timeout"
+            )
+            steps["glSources"] =
+                SystemClock.elapsedRealtime() - glStartedAt
+            if (surfaces.size != 2) {
+                throw PartnerDiagnosticException(
+                    "setupGlSources", null,
+                    "expected 2 surfaces, got ${surfaces.keys}"
+                )
+            }
+            // Android concurrent sequence: open both devices before
+            // configuring either session.
+            val mainOpenStartedAt = SystemClock.elapsedRealtime()
+            val mainOpened = openPartnerDiagnosticDevice(
+                mainLens, "setupOpenMain"
+            )
+            steps["openMain"] =
+                SystemClock.elapsedRealtime() - mainOpenStartedAt
+            val mainStream = PartnerDiagnosticStream(
+                mainLens, mainOpened.first, mainOpened.second, null,
+                surfaces.getValue(mainLens.id)
+            )
+            state = PartnerDiagnosticState(mainLens, mainStream, null)
+            val partnerOpenStartedAt = SystemClock.elapsedRealtime()
+            val partnerOpened = openPartnerDiagnosticDevice(
+                partnerLens, "setupOpenPartner"
+            )
+            steps["openPartner"] =
+                SystemClock.elapsedRealtime() - partnerOpenStartedAt
+            val partnerStream = PartnerDiagnosticStream(
+                partnerLens, partnerOpened.first, partnerOpened.second,
+                null, surfaces.getValue(partnerLens.id)
+            )
+            state.partner = partnerStream
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val supported = try {
+                    val configs = listOf(mainStream, partnerStream)
+                        .associate { stream ->
+                            stream.lens.id to SessionConfiguration(
+                                SessionConfiguration.SESSION_REGULAR,
+                                listOf(
+                                    partnerDiagnosticOutput(
+                                        stream.surface, stream.lens.id
+                                    )
+                                ),
+                                { command -> handler.post(command) },
+                                object :
+                                    CameraCaptureSession.StateCallback() {
+                                    override fun onConfigured(
+                                        session: CameraCaptureSession
+                                    ) {}
+                                    override fun onConfigureFailed(
+                                        session: CameraCaptureSession
+                                    ) {}
+                                }
+                            )
+                        }
+                    manager.isConcurrentSessionConfigurationSupported(
+                        configs
+                    )
+                } catch (e: Exception) {
+                    log(
+                        "${method.name} setup concurrentSupported=" +
+                            "error:${e.javaClass.simpleName}:${e.message}",
+                        false
+                    )
+                    null
+                }
+                if (supported != null) {
+                    log(
+                        "${method.name} setup concurrentSupported=" +
+                            "$supported main=${mainLens.id} " +
+                            "partner=${partnerLens.id}",
+                        false
+                    )
+                }
+            }
+            steps["configureMain"] = configurePartnerDiagnosticSession(
+                mainStream, "setupConfigureMain"
+            )
+            steps["configurePartner"] =
+                configurePartnerDiagnosticSession(
+                    partnerStream, "setupConfigurePartner"
+                )
+            steps["startMain"] = startPartnerDiagnosticRepeating(
+                mainStream, "setupStartMain"
+            )
+            steps["startPartner"] = startPartnerDiagnosticRepeating(
+                partnerStream, "setupStartPartner"
+            )
+            steps["firstFrameMain"] = waitPartnerDiagnosticFirstFrame(
+                mainLens.id, 0L, "setupFirstFrameMain"
+            ) { mainStream.callback.errorCode }
+            steps["firstFramePartner"] =
+                waitPartnerDiagnosticFirstFrame(
+                    partnerLens.id, 0L, "setupFirstFramePartner"
+                ) { partnerStream.callback.errorCode }
+            val mainColour = classifyPartnerDiagnosticColour(mainLens.id)
+            val partnerColour =
+                classifyPartnerDiagnosticColour(partnerLens.id)
+            gl.requestAdaptiveSource(mainLens.id)
+            gl.endAdaptiveColourProofHold()
+            val displayed = gl.awaitKeepAdaptiveDisplayed(mainLens.id)
+            log(
+                "${method.name} setup success=true main=${mainLens.id} " +
+                    "partner=${partnerLens.id} stepsMs=$steps " +
+                    "mainColour=${mainColour.first} " +
+                    "mainMeanRgb=${mainColour.second} " +
+                    "partnerColour=${partnerColour.first} " +
+                    "partnerMeanRgb=${partnerColour.second} " +
+                    "mainDisplayed=$displayed",
+                true
+            )
+            if (!displayed) {
+                throw PartnerDiagnosticException(
+                    "setupMainDisplayed", mainStream.callback.errorCode,
+                    "main ${mainLens.id} could not become displayed"
+                )
+            }
+            kotlinx.coroutines.delay(250L)
+            return state
+        } catch (e: Exception) {
+            state?.let { cleanupPartnerDiagnostic(it, log) }
+                ?: run {
+                    try {
+                        withTimeoutOrNull(
+                            AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+                        ) { gl.awaitClearAdaptiveSources() }
+                    } catch (_: Exception) {}
+                }
+            throw e
+        }
+    }
+
+    private suspend fun <T> withPartnerDiagnosticMainGap(
+        mainLensId: String,
+        maxGapMs: AtomicLong,
+        block: suspend () -> T
+    ): T = coroutineScope {
+        val initialArrivalNs = gl.adaptiveStatus().sources
+            .firstOrNull { it.id == mainLensId }
+            ?.lastFrameArrivalElapsedNs ?: 0L
+        val monitor = async(Dispatchers.Default) {
+            var lastArrivalNs = if (initialArrivalNs > 0L) {
+                initialArrivalNs
+            } else {
+                SystemClock.elapsedRealtimeNanos()
+            }
+            while (isActive) {
+                val arrivalNs = gl.adaptiveStatus().sources
+                    .firstOrNull { it.id == mainLensId }
+                    ?.lastFrameArrivalElapsedNs ?: 0L
+                val nowNs = SystemClock.elapsedRealtimeNanos()
+                if (arrivalNs > lastArrivalNs) {
+                    val gapMs =
+                        (arrivalNs - lastArrivalNs) / 1_000_000L
+                    maxGapMs.updateAndGet { current ->
+                        maxOf(current, gapMs)
+                    }
+                    lastArrivalNs = arrivalNs
+                } else {
+                    val gapMs =
+                        (nowNs - lastArrivalNs) / 1_000_000L
+                    maxGapMs.updateAndGet { current ->
+                        maxOf(current, gapMs)
+                    }
+                }
+                kotlinx.coroutines.delay(10L)
+            }
+        }
+        try {
+            block()
+        } finally {
+            val arrivalNs = gl.adaptiveStatus().sources
+                .firstOrNull { it.id == mainLensId }
+                ?.lastFrameArrivalElapsedNs ?: 0L
+            if (arrivalNs > initialArrivalNs && initialArrivalNs > 0L) {
+                // The monitor normally records this interval; this
+                // final sample covers a frame arriving just as the
+                // partner first-frame step completes.
+                val lastGapMs = maxGapMs.get()
+                if (lastGapMs == 0L) {
+                    maxGapMs.set(
+                        (arrivalNs - initialArrivalNs) / 1_000_000L
+                    )
+                }
+            }
+            monitor.cancel()
+        }
+    }
+
+    private suspend fun swapPartnerDiagnostic(
+        state: PartnerDiagnosticState,
+        plan: AdaptivePartnerDiagnosticSwap,
+        ultraWideLens: CameraLens,
+        teleLens: CameraLens,
+        log: (String, Boolean) -> Unit
+    ): PartnerDiagnosticSwapResult {
+        val steps = LinkedHashMap<String, Long>()
+        val startedAt = SystemClock.elapsedRealtime()
+        val maxGapMs = AtomicLong(0L)
+        var partnerColour = AdaptivePartnerDiagnosticColour.UNKNOWN
+        var mainColour = AdaptivePartnerDiagnosticColour.UNKNOWN
+        var partnerMeanRgb: List<Float> = emptyList()
+        var mainMeanRgb: List<Float> = emptyList()
+        val toLens = if (plan.toPartnerId == teleLens.id) {
+            teleLens
+        } else {
+            ultraWideLens
+        }
+        return try {
+            val mainStream = state.main ?: throw PartnerDiagnosticException(
+                "swapState", null, "main stream missing"
+            )
+            val oldPartner = state.partner
+                ?: throw PartnerDiagnosticException(
+                    "swapState", null, "partner stream missing"
+                )
+            if (oldPartner.lens.id != plan.fromPartnerId) {
+                throw PartnerDiagnosticException(
+                    "swapState", null,
+                    "expected partner ${plan.fromPartnerId}, " +
+                        "actual ${oldPartner.lens.id}"
+                )
+            }
+            val mainBaselineFrameCount = gl.adaptiveStatus().sources
+                .firstOrNull { it.id == state.mainLens.id }
+                ?.receivedFrameCount ?: 0L
+            withPartnerDiagnosticMainGap(
+                state.mainLens.id, maxGapMs
+            ) {
+                steps["closePartnerOnClosed"] =
+                    closePartnerDiagnosticStream(
+                        oldPartner, "closePartnerOnClosed"
+                    )
+                state.partner = null
+                val replaceStartedAt = SystemClock.elapsedRealtime()
+                val surface = withTimeoutOrNull(
+                    AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+                ) {
+                    gl.awaitReplaceAdaptiveSource(
+                        removeSourceId = plan.fromPartnerId,
+                        config = partnerDiagnosticConfig(toLens),
+                        keepDisplayedSourceId = state.mainLens.id
+                    )
+                } ?: throw PartnerDiagnosticException(
+                    "replaceGlSource", null,
+                    "timeout replacing ${plan.fromPartnerId} " +
+                        "with ${plan.toPartnerId}"
+                )
+                steps["replaceGlSource"] =
+                    SystemClock.elapsedRealtime() - replaceStartedAt
+                gl.setAdaptiveProofSource(plan.toPartnerId)
+                if (plan.method ==
+                    AdaptivePartnerDiagnosticMethod
+                        .B_MAIN_SESSION_CLOSED
+                ) {
+                    steps["closeMainSession"] =
+                        closePartnerDiagnosticStream(
+                            mainStream, "closeMainSession",
+                            closeDevice = false
+                        )
+                }
+                val openStartedAt = SystemClock.elapsedRealtime()
+                val opened = openPartnerDiagnosticDevice(
+                    toLens, "openPartner"
+                )
+                steps["openPartner"] =
+                    SystemClock.elapsedRealtime() - openStartedAt
+                val newPartner = PartnerDiagnosticStream(
+                    toLens, opened.first, opened.second, null, surface
+                )
+                state.partner = newPartner
+                if (plan.method ==
+                    AdaptivePartnerDiagnosticMethod
+                        .B_MAIN_SESSION_CLOSED
+                ) {
+                    steps["configureMain"] =
+                        configurePartnerDiagnosticSession(
+                            mainStream, "configureMain"
+                        )
+                }
+                steps["configurePartner"] =
+                    configurePartnerDiagnosticSession(
+                        newPartner, "configurePartner"
+                    )
+                if (plan.method ==
+                    AdaptivePartnerDiagnosticMethod
+                        .B_MAIN_SESSION_CLOSED
+                ) {
+                    steps["startMain"] = startPartnerDiagnosticRepeating(
+                        mainStream, "startMain"
+                    )
+                }
+                steps["startPartner"] = startPartnerDiagnosticRepeating(
+                    newPartner, "startPartner"
+                )
+                steps["firstFramePartner"] =
+                    waitPartnerDiagnosticFirstFrame(
+                        plan.toPartnerId, 0L, "firstFramePartner"
+                    ) { newPartner.callback.errorCode }
+                if (plan.method ==
+                    AdaptivePartnerDiagnosticMethod
+                        .B_MAIN_SESSION_CLOSED
+                ) {
+                    steps["firstFrameMain"] =
+                        waitPartnerDiagnosticFirstFrame(
+                            state.mainLens.id,
+                            mainBaselineFrameCount,
+                            "firstFrameMain"
+                        ) { mainStream.callback.errorCode }
+                }
+            }
+            val colourStartedAt = SystemClock.elapsedRealtime()
+            val partnerClassified =
+                classifyPartnerDiagnosticColour(plan.toPartnerId)
+            partnerColour = partnerClassified.first
+            partnerMeanRgb = partnerClassified.second
+            val mainClassified =
+                classifyPartnerDiagnosticColour(state.mainLens.id)
+            mainColour = mainClassified.first
+            mainMeanRgb = mainClassified.second
+            steps["colourSample"] =
+                SystemClock.elapsedRealtime() - colourStartedAt
+            gl.requestAdaptiveSource(state.mainLens.id)
+            gl.awaitKeepAdaptiveDisplayed(state.mainLens.id)
+            gl.setAdaptiveProofSource(null)
+            PartnerDiagnosticSwapResult(
+                plan = plan,
+                success = true,
+                stepsMs = steps,
+                totalMs = SystemClock.elapsedRealtime() - startedAt,
+                mainMaxFrameGapMs = maxGapMs.get(),
+                partnerColour = partnerColour,
+                mainColour = mainColour,
+                partnerMeanRgb = partnerMeanRgb,
+                mainMeanRgb = mainMeanRgb
+            )
+        } catch (e: CancellationException) {
+            gl.setAdaptiveProofSource(null)
+            throw e
+        } catch (e: PartnerDiagnosticException) {
+            gl.setAdaptiveProofSource(null)
+            PartnerDiagnosticSwapResult(
+                plan = plan,
+                success = false,
+                stepsMs = steps,
+                totalMs = SystemClock.elapsedRealtime() - startedAt,
+                mainMaxFrameGapMs = maxGapMs.get(),
+                partnerColour = partnerColour,
+                mainColour = mainColour,
+                partnerMeanRgb = partnerMeanRgb,
+                mainMeanRgb = mainMeanRgb,
+                errorStep = e.step,
+                errorCode = e.errorCode,
+                errorDetail = e.message
+            )
+        } catch (e: Exception) {
+            gl.setAdaptiveProofSource(null)
+            PartnerDiagnosticSwapResult(
+                plan = plan,
+                success = false,
+                stepsMs = steps,
+                totalMs = SystemClock.elapsedRealtime() - startedAt,
+                mainMaxFrameGapMs = maxGapMs.get(),
+                partnerColour = partnerColour,
+                mainColour = mainColour,
+                partnerMeanRgb = partnerMeanRgb,
+                mainMeanRgb = mainMeanRgb,
+                errorStep = "exception",
+                errorCode = null,
+                errorDetail = "${e.javaClass.simpleName}:${e.message}"
+            )
+        }
+    }
+
+    private fun partnerDiagnosticSwapLine(
+        result: PartnerDiagnosticSwapResult
+    ): String {
+        val method = when (result.plan.method) {
+            AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
+            AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED -> "B"
+        }
+        val direction = when (result.plan.direction) {
+            AdaptivePartnerDiagnosticDirection.ULTRA_WIDE_TO_TELE ->
+                "ultraWide->tele"
+            AdaptivePartnerDiagnosticDirection.TELE_TO_ULTRA_WIDE ->
+                "tele->ultraWide"
+        }
+        return "$method $direction #${result.plan.iteration} " +
+            "partner=${result.plan.fromPartnerId}->" +
+            "${result.plan.toPartnerId} success=${result.success} " +
+            "totalMs=${result.totalMs} stepsMs=${result.stepsMs} " +
+            "mainMaxFrameGapMs=${result.mainMaxFrameGapMs} " +
+            "partnerColour=${result.partnerColour} " +
+            "partnerMeanRgb=${result.partnerMeanRgb} " +
+            "mainColour=${result.mainColour} " +
+            "mainMeanRgb=${result.mainMeanRgb} " +
+            "errorStep=${result.errorStep} " +
+            "errorCode=${result.errorCode} " +
+            "errorDetail=${result.errorDetail}"
+    }
+
+    private fun partnerDiagnosticSummary(
+        header: String,
+        results: List<PartnerDiagnosticSwapResult>,
+        notes: List<String>
+    ): String {
+        fun avgMax(values: List<Long>): String =
+            if (values.isEmpty()) {
+                "n/a"
+            } else {
+                "${values.average().roundToInt()}/${values.max()}"
+            }
+        val lines = mutableListOf(
+            "Partner diagnostic $header"
+        )
+        for (method in AdaptivePartnerDiagnosticMethod.entries) {
+            val methodLabel = when (method) {
+                AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING -> "A"
+                AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED ->
+                    "B"
+            }
+            for (direction in
+                AdaptivePartnerDiagnosticDirection.entries) {
+                val group = results.filter {
+                    it.plan.method == method &&
+                        it.plan.direction == direction
+                }
+                val directionLabel = when (direction) {
+                    AdaptivePartnerDiagnosticDirection.ULTRA_WIDE_TO_TELE ->
+                        "ultraWide->tele"
+                    AdaptivePartnerDiagnosticDirection.TELE_TO_ULTRA_WIDE ->
+                        "tele->ultraWide"
+                }
+                fun stepValues(name: String) =
+                    group.mapNotNull { it.stepsMs[name] }
+                val errors = group.filter { !it.success }.joinToString(
+                    ";"
+                ) {
+                    "#${it.plan.iteration}:${it.errorStep}:" +
+                        "code=${it.errorCode}:${it.errorDetail}"
+                }
+                lines += "$methodLabel $directionLabel " +
+                    "success=${group.count { it.success }}/" +
+                    "${AdaptivePartnerDiagnosticPolicy.REPEATS_PER_DIRECTION} " +
+                    "attempted=${group.size} " +
+                    "closePartnerOnClosedAvgMaxMs=" +
+                    "${avgMax(stepValues("closePartnerOnClosed"))} " +
+                    "openPartnerAvgMaxMs=" +
+                    "${avgMax(stepValues("openPartner"))} " +
+                    "configurePartnerAvgMaxMs=" +
+                    "${avgMax(stepValues("configurePartner"))} " +
+                    "firstFramePartnerAvgMaxMs=" +
+                    "${avgMax(stepValues("firstFramePartner"))} " +
+                    (if (method ==
+                        AdaptivePartnerDiagnosticMethod
+                            .B_MAIN_SESSION_CLOSED
+                    ) {
+                        "closeMainSessionAvgMaxMs=" +
+                            "${avgMax(stepValues("closeMainSession"))} " +
+                            "configureMainAvgMaxMs=" +
+                            "${avgMax(stepValues("configureMain"))} " +
+                            "firstFrameMainAvgMaxMs=" +
+                            "${avgMax(stepValues("firstFrameMain"))} "
+                    } else {
+                        ""
+                    }) +
+                    "totalAvgMaxMs=" +
+                    "${avgMax(group.map { it.totalMs })} " +
+                    "mainMaxFrameGapMs=" +
+                    "${group.maxOfOrNull { it.mainMaxFrameGapMs } ?: -1L} " +
+                    "partnerGreen=" +
+                    "${group.count {
+                        it.partnerColour ==
+                            AdaptivePartnerDiagnosticColour.GREEN
+                    }} " +
+                    "partnerBlack=" +
+                    "${group.count {
+                        it.partnerColour ==
+                            AdaptivePartnerDiagnosticColour.BLACK
+                    }} " +
+                    "partnerUnknown=" +
+                    "${group.count {
+                        it.partnerColour ==
+                            AdaptivePartnerDiagnosticColour.UNKNOWN
+                    }} " +
+                    "mainGreen=" +
+                    "${group.count {
+                        it.mainColour ==
+                            AdaptivePartnerDiagnosticColour.GREEN
+                    }} " +
+                    "mainBlack=" +
+                    "${group.count {
+                        it.mainColour ==
+                            AdaptivePartnerDiagnosticColour.BLACK
+                    }} " +
+                    "errors=[${errors}]"
+            }
+        }
+        if (notes.isNotEmpty()) {
+            lines += "notes=${notes.joinToString("; ")}"
+        }
+        return lines.joinToString("\n")
     }
 
     private enum class AdaptiveStillMode { NONE, LOGICAL_JPEG, PHYSICAL_JPEG }
@@ -4224,6 +5405,8 @@ class Camera2VideoEngine(private val context: Context) {
                     @Suppress("MissingPermission")
                     manager.openCamera(id, object : CameraDevice.StateCallback() {
                         override fun onOpened(camera: CameraDevice) {
+                            deviceOpenedAtMs[id] =
+                                SystemClock.elapsedRealtime()
                             if (cont.isActive) cont.resume(camera) else camera.close()
                         }
                         override fun onDisconnected(camera: CameraDevice) {
@@ -4252,6 +5435,8 @@ class Camera2VideoEngine(private val context: Context) {
                             }
                         }
                         override fun onClosed(camera: CameraDevice) {
+                            deviceClosedAtMs[id] =
+                                SystemClock.elapsedRealtime()
                             if (device === camera) device = null
                         }
                     }, handler)

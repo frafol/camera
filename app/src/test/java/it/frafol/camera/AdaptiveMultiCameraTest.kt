@@ -1975,4 +1975,91 @@ class AdaptiveMultiCameraTest {
             AdaptiveSwapPolicy.isSameActiveGroup(listOf("2", "0"), "3")
         )
     }
+
+    @Test
+    fun partnerDiagnosticPlansFiveEachDirectionForBothMethods() {
+        val plans = AdaptivePartnerDiagnosticPolicy.plans("2", "3")
+        assertEquals(20, plans.size)
+        for (method in AdaptivePartnerDiagnosticMethod.entries) {
+            val methodPlans = plans.filter { it.method == method }
+            assertEquals(10, methodPlans.size)
+            assertEquals(
+                5,
+                methodPlans.count {
+                    it.direction ==
+                        AdaptivePartnerDiagnosticDirection
+                            .ULTRA_WIDE_TO_TELE
+                }
+            )
+            assertEquals(
+                5,
+                methodPlans.count {
+                    it.direction ==
+                        AdaptivePartnerDiagnosticDirection
+                            .TELE_TO_ULTRA_WIDE
+                }
+            )
+            assertEquals(
+                listOf("2", "3", "2", "3"),
+                methodPlans.take(4).map { it.fromPartnerId }
+            )
+        }
+        assertEquals(
+            3_000L, AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
+        )
+    }
+
+    @Test
+    fun partnerDiagnosticSelectsOnlyDirectlyOpenableRealLenses() {
+        fun lens(id: String, factor: Float, type: LensType) =
+            CameraLens(id, factor, id, type, 1f, 0f)
+        val lenses = listOf(
+            lens("hidden-uw", 0.5f, LensType.ULTRAWIDE),
+            lens("2", 0.6f, LensType.ULTRAWIDE),
+            lens("0", 1f, LensType.WIDE),
+            lens("3", 3f, LensType.TELEPHOTO),
+            lens("4", 5f, LensType.TELEPHOTO)
+        )
+        val selected = AdaptivePartnerDiagnosticPolicy.selectLenses(
+            lenses, setOf("2", "0", "3", "4")
+        )
+        assertEquals("0", selected?.first?.id)
+        assertEquals("2", selected?.second?.id)
+        assertEquals("4", selected?.third?.id)
+        assertEquals(
+            null,
+            AdaptivePartnerDiagnosticPolicy.selectLenses(
+                lenses, setOf("0", "3")
+            )
+        )
+    }
+
+    @Test
+    fun partnerDiagnosticClassifiesGreenBlackAndUnknown() {
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.GREEN,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0f, 0.5f, 0f), greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.BLACK,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0.001f, 0.002f, 0.001f),
+                greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.OK,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                listOf(0.2f, 0.25f, 0.2f), greenDetected = false
+            )
+        )
+        assertEquals(
+            AdaptivePartnerDiagnosticColour.UNKNOWN,
+            AdaptivePartnerDiagnosticPolicy.classifyColour(
+                emptyList(), greenDetected = false
+            )
+        )
+    }
 }
