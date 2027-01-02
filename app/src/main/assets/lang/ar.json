@@ -1131,8 +1131,8 @@
   "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "فرض تبديل الكاميرات المتعددة مفعّل: إعادة محاولة زوج العدسات المستهدف بدلًا من الطريقة الأصلية.",
   "High-resolution preview (multi-camera)": "معاينة عالية الدقة (كاميرات متعددة)",
   "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "تجريبي: يجرب بث زوج عدسات 1920x1080 في الصور والفيديو مع فحص معدل الإطارات نفسه. إذا لم يستطع الحفاظ عليه، يستخدم هذا الزوج والوضع تلقائيًا 1280x720 بدلًا من الطريقة الأصلية؛ وتُظهر الحالة أدناه البث المستخدم فعليًا. إعادة المحاولة تمسح هذه النتيجة المحفوظة.",
-  "Partner switch test": "اختبار تبديل العدسة الشريكة",
-  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "تشخيص فقط: يغلق الكاميرا، ويختبر تغييرات العدسة الشريكة فائقة الاتساع/المقربة خمس مرات في كل اتجاه بالطريقتين A وB، ثم يستعيد الكاميرا. تظهر النتائج هنا وتُكتب في سجل التشخيص.",
-  "Running partner switch test…": "جارٍ تشغيل اختبار تبديل العدسة الشريكة…",
-  "Partner switch test unavailable while recording, Live or capture is active.": "اختبار تبديل العدسة الشريكة غير متاح أثناء التسجيل أو Live أو الالتقاط."
+  "Crossfade on lens change (experimental)": "التلاشي المتقاطع عند تغيير العدسة (تجريبي)",
+  "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "يمزج صورتي العدسة القديمة والجديدة لفترة قصيرة عند تغيير مصدر الكاميرات المتعددة، في المعاينة والفيديو المسجل. عند الإيقاف يكون القطع مباشرًا؛ ويبقى تغيير الزوج المؤجل ومطابقة الألوان نشطين في الحالتين.",
+  "Crossfade duration": "مدة التلاشي المتقاطع",
+  "How long the old and new lens images blend. 120 ms is the default.": "مدة مزج صورتي العدسة القديمة والجديدة. القيمة الافتراضية 120 مللي ثانية."
 }

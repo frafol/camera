@@ -1131,8 +1131,8 @@
   "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "Buộc chuyển đổi đa camera đang bật: thử lại cặp ống kính đích thay vì phương pháp gốc.",
   "High-resolution preview (multi-camera)": "Xem trước độ phân giải cao (đa camera)",
   "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "Thử nghiệm: thử luồng cặp ống kính 1920x1080 trong Ảnh và Video với cùng kiểm tra tốc độ khung hình. Nếu không duy trì được, cặp và chế độ này tự động dùng 1280x720 thay vì phương pháp gốc; trạng thái bên dưới cho thấy luồng thực tế đang dùng. Thử lại sẽ xóa kết quả đã ghi nhớ.",
-  "Partner switch test": "Kiểm tra chuyển ống kính đối tác",
-  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "Chỉ chẩn đoán: đóng máy ảnh, kiểm tra chuyển ống kính đối tác siêu rộng/tele năm lần theo mỗi hướng bằng phương pháp A và B, rồi khôi phục máy ảnh. Kết quả hiển thị tại đây và được ghi vào nhật ký chẩn đoán.",
-  "Running partner switch test…": "Đang chạy kiểm tra chuyển ống kính đối tác…",
-  "Partner switch test unavailable while recording, Live or capture is active.": "Kiểm tra chuyển ống kính đối tác không khả dụng khi đang quay, Live hoặc chụp."
+  "Crossfade on lens change (experimental)": "Hòa trộn khi đổi ống kính (thử nghiệm)",
+  "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Trộn ngắn hình ảnh ống kính cũ và mới khi nguồn đa camera thay đổi, trong bản xem trước và video đã ghi. Tắt là cắt sạch; đổi cặp trì hoãn và khớp màu vẫn hoạt động trong cả hai trường hợp.",
+  "Crossfade duration": "Thời lượng hòa trộn",
+  "How long the old and new lens images blend. 120 ms is the default.": "Thời gian trộn hình ảnh ống kính cũ và mới. Mặc định là 120 ms."
 }

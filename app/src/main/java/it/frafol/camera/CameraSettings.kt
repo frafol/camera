@@ -282,9 +282,30 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         prefs.getBoolean("highResolutionAdaptivePreview", false)
     )
 
+    /**
+     * Experimental crossfade on adaptive lens changes. Visible only
+     * while Multi-Camera Switch is on; default off (clean cut, with
+     * deferred pair change and colour gain still active). The duration
+     * sub-option appears only while this is on and defaults to 120 ms.
+     */
+    var adaptiveLensCrossfade by mutableStateOf(
+        prefs.getBoolean("adaptiveLensCrossfade", false)
+    )
+    var adaptiveLensCrossfadeMs by mutableIntStateOf(
+        AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(
+            prefs.getInt(
+                "adaptiveLensCrossfadeMs",
+                AdaptiveSourceTransitionPolicy.DEFAULT_CROSSFADE_MS
+            )
+        )
+    )
+
     fun updateExperimentalAdaptiveMultiCamera(enabled: Boolean) {
         experimentalAdaptiveMultiCamera = enabled
-        if (!enabled) forceAdaptiveMultiCamera = false
+        if (!enabled) {
+            forceAdaptiveMultiCamera = false
+            adaptiveLensCrossfade = false
+        }
         // Independent experiments: turning adaptive off must not clear
         // the legacy ultra-wide opt-in, and vice versa.
     }
@@ -472,6 +493,8 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
             .putBoolean("experimentalAdaptiveMultiCamera", experimentalAdaptiveMultiCamera)
             .putBoolean("forceAdaptiveMultiCamera", forceAdaptiveMultiCamera)
             .putBoolean("highResolutionAdaptivePreview", highResolutionAdaptivePreview)
+            .putBoolean("adaptiveLensCrossfade", adaptiveLensCrossfade)
+            .putInt("adaptiveLensCrossfadeMs", AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(adaptiveLensCrossfadeMs))
             .putBoolean("rawJpeg", rawJpeg)
             .putBoolean("highResolution", highResolution)
             .putInt("timerSeconds", timerSeconds)
@@ -563,6 +586,9 @@ class CameraSettingsState(private val context: Context, private val profile: Dev
         experimentalAdaptiveMultiCamera = false
         forceAdaptiveMultiCamera = false
         highResolutionAdaptivePreview = false
+        adaptiveLensCrossfade = false
+        adaptiveLensCrossfadeMs =
+            AdaptiveSourceTransitionPolicy.DEFAULT_CROSSFADE_MS
         rawJpeg = false
         highResolution = profile.defBool("highResolution", false)
         timerSeconds = 0

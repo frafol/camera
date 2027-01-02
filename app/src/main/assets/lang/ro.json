@@ -1131,8 +1131,8 @@
   "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "Forțarea comutării multi-cameră este activă: reîncerc perechea destinație în loc de metoda originală.",
   "High-resolution preview (multi-camera)": "Previzualizare de înaltă rezoluție (multi-cameră)",
   "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "Experimental: încearcă un flux de pereche de obiective 1920x1080 în Foto și Video, cu aceeași verificare a ratei de cadre. Dacă nu o poate menține, această pereche și acest mod folosesc automat 1280x720 în loc de metoda originală; starea de mai jos arată fluxul folosit efectiv. Reîncearcă șterge rezultatul reținut.",
-  "Partner switch test": "Test schimbare obiectiv partener",
-  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "Doar diagnostic: închide camera, testează schimbările obiectivului partener ultra-wide/teleobiectiv de cinci ori în fiecare direcție cu metodele A și B, apoi restabilește camera. Rezultatele sunt afișate aici și scrise în jurnalul de diagnostic.",
-  "Running partner switch test…": "Se rulează testul de schimbare a obiectivului partener…",
-  "Partner switch test unavailable while recording, Live or capture is active.": "Testul de schimbare a obiectivului partener nu este disponibil în timpul înregistrării, Live sau capturii."
+  "Crossfade on lens change (experimental)": "Crossfade la schimbarea obiectivului (experimental)",
+  "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Amestecă scurt imaginile obiectivului vechi și nou când se schimbă sursa multi-cameră, în previzualizare și în videoclipul înregistrat. Oprit înseamnă tăietură curată; schimbarea întârziată a perechii și potrivirea culorilor rămân active în ambele cazuri.",
+  "Crossfade duration": "Durata crossfade",
+  "How long the old and new lens images blend. 120 ms is the default.": "Cât timp se amestecă imaginile obiectivului vechi și nou. Valoarea implicită este 120 ms."
 }

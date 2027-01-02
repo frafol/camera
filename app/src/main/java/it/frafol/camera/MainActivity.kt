@@ -983,6 +983,7 @@ private class CameraInterfaceUiState {
     lateinit var effectiveLenses: () -> List<CameraLens>
     lateinit var pushZoom: (Float, Boolean) -> Unit
     lateinit var userZoom: (Float) -> Unit
+    lateinit var onZoomGestureFinished: () -> Unit
     lateinit var animateZoomTo: (Float) -> Unit
     lateinit var onLensChipClick: (CameraLens) -> Unit
     lateinit var cancelPendingLensSwitch: () -> Unit
@@ -993,9 +994,6 @@ private class CameraInterfaceUiState {
     lateinit var adaptiveFallbackStatusForMode: () -> String?
     lateinit var adaptiveRuntimeRetryGate: AdaptiveRuntimeRetryGate
     lateinit var adaptiveSessionDisabledRef: BooleanArray
-    lateinit var adaptivePartnerDiagnosticState: MutableState<String?>
-    lateinit var adaptivePartnerDiagnosticRunningState: MutableState<Boolean>
-    lateinit var runAdaptivePartnerDiagnostic: () -> Unit
     lateinit var applyProParametersToActiveCamera: () -> Unit
     lateinit var evBounds: () -> Pair<Float, Float>
     lateinit var applyEvOnly: () -> Unit
@@ -1379,13 +1377,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     var adaptiveActive by adaptiveActiveState
     val adaptiveStatusState = remember { mutableStateOf<String?>(null) }
     var adaptiveStatusText by adaptiveStatusState
-    val adaptivePartnerDiagnosticState =
-        remember { mutableStateOf<String?>(null) }
-    var adaptivePartnerDiagnosticText by adaptivePartnerDiagnosticState
-    val adaptivePartnerDiagnosticRunningState =
-        remember { mutableStateOf(false) }
-    var adaptivePartnerDiagnosticRunning by
-        adaptivePartnerDiagnosticRunningState
     val adaptiveStatusUiRef = remember {
         arrayOf<Any?>(null, 0L, null)
     }
@@ -1961,6 +1952,20 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     // Adaptive bind already running for a lens: long-animation spring
     // frames for that same lens must not schedule a second bind.
     val adaptiveSwitchBindGate = remember { AdaptiveSwitchBindGate() }
+    // Deferred pair change (1.13.0): latest outside-pair destination
+    // waiting for animation end / gesture release / still-below-1x.
+    // Pair logic and in-pair thresholds are unchanged.
+    val deferredAdaptiveTargetRef =
+        remember { arrayOfNulls<Triple<LensType, Float, String>>(1) }
+    val deferredAdaptiveInputRef = remember {
+        arrayOf(AdaptiveZoomInput.ANIMATION)
+    }
+    val deferredAdaptiveStillSinceRef = remember { longArrayOf(0L) }
+    val deferredAdaptiveStillZoomRef = remember { floatArrayOf(0f) }
+    val deferredAdaptiveJobRef = remember { arrayOfNulls<Job>(1) }
+    val executingDeferredAdaptiveIdRef =
+        remember { arrayOfNulls<String>(1) }
+    val queuedAdaptiveShutterRef = remember { booleanArrayOf(false) }
     var activePhysicalId by remember { mutableStateOf<String?>(null) }
     // Latest fresh capture result on the logical route (CameraX session
     // callback and Camera2 engine both feed it). Chip calibration waits on
@@ -2927,6 +2932,13 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     /** Cancel any pending coalesced switch and reset its flags. */
     fun cancelPendingLensSwitch() {
+        // A deferred pair change that has not started is cancelled
+        // by any rebind/mode/front change. An executing one is not:
+        // its guard stays until the destination pair is active.
+        deferredAdaptiveTargetRef[0] = null
+        deferredAdaptiveStillSinceRef[0] = 0L
+        deferredAdaptiveJobRef[0]?.cancel()
+        deferredAdaptiveJobRef[0] = null
         val wasCoalescing = switchCoalescingRef[0]
         switchGenerationRef[0] += 1L
         val gateId = adaptiveSwitchBindGate.bindingLensId
@@ -3313,6 +3325,190 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
                 )
             }
 
+    // ---- Deferred adaptive pair change (1.13.0) ----
+    // Only the *timing* of an outside-pair destination changes:
+    // up completes the live main-crop animation/gesture first, down
+    // animates live to 1x on the main (pinch/slider: release, or
+    // 200 ms still below 1x). Latest destination wins; returning
+    // inside the pair before it starts cancels it.
+
+    fun cancelDeferredAdaptivePairChange(reason: String) {
+        val pending = deferredAdaptiveTargetRef[0] ?: return
+        deferredAdaptiveTargetRef[0] = null
+        deferredAdaptiveStillSinceRef[0] = 0L
+        deferredAdaptiveJobRef[0]?.cancel()
+        deferredAdaptiveJobRef[0] = null
+        android.util.Log.i(
+            "LensSwitch",
+            "deferred adaptive pair change cancelled " +
+                "dest=${pending.third} zoom=${pending.second} " +
+                "reason=$reason"
+        )
+    }
+
+    fun executeDeferredAdaptivePairChange(reason: String): Boolean {
+        val pending = deferredAdaptiveTargetRef[0] ?: return false
+        deferredAdaptiveTargetRef[0] = null
+        deferredAdaptiveStillSinceRef[0] = 0L
+        deferredAdaptiveJobRef[0]?.cancel()
+        deferredAdaptiveJobRef[0] = null
+        if (!adaptiveActive || !camera2Active || isFrontCamera ||
+            camera2Engine.adaptiveContains(pending.third)
+        ) {
+            android.util.Log.i(
+                "LensSwitch",
+                "deferred adaptive pair change dropped " +
+                    "dest=${pending.third} reason=$reason " +
+                    "active=$adaptiveActive camera2=$camera2Active " +
+                    "front=$isFrontCamera"
+            )
+            return false
+        }
+        // Latest zoom wins over the zoom at defer time.
+        val latestZoom = zoomTargetRef[0].takeIf { it > 0f }
+            ?: pending.second
+        executingDeferredAdaptiveIdRef[0] = pending.third
+        android.util.Log.i(
+            "LensSwitch",
+            "deferred adaptive pair change executing " +
+                "dest=${pending.third} zoom=$latestZoom reason=$reason"
+        )
+        switchLens(pending.first, latestZoom, pending.third, immediate = true)
+        return true
+    }
+
+    fun scheduleDeferredAdaptiveStillCheck() {
+        deferredAdaptiveJobRef[0]?.cancel()
+        deferredAdaptiveJobRef[0] = scope.launch {
+            delay(AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS)
+            val pending = deferredAdaptiveTargetRef[0] ?: return@launch
+            val stillSince = deferredAdaptiveStillSinceRef[0]
+            val currentZoom = zoomTargetRef[0]
+            if (deferredAdaptiveInputRef[0] ==
+                AdaptiveZoomInput.GESTURE &&
+                currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM &&
+                stillSince > 0L &&
+                SystemClock.elapsedRealtime() - stillSince >=
+                AdaptiveDeferredPairChangePolicy.STILL_BELOW_ONE_MS &&
+                desiredCameraLens(currentZoom)?.id == pending.third
+            ) {
+                executeDeferredAdaptivePairChange("still-below-1x")
+            }
+        }
+    }
+
+    /**
+     * Records an adaptive destination. Returns true when the caller
+     * must not start a switch now (deferred, cancelled, or the same
+     * destination is already executing); false when it may execute
+     * through the normal immediate path.
+     */
+    fun noteAdaptiveDestination(
+        dest: CameraLens,
+        currentZoom: Float,
+        destinationZoom: Float,
+        input: AdaptiveZoomInput,
+        animationFinished: Boolean = false,
+        gestureReleased: Boolean = false
+    ): Boolean {
+        if (camera2Engine.adaptiveContains(dest.id)) {
+            if (executingDeferredAdaptiveIdRef[0] == dest.id) {
+                executingDeferredAdaptiveIdRef[0] = null
+            }
+            cancelDeferredAdaptivePairChange("destination-in-pair")
+            return true
+        }
+        if (executingDeferredAdaptiveIdRef[0] == dest.id ||
+            adaptiveSwitchBindGate.bindingLensId != null
+        ) {
+            // Change already started: latest destination is handled
+            // by the existing bind gate / pending chain.
+            return true
+        }
+        executingDeferredAdaptiveIdRef[0] = null
+        val nowMs = SystemClock.elapsedRealtime()
+        val stillBelowOneMs = if (
+            input == AdaptiveZoomInput.GESTURE &&
+            currentZoom < AdaptiveDeferredPairChangePolicy.MAIN_ZOOM
+        ) {
+            val lastZoom = deferredAdaptiveStillZoomRef[0]
+            if (deferredAdaptiveStillSinceRef[0] == 0L ||
+                lastZoom <= 0f ||
+                abs(ln(currentZoom / lastZoom)) > 0.001f
+            ) {
+                deferredAdaptiveStillSinceRef[0] = nowMs
+                deferredAdaptiveStillZoomRef[0] = currentZoom
+                scheduleDeferredAdaptiveStillCheck()
+            }
+            nowMs - deferredAdaptiveStillSinceRef[0]
+        } else {
+            deferredAdaptiveStillSinceRef[0] = 0L
+            0L
+        }
+        val decision = AdaptiveDeferredPairChangePolicy.decide(
+            activePairFactors = camera2Engine.adaptivePairFactors,
+            destinationFactor = dest.zoomFactor,
+            input = input,
+            currentZoom = currentZoom,
+            animationFinished = animationFinished,
+            gestureReleased = gestureReleased,
+            stillBelowOneMs = stillBelowOneMs,
+            hadDeferred = deferredAdaptiveTargetRef[0] != null
+        )
+        return when (decision) {
+            AdaptiveDeferredDecision.EXECUTE -> {
+                deferredAdaptiveTargetRef[0] =
+                    Triple(dest.type, destinationZoom, dest.id)
+                deferredAdaptiveInputRef[0] = input
+                executeDeferredAdaptivePairChange(
+                    when {
+                        gestureReleased -> "gesture-release"
+                        animationFinished -> "animation-finished"
+                        else -> "reached-1x"
+                    }
+                )
+                true
+            }
+            AdaptiveDeferredDecision.DEFER -> {
+                val previous = deferredAdaptiveTargetRef[0]
+                deferredAdaptiveTargetRef[0] =
+                    Triple(dest.type, destinationZoom, dest.id)
+                deferredAdaptiveInputRef[0] = input
+                if (previous?.third != dest.id) {
+                    android.util.Log.i(
+                        "LensSwitch",
+                        "deferred adaptive pair change dest=${dest.id} " +
+                            "zoom=$destinationZoom current=$currentZoom " +
+                            "input=$input pair=" +
+                            "${camera2Engine.adaptivePairFactors}"
+                    )
+                }
+                true
+            }
+            AdaptiveDeferredDecision.CANCEL -> {
+                cancelDeferredAdaptivePairChange("destination-in-pair")
+                true
+            }
+            AdaptiveDeferredDecision.IN_PAIR -> true
+        }
+    }
+
+    /** Pinch/slider release: a deferred pair change starts now. */
+    fun onZoomGestureFinished() {
+        if (!adaptiveActive || !camera2Active || isFrontCamera) return
+        val pending = deferredAdaptiveTargetRef[0] ?: return
+        val latest = desiredCameraLens(zoomTargetRef[0])
+        if (latest == null || latest.id != pending.third) {
+            if (latest != null &&
+                camera2Engine.adaptiveContains(latest.id)
+            ) {
+                cancelDeferredAdaptivePairChange("release-in-pair")
+            }
+            return
+        }
+        executeDeferredAdaptivePairChange("gesture-release")
+    }
+
     fun pushZoom(
         requested: Float,
         publishToUi: Boolean = true,
@@ -3349,22 +3545,38 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             zoomTargetRef[0] = decisionZoom
             if (publishToUi) zoomDisplayState.floatValue = displayZoom
             if (dest != null &&
-                (adaptiveSwitchBindGate.bindingLensId != null ||
-                    !camera2Engine.adaptiveContains(dest.id))
+                adaptiveSwitchBindGate.bindingLensId != null &&
+                !camera2Engine.adaptiveContains(dest.id)
             ) {
-                // Coalesce through switchLens, recording included.
-                // Crop still follows this spring/gesture frame on
-                // the anchor while the partner swap runs; the
-                // sensor switches at the threshold during the
-                // animation, exactly like normal mode.
+                // A pair change already started: latest destination
+                // wins through the existing bind gate, recording
+                // included. Crop follows this frame on the anchor.
                 switchLens(dest.type, decisionZoom, dest.id)
                 applyDisplayZoom(displayZoom, publishToUi, decisionZoom)
                 return
             }
             if (dest != null) {
-                // Returning inside the active group cancels any pending
-                // outside-group bind: the final destination wins.
-                if (pendingSwitchTargetRef[0] != null) {
+                // Deferred pair change: outside-pair destinations
+                // wait for animation end / gesture release /
+                // still-below-1x; in-pair destinations cancel a
+                // deferred change. Crop follows this frame live on
+                // the current pair either way.
+                val animationFinished = fromSpringAnimation &&
+                    abs(ln(displayZoom / decisionZoom)) < 0.001f
+                noteAdaptiveDestination(
+                    dest = dest,
+                    currentZoom = displayZoom,
+                    destinationZoom = decisionZoom,
+                    input = if (fromSpringAnimation) {
+                        AdaptiveZoomInput.ANIMATION
+                    } else {
+                        AdaptiveZoomInput.GESTURE
+                    },
+                    animationFinished = animationFinished
+                )
+                if (camera2Engine.adaptiveContains(dest.id) &&
+                    pendingSwitchTargetRef[0] != null
+                ) {
                     cancelPendingLensSwitch()
                 }
                 // Destination is in zoomTargetRef; selected/active
@@ -3514,17 +3726,31 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
         uwZoomRef[0] = targetValue
         if (adaptiveActive && camera2Active && !isFrontCamera) {
-            // Same spring as normal mode; start the partner swap
-            // now, crop updates every spring frame, sensor switches
-            // at the threshold on its first valid frame.
+            // Same spring as normal mode, but an outside-pair
+            // destination is deferred: up completes the animation
+            // on the live main crop, down animates live to 1x on
+            // the main and only then changes pair, continuing the
+            // same spring on the ultra-wide. Spring frames in
+            // pushZoom execute it at the right moment.
             val destObj = desiredCameraLens(targetValue)
-            if (destObj != null &&
-                !camera2Engine.adaptiveContains(destObj.id)
-            ) {
-                switchLens(
-                    destObj.type, targetValue, destObj.id,
-                    immediate = true
-                )
+            if (destObj != null) {
+                if (adaptiveSwitchBindGate.bindingLensId != null &&
+                    !camera2Engine.adaptiveContains(destObj.id)
+                ) {
+                    switchLens(
+                        destObj.type, targetValue, destObj.id,
+                        immediate = true
+                    )
+                } else {
+                    noteAdaptiveDestination(
+                        dest = destObj,
+                        currentZoom = exp(springCurrentLog[0]),
+                        destinationZoom = targetValue,
+                        input = AdaptiveZoomInput.ANIMATION,
+                        animationFinished =
+                            abs(ln(targetValue / startValue)) < 0.001f
+                    )
+                }
             }
         } else if (camera2Active && !isFrontCamera && experimentalUltraWideSupported() &&
             supportsNativeLensSwitching() && !uwTransitionInFlight
@@ -4255,6 +4481,11 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         camera2Engine.highResolutionAdaptivePreview =
             settings.experimentalAdaptiveMultiCamera &&
                 settings.highResolutionAdaptivePreview
+        camera2Engine.adaptiveLensCrossfadeMs =
+            settings.adaptiveLensCrossfadeMs
+        camera2Engine.adaptiveLensCrossfade =
+            settings.experimentalAdaptiveMultiCamera &&
+                settings.adaptiveLensCrossfade
         if (adaptiveSettingSeenRef[0] !=
             settings.experimentalAdaptiveMultiCamera ||
             adaptiveSettingSeenRef[1] !=
@@ -5748,6 +5979,10 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             settings.forceAdaptiveMultiCamera
         camera2Engine.highResolutionAdaptivePreview =
             settings.highResolutionAdaptivePreview
+        camera2Engine.adaptiveLensCrossfadeMs =
+            settings.adaptiveLensCrossfadeMs
+        camera2Engine.adaptiveLensCrossfade =
+            settings.adaptiveLensCrossfade
         val lenses = effectiveLenses()
         val desired = desiredCameraLens(startZoom)
             ?: lenses.firstOrNull { it.id == cameraIdOverride }
@@ -7240,122 +7475,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
         }
         scope.launch {
             bindCameraForLens(selectedLens, isFrontCamera, zoomTargetRef[0], selectedLensId)
-        }
-    }
-
-    /**
-     * Settings-only partner-swap diagnostic. It never runs during
-     * recording/Live/capture, closes CameraX/Dual/Camera2 under the
-     * bind mutex, lets the engine test direct PRIVATE 1280x720
-     * partner sequences, then restores the normal bind in all paths.
-     */
-    fun runAdaptivePartnerDiagnostic() {
-        if (adaptivePartnerDiagnosticRunning) return
-        if (!settings.experimentalAdaptiveMultiCamera || isFrontCamera ||
-            recordingActive() || liveStatus.isRunning ||
-            liveStatus.isStarting || captureAcquisitionActive()
-        ) {
-            adaptivePartnerDiagnosticText = tr(
-                "Partner switch test unavailable while recording, " +
-                    "Live or capture is active."
-            )
-            return
-        }
-        val lenses = effectiveLenses()
-        val unavailable =
-            camera2Engine.adaptivePartnerDiagnosticUnavailableReason(
-                lenses
-            )
-        if (unavailable != null) {
-            adaptivePartnerDiagnosticText =
-                "Partner diagnostic unavailable: $unavailable"
-            AppLog.w(
-                "AdaptiveMultiCamera",
-                adaptivePartnerDiagnosticText ?: unavailable
-            )
-            return
-        }
-        adaptivePartnerDiagnosticRunning = true
-        adaptivePartnerDiagnosticText =
-            tr("Running partner switch test…")
-        scope.launch {
-            var summary: String? = null
-            try {
-                bindMutex.withLock {
-                    if (recordingActive() || liveStatus.isRunning ||
-                        liveStatus.isStarting ||
-                        captureAcquisitionActive()
-                    ) {
-                        summary = tr(
-                            "Partner switch test unavailable while " +
-                                "recording, Live or capture is active."
-                        )
-                        return@withLock
-                    }
-                    isSwitchingLens = true
-                    cameraError = null
-                    val previousCamera = currentCamera
-                    currentCamera = null
-                    observedZoom?.removeObserver(zoomObserver)
-                    observedZoom = null
-                    try {
-                        cameraProvider?.unbindAll()
-                    } catch (_: Exception) {}
-                    val cameraXClosed =
-                        awaitCameraClosed(previousCamera, 3_000L)
-                    AppLog.i(
-                        "AdaptiveMultiCamera",
-                        "PartnerDiagnostic closeAppCameraX " +
-                            "success=$cameraXClosed " +
-                            "hadCamera=${previousCamera != null}"
-                    )
-                    if (dualActive) {
-                        dualEngine.stopAndAwait()
-                        dualActive = false
-                        dualRecording = false
-                    }
-                    camera2Active = false
-                    camera2Recording = false
-                    summary = if (!cameraXClosed) {
-                        "Partner diagnostic aborted: CameraX camera " +
-                            "did not reach CLOSED within 3000ms; " +
-                            "restoring normal camera"
-                    } else {
-                        camera2Engine.runAdaptivePartnerDiagnostic(
-                            lenses
-                        ) { progress ->
-                            runOnMain {
-                                adaptivePartnerDiagnosticText = progress
-                            }
-                        }
-                    }
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                summary = "Partner diagnostic cancelled; " +
-                    "restoring normal camera"
-                throw cancelled
-            } catch (error: Throwable) {
-                summary = "Partner diagnostic failed: " +
-                    "${error.javaClass.simpleName}:${error.message}; " +
-                    "restoring normal camera"
-                AppLog.e(
-                    "AdaptiveMultiCamera",
-                    "Partner diagnostic failed",
-                    error
-                )
-            } finally {
-                isSwitchingLens = false
-                adaptivePartnerDiagnosticText = summary
-                adaptivePartnerDiagnosticRunning = false
-                if (!recordingActive() && !liveStatus.isRunning &&
-                    !liveStatus.isStarting
-                ) {
-                    bindCameraForLens(
-                        selectedLens, isFrontCamera,
-                        zoomTargetRef[0], selectedLensId
-                    )
-                }
-            }
         }
     }
 
@@ -8887,6 +9006,39 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
 
     // Front camera "screen flash": the whole screen turns bright white (and at max brightness) around the shot
     fun executePhotoOrPortraitShutter() {
+        // Shutter during a deferred pair change: start the change
+        // now and shoot after it, on the correct sensor. A change
+        // already rebinding queues inside capturePhoto itself.
+        if (adaptiveActive && camera2Active && !isFrontCamera &&
+            deferredAdaptiveTargetRef[0] != null &&
+            !queuedAdaptiveShutterRef[0]
+        ) {
+            queuedAdaptiveShutterRef[0] = true
+            val destinationId = deferredAdaptiveTargetRef[0]?.third
+            executeDeferredAdaptivePairChange("shutter")
+            scope.launch {
+                try {
+                    val deadline = SystemClock.elapsedRealtime() + 6_000L
+                    while (SystemClock.elapsedRealtime() < deadline &&
+                        adaptiveActive && camera2Active &&
+                        destinationId != null &&
+                        !camera2Engine.adaptiveContains(destinationId)
+                    ) {
+                        delay(25L)
+                    }
+                    android.util.Log.i(
+                        "LensSwitch",
+                        "queued shutter after deferred pair change " +
+                            "dest=$destinationId reached=" +
+                            "${destinationId?.let { camera2Engine.adaptiveContains(it) }}"
+                    )
+                } finally {
+                    queuedAdaptiveShutterRef[0] = false
+                }
+                executePhotoOrPortraitShutter()
+            }
+            return
+        }
         val screenFlash = isFrontCamera && isFlashOn && !frontFlashActive &&
             FlashPolicy.screenFlash(captureMode)
         // Pro manual exposure sets AE OFF through Camera2 interop, which suppresses the
@@ -10073,6 +10225,7 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.effectiveLenses = ::effectiveLenses
     ui.pushZoom = ::pushZoom
     ui.userZoom = ::userZoom
+    ui.onZoomGestureFinished = ::onZoomGestureFinished
     ui.animateZoomTo = ::animateZoomTo
     ui.onLensChipClick = ::onLensChipClick
     ui.cancelPendingLensSwitch = ::cancelPendingLensSwitch
@@ -10083,10 +10236,6 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
     ui.adaptiveFallbackStatusForMode = ::adaptiveFallbackStatusForMode
     ui.adaptiveRuntimeRetryGate = adaptiveRuntimeRetryGate
     ui.adaptiveSessionDisabledRef = adaptiveSessionDisabledRef
-    ui.adaptivePartnerDiagnosticState = adaptivePartnerDiagnosticState
-    ui.adaptivePartnerDiagnosticRunningState =
-        adaptivePartnerDiagnosticRunningState
-    ui.runAdaptivePartnerDiagnostic = ::runAdaptivePartnerDiagnostic
     ui.applyProParametersToActiveCamera = ::applyProParametersToActiveCamera
     ui.evBounds = ::evBounds
     ui.applyEvOnly = ::applyEvOnly
@@ -10353,6 +10502,7 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
     val previewAspect = ui.previewAspect
     val evAppliedRef = ui.evAppliedRef
     val userZoom = ui.userZoom
+    val onZoomGestureFinished = ui.onZoomGestureFinished
     val evBounds = ui.evBounds
     val applyEvOnly = ui.applyEvOnly
     val setExposure = ui.setExposure
@@ -10643,6 +10793,7 @@ private fun BoxScope.CameraPreviewOverlays(ui: CameraInterfaceUiState) {
                             }
                         } while (event.changes.any { it.pressed })
 
+                        if (multiTouch) onZoomGestureFinished()
                         if (evDragging) settings.save()
                         val y = down.position.y
                         val inPreviewArea = y > 116.dp.toPx() && y < size.height - 260.dp.toPx()
@@ -10800,7 +10951,9 @@ private fun BoxScope.CameraTopAndStatusLayer(ui: CameraInterfaceUiState) {
         // Capture feedback: shutter blink + lens-switch veil
         ShutterBlink(tick = shutterTick)
         AnimatedVisibility(
-            visible = isSwitchingLens,
+            // Adaptive pair change: no veil/dimming/loading over
+            // preview or controls; hold frame + gain/crossfade only.
+            visible = isSwitchingLens && !ui.adaptiveActiveState.value,
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(320))
         ) { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f))) }
@@ -11895,6 +12048,7 @@ private fun ColumnScope.CameraDockControls(ui: CameraInterfaceUiState) {
     fun switchLens(targetLens: LensType, startDisplayZoom: Float = targetLens.zoomFactor, targetId: String? = null) = ui.switchLens(targetLens, startDisplayZoom, targetId)
     fun pushZoom(requested: Float, publishToUi: Boolean = true) = ui.pushZoom(requested, publishToUi)
     val userZoom = ui.userZoom
+    val onZoomGestureFinished = ui.onZoomGestureFinished
     val animateZoomTo = ui.animateZoomTo
     val onLensChipClick = ui.onLensChipClick
     suspend fun bindCameraForLens(lens: LensType, front: Boolean = isFrontCamera, startZoom: Float = zoomTargetRef[0], cameraIdOverride: String? = null) = ui.bindCameraForLens(lens, front, startZoom, cameraIdOverride, false)
@@ -11934,7 +12088,8 @@ AnimatedVisibility(
                     zoomState = zoomDisplayState,
                     zoomMin = zMin,
                     zoomMax = zMax,
-                    onUserZoom = { userZoom(it) }
+                    onUserZoom = { userZoom(it) },
+                    onUserZoomFinished = { onZoomGestureFinished() }
                 )
             }
 
@@ -12096,6 +12251,7 @@ AnimatedVisibility(
                                             change.consume()
                                         }
                                     }
+                                    onZoomGestureFinished()
                                     if (startedHere) stopRecording()
                                     shutterPressed = false
                                 } else {
@@ -12549,12 +12705,6 @@ micChooserOptions?.let { options ->
                 onExportAdaptiveDiagnostics = {
                     camera2Engine.adaptiveDiagnosticsJson()
                 },
-                adaptivePartnerDiagnostic =
-                    ui.adaptivePartnerDiagnosticState.value,
-                adaptivePartnerDiagnosticRunning =
-                    ui.adaptivePartnerDiagnosticRunningState.value,
-                onRunAdaptivePartnerDiagnostic =
-                    ui.runAdaptivePartnerDiagnostic,
                 onProParametersChanged = { applyProParametersToActiveCamera() },
                 onCalibrationChanged = { applyDisplayZoom(1f, true) },
                 onPerformanceModeChanged = { rebindIfNotRecording() },
@@ -12701,7 +12851,8 @@ private fun ZoomSliderBar(
     zoomState: MutableFloatState,
     zoomMin: Float,
     zoomMax: Float,
-    onUserZoom: (Float) -> Unit
+    onUserZoom: (Float) -> Unit,
+    onUserZoomFinished: () -> Unit = {}
 ) {
     val z = zoomState.floatValue
     val logarithmicRange = if (zoomMax > zoomMin) ln(zoomMax / zoomMin) else 0f
@@ -12719,6 +12870,7 @@ private fun ZoomSliderBar(
                     onUserZoom(zoomMin * exp(logarithmicRange * progress))
                 }
             },
+            onValueChangeFinished = onUserZoomFinished,
             valueRange = 0f..1f,
             modifier = Modifier.weight(1f).height(30.dp),
             colors = SliderDefaults.colors(

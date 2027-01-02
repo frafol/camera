@@ -1977,117 +1977,268 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun partnerDiagnosticPlansFiveEachDirectionForAllMethods() {
-        val plans = AdaptivePartnerDiagnosticPolicy.plans("2", "3")
-        assertEquals(40, plans.size)
-        for (method in AdaptivePartnerDiagnosticMethod.entries) {
-            val methodPlans = plans.filter { it.method == method }
-            assertEquals(10, methodPlans.size)
-            assertEquals(
-                5,
-                methodPlans.count {
-                    it.direction ==
-                        AdaptivePartnerDiagnosticDirection
-                            .ULTRA_WIDE_TO_TELE
-                }
-            )
-            assertEquals(
-                5,
-                methodPlans.count {
-                    it.direction ==
-                        AdaptivePartnerDiagnosticDirection
-                            .TELE_TO_ULTRA_WIDE
-                }
-            )
-            assertEquals(
-                listOf("2", "3", "2", "3"),
-                methodPlans.take(4).map { it.fromPartnerId }
-            )
-        }
+    fun deferredPairChangeAscentWaitsForAnimationOrRelease() {
+        // [UW, main] -> tele: live main crop completes first.
         assertEquals(
-            3_000L, AdaptivePartnerDiagnosticPolicy.STEP_TIMEOUT_MS
-        )
-        // D/E restart from zero per trial; A/B keep one setup.
-        assertFalse(
-            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
-                AdaptivePartnerDiagnosticMethod.A_MAIN_STREAMING
-            )
-        )
-        assertFalse(
-            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
-                AdaptivePartnerDiagnosticMethod.B_MAIN_SESSION_CLOSED
-            )
-        )
-        assertTrue(
-            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
-                AdaptivePartnerDiagnosticMethod
-                    .D_ALL_DEVICES_OPEN_EMPTY_PARTNER_SESSION
-            )
-        )
-        assertTrue(
-            AdaptivePartnerDiagnosticPolicy.restartsFromZero(
-                AdaptivePartnerDiagnosticMethod
-                    .E_EMPTY_MAIN_SESSION_BEFORE_OPEN
+            AdaptiveDeferredDecision.DEFER,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 3f, AdaptiveZoomInput.ANIMATION,
+                currentZoom = 2f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = false
             )
         )
         assertEquals(
-            listOf("A", "B", "D", "E"),
-            AdaptivePartnerDiagnosticMethod.entries.map {
-                AdaptivePartnerDiagnosticPolicy.methodLabel(it)
-            }
+            AdaptiveDeferredDecision.EXECUTE,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 3f, AdaptiveZoomInput.ANIMATION,
+                currentZoom = 3f, animationFinished = true,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = true
+            )
         )
-    }
-
-    @Test
-    fun partnerDiagnosticSelectsOnlyDirectlyOpenableRealLenses() {
-        fun lens(id: String, factor: Float, type: LensType) =
-            CameraLens(id, factor, id, type, 1f, 0f)
-        val lenses = listOf(
-            lens("hidden-uw", 0.5f, LensType.ULTRAWIDE),
-            lens("2", 0.6f, LensType.ULTRAWIDE),
-            lens("0", 1f, LensType.WIDE),
-            lens("3", 3f, LensType.TELEPHOTO),
-            lens("4", 5f, LensType.TELEPHOTO)
-        )
-        val selected = AdaptivePartnerDiagnosticPolicy.selectLenses(
-            lenses, setOf("2", "0", "3", "4")
-        )
-        assertEquals("0", selected?.first?.id)
-        assertEquals("2", selected?.second?.id)
-        assertEquals("4", selected?.third?.id)
         assertEquals(
-            null,
-            AdaptivePartnerDiagnosticPolicy.selectLenses(
-                lenses, setOf("0", "3")
+            AdaptiveDeferredDecision.DEFER,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 3f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 3f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = false
+            )
+        )
+        assertEquals(
+            AdaptiveDeferredDecision.EXECUTE,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 3f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 3f, animationFinished = false,
+                gestureReleased = true, stillBelowOneMs = 0L,
+                hadDeferred = true
             )
         )
     }
 
     @Test
-    fun partnerDiagnosticClassifiesGreenBlackAndUnknown() {
+    fun deferredPairChangeDescentAnimationReachesOneFirst() {
+        // [main, tele] -> UW: animate live to 1x on main, then swap.
         assertEquals(
-            AdaptivePartnerDiagnosticColour.GREEN,
-            AdaptivePartnerDiagnosticPolicy.classifyColour(
-                listOf(0f, 0.5f, 0f), greenDetected = false
+            AdaptiveDeferredDecision.DEFER,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.ANIMATION,
+                currentZoom = 1.5f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = false
             )
         )
         assertEquals(
-            AdaptivePartnerDiagnosticColour.BLACK,
-            AdaptivePartnerDiagnosticPolicy.classifyColour(
-                listOf(0.001f, 0.002f, 0.001f),
-                greenDetected = false
+            AdaptiveDeferredDecision.EXECUTE,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.ANIMATION,
+                currentZoom = 1f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = true
+            )
+        )
+    }
+
+    @Test
+    fun deferredPairChangeDescentGestureReleaseOrStillBelowOne() {
+        assertEquals(
+            AdaptiveDeferredDecision.DEFER,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 0.8f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 100L,
+                hadDeferred = false
             )
         )
         assertEquals(
-            AdaptivePartnerDiagnosticColour.OK,
-            AdaptivePartnerDiagnosticPolicy.classifyColour(
-                listOf(0.2f, 0.25f, 0.2f), greenDetected = false
+            AdaptiveDeferredDecision.EXECUTE,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 0.8f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 200L,
+                hadDeferred = true
             )
         )
         assertEquals(
-            AdaptivePartnerDiagnosticColour.UNKNOWN,
-            AdaptivePartnerDiagnosticPolicy.classifyColour(
-                emptyList(), greenDetected = false
+            AdaptiveDeferredDecision.EXECUTE,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 0.8f, animationFinished = false,
+                gestureReleased = true, stillBelowOneMs = 0L,
+                hadDeferred = true
+            )
+        )
+        // Still above 1x never executes on the still timer.
+        assertEquals(
+            AdaptiveDeferredDecision.DEFER,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(1f, 3f), 0.6f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 1.2f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 1_000L,
+                hadDeferred = false
+            )
+        )
+    }
+
+    @Test
+    fun deferredPairChangeCancelAndPinchReturnAndLatest() {
+        // Pinch returns inside the pair before the change starts.
+        assertEquals(
+            AdaptiveDeferredDecision.CANCEL,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 1f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 1f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = true
+            )
+        )
+        assertEquals(
+            AdaptiveDeferredDecision.IN_PAIR,
+            AdaptiveDeferredPairChangePolicy.decide(
+                listOf(0.6f, 1f), 0.6f, AdaptiveZoomInput.GESTURE,
+                currentZoom = 0.6f, animationFinished = false,
+                gestureReleased = false, stillBelowOneMs = 0L,
+                hadDeferred = false
+            )
+        )
+        assertEquals(
+            "tele",
+            AdaptiveDeferredPairChangePolicy.latestDestination(
+                pendingLensId = "uw", latestLensId = "tele",
+                latestInActivePair = false
+            )
+        )
+        assertNull(
+            AdaptiveDeferredPairChangePolicy.latestDestination(
+                pendingLensId = "tele", latestLensId = "main",
+                latestInActivePair = true
+            )
+        )
+    }
+
+    @Test
+    fun queuedPhotoBehindDeferredOrRunningPairChange() {
+        assertTrue(
+            AdaptiveDeferredPairChangePolicy
+                .queuePhotoBehindPairChange(
+                    deferredPending = true,
+                    pairChangeInFlight = false
+                )
+        )
+        assertTrue(
+            AdaptiveDeferredPairChangePolicy
+                .queuePhotoBehindPairChange(
+                    deferredPending = false,
+                    pairChangeInFlight = true
+                )
+        )
+        assertFalse(
+            AdaptiveDeferredPairChangePolicy
+                .queuePhotoBehindPairChange(
+                    deferredPending = false,
+                    pairChangeInFlight = false
+                )
+        )
+    }
+
+    @Test
+    fun sourceTransitionGainClampAndFadeToOne() {
+        val gains = AdaptiveSourceTransitionPolicy.gains(
+            listOf(0.6f, 0.3f, 0.1f),
+            listOf(0.3f, 0.3f, 0.3f)
+        )
+        assertEquals(1.4f, gains[0], 0.001f)
+        assertEquals(1.0f, gains[1], 0.001f)
+        assertEquals(0.7f, gains[2], 0.001f)
+        assertEquals(
+            1.4f,
+            AdaptiveSourceTransitionPolicy.gainAt(1.4f, 0L),
+            0.001f
+        )
+        val mid = AdaptiveSourceTransitionPolicy.gainAt(1.4f, 300L)
+        assertTrue(mid in 1.1f..1.3f)
+        assertEquals(
+            1.0f,
+            AdaptiveSourceTransitionPolicy.gainAt(1.4f, 600L),
+            0.001f
+        )
+        // Dark/invalid means never invent a gain.
+        assertEquals(
+            listOf(1f, 1f, 1f),
+            AdaptiveSourceTransitionPolicy.gains(
+                listOf(0.01f, 0.01f, 0.01f),
+                listOf(0.5f, 0.5f, 0.5f)
+            )
+        )
+    }
+
+    @Test
+    fun sourceTransitionCrossfadeOnOffAndDuration() {
+        // Off: clean cut at every elapsed time.
+        assertEquals(
+            1f,
+            AdaptiveSourceTransitionPolicy.crossfadeAlpha(
+                enabled = false, durationMs = 120, elapsedMs = 0L
+            ),
+            0.001f
+        )
+        // On, default 120 ms: 0 -> mid -> 1.
+        assertEquals(
+            0f,
+            AdaptiveSourceTransitionPolicy.crossfadeAlpha(
+                enabled = true, durationMs = 120, elapsedMs = 0L
+            ),
+            0.001f
+        )
+        val mid = AdaptiveSourceTransitionPolicy.crossfadeAlpha(
+            enabled = true, durationMs = 120, elapsedMs = 60L
+        )
+        assertTrue(mid in 0.4f..0.6f)
+        assertEquals(
+            1f,
+            AdaptiveSourceTransitionPolicy.crossfadeAlpha(
+                enabled = true, durationMs = 120, elapsedMs = 120L
+            ),
+            0.001f
+        )
+        assertEquals(
+            120, AdaptiveSourceTransitionPolicy.DEFAULT_CROSSFADE_MS
+        )
+        assertEquals(
+            AdaptiveSourceTransitionPolicy.MIN_CROSSFADE_MS,
+            AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(1)
+        )
+        assertEquals(
+            AdaptiveSourceTransitionPolicy.MAX_CROSSFADE_MS,
+            AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(10_000)
+        )
+    }
+
+    @Test
+    fun holdRevealWaitsAeAtMost250MsExtra() {
+        assertFalse(
+            AdaptiveSourceTransitionPolicy.revealHold(
+                recentFrame = true, aeConvergedOrLocked = false,
+                waitedExtraMs = 100L
+            )
+        )
+        assertTrue(
+            AdaptiveSourceTransitionPolicy.revealHold(
+                recentFrame = true, aeConvergedOrLocked = true,
+                waitedExtraMs = 100L
+            )
+        )
+        assertTrue(
+            AdaptiveSourceTransitionPolicy.revealHold(
+                recentFrame = true, aeConvergedOrLocked = false,
+                waitedExtraMs = 250L
+            )
+        )
+        assertFalse(
+            AdaptiveSourceTransitionPolicy.revealHold(
+                recentFrame = false, aeConvergedOrLocked = true,
+                waitedExtraMs = 250L
             )
         )
     }

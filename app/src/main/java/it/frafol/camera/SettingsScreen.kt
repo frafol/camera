@@ -121,9 +121,6 @@ fun FullProSettingsScreen(
     adaptiveUnsupportedReason: String? = null,
     onAdaptiveRetry: (() -> Unit)? = null,
     onExportAdaptiveDiagnostics: (() -> String)? = null,
-    adaptivePartnerDiagnostic: String? = null,
-    adaptivePartnerDiagnosticRunning: Boolean = false,
-    onRunAdaptivePartnerDiagnostic: (() -> Unit)? = null,
     onProParametersChanged: () -> Unit,
     onCalibrationChanged: () -> Unit,
     onPerformanceModeChanged: () -> Unit,
@@ -397,6 +394,36 @@ fun FullProSettingsScreen(
                                     }
                                 )
                                 ProSwitchRow(
+                                    title = tr("Crossfade on lens change (experimental)"),
+                                    subtitle = tr("Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way."),
+                                    checked = settings.adaptiveLensCrossfade,
+                                    onCheckedChange = {
+                                        settings.adaptiveLensCrossfade = it
+                                        settings.save()
+                                        onProParametersChanged()
+                                    }
+                                )
+                                if (settings.adaptiveLensCrossfade) {
+                                    ProSliderRow(
+                                        title = tr("Crossfade duration"),
+                                        subtitle = tr("How long the old and new lens images blend. 120 ms is the default."),
+                                        value = settings.adaptiveLensCrossfadeMs.toFloat(),
+                                        range = AdaptiveSourceTransitionPolicy.MIN_CROSSFADE_MS.toFloat()..AdaptiveSourceTransitionPolicy.MAX_CROSSFADE_MS.toFloat(),
+                                        steps = 45,
+                                        display = "${settings.adaptiveLensCrossfadeMs} ms",
+                                        onChange = {
+                                            settings.adaptiveLensCrossfadeMs =
+                                                AdaptiveSourceTransitionPolicy.normalizeCrossfadeMs(
+                                                    (it / 10f).toInt() * 10
+                                                )
+                                        },
+                                        onFinished = {
+                                            settings.save()
+                                            onProParametersChanged()
+                                        }
+                                    )
+                                }
+                                ProSwitchRow(
                                     title = tr("Force Multi-Camera Switch"),
                                     subtitle = tr("For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works."),
                                     checked = settings.forceAdaptiveMultiCamera,
@@ -412,8 +439,7 @@ fun FullProSettingsScreen(
                                 (adaptiveStatus != null ||
                                     adaptiveUnsupportedReason != null ||
                                     onAdaptiveRetry != null ||
-                                    onExportAdaptiveDiagnostics != null ||
-                                    onRunAdaptivePartnerDiagnostic != null)
+                                    onExportAdaptiveDiagnostics != null)
                             ) {
                                 SettingsGroupLabel(tr("Multi-Camera Switch status"))
                                 if (adaptiveUnsupportedReason != null) {
@@ -434,8 +460,7 @@ fun FullProSettingsScreen(
                                     )
                                 }
                                 if (onAdaptiveRetry != null ||
-                                    onExportAdaptiveDiagnostics != null ||
-                                    onRunAdaptivePartnerDiagnostic != null
+                                    onExportAdaptiveDiagnostics != null
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (onAdaptiveRetry != null) {
@@ -451,37 +476,6 @@ fun FullProSettingsScreen(
                                             }) {
                                                 Text(tr("Export diagnostics"))
                                             }
-                                        }
-                                    }
-                                    if (onRunAdaptivePartnerDiagnostic != null) {
-                                        Text(
-                                            tr("Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log."),
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
-                                            fontSize = 11.sp,
-                                            lineHeight = 15.sp
-                                        )
-                                        TextButton(
-                                            onClick = onRunAdaptivePartnerDiagnostic,
-                                            enabled = !adaptivePartnerDiagnosticRunning &&
-                                                !recordingActive
-                                        ) {
-                                            Text(
-                                                tr(
-                                                    if (adaptivePartnerDiagnosticRunning) {
-                                                        "Running partner switch test…"
-                                                    } else {
-                                                        "Partner switch test"
-                                                    }
-                                                )
-                                            )
-                                        }
-                                        if (adaptivePartnerDiagnostic != null) {
-                                            Text(
-                                                adaptivePartnerDiagnostic,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                                fontSize = 11.sp,
-                                                lineHeight = 15.sp
-                                            )
                                         }
                                     }
                                 }

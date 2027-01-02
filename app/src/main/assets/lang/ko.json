@@ -1131,8 +1131,8 @@
   "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "멀티 카메라 전환 강제가 켜져 있습니다: 원래 방법 대신 대상 렌즈 쌍을 재시도 중입니다.",
   "High-resolution preview (multi-camera)": "고해상도 미리보기(멀티 카메라)",
   "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "실험적: 사진과 동영상에서 동일한 프레임 속도 검사로 1920x1080 렌즈 쌍 스트림을 시도합니다. 유지할 수 없으면 이 쌍과 모드는 원래 방법 대신 자동으로 1280x720을 사용합니다. 아래 상태에 실제로 사용 중인 스트림이 표시됩니다. 다시 시도는 기억된 결과를 지웁니다.",
-  "Partner switch test": "파트너 렌즈 전환 테스트",
-  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "진단 전용: 카메라를 닫고 방법 A와 B로 초광각/망원 파트너 전환을 각 방향으로 다섯 번 테스트한 뒤 카메라를 복원합니다. 결과는 여기에 표시되고 진단 로그에 기록됩니다.",
-  "Running partner switch test…": "파트너 렌즈 전환 테스트 실행 중…",
-  "Partner switch test unavailable while recording, Live or capture is active.": "녹화, Live 또는 캡처 중에는 파트너 렌즈 전환 테스트를 사용할 수 없습니다."
+  "Crossfade on lens change (experimental)": "렌즈 전환 시 크로스페이드(실험적)",
+  "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "멀티 카메라 소스가 바뀔 때 미리보기와 녹화 영상에서 이전 렌즈와 새 렌즈 이미지를 잠시 섞습니다. 끄면 깔끔한 컷이 되며, 지연된 쌍 전환과 색상 보정은 두 경우 모두 활성 상태로 유지됩니다.",
+  "Crossfade duration": "크로스페이드 지속 시간",
+  "How long the old and new lens images blend. 120 ms is the default.": "이전 렌즈와 새 렌즈 이미지가 섞이는 시간입니다. 기본값은 120ms입니다."
 }

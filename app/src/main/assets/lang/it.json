@@ -1131,8 +1131,8 @@
   "Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.": "Forza cambio multi-fotocamera attivo: riprovo la coppia di lenti di destinazione invece di usare il metodo originale.",
   "High-resolution preview (multi-camera)": "Anteprima ad alta risoluzione (multi-fotocamera)",
   "Experimental: tries a 1920x1080 lens-pair stream in Photo and Video with the same frame-rate check. If it cannot sustain it, this pair and mode automatically use 1280x720 instead of the original method; the status below shows the stream actually in use. Retry clears that remembered result.": "Sperimentale: prova uno stream coppia 1920x1080 in Foto e Video con la stessa verifica FPS. Se non li regge, questa coppia e modalità usano automaticamente 1280x720 invece del metodo originale; lo stato sotto mostra lo stream realmente in uso. Riprova azzera questo esito ricordato.",
-  "Partner switch test": "Test cambio partner",
-  "Diagnostic only: closes the camera, tests ultra-wide/telephoto partner changes five times in each direction with methods A and B, then restores the camera. Results are shown here and written to the diagnostic log.": "Solo diagnostica: chiude la fotocamera, prova i cambi partner ultra-grandangolo/teleobiettivo cinque volte in ciascuna direzione con i metodi A e B, poi ripristina la fotocamera. I risultati sono mostrati qui e scritti nel log diagnostico.",
-  "Running partner switch test…": "Test cambio partner in corso…",
-  "Partner switch test unavailable while recording, Live or capture is active.": "Test cambio partner non disponibile durante registrazione, Live o cattura."
+  "Crossfade on lens change (experimental)": "Dissolvenza al cambio obiettivo (sperimentale)",
+  "Blends the old and new lens images for a short moment when the multi-camera source changes, in preview and in the recorded video. Off is a clean cut; the deferred pair change and colour matching stay active either way.": "Fonde per un breve momento le immagini del vecchio e del nuovo obiettivo quando cambia la sorgente multi-fotocamera, in anteprima e nel video registrato. Spenta è un taglio netto; cambio coppia rimandato e correzione colore restano attivi in entrambi i casi.",
+  "Crossfade duration": "Durata dissolvenza",
+  "How long the old and new lens images blend. 120 ms is the default.": "Per quanto tempo si fondono le immagini del vecchio e del nuovo obiettivo. Il valore predefinito è 120 ms."
 }
