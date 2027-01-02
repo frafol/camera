@@ -1370,7 +1370,7 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun singleVariantPhotoIs720pAndNoResolutionRetries() {
+    fun singleVariantIsStable720pInEveryMode() {
         val common = listOf(
             AdaptiveStreamSize(1920, 1088),
             AdaptiveStreamSize(1280, 720),
@@ -1392,13 +1392,69 @@ class AdaptiveMultiCameraTest {
                 commonSizes = listOf(AdaptiveStreamSize(1920, 1088))
             )
         )
-        // Video/Live: exactly the negotiated size, nothing else.
+        // Video/Live use the same stable 720p pair stream as Photo:
+        // requiring both sensors at the exact negotiated 1080p/4K
+        // size let ultra-wide+main open but main+tele fail, so
+        // zooming to tele stayed a main-sensor crop.
         assertEquals(
-            AdaptiveStreamSize(1920, 1088),
+            AdaptiveStreamSize(1280, 720),
             AdaptivePerformancePolicy.singleVariantSize(
                 enableStillCapture = false,
                 exact = AdaptiveStreamSize(1920, 1088),
                 commonSizes = common
+            )
+        )
+        assertEquals(
+            AdaptiveStreamSize(1280, 720),
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(3840, 2160),
+                commonSizes = common
+            )
+        )
+        // No common 720p: no exact-size retry either.
+        assertNull(
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(1920, 1088),
+                commonSizes = listOf(AdaptiveStreamSize(1920, 1088))
+            )
+        )
+        // A negotiated size smaller than 720p is kept as-is.
+        assertEquals(
+            AdaptiveStreamSize(640, 360),
+            AdaptivePerformancePolicy.singleVariantSize(
+                enableStillCapture = false,
+                exact = AdaptiveStreamSize(640, 360),
+                commonSizes = common
+            )
+        )
+    }
+
+    @Test
+    fun forceModeSkipsDeterministicFailureButRetriesTemporary() {
+        assertEquals(
+            AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE,
+            AdaptiveCachePolicy.effectiveDecision(
+                AdaptiveCacheDecision.SKIP_DETERMINISTIC_FAILURE,
+                forceAdaptiveMode = true
+            )
+        )
+        assertEquals(
+            AdaptiveCacheDecision.ATTEMPT,
+            AdaptiveCachePolicy.effectiveDecision(
+                AdaptiveCacheDecision
+                    .SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY,
+                forceAdaptiveMode = true
+            )
+        )
+        assertEquals(
+            AdaptiveCacheDecision
+                .SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY,
+            AdaptiveCachePolicy.effectiveDecision(
+                AdaptiveCacheDecision
+                    .SKIP_TEMPORARY_FAILURE_UNTIL_EXPIRY,
+                forceAdaptiveMode = false
             )
         )
     }
