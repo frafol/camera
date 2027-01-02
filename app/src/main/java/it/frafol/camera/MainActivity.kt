@@ -3418,12 +3418,16 @@ fun CameraInterface(registerVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {
             cancelDeferredAdaptivePairChange("destination-in-pair")
             return true
         }
-        if (executingDeferredAdaptiveIdRef[0] == dest.id ||
-            adaptiveSwitchBindGate.bindingLensId != null
-        ) {
+        if (adaptiveSwitchBindGate.bindingLensId != null) {
             // Change already started: latest destination is handled
             // by the existing bind gate / pending chain.
             return true
+        }
+        if (executingDeferredAdaptiveIdRef[0] == dest.id) {
+            // Gate is free and the destination is still outside the
+            // pair: the earlier change failed or fell back, so this
+            // destination must be allowed to retry, not stuck.
+            executingDeferredAdaptiveIdRef[0] = null
         }
         executingDeferredAdaptiveIdRef[0] = null
         val nowMs = SystemClock.elapsedRealtime()
