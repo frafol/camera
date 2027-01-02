@@ -53,30 +53,18 @@ class AdaptiveMultiCameraTest {
     )
 
     @Test
-    fun logicalPhysicalIsFirstWithAllLensesThenAdjacentPairs() {
+    fun logicalPhysicalIsNeverPlannedStabilityFirst() {
         val plan = AdaptiveMultiCamera.plan(
             candidates = logicalCandidates(),
             concurrentSets = emptyList(),
             originalCameraId = "0",
             displayZoom = 1.0f
         )
-        assertEquals(
-            listOf(
-                AdaptiveStrategy.LOGICAL_PHYSICAL,
-                AdaptiveStrategy.LOGICAL_PHYSICAL,
-                AdaptiveStrategy.LOGICAL_PHYSICAL,
-                AdaptiveStrategy.ORIGINAL_FALLBACK
-            ),
-            plan.attempts.map { it.strategy }
-        )
-        // All lenses first, then adjacent pairs by factor.
-        assertEquals(listOf("2", "3", "4"), plan.attempts[0].lensIds)
-        assertEquals(listOf("2", "3"), plan.attempts[1].lensIds)
-        assertEquals(listOf("3", "4"), plan.attempts[2].lensIds)
-        // Only the logical parent is opened; children are never opened directly.
-        assertTrue(plan.attempts.take(3).all { it.openCameraIds == listOf("0") })
+        assertTrue(plan.attempts.none {
+            it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
+        })
+        assertTrue(plan.attempts.all { it.lensIds.size <= 2 })
         assertEquals("3", plan.desiredLensId)
-        assertTrue(plan.attempts[0].notes.single().contains("common YUV_420_888"))
     }
 
     @Test
@@ -87,9 +75,10 @@ class AdaptiveMultiCameraTest {
             lens("3", 1.0f, physicalChild = true, parent = "0")
         )
         val plan = AdaptiveMultiCamera.plan(candidates, originalCameraId = "0")
-        assertEquals(2, plan.attempts.size)
-        assertEquals(listOf("2", "3"), plan.attempts[0].lensIds)
-        assertEquals(AdaptiveStrategy.ORIGINAL_FALLBACK, plan.attempts[1].strategy)
+        assertTrue(plan.attempts.none {
+            it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
+        })
+        assertEquals(AdaptiveStrategy.ORIGINAL_FALLBACK, plan.attempts.last().strategy)
     }
 
     @Test
@@ -128,7 +117,7 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun concurrentAllLensesWhenOneDeclaredSetCoversEveryRearLens() {
+    fun concurrentPairsOnlyWhenOneDeclaredSetCoversEveryRearLens() {
         val candidates = listOf(
             lens("10", 0.6f, listed = true),
             lens("11", 1.0f, listed = true),
@@ -141,7 +130,7 @@ class AdaptiveMultiCameraTest {
         )
         val concurrent = plan.attemptsFor(AdaptiveStrategy.CONCURRENT_INDEPENDENT)
         assertEquals(
-            listOf(listOf("10", "11", "12"), listOf("10", "11"), listOf("11", "12")),
+            listOf(listOf("10", "11"), listOf("11", "12")),
             concurrent.map { it.lensIds }
         )
     }
@@ -164,7 +153,7 @@ class AdaptiveMultiCameraTest {
             plan.attempts.first().strategy
         )
         assertTrue(
-            plan.attempts.any {
+            plan.attempts.none {
                 it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
             }
         )
@@ -177,9 +166,6 @@ class AdaptiveMultiCameraTest {
         )
         assertEquals(
             listOf(
-                listOf("u", "w", "t", "t2"),
-                listOf("u", "w", "t"),
-                listOf("w", "t", "t2"),
                 listOf("u", "w"),
                 listOf("w", "t"),
                 listOf("t", "t2")
@@ -681,8 +667,7 @@ class AdaptiveMultiCameraTest {
             "hidden" in it.notes &&
                 it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
         }
-        assertTrue(hiddenLogical.isNotEmpty())
-        assertEquals(listOf("9"), hiddenLogical.first().openCameraIds)
+        assertTrue(hiddenLogical.isEmpty())
         val hiddenPairs = on.attempts.filter {
             "hidden" in it.notes &&
                 it.strategy == AdaptiveStrategy.CONCURRENT_INDEPENDENT
@@ -1000,22 +985,18 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun logicalPhysicalTransportIsYuvOnlyConcurrentPrivateFirst() {
+    fun logicalPhysicalDisabledConcurrentPrivateOnly() {
         // Android guarantees physical-stream replacement only for
         // YUV/RAW. PRIVATE physical buffers are implementation-defined
         // and produced chroma-zero green in the field; they must never
         // be offered for a logical-physical group again.
-        assertEquals(
-            listOf(AdaptiveOutputType.YUV_420_888),
+        assertTrue(
             AdaptiveTransportPolicy.outputTypes(
                 AdaptiveStrategy.LOGICAL_PHYSICAL
-            )
+            ).isEmpty()
         )
         assertEquals(
-            listOf(
-                AdaptiveOutputType.PRIVATE,
-                AdaptiveOutputType.YUV_420_888
-            ),
+            listOf(AdaptiveOutputType.PRIVATE),
             AdaptiveTransportPolicy.outputTypes(
                 AdaptiveStrategy.CONCURRENT_INDEPENDENT
             )
@@ -1094,7 +1075,7 @@ class AdaptiveMultiCameraTest {
     }
 
     @Test
-    fun undeclaredConcurrentPairBeforeTripleAndLogical() {
+    fun undeclaredConcurrentPairsOnlyNoTripleNoLogical() {
         // Edge shape: logical 4 with physical 2/0/3, concurrent sets
         // only front+rear. Adjacent pairs work in the field while
         // invoking a third sensor blacks/stalls, so candidate rank
@@ -1126,9 +1107,9 @@ class AdaptiveMultiCameraTest {
         val logicalIndex = plan.attempts.indexOfFirst {
             it.strategy == AdaptiveStrategy.LOGICAL_PHYSICAL
         }
-        assertTrue(tripleIndex >= 0)
+        assertTrue(tripleIndex < 0)
         assertTrue(pairIndex >= 0)
-        assertTrue(logicalIndex > pairIndex)
+        assertTrue(logicalIndex < 0)
         assertTrue(
             AdaptivePerformancePolicy.groupRank(
                 listOf(1f, 3f), 1f, 1f

@@ -205,6 +205,8 @@ object ConfigRegistry {
         // also clears the legacy experiment, like the settings switch.
         entry("photo", "experimentalAdaptiveMultiCamera", "Multi-Camera Switch (experimental)", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,
             get = { t -> ConfigValue.Bool(t.settings.experimentalAdaptiveMultiCamera) }, set = { t, it -> t.settings.updateExperimentalAdaptiveMultiCamera((it as ConfigValue.Bool).value) }),
+        entry("photo", "forceAdaptiveMultiCamera", "Force Multi-Camera Switch", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,
+            get = { t -> ConfigValue.Bool(t.settings.forceAdaptiveMultiCamera) }, set = { t, it -> t.settings.forceAdaptiveMultiCamera = (it as ConfigValue.Bool).value }),
         entry("photo", "rawJpeg", "RAW + JPEG", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = false,
             get = { t -> ConfigValue.Bool(t.settings.rawJpeg) }, set = { t, it -> t.settings.rawJpeg = (it as ConfigValue.Bool).value }),
         entry("photo", "highResolution", "High resolution", ConfigType.Bool, ConfigValue.Bool(false), deviceSpecific = true,

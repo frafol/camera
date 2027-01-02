@@ -101,12 +101,9 @@ enum class AdaptiveOutputType(val formatCode: Int) {
 object AdaptiveTransportPolicy {
     fun outputTypes(strategy: AdaptiveStrategy): List<AdaptiveOutputType> =
         when (strategy) {
-            AdaptiveStrategy.LOGICAL_PHYSICAL ->
-                listOf(AdaptiveOutputType.YUV_420_888)
-            AdaptiveStrategy.CONCURRENT_INDEPENDENT -> listOf(
-                AdaptiveOutputType.PRIVATE,
-                AdaptiveOutputType.YUV_420_888
-            )
+            AdaptiveStrategy.LOGICAL_PHYSICAL -> emptyList()
+            AdaptiveStrategy.CONCURRENT_INDEPENDENT ->
+                listOf(AdaptiveOutputType.PRIVATE)
             AdaptiveStrategy.ORIGINAL_FALLBACK -> emptyList()
         }
 }
@@ -2322,12 +2319,10 @@ object AdaptiveMultiCamera {
         )
         if (sorted.size < 2) return emptyList()
         val groups = mutableListOf<List<AdaptiveLensCandidate>>()
-        if (sorted.size > 2) groups += sorted
-        if (sorted.size > 3) {
-            for (i in 0 until sorted.size - 2) {
-                groups += listOf(sorted[i], sorted[i + 1], sorted[i + 2])
-            }
-        }
+        // Stability first: field evidence is that concurrent PRIVATE
+        // adjacent pairs sustain ~30 fps, while invoking a third
+        // sensor blacks/stalls the preview. Never plan triples or
+        // larger groups; crossing pairs uses a full pair rebind.
         for (i in 0 until sorted.size - 1) {
             groups += listOf(sorted[i], sorted[i + 1])
         }
@@ -2606,7 +2601,8 @@ object AdaptiveMultiCamera {
         attempts += concurrentPlanAttempts
             .sortedByDescending { it.lensIds.size }
             .distinctBy { it.identity }
-        attempts += orderedLogicalAttempts
+        // Logical-physical YUV is not planned: green/lag in field.
+        notes += "logical-physical attempts disabled (${orderedLogicalAttempts.size} not planned)"
 
         // 2b. Hidden experiments (adaptive opt-in only): a hidden logical
         // camera that actually opens can serve physical outputs; hidden
@@ -2614,7 +2610,8 @@ object AdaptiveMultiCamera {
         // Both require real-frame proof and fall back to the original
         // route; neither is ever the default behaviour.
         if (allowUndeclaredConcurrentExperiment) {
-            val hiddenLogical = candidates.filter {
+            val hiddenLogical = emptyList<AdaptiveLensCandidate>() // logical hidden disabled
+            val unusedHiddenLogical = candidates.filter {
                 it.isLogicalMultiCamera && !it.listed
             }.distinctBy { it.id }
             for (parent in hiddenLogical) {

@@ -382,6 +382,19 @@ fun FullProSettingsScreen(
                                     onProParametersChanged()
                                 }
                             )
+                            if (settings.experimentalAdaptiveMultiCamera) {
+                                ProSwitchRow(
+                                    title = tr("Force Multi-Camera Switch"),
+                                    subtitle = tr("For testing: never fall back to the original method for lag, low frame rate or unsupported hardware. Keeps retrying the destination lens pair; preview may stay frozen or laggy until it works."),
+                                    checked = settings.forceAdaptiveMultiCamera,
+                                    onCheckedChange = {
+                                        settings.forceAdaptiveMultiCamera = it
+                                        settings.save()
+                                        if (it) onAdaptiveRetry?.invoke()
+                                        onProParametersChanged()
+                                    }
+                                )
+                            }
                             if (settings.experimentalAdaptiveMultiCamera &&
                                 (adaptiveStatus != null ||
                                     adaptiveUnsupportedReason != null ||
@@ -391,7 +404,7 @@ fun FullProSettingsScreen(
                                 SettingsGroupLabel(tr("Multi-Camera Switch status"))
                                 if (adaptiveUnsupportedReason != null) {
                                     Text(
-                                        tr("This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.") +
+                                        if (settings.forceAdaptiveMultiCamera) tr("Force Multi-Camera Switch is on: retrying the destination lens pair instead of using the original method.") else tr("This device is not supported for Multi-Camera Switch. The original switching method is used; tap Retry to try again.") +
                                             "\n" + adaptiveUnsupportedReason,
                                         color = MaterialTheme.colorScheme.error,
                                         fontSize = 11.sp,
