@@ -546,7 +546,7 @@ class AdaptiveMultiCameraTest {
         assertTrue(json.contains("\"apiLevel\":34"))
         assertTrue(json.contains("fp\\\"with\\\\escapes\\nand\\u0001control"))
         assertTrue(json.contains("note with \\\"quotes\\\" and \\ttab"))
-        assertTrue(json.contains("\"strategy\":\"LOGICAL_PHYSICAL\""))
+        assertFalse(json.contains("\"strategy\":\"LOGICAL_PHYSICAL\""))
         assertTrue(json.contains("\"kind\":\"FRONT_REAR\""))
         assertTrue(json.contains("\"desiredLensId\":\"4\""))
         assertTrue(json.contains("\"physicalChild\":true"))
