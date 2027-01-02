@@ -7097,7 +7097,8 @@ class Camera2VideoEngine(private val context: Context) {
                     restoredReader, currentVariant, bindCtx.cfg
                 )
             } else null
-            if (restored == null || restored.second == null ||
+            val restoredPartner = restored?.second
+            if (restored == null || restoredPartner == null ||
                 restoredDevice == null
             ) {
                 try { restoredDevice?.close() } catch (_: Exception) {}
@@ -7127,11 +7128,11 @@ class Camera2VideoEngine(private val context: Context) {
             )
             adaptiveSessions = mapOf(
                 anchorId to restored.first.session,
-                oldPartnerId to restored.second.session
+                oldPartnerId to restoredPartner.session
             )
             adaptiveBuilders = mapOf(
                 anchorId to restored.first.builder,
-                oldPartnerId to restored.second.builder
+                oldPartnerId to restoredPartner.builder
             )
             adaptiveSurfaces = adaptiveSurfaces.filterKeys {
                 it == anchorId
@@ -7256,7 +7257,8 @@ class Camera2VideoEngine(private val context: Context) {
                 destinationVariant, bindCtx.cfg
             )
             val configuredPair = configured
-            if (configuredPair == null || configuredPair.second == null) {
+            val configuredPartner = configuredPair?.second
+            if (configuredPair == null || configuredPartner == null) {
                 Log.w(
                     tag,
                     "Adaptive pair swap session configure failed " +
@@ -7317,11 +7319,11 @@ class Camera2VideoEngine(private val context: Context) {
             )
             adaptiveSessions = mapOf(
                 anchorId to configuredPair.first.session,
-                desiredLensId to configuredPair.second.session
+                desiredLensId to configuredPartner.session
             )
             adaptiveBuilders = mapOf(
                 anchorId to configuredPair.first.builder,
-                desiredLensId to configuredPair.second.builder
+                desiredLensId to configuredPartner.builder
             )
             adaptiveLensDeviceIds = mapOf(
                 anchorId to anchorId,
